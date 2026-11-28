@@ -1850,6 +1850,15 @@ impl Renderer {
                                 .as_ref()
                                 .map(|gbuffer| (&gbuffer[2].view, false))
                                 .or(Some((&scene_color.view, false))),
+                            DebugView::Bloom => bloom_targets
+                                .as_ref()
+                                .and_then(|targets| targets.first())
+                                .map(|target| (&target.view, false))
+                                .or(Some((&scene_color.view, false))),
+                            DebugView::Glare => glare_target
+                                .as_ref()
+                                .map(|target| (&target.view, false))
+                                .or(Some((&scene_color.view, false))),
                             DebugView::ShadowMap => self
                                 .shadow_renderer
                                 .as_ref()
@@ -2727,6 +2736,9 @@ mod tests {
 
         let world = ignit_ecs::World::new();
         let scene = RenderScene::from_world(&world);
+        // Bloom enabled so the bloom debug view binds its real half-resolution
+        // target instead of the scene-color fallback.
+        renderer.set_bloom(true, 1.0, 1.0);
         for debug_view in DebugView::ALL {
             renderer.set_debug_view(debug_view);
             renderer.render(

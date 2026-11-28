@@ -24,18 +24,22 @@ pub enum DebugView {
     GbufferAlbedo,
     GbufferNormal,
     GbufferMaterial,
+    Bloom,
+    Glare,
     ShadowMap,
     PointShadowMap,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Off,
         Self::SceneColor,
         Self::Depth,
         Self::GbufferAlbedo,
         Self::GbufferNormal,
         Self::GbufferMaterial,
+        Self::Bloom,
+        Self::Glare,
         Self::ShadowMap,
         Self::PointShadowMap,
     ];
@@ -48,6 +52,8 @@ impl DebugView {
             Self::GbufferAlbedo => "G-buffer albedo",
             Self::GbufferNormal => "G-buffer normal",
             Self::GbufferMaterial => "G-buffer material",
+            Self::Bloom => "Bloom",
+            Self::Glare => "Light glare",
             Self::ShadowMap => "Shadow map",
             Self::PointShadowMap => "Point shadow map",
         }
