@@ -1,9 +1,10 @@
 use ignit::app::{App, AppSettings, Module};
 use ignit::app::{LayerRenderer, RenderLayer, RenderOverlayContext};
 use ignit::ecs::{System, World};
-use ignit::ecs_bridge::SurfaceFormatResource;
+use ignit::ecs_bridge::{EnvironmentDescriptorResource, SurfaceFormatResource};
 use ignit::logging::{self, error, info};
 use ignit::renderer::{Camera2DUniform, Renderer2D};
+use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::twod::{Batch2D, ShapeDescriptor, Vertex2D};
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
@@ -151,10 +152,16 @@ struct Scene2DModule {
 impl Module for Scene2DModule {
     fn setup(
         &self,
-        _ecs: &mut World,
+        ecs: &mut World,
         _device: &ignit::wgpu::Device,
         _queue: &ignit::wgpu::Queue,
     ) -> Vec<Box<dyn System>> {
+        // A 2D-only scene has no use for the 3D skybox or its IBL textures.
+        // Opt out explicitly; otherwise the engine generates a default sky.
+        ecs.insert_resource(EnvironmentDescriptorResource(Some(
+            WorldEnvironmentDescriptor::None,
+        )));
+
         let mut batch = Batch2D::new();
 
         // Red square at (100, 100) with size 100x100
