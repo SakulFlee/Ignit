@@ -166,7 +166,18 @@ fn entity_list() -> UiDocumentNode {
     for index in 0..ENTITY_ROWS {
         list = list.child(
             UiDocumentNode::new(format!("{ROW_PREFIX}{index}"))
-                .layout(UiLayout::default().width_full().height(20.0).shrink(0.0))
+                .layout(
+                    UiLayout::default()
+                        .width_full()
+                        .height(20.0)
+                        .padding_edges(ignit_ui::UiEdges {
+                            left: ignit_ui::UiLengthPercentage::Length(6.0),
+                            right: ignit_ui::UiLengthPercentage::Length(6.0),
+                            top: ignit_ui::UiLengthPercentage::Zero,
+                            bottom: ignit_ui::UiLengthPercentage::Zero,
+                        })
+                        .shrink(0.0),
+                )
                 .widget(UiWidgetSpec::Button {
                     label: String::new(),
                 })
@@ -265,14 +276,14 @@ fn detail_list() -> UiDocumentNode {
                 .layout(
                     UiLayout::column()
                         .width_full()
-                        .height(38.0)
-                        .gap(1.0)
+                        .height(52.0)
+                        .gap(2.0)
                         .shrink(0.0),
                 )
                 .style(detail_row_style(false))
                 .child(
                     UiDocumentNode::new(label_id)
-                        .layout(UiLayout::default().width_full().height(14.0).shrink(0.0))
+                        .layout(UiLayout::default().width_full().height(30.0).shrink(0.0))
                         .text("")
                         .style(field_label_style()),
                 )
@@ -344,6 +355,25 @@ fn detail_list() -> UiDocumentNode {
     list
 }
 
+fn entity_summary(world: &World, entity: &Entity) -> String {
+    if let Some(label) = crate::panels::entity_label(world, entity) {
+        return label;
+    }
+    let mut kinds: Vec<String> = world
+        .entity_components(entity)
+        .into_iter()
+        .map(|(_, name)| short_type_name(name))
+        .take(3)
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    if kinds.is_empty() {
+        "Entity".to_string()
+    } else {
+        kinds.join(" · ")
+    }
+}
+
 fn row_style(visible: bool, selected: bool) -> UiStyle {
     let style = UiStyle::default()
         .radius(4.0)
@@ -374,7 +404,7 @@ fn field_label_style() -> UiStyle {
     UiStyle::default().padding_text(UiTextStyle {
         size: 10.0,
         color: UiColor::token("text_muted"),
-        wrap: UiTextWrap::NoWrap,
+        wrap: UiTextWrap::Word,
         ..Default::default()
     })
 }
@@ -516,8 +546,7 @@ pub(super) fn refresh(world: &mut World) {
         };
         match entities.get(index).copied() {
             Some(entity) => {
-                let label = crate::panels::entity_label(world, &entity)
-                    .unwrap_or_else(|| "Entity".to_string());
+                let label = entity_summary(world, &entity);
                 let label = format!("#{}  {label}", entity.index);
                 let text = if selected == Some(entity) {
                     format!("* {label}")
@@ -535,8 +564,7 @@ pub(super) fn refresh(world: &mut World) {
     let selected_label = selected_valid.map_or_else(
         || "No entity selected".to_string(),
         |entity| {
-            let label =
-                crate::panels::entity_label(world, &entity).unwrap_or_else(|| "Entity".to_string());
+            let label = entity_summary(world, &entity);
             format!("#{}  {label}", entity.index)
         },
     );
@@ -690,7 +718,7 @@ fn read_only_detail(
     let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
     DetailField {
         key: None,
-        label: format!("{}: {value}", short_type_name(name)),
+        label: format!("{}\n{value}", short_type_name(name)),
         value,
         editable: false,
         remove_instance: false,
