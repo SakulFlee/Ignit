@@ -1,29 +1,44 @@
 //! New-UI ECS panel.
 //!
-//! Read-only for now: it lists entities under a filter and shows the selected
-//! entity's component type names. Component editing stays in the iced panel
-//! until the new-UI editable fields land.
+//! Lists entities under a filter and inspects the selected entity's
+//! components. Editable fields use the same registry as the iced panel, so
+//! both UIs share `EditableFields`, the field message buffers and the apply
+//! path.
+
+use std::any::TypeId;
 
 use ignit_ecs::{Entity, World};
+use ignit_ecs_bridge::{ModelInstances, model_instance_field_id};
 use ignit_ui::{
     UiAction, UiColor, UiDimension, UiDocumentNode, UiEdges, UiEvent, UiFocusState, UiLayout,
     UiStyle, UiTextStyle, UiTextWrap, UiWidget, UiWidgetSpec,
 };
 
-use crate::state::{DebugMessage, DebugUiState, PanelId};
+use crate::editable::{display_for, editable_fields_ops, is_editable};
+use crate::panels::edit::{FieldKey, short_type_name};
+use crate::state::{DebugMessage, DebugUiState, PanelId, VALUE_PREVIEW_CHARS};
 
 pub(super) const WINDOW_ID: &str = "debug_ecs_window";
 const FILTER_ID: &str = "debug_ecs_filter";
 const STATUS_ID: &str = "debug_ecs_status";
 const SELECTED_ID: &str = "debug_ecs_selected";
 const DESPAWN_ID: &str = "debug_ecs_despawn";
+const ADD_INSTANCE_ID: &str = "debug_ecs_add_instance";
 const ROW_PREFIX: &str = "debug_ecs_entity_";
-const COMPONENT_PREFIX: &str = "debug_ecs_component_";
+const DETAIL_PREFIX: &str = "debug_ecs_detail_";
+const DETAIL_LABEL_PREFIX: &str = "debug_ecs_detail_label_";
+const DETAIL_INPUT_ROW_PREFIX: &str = "debug_ecs_detail_input_row_";
+const FIELD_PREFIX: &str = "debug_ecs_field_";
+const APPLY_PREFIX: &str = "debug_ecs_apply_";
+const REMOVE_PREFIX: &str = "debug_ecs_remove_";
 
 /// Fixed number of entity rows built once and reused by refreshing their text.
 const ENTITY_ROWS: usize = 48;
-/// Fixed number of component rows for the selected entity.
-const COMPONENT_ROWS: usize = 20;
+/// Fixed number of component/field rows for the selected entity.
+///
+/// The selected entity can hold dozens of editable fields; the list scrolls
+/// instead of rebuilding an unbounded widget tree every refresh.
+const DETAIL_ROWS: usize = 20;
 /// How many entities the filter may inspect per refresh.
 ///
 /// A world with hundreds of thousands of entities would otherwise stall the
@@ -54,7 +69,7 @@ pub(super) fn build() -> UiDocumentNode {
             ..UiLayout::column().height_full().gap(4.0)
         })
         .child(selected_section())
-        .child(component_list())
+        .child(detail_list())
         .child(selected_footer());
 
     let content = UiDocumentNode::new("debug_ecs_body")
@@ -183,6 +198,22 @@ fn selected_section() -> UiDocumentNode {
                 .text("No entity selected")
                 .style(small_style()),
         )
+        .child(
+            UiDocumentNode::new(ADD_INSTANCE_ID)
+                .layout(
+                    UiLayout::row()
+                        .size(88.0, 20.0)
+                        .justify(ignit_ui::UiJustify::Center)
+                        .align_items(ignit_ui::UiAlign::Center),
+                )
+                .widget(UiWidgetSpec::Button {
+                    label: "+ instance".into(),
+                })
+                .action(UiAction::new(ADD_INSTANCE_ID))
+                .focusable()
+                .style(UiStyle::default().class("panel").visible(false))
+                .child(UiDocumentNode::new("debug_ecs_add_instance_label").text("+ instance")),
+        )
 }
 
 fn selected_footer() -> UiDocumentNode {
@@ -214,19 +245,99 @@ fn selected_footer() -> UiDocumentNode {
         )
 }
 
-fn component_list() -> UiDocumentNode {
-    let mut list = UiDocumentNode::new("debug_ecs_component_scroll").layout(UiLayout {
+fn detail_list() -> UiDocumentNode {
+    let mut list = UiDocumentNode::new("debug_ecs_detail_scroll").layout(UiLayout {
         flex_grow: 1.0,
         min_height: UiDimension::Length(0.0),
-        ..UiLayout::column().width_full().gap(1.0)
+        ..UiLayout::column().width_full().gap(2.0)
     });
     list = list.scroll();
 
-    for index in 0..COMPONENT_ROWS {
+    for index in 0..DETAIL_ROWS {
+        let label_id = format!("{DETAIL_LABEL_PREFIX}{index}");
+        let input_id = format!("{FIELD_PREFIX}{index}");
+        let apply_id = format!("{APPLY_PREFIX}{index}");
+        let remove_id = format!("{REMOVE_PREFIX}{index}");
+        let input_row_id = format!("{DETAIL_INPUT_ROW_PREFIX}{index}");
+
         list = list.child(
-            UiDocumentNode::new(format!("{COMPONENT_PREFIX}{index}"))
-                .layout(UiLayout::default().width_full().height(18.0).shrink(0.0))
-                .style(component_style(false)),
+            UiDocumentNode::new(format!("{DETAIL_PREFIX}{index}"))
+                .layout(
+                    UiLayout::column()
+                        .width_full()
+                        .height(38.0)
+                        .gap(1.0)
+                        .shrink(0.0),
+                )
+                .style(detail_row_style(false))
+                .child(
+                    UiDocumentNode::new(label_id)
+                        .layout(UiLayout::default().width_full().height(14.0).shrink(0.0))
+                        .text("")
+                        .style(field_label_style()),
+                )
+                .child(
+                    UiDocumentNode::new(input_row_id)
+                        .layout(
+                            UiLayout::row()
+                                .width_full()
+                                .height(21.0)
+                                .gap(4.0)
+                                .shrink(0.0),
+                        )
+                        .style(UiStyle::default().visible(false))
+                        .child(
+                            UiDocumentNode::new(input_id)
+                                .layout(UiLayout {
+                                    flex_grow: 1.0,
+                                    height: UiDimension::Length(21.0),
+                                    ..Default::default()
+                                })
+                                .widget(UiWidgetSpec::TextBox {
+                                    value: String::new(),
+                                    placeholder: "value".into(),
+                                    multiline: false,
+                                })
+                                .focusable()
+                                .style(field_input_style()),
+                        )
+                        .child(
+                            UiDocumentNode::new(apply_id)
+                                .layout(
+                                    UiLayout::row()
+                                        .size(34.0, 20.0)
+                                        .justify(ignit_ui::UiJustify::Center)
+                                        .align_items(ignit_ui::UiAlign::Center),
+                                )
+                                .widget(UiWidgetSpec::Button {
+                                    label: "set".into(),
+                                })
+                                .action(UiAction::new(format!("{APPLY_PREFIX}{index}")))
+                                .focusable()
+                                .style(UiStyle::default().class("panel"))
+                                .child(
+                                    UiDocumentNode::new(format!("{APPLY_PREFIX}{index}_label"))
+                                        .text("set"),
+                                ),
+                        )
+                        .child(
+                            UiDocumentNode::new(remove_id)
+                                .layout(
+                                    UiLayout::row()
+                                        .size(20.0, 20.0)
+                                        .justify(ignit_ui::UiJustify::Center)
+                                        .align_items(ignit_ui::UiAlign::Center),
+                                )
+                                .widget(UiWidgetSpec::Button { label: "×".into() })
+                                .action(UiAction::new(format!("{REMOVE_PREFIX}{index}")))
+                                .focusable()
+                                .style(UiStyle::default().class("panel").visible(false))
+                                .child(
+                                    UiDocumentNode::new(format!("{REMOVE_PREFIX}{index}_label"))
+                                        .text("×"),
+                                ),
+                        ),
+                ),
         );
     }
 
@@ -255,15 +366,25 @@ fn row_style(visible: bool, selected: bool) -> UiStyle {
     }
 }
 
-fn component_style(visible: bool) -> UiStyle {
-    UiStyle::default()
-        .padding_text(UiTextStyle {
-            size: 11.0,
-            color: UiColor::token("text_muted"),
-            wrap: UiTextWrap::NoWrap,
-            ..Default::default()
-        })
-        .visible(visible)
+fn detail_row_style(visible: bool) -> UiStyle {
+    UiStyle::default().visible(visible)
+}
+
+fn field_label_style() -> UiStyle {
+    UiStyle::default().padding_text(UiTextStyle {
+        size: 10.0,
+        color: UiColor::token("text_muted"),
+        wrap: UiTextWrap::NoWrap,
+        ..Default::default()
+    })
+}
+
+fn field_input_style() -> UiStyle {
+    UiStyle::default().class("panel").padding_text(UiTextStyle {
+        size: 11.0,
+        wrap: UiTextWrap::NoWrap,
+        ..Default::default()
+    })
 }
 
 fn small_style() -> UiStyle {
@@ -277,9 +398,21 @@ fn small_style() -> UiStyle {
 
 pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
     match event {
-        UiEvent::ValueChanged { id, value, .. } if id.as_str() == FILTER_ID => {
-            crate::handle_debug_message_world(DebugMessage::SetFilter(value.clone()), world);
-            true
+        UiEvent::ValueChanged { id, value, .. } => {
+            if id.as_str() == FILTER_ID {
+                crate::handle_debug_message_world(DebugMessage::SetFilter(value.clone()), world);
+                return true;
+            }
+            if let Some(index) = row_index(id.as_str(), FIELD_PREFIX) {
+                if let Some(key) = selected_detail(world, index).and_then(|detail| detail.key) {
+                    crate::handle_debug_message_world(
+                        DebugMessage::EditField(key, value.clone()),
+                        world,
+                    );
+                }
+                return true;
+            }
+            false
         }
         UiEvent::Action { action, .. } => {
             let name = action.name.as_str();
@@ -300,14 +433,46 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 }
                 return true;
             }
+            if name == ADD_INSTANCE_ID {
+                let selected = world
+                    .get_resource::<DebugUiState>()
+                    .and_then(|state| state.selected)
+                    .filter(|entity| world.is_valid(entity));
+                if let Some(entity) = selected {
+                    crate::handle_debug_message_world(
+                        DebugMessage::AddModelInstance(entity),
+                        world,
+                    );
+                }
+                return true;
+            }
+            if let Some(index) = row_index(name, APPLY_PREFIX) {
+                if let Some(key) = selected_detail(world, index).and_then(|detail| detail.key) {
+                    crate::handle_debug_message_world(DebugMessage::ApplyField(key), world);
+                }
+                return true;
+            }
+            if let Some(index) = row_index(name, REMOVE_PREFIX) {
+                if let Some(detail) = selected_detail(world, index)
+                    && detail.remove_instance
+                    && let Some(key) = detail.key
+                    && let Some(ulid) = model_instance_ulid(world, key.entity, &key.field)
+                {
+                    crate::handle_debug_message_world(
+                        DebugMessage::RemoveModelInstance {
+                            entity: key.entity,
+                            ulid,
+                        },
+                        world,
+                    );
+                }
+                return true;
+            }
             // Row actions are a fixed `debug_ecs_entity_{row}` name; the row is
             // mapped back to an entity by replaying the same filter the refresh
             // used. Nothing can change between the frame that drew the row and
             // the click that follows it.
-            if let Some(index) = name
-                .strip_prefix(ROW_PREFIX)
-                .and_then(|value| value.parse::<usize>().ok())
-            {
+            if let Some(index) = row_index(name, ROW_PREFIX) {
                 let filter = world
                     .get_resource::<DebugUiState>()
                     .map(|state| state.filter.clone())
@@ -377,23 +542,54 @@ pub(super) fn refresh(world: &mut World) {
     );
     super::set_text(world, SELECTED_ID, selected_label);
 
-    let components = selected_valid
-        .map(|entity| world.entity_components(&entity))
+    let details = selected_valid
+        .map(|entity| detail_fields(world, &entity))
         .unwrap_or_default();
 
-    for index in 0..COMPONENT_ROWS {
-        let id = format!("{COMPONENT_PREFIX}{index}");
-        let Some(row) = find(world, &id) else {
+    for index in 0..DETAIL_ROWS {
+        let row_id = format!("{DETAIL_PREFIX}{index}");
+        let Some(row) = find(world, &row_id) else {
             continue;
         };
-        match components.get(index) {
-            Some((_, name)) => {
-                super::set_text(world, &id, crate::panels::edit::short_type_name(name));
-                set_component_style(world, row, true);
-            }
-            None => set_component_style(world, row, false),
+        let Some(detail) = details.get(index) else {
+            set_style(world, row, detail_row_style(false));
+            continue;
+        };
+
+        set_style(world, row, detail_row_style(true));
+        super::set_text(
+            world,
+            &format!("{DETAIL_LABEL_PREFIX}{index}"),
+            detail.label.clone(),
+        );
+
+        let input_row_visible = detail.editable;
+        set_visible_by_id(
+            world,
+            &format!("{DETAIL_INPUT_ROW_PREFIX}{index}"),
+            input_row_visible,
+        );
+        set_visible_by_id(world, &format!("{APPLY_PREFIX}{index}"), input_row_visible);
+        set_visible_by_id(
+            world,
+            &format!("{REMOVE_PREFIX}{index}"),
+            detail.remove_instance,
+        );
+
+        if detail.editable
+            && let Some(key) = detail.key.as_ref()
+        {
+            let buffer = world.get_resource::<DebugUiState>().map_or_else(
+                || detail.value.clone(),
+                |state| state.field_buffer(key, &detail.value),
+            );
+            set_text_box_value(world, &format!("{FIELD_PREFIX}{index}"), &buffer);
         }
     }
+
+    let has_model_instances = selected_valid
+        .is_some_and(|entity| world.entity_has_component(TypeId::of::<ModelInstances>(), &entity));
+    set_visible_by_id(world, ADD_INSTANCE_ID, has_model_instances);
 
     let matched = entities.len();
     let shown = matched.min(ENTITY_ROWS);
@@ -409,6 +605,122 @@ pub(super) fn refresh(world: &mut World) {
     if let Some(window) = find(world, WINDOW_ID) {
         super::set_panel_open(world, window, open);
     }
+}
+
+/// One visible row in the selected entity's component/field list.
+#[derive(Clone)]
+struct DetailField {
+    key: Option<FieldKey>,
+    label: String,
+    value: String,
+    editable: bool,
+    remove_instance: bool,
+}
+
+/// Flattens the selected entity's editable component fields into bounded rows.
+///
+/// Engine components expose individual fields through `EditableFields`; other
+/// components fall back to one row holding a truncated `Debug` preview. The
+/// panel draws at most [`DETAIL_ROWS`] rows, so longer component lists are
+/// scrolled rather than materialised in full.
+fn detail_fields(world: &World, entity: &Entity) -> Vec<DetailField> {
+    let mut rows = Vec::new();
+
+    for (type_id, name) in world.entity_components(entity) {
+        if rows.len() >= DETAIL_ROWS {
+            break;
+        }
+
+        if let Some(ops) = editable_fields_ops(type_id) {
+            let fields = world
+                .component_debug(type_id, entity)
+                .map(|handle| (ops.fields)(handle.as_any()))
+                .unwrap_or_default();
+
+            if fields.is_empty() {
+                rows.push(read_only_detail(world, entity, type_id, name));
+                continue;
+            }
+
+            for field in fields {
+                if rows.len() >= DETAIL_ROWS {
+                    break;
+                }
+                let remove_instance =
+                    type_id == TypeId::of::<ModelInstances>() && field.id.ends_with("/position");
+                rows.push(DetailField {
+                    key: Some(FieldKey::new(*entity, type_id, field.id)),
+                    label: format!("{} · {}", short_type_name(name), field.label),
+                    value: field.value,
+                    editable: true,
+                    remove_instance,
+                });
+            }
+        } else if is_editable(type_id) {
+            let value = world
+                .component_debug(type_id, entity)
+                .and_then(|handle| display_for(type_id, handle.as_any()));
+            match value {
+                Some(value) => rows.push(DetailField {
+                    key: Some(FieldKey::new(*entity, type_id, String::new())),
+                    label: short_type_name(name),
+                    value,
+                    editable: true,
+                    remove_instance: false,
+                }),
+                None => rows.push(read_only_detail(world, entity, type_id, name)),
+            }
+        } else {
+            rows.push(read_only_detail(world, entity, type_id, name));
+        }
+    }
+
+    rows
+}
+
+fn read_only_detail(
+    world: &World,
+    entity: &Entity,
+    type_id: TypeId,
+    name: &'static str,
+) -> DetailField {
+    let value = world
+        .component_debug_pretty_preview(type_id, entity, VALUE_PREVIEW_CHARS)
+        .unwrap_or_else(|| "<unavailable>".to_string());
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    DetailField {
+        key: None,
+        label: format!("{}: {value}", short_type_name(name)),
+        value,
+        editable: false,
+        remove_instance: false,
+    }
+}
+
+/// Replays the row mapping used by the refresh, so events do not need a
+/// separate persistent index.
+fn selected_detail(world: &World, index: usize) -> Option<DetailField> {
+    let entity = world
+        .get_resource::<DebugUiState>()
+        .and_then(|state| state.selected)
+        .filter(|entity| world.is_valid(entity))?;
+    detail_fields(world, &entity).into_iter().nth(index)
+}
+
+fn row_index(name: &str, prefix: &str) -> Option<usize> {
+    name.strip_prefix(prefix)?.parse().ok()
+}
+
+fn model_instance_ulid(world: &World, entity: Entity, field: &str) -> Option<u128> {
+    let instances = world
+        .component_debug(TypeId::of::<ModelInstances>(), &entity)?
+        .as_any()
+        .downcast_ref::<ModelInstances>()?;
+    instances
+        .0
+        .iter()
+        .find(|(ulid, _)| model_instance_field_id(ulid, "position") == field)
+        .map(|(ulid, _)| ulid.0)
 }
 
 /// Entities matching the current filter, in stable index order.
@@ -494,8 +806,40 @@ fn set_row_style(world: &mut World, entity: Entity, visible: bool, selected: boo
     set_style(world, entity, row_style(visible, selected));
 }
 
-fn set_component_style(world: &mut World, entity: Entity, visible: bool) {
-    set_style(world, entity, component_style(visible));
+fn set_visible_by_id(world: &mut World, id: &str, visible: bool) {
+    if let Some(entity) = find(world, id) {
+        super::set_visible(world, entity, visible);
+    }
+}
+
+/// Mirrors a field's buffered value into its text box unless the user is typing.
+fn set_text_box_value(world: &mut World, id: &str, value: &str) {
+    let Some(entity) = find(world, id) else {
+        return;
+    };
+    if world
+        .get_resource::<UiFocusState>()
+        .is_some_and(|focus| focus.is_focused(entity))
+    {
+        return;
+    }
+
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::TextBox { value: current, .. } = &mut widget.spec
+        && current != value
+    {
+        *current = value.to_string();
+        let cursor = value.len();
+        widget.cursor = cursor;
+        widget.anchor = cursor;
+        changed = true;
+    }
+    if changed {
+        super::set_text(world, id, value.to_string());
+        super::mark_dirty(world, entity, ignit_ui::UiDirty::PAINT);
+    }
 }
 
 fn set_style(world: &mut World, entity: Entity, style: UiStyle) {
@@ -561,6 +905,13 @@ mod tests {
         events.send(event);
     }
 
+    fn clear_events(world: &mut World) {
+        let mut events = world
+            .get_resource_mut::<ignit_ecs::Events<UiEvent>>()
+            .expect("ui events resource");
+        events.clear();
+    }
+
     fn text_box_value(world: &World, entity: Entity) -> Option<String> {
         world.get_component_store::<UiWidget>().and_then(|store| {
             store
@@ -588,9 +939,20 @@ mod tests {
         );
         assert!(
             forest
-                .find(&format!("debug_ecs_component_{}", COMPONENT_ROWS - 1).into())
+                .find(&format!("debug_ecs_detail_{}", DETAIL_ROWS - 1).into())
                 .is_some()
         );
+        assert!(
+            forest
+                .find(&format!("debug_ecs_field_{}", DETAIL_ROWS - 1).into())
+                .is_some()
+        );
+        assert!(
+            forest
+                .find(&format!("debug_ecs_apply_{}", DETAIL_ROWS - 1).into())
+                .is_some()
+        );
+        assert!(forest.find(&ADD_INSTANCE_ID.into()).is_some());
         assert!(forest.find(&"debug_ecs_despawn".into()).is_some());
         assert!(forest.find(&crate::next::ROOT_ID.into()).is_some());
         assert_eq!(forest.find(&crate::next::ROOT_ID.into()), Some(root));
@@ -651,6 +1013,200 @@ mod tests {
             world.get_resource::<DebugUiState>().unwrap().selected,
             Some(entity)
         );
+    }
+
+    #[test]
+    fn field_edit_event_applies_a_numeric_value() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, CameraDescriptor::default())
+            .expect("camera attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (_, panel) = build_document(&mut world).expect("document");
+        let details = detail_fields(&world, &entity);
+        let index = details
+            .iter()
+            .position(|detail| detail.key.as_ref().is_some_and(|key| key.field == "aspect"))
+            .expect("aspect field");
+        let key = details[index].key.clone().expect("field key");
+
+        let input = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{FIELD_PREFIX}{index}").into())
+            .expect("field input");
+        send(
+            &mut world,
+            UiEvent::ValueChanged {
+                entity: input,
+                id: UiId::from(format!("{FIELD_PREFIX}{index}")),
+                value: "1.5".into(),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+
+        assert_eq!(
+            world
+                .get_resource::<DebugUiState>()
+                .unwrap()
+                .field_buffers
+                .get(&key)
+                .map(String::as_str),
+            Some("1.5")
+        );
+
+        let apply = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{APPLY_PREFIX}{index}").into())
+            .expect("apply button");
+        send(
+            &mut world,
+            UiEvent::Action {
+                entity: apply,
+                id: UiId::from(format!("{APPLY_PREFIX}{index}")),
+                action: UiAction::new(format!("{APPLY_PREFIX}{index}")),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+
+        let aspect = world
+            .component_debug(TypeId::of::<CameraDescriptor>(), &entity)
+            .and_then(|handle| {
+                handle
+                    .as_any()
+                    .downcast_ref::<CameraDescriptor>()
+                    .map(|camera| camera.aspect)
+            });
+        assert_eq!(aspect, Some(1.5));
+        assert!(
+            !world
+                .get_resource::<DebugUiState>()
+                .unwrap()
+                .field_buffers
+                .contains_key(&key),
+            "a successful apply clears the field buffer"
+        );
+    }
+
+    #[test]
+    fn field_buffer_survives_refresh() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, CameraDescriptor::default())
+            .expect("camera attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (_, panel) = build_document(&mut world).expect("document");
+        let details = detail_fields(&world, &entity);
+        let index = details
+            .iter()
+            .position(|detail| detail.key.as_ref().is_some_and(|key| key.field == "aspect"))
+            .expect("aspect field");
+
+        let input = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{FIELD_PREFIX}{index}").into())
+            .expect("field input");
+        send(
+            &mut world,
+            UiEvent::ValueChanged {
+                entity: input,
+                id: UiId::from(format!("{FIELD_PREFIX}{index}")),
+                value: "2.5".into(),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+        refresh(&mut world);
+
+        assert_eq!(text_box_value(&world, input).as_deref(), Some("2.5"));
+    }
+
+    #[test]
+    fn model_instance_actions_add_and_remove_instances() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, ModelInstances::new())
+            .expect("model instances attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (_, panel) = build_document(&mut world).expect("document");
+        let add = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&ADD_INSTANCE_ID.into())
+            .expect("add button");
+        send(
+            &mut world,
+            UiEvent::Action {
+                entity: add,
+                id: UiId::from(ADD_INSTANCE_ID),
+                action: UiAction::new(ADD_INSTANCE_ID),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+        clear_events(&mut world);
+
+        let count = world
+            .component_debug(TypeId::of::<ModelInstances>(), &entity)
+            .and_then(|handle| {
+                handle
+                    .as_any()
+                    .downcast_ref::<ModelInstances>()
+                    .map(|instances| instances.0.len())
+            });
+        assert_eq!(count, Some(1));
+
+        let remove_index = detail_fields(&world, &entity)
+            .iter()
+            .position(|detail| detail.remove_instance)
+            .expect("a removable model instance row");
+        let remove = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{REMOVE_PREFIX}{remove_index}").into())
+            .expect("remove button");
+        send(
+            &mut world,
+            UiEvent::Action {
+                entity: remove,
+                id: UiId::from(format!("{REMOVE_PREFIX}{remove_index}")),
+                action: UiAction::new(format!("{REMOVE_PREFIX}{remove_index}")),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+
+        let count = world
+            .component_debug(TypeId::of::<ModelInstances>(), &entity)
+            .and_then(|handle| {
+                handle
+                    .as_any()
+                    .downcast_ref::<ModelInstances>()
+                    .map(|instances| instances.0.len())
+            });
+        assert_eq!(count, Some(0));
+    }
+
+    #[test]
+    fn detail_rows_are_bounded_for_large_component_lists() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        let mut instances = ModelInstances::new();
+        for _ in 0..DETAIL_ROWS {
+            instances.add_identity_instance();
+        }
+        world
+            .attach_component(&entity, instances)
+            .expect("model instances attach");
+
+        let rows = detail_fields(&world, &entity);
+        assert_eq!(rows.len(), DETAIL_ROWS);
+        assert!(rows.iter().all(|row| row.editable));
     }
 
     #[test]
