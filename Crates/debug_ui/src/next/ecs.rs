@@ -1270,6 +1270,16 @@ mod tests {
         );
         assert!(
             forest
+                .find(&format!("debug_ecs_option_{}", DETAIL_ROWS - 1).into())
+                .is_some()
+        );
+        assert!(
+            forest
+                .find(&format!("debug_ecs_step_up_{}", DETAIL_ROWS - 1).into())
+                .is_some()
+        );
+        assert!(
+            forest
                 .find(&format!("debug_ecs_apply_{}", DETAIL_ROWS - 1).into())
                 .is_some()
         );
