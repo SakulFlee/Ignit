@@ -95,7 +95,7 @@ impl System for DebugUiCursorSync {
     fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
         let visible = world
             .get_resource::<DebugUiState>()
-            .is_some_and(|state| state.visible);
+            .is_some_and(|state| state.visible || state.next_visible);
 
         if self.last_visible == Some(visible) {
             return;
@@ -131,12 +131,36 @@ pub fn sys_debug_ui_toggle(input: Res<InputSnapshot>, mut ui: ResMut<DebugUiStat
     ui.set_toggle_was_pressed(pressed);
 }
 
+/// Shows or hides the new-UI overlay when its configured key is pressed.
+///
+/// Kept separate from [`sys_debug_ui_toggle`] so the iced and new overlays can
+/// be toggled independently while both are available.
+pub fn sys_debug_ui_next_toggle(input: Res<InputSnapshot>, mut ui: ResMut<DebugUiState>) {
+    let pressed = input
+        .0
+        .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(
+            ui.next_toggle_key,
+        )))
+        .map(|(_, pressed)| pressed)
+        .unwrap_or(false);
+
+    if pressed && !ui.next_toggle_was_pressed() {
+        ui.toggle_next_visibility();
+        ignit_core::logging::debug!(
+            "debug UI next {}",
+            if ui.next_visible { "shown" } else { "hidden" }
+        );
+    }
+
+    ui.set_next_toggle_was_pressed(pressed);
+}
+
 /// Keeps the frame-timing history config in sync with the Performance panel.
 ///
-/// The history is retained whenever the overlay is visible. On a large display
-/// only the Performance window needs it, but the same overlay can switch to the
-/// tabbed layout when the viewport shrinks, and that layout shows Performance
-/// from a tab without touching the per-panel visibility flags.
+/// The history is retained whenever either debug overlay is visible. On a large
+/// display only the Performance window needs it, but the same overlay can switch
+/// to the tabbed layout when the viewport shrinks, and that layout shows
+/// Performance from a tab without touching the per-panel visibility flags.
 ///
 /// Retain the longest selectable window so shrinking the graph window can use
 /// data that was already recorded, and widening it does not wait for history to
@@ -145,7 +169,7 @@ pub fn sys_sync_timings_history(
     state: Res<DebugUiState>,
     mut config: ResMut<TimingsHistoryConfig>,
 ) {
-    config.enabled = state.visible;
+    config.enabled = state.visible || state.next_visible;
     config.window_secs = MAX_GRAPH_WINDOW_SECS as f64;
 }
 

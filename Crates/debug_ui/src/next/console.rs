@@ -155,7 +155,7 @@ pub(super) fn refresh(world: &mut World) {
 
     let open = world
         .get_resource::<DebugUiState>()
-        .map(|state| state.is_panel_visible(crate::state::PanelId::Console))
+        .map(|state| state.is_next_panel_visible(crate::state::PanelId::Console))
         .unwrap_or(false);
     if let Some(entity) = world
         .get_resource::<ignit_ui::UiForest>()

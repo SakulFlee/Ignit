@@ -335,7 +335,7 @@ pub(super) fn refresh(world: &mut World) {
             (
                 state.filter.clone(),
                 state.selected,
-                state.is_panel_visible(PanelId::Ecs),
+                state.is_next_panel_visible(PanelId::Ecs),
             )
         },
     );
@@ -662,7 +662,10 @@ mod tests {
             .expect("camera attach");
 
         let (root, _) = build_document(&mut world).expect("document");
-        world.get_resource_mut::<DebugUiState>().unwrap().visible = true;
+        world
+            .get_resource_mut::<DebugUiState>()
+            .unwrap()
+            .next_visible = true;
         crate::next::set_visible(&mut world, root, true);
         refresh(&mut world);
 

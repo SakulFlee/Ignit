@@ -130,9 +130,20 @@ impl Module for DebugUiNextModule {
             return Vec::new();
         }
 
-        let mut state = DebugUiState::new(self.toggle_key);
-        state.panels = [true, false, false, false, false];
-        ecs.insert_resource(state);
+        let shared_state = if let Some(mut state) = ecs.get_resource_mut::<DebugUiState>() {
+            // The iced overlay is also registered. Share its panel and graph
+            // settings, but keep the new overlay on its own toggle key.
+            state.next_toggle_key = self.toggle_key;
+            true
+        } else {
+            false
+        };
+        if !shared_state {
+            let mut state = DebugUiState::new(self.toggle_key);
+            state.panels = [true, false, false, false, false];
+            state.next_toggle_key = self.toggle_key;
+            ecs.insert_resource(state);
+        }
         ecs.insert_resource(DebugSelectedEntity::default());
         if ecs.get_resource::<TimingsHistoryConfig>().is_none() {
             ecs.insert_resource(TimingsHistoryConfig::default());
@@ -145,7 +156,7 @@ impl Module for DebugUiNextModule {
         ecs.insert_resource(DebugUiNextRoot { root, panel });
 
         vec![
-            crate::sys_debug_ui_toggle.into_system(),
+            crate::sys_debug_ui_next_toggle.into_system(),
             Box::new(crate::DebugUiCursorSync::new()),
             crate::sys_sync_timings_history.into_system(),
         ]
@@ -185,7 +196,7 @@ impl UiSystem for DebugUiNextSystem {
     fn run(&mut self, world: &mut World) {
         let visible = world
             .get_resource::<DebugUiState>()
-            .is_some_and(|state| state.visible);
+            .is_some_and(|state| state.next_visible);
         if self.last_visible != Some(visible) {
             self.last_visible = Some(visible);
             set_visible(world, self.state.root, visible);
@@ -1371,7 +1382,7 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
 
     let panel_open = world
         .get_resource::<DebugUiState>()
-        .map(|state| state.is_panel_visible(PanelId::Performance))
+        .map(|state| state.is_next_panel_visible(PanelId::Performance))
         .unwrap_or(false);
     let root = world.get_resource::<DebugUiNextRoot>().map(|root| *root);
     if let Some(root) = root {

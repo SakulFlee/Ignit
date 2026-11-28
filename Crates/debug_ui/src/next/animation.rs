@@ -262,7 +262,7 @@ pub(super) fn refresh(world: &mut World) {
     }
     let open = world
         .get_resource::<DebugUiState>()
-        .map(|state| state.is_panel_visible(PanelId::Animation))
+        .map(|state| state.is_next_panel_visible(PanelId::Animation))
         .unwrap_or(false);
     if let Some(entity) = find(world, WINDOW_ID) {
         super::set_panel_open(world, entity, open);

@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
@@ -367,6 +367,10 @@ pub fn entrypoint(
 
     let event_loop = event_loop_result.expect("Event Loop failure");
 
+    // The new-UI debug overlay renders through the same text engine as the
+    // UI layer, so it is created before the modules are registered.
+    let ui_text = Arc::new(Mutex::new(ignit::ui_text::TextEngine::new()));
+
     let present_mode = match std::env::var("IGNIT_PRESENT_MODE").as_deref() {
         Ok("immediate") => Some(ignit::wgpu::PresentMode::Immediate),
         Ok("mailbox") => Some(ignit::wgpu::PresentMode::Mailbox),
@@ -396,6 +400,9 @@ pub fn entrypoint(
     };
 
     match App::new()
+        // UI rendering has to be registered before the debug UI and before the
+        // game modules so its resources and pre-game update phase exist.
+        .add_module(ignit::ui_render::UiRenderModule::new(ui_text))
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(
@@ -403,7 +410,10 @@ pub fn entrypoint(
                 .with_toggle_key(KeyCode::F3)
                 .with_freeze_key(KeyCode::F4),
         )
+        // F1 keeps the iced overlay available during the new-UI port; F2
+        // toggles the new overlay independently.
         .add_module(ignit::debug_ui::DebugUiModule::new())
+        .add_module(ignit::debug_ui::DebugUiNextModule::new().with_toggle_key(KeyCode::F2))
         .add_module(ignit::touch_ui::TouchUiModule)
         .liftoff(event_loop, app_settings)
     {

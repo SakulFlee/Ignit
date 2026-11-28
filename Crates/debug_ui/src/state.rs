@@ -369,6 +369,16 @@ pub struct DebugUiState {
     /// `IntoSystem` impl taking two `ResMut` parameters, so a toggle system
     /// cannot update two resources at once.
     toggle_was_pressed: bool,
+    /// Whether the new-UI overlay is being shown.
+    ///
+    /// Kept separate from [`Self::visible`] so the iced overlay and the new
+    /// overlay can be toggled independently while both are registered.
+    pub next_visible: bool,
+    /// The new-UI overlay's toggle key.
+    pub next_toggle_key: winit::keyboard::KeyCode,
+    /// Whether the new-UI toggle key was down on the previous frame, for edge
+    /// detection.
+    next_toggle_was_pressed: bool,
 }
 
 impl DebugUiState {
@@ -394,6 +404,9 @@ impl DebugUiState {
             dirty: true,
             toggle_key,
             toggle_was_pressed: false,
+            next_visible: false,
+            next_toggle_key: toggle_key,
+            next_toggle_was_pressed: false,
         }
     }
 
@@ -420,6 +433,11 @@ impl DebugUiState {
     /// Whether `panel` should be drawn.
     pub fn is_panel_visible(&self, panel: PanelId) -> bool {
         self.visible && self.panel_enabled(panel)
+    }
+
+    /// Whether the new-UI overlay's `panel` should be drawn.
+    pub fn is_next_panel_visible(&self, panel: PanelId) -> bool {
+        self.next_visible && self.panel_enabled(panel)
     }
 
     fn panel_enabled(&self, panel: PanelId) -> bool {
@@ -450,6 +468,23 @@ impl DebugUiState {
         // Always hide/show, preserving the current panel selection. The
         // toolbar is the explicit way to open additional panels.
         self.visible = !self.visible;
+        self.dirty = true;
+    }
+
+    /// Whether the new-UI toggle key was down on the previous frame.
+    pub fn next_toggle_was_pressed(&self) -> bool {
+        self.next_toggle_was_pressed
+    }
+
+    /// Records the new-UI toggle key's state for the next frame's edge
+    /// detection.
+    pub fn set_next_toggle_was_pressed(&mut self, pressed: bool) {
+        self.next_toggle_was_pressed = pressed;
+    }
+
+    /// Flips the new-UI overlay's visibility.
+    pub fn toggle_next_visibility(&mut self) {
+        self.next_visible = !self.next_visible;
         self.dirty = true;
     }
 
@@ -681,6 +716,27 @@ mod tests {
         assert!(!state.is_panel_visible(PanelId::Performance));
         assert!(state.panels[1], "ECS panel enabled");
         assert_eq!(state.panels.len(), PANEL_COUNT);
+    }
+
+    #[test]
+    fn iced_and_next_overlays_toggle_independently() {
+        let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
+        state.next_toggle_key = winit::keyboard::KeyCode::F2;
+
+        state.toggle_visibility();
+        state.toggle_next_visibility();
+
+        assert!(state.visible);
+        assert!(state.next_visible);
+        assert!(state.is_panel_visible(PanelId::Performance));
+        assert!(state.is_next_panel_visible(PanelId::Performance));
+
+        state.toggle_visibility();
+
+        assert!(!state.visible);
+        assert!(state.next_visible);
+        assert!(!state.is_panel_visible(PanelId::Performance));
+        assert!(state.is_next_panel_visible(PanelId::Performance));
     }
 
     #[test]
