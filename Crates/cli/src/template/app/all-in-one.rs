@@ -143,6 +143,18 @@ mod tests {
     }
 
     #[test]
+    fn all_in_one_label_is_centered_in_the_level() {
+        let (_, position, mode) = room_labels()
+            .into_iter()
+            .find(|(text, _, _)| *text == "All-in-One")
+            .expect("all-in-one label must exist");
+
+        assert_eq!(position.x, 0.0);
+        assert_eq!(position.z, HALLWAY_MIRROR_Z);
+        assert_eq!(mode, BillboardMode::Full);
+    }
+
+    #[test]
     fn bundled_scene_includes_the_transparency_panes() {
         let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
             .expect("bundled all-in-one scene must parse");
@@ -267,6 +279,8 @@ fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 10] {
             Point3::new(10.0, 6.4, 14.75),
             BillboardMode::YAxis,
         ),
+        // The level name sits on the hallway centreline, midway between the
+        // two room rows, so it stays centred in the level.
         (
             "All-in-One",
             Point3::new(0.0, 7.6, HALLWAY_MIRROR_Z),
