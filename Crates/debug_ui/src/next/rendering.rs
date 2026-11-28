@@ -407,7 +407,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         500.0,
         volumetrics.max_distance,
     ));
-    content = content.child(labelled_radio_row(
+    content = content.child(labelled_radio_column(
         "Quality",
         "debug_render_quality",
         &QUALITY_OPTIONS
@@ -698,7 +698,40 @@ fn labelled_radio_row(label: &str, id: &str, options: &[&str], selected: usize) 
                     selected,
                     horizontal: true,
                 })
-                .focusable(),
+                .focusable()
+                .style(UiStyle::default().padding_text(label_text_style())),
+        )
+}
+
+fn labelled_radio_column(
+    label: &str,
+    id: &str,
+    options: &[&str],
+    selected: usize,
+) -> UiDocumentNode {
+    UiDocumentNode::new(format!("{id}_row"))
+        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+        .child(
+            UiDocumentNode::new(format!("{id}_label"))
+                .layout(UiLayout::default().width_full().height(16.0).shrink(0.0))
+                .text(label)
+                .style(UiStyle::default().padding_text(label_text_style())),
+        )
+        .child(
+            UiDocumentNode::new(id)
+                .layout(
+                    UiLayout::default()
+                        .width_full()
+                        .height(options.len() as f32 * 22.0)
+                        .shrink(0.0),
+                )
+                .widget(UiWidgetSpec::RadioGroup {
+                    options: options.iter().map(|value| (*value).to_string()).collect(),
+                    selected,
+                    horizontal: false,
+                })
+                .focusable()
+                .style(UiStyle::default().padding_text(label_text_style())),
         )
 }
 

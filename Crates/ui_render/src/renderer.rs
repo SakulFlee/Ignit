@@ -708,6 +708,11 @@ impl UiRenderer {
                 if clip.is_some_and(|clip| clip.intersect(*rect).is_none()) {
                     return;
                 }
+                let rect = UiRect {
+                    x: rect.x.round(),
+                    y: rect.y.round(),
+                    ..*rect
+                };
                 let (scale, origin) = self.transform(world, *entity);
                 let text_style = text_style(style);
                 let shaped = text.shape(value, &text_style, rect.width);
