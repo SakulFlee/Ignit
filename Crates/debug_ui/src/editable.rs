@@ -6,8 +6,8 @@
 //! reach those implementations through a `TypeId`.
 
 pub use ignit_ecs_bridge::{
-    EditableField, EditableFields, EditableOps, EditableValue, apply_to, display_for,
-    editable_label, editable_ops, is_editable,
+    EditableField, EditableFieldKind, EditableFields, EditableOps, EditableValue, apply_to,
+    display_for, editable_label, editable_ops, is_editable,
 };
 
 use std::any::{Any, TypeId};
@@ -106,6 +106,7 @@ mod tests {
                 id: "value".to_string(),
                 label: "value".to_string(),
                 value: self.value.to_edit_string(),
+                kind: crate::editable::EditableFieldKind::Number,
             }]
         }
 

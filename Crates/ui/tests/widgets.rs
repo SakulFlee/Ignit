@@ -290,6 +290,7 @@ fn text_box_edits_when_focused() {
             value: String::new(),
             placeholder: "Type".into(),
             multiline: false,
+            numeric: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -321,6 +322,7 @@ fn text_box_edits_when_focused() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn only_text_fields_capture_game_text_input() {
     let mut world = World::new();
     init(&mut world);
@@ -384,6 +386,41 @@ fn only_text_fields_capture_game_text_input() {
 }
 
 #[test]
+fn numeric_text_box_rejects_non_numeric_input() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "numeric",
+        UiWidgetSpec::TextBox {
+            value: String::new(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    ignit_ui::focus_entity(&mut world, entity);
+    world.insert_resource(UiInputState {
+        text: "a1.-2e, 3x".into(),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .cloned()
+        .unwrap();
+    let UiWidgetSpec::TextBox { value, .. } = &widget.spec else {
+        panic!("unexpected widget");
+    };
+    assert_eq!(value, "1.-2e, 3");
+}
+
+#[test]
 fn ron_showcase_document_parses() {
     let source = include_str!("../../../Examples/ui/Assets/Scenes/ui_demo.ron");
     let document = ignit_ui::UiDocument::from_ron(source).expect("showcase RON parses");
@@ -440,6 +477,7 @@ fn text_box_backspace_deletes_a_character() {
             value: "abc".into(),
             placeholder: String::new(),
             multiline: false,
+            numeric: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -471,6 +509,7 @@ fn multiline_text_box_inserts_newlines_without_submitting() {
             value: "one\ntwo".into(),
             placeholder: String::new(),
             multiline: true,
+            numeric: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -511,6 +550,7 @@ fn multiline_text_box_moves_between_lines() {
             value: "ab\ncd".into(),
             placeholder: String::new(),
             multiline: true,
+            numeric: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -555,6 +595,7 @@ fn multiline_text_box_pages_up_and_down() {
                     value,
                     placeholder: String::new(),
                     multiline: true,
+                    numeric: false,
                 })
                 .focusable(),
         );
@@ -625,6 +666,7 @@ fn multiline_text_box_scrolls_vertically() {
                     value,
                     placeholder: String::new(),
                     multiline: true,
+                    numeric: false,
                 })
                 .focusable(),
         );
@@ -660,6 +702,7 @@ fn text_box_arrows_home_end_and_word_selection() {
             value: "hello world".into(),
             placeholder: String::new(),
             multiline: false,
+            numeric: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -740,6 +783,7 @@ fn text_box_drag_beyond_the_edge_scrolls() {
             value: value.clone(),
             placeholder: String::new(),
             multiline: false,
+            numeric: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -809,6 +853,7 @@ fn text_box_mouse_selection_copy_and_paste() {
             value: "hello world".into(),
             placeholder: String::new(),
             multiline: false,
+            numeric: false,
         },
     );
     let mut text = TenPixelMeasure;

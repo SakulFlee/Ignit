@@ -18,6 +18,15 @@ pub trait EditableValue {
     /// instead of applying anything. On failure the value must be left
     /// untouched.
     fn set_from_str(&mut self, input: &str) -> Result<(), String>;
+
+    /// How an inspector should present this value.
+    ///
+    /// The default is free-form text. Scalar numbers, booleans and closed
+    /// enums override it so their editors can reject invalid input or offer
+    /// the accepted choices directly.
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Text
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -37,6 +46,10 @@ impl EditableValue for f64 {
             .parse()
             .map_err(|_| format!("`{input}` is not a number"))?;
         Ok(())
+    }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Number
     }
 }
 
@@ -71,6 +84,10 @@ macro_rules! editable_integer {
                 *self = parsed as $ty;
                 Ok(())
             }
+
+            fn edit_kind(&self) -> crate::EditableFieldKind {
+                crate::EditableFieldKind::Number
+            }
         }
     )*};
 }
@@ -90,6 +107,10 @@ impl EditableValue for f32 {
             .map_err(|_| format!("`{input}` is not a float"))?;
         Ok(())
     }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Number
+    }
 }
 
 impl EditableValue for bool {
@@ -104,6 +125,10 @@ impl EditableValue for bool {
             _ => return Err("expected true or false".to_string()),
         }
         Ok(())
+    }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Boolean
     }
 }
 
@@ -122,6 +147,10 @@ impl EditableValue for ignit_camera::ProjectionMode {
             _ => return Err("expected perspective or orthographic".to_string()),
         }
         Ok(())
+    }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Options(&["perspective", "orthographic"])
     }
 }
 
@@ -154,6 +183,11 @@ impl<T: EditableValue> EditableValue for Option<T> {
 
         inner.set_from_str(input)
     }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        self.as_ref()
+            .map_or(crate::EditableFieldKind::Text, EditableValue::edit_kind)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -184,6 +218,10 @@ macro_rules! editable_cgmath_vector {
                 Self::set_components(self, padded);
 
                 Ok(())
+            }
+
+            fn edit_kind(&self) -> crate::EditableFieldKind {
+                crate::EditableFieldKind::Numbers
             }
         }
     )*};
@@ -313,6 +351,10 @@ impl EditableValue for cgmath::Quaternion<f32> {
 
         Ok(())
     }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Numbers
+    }
 }
 
 impl EditableValue for cgmath::Deg<f32> {
@@ -326,6 +368,10 @@ impl EditableValue for cgmath::Deg<f32> {
             .parse()
             .map_err(|_| format!("`{input}` is not a number"))?;
         Ok(())
+    }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Number
     }
 }
 
@@ -341,6 +387,10 @@ impl EditableValue for cgmath::Rad<f32> {
             .map_err(|_| format!("`{input}` is not a number"))?;
         Ok(())
     }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Number
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -355,6 +405,10 @@ impl EditableValue for ignit_ecs_bridge::Position {
     fn set_from_str(&mut self, input: &str) -> Result<(), String> {
         self.0.set_from_str(input)
     }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Numbers
+    }
 }
 
 impl EditableValue for ignit_ecs_bridge::Rotation {
@@ -364,6 +418,10 @@ impl EditableValue for ignit_ecs_bridge::Rotation {
 
     fn set_from_str(&mut self, input: &str) -> Result<(), String> {
         crate::fields::set_euler_degrees_from_str(&mut self.0, input)
+    }
+
+    fn edit_kind(&self) -> crate::EditableFieldKind {
+        crate::EditableFieldKind::Numbers
     }
 }
 

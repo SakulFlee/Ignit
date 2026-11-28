@@ -108,6 +108,9 @@ pub enum UiWidgetSpec {
         value: String,
         placeholder: String,
         multiline: bool,
+        /// Rejects characters that cannot appear in a number.
+        #[serde(default)]
+        numeric: bool,
     },
     ProgressBar {
         value: f32,
@@ -309,7 +312,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
             }
             UiWidgetSpec::TextBox {
-                value, multiline, ..
+                value,
+                multiline,
+                numeric,
+                ..
             } if focused == Some(entity) => {
                 let mut edited = value.clone();
                 let mut cursor = widget.cursor.min(edited.len());
@@ -623,6 +629,18 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     anchor = cursor;
                     changed = true;
                 }
+                if changed && *numeric {
+                    let length = edited.len();
+                    edited.retain(|character| {
+                        character.is_ascii_digit()
+                            || matches!(character, '+' | '-' | '.' | ',' | 'e' | 'E' | ' ')
+                    });
+                    if edited.len() != length {
+                        cursor = cursor.min(edited.len());
+                        anchor = anchor.min(edited.len());
+                        widget.goal_x = None;
+                    }
+                }
                 if changed {
                     widget.goal_x = None;
                 }
@@ -675,7 +693,15 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 if *open {
                     let option_index = ((input.pointer.y - (rect.rect.y + header)) / 24.0).floor();
                     if option_index >= 0.0 && (option_index as usize) < options.len() {
-                        *selected = option_index as usize;
+                        let next = option_index as usize;
+                        if next != *selected {
+                            *selected = next;
+                            event = Some(UiEvent::ValueChanged {
+                                entity,
+                                id: id.clone(),
+                                value: selected.to_string(),
+                            });
+                        }
                     }
                     *open = false;
                 } else {

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use cgmath::{Point3, Vector2};
-use ignit_ecs_bridge::{EditableField, EditableFields, EditableValue};
+use ignit_ecs_bridge::{EditableField, EditableFieldKind, EditableFields, EditableValue};
 use ignit_material_shader::{AlphaMode, MaterialShaderDescriptor};
 use ignit_mesh::MeshDescriptor;
 use ignit_texture::TextureDescriptor;
@@ -167,26 +167,31 @@ impl EditableFields for Billboard {
                 id: "position".to_string(),
                 label: "position".to_string(),
                 value: self.position.to_edit_string(),
+                kind: EditableFieldKind::Numbers,
             },
             EditableField {
                 id: "size".to_string(),
                 label: "size".to_string(),
                 value: self.size.to_edit_string(),
+                kind: EditableFieldKind::Numbers,
             },
             EditableField {
                 id: "rotation".to_string(),
                 label: "rotation (rad)".to_string(),
                 value: self.rotation.to_edit_string(),
+                kind: EditableFieldKind::Number,
             },
             EditableField {
                 id: "pivot".to_string(),
                 label: "pivot".to_string(),
                 value: self.pivot.to_edit_string(),
+                kind: EditableFieldKind::Numbers,
             },
             EditableField {
                 id: "mode".to_string(),
                 label: "mode".to_string(),
                 value: self.mode.to_edit_string(),
+                kind: EditableFieldKind::Options(&["full", "yaxis", "fixed"]),
             },
         ]
     }

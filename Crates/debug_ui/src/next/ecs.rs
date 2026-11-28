@@ -14,7 +14,7 @@ use ignit_ui::{
     UiStyle, UiTextStyle, UiTextWrap, UiWidget, UiWidgetSpec,
 };
 
-use crate::editable::{display_for, editable_fields_ops, is_editable};
+use crate::editable::{EditableFieldKind, display_for, editable_fields_ops, is_editable};
 use crate::panels::edit::{FieldKey, short_type_name};
 use crate::state::{DebugMessage, DebugUiState, PanelId, VALUE_PREVIEW_CHARS};
 
@@ -29,6 +29,9 @@ const DETAIL_PREFIX: &str = "debug_ecs_detail_";
 const DETAIL_LABEL_PREFIX: &str = "debug_ecs_detail_label_";
 const DETAIL_INPUT_ROW_PREFIX: &str = "debug_ecs_detail_input_row_";
 const FIELD_PREFIX: &str = "debug_ecs_field_";
+const OPTION_PREFIX: &str = "debug_ecs_option_";
+const STEP_DOWN_PREFIX: &str = "debug_ecs_step_down_";
+const STEP_UP_PREFIX: &str = "debug_ecs_step_up_";
 const APPLY_PREFIX: &str = "debug_ecs_apply_";
 const REMOVE_PREFIX: &str = "debug_ecs_remove_";
 
@@ -120,19 +123,28 @@ fn filter_row() -> UiDocumentNode {
         )
         .child(
             UiDocumentNode::new(FILTER_ID)
-                .layout(UiLayout {
-                    flex_grow: 1.0,
-                    height: UiDimension::Length(24.0),
-                    ..Default::default()
-                })
+                .layout(
+                    UiLayout {
+                        flex_grow: 1.0,
+                        height: UiDimension::Length(24.0),
+                        ..Default::default()
+                    }
+                    .padding_edges(UiEdges {
+                        left: ignit_ui::UiLengthPercentage::Length(6.0),
+                        right: ignit_ui::UiLengthPercentage::Length(6.0),
+                        top: ignit_ui::UiLengthPercentage::Zero,
+                        bottom: ignit_ui::UiLengthPercentage::Zero,
+                    }),
+                )
                 .widget(UiWidgetSpec::TextBox {
                     value: String::new(),
                     placeholder: "filter (ID, label or component)".into(),
                     multiline: false,
+                    numeric: false,
                 })
                 .focusable()
                 .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
-                    size: 11.0,
+                    size: 12.0,
                     wrap: UiTextWrap::NoWrap,
                     ..Default::default()
                 })),
@@ -151,7 +163,11 @@ fn filter_row() -> UiDocumentNode {
                 .action(UiAction::new("debug_ecs_filter_clear"))
                 .focusable()
                 .style(UiStyle::default().class("panel"))
-                .child(UiDocumentNode::new("debug_ecs_filter_clear_label").text("Clear")),
+                .child(
+                    UiDocumentNode::new("debug_ecs_filter_clear_label")
+                        .text("Clear")
+                        .style(field_button_label_style()),
+                ),
         )
 }
 
@@ -222,8 +238,12 @@ fn selected_section() -> UiDocumentNode {
                 })
                 .action(UiAction::new(ADD_INSTANCE_ID))
                 .focusable()
-                .style(UiStyle::default().class("panel").visible(false))
-                .child(UiDocumentNode::new("debug_ecs_add_instance_label").text("+ instance")),
+                .style(field_button_style(false))
+                .child(
+                    UiDocumentNode::new("debug_ecs_add_instance_label")
+                        .text("+ instance")
+                        .style(field_button_label_style()),
+                ),
         )
 }
 
@@ -251,8 +271,12 @@ fn selected_footer() -> UiDocumentNode {
                 })
                 .action(UiAction::new(DESPAWN_ID))
                 .focusable()
-                .style(UiStyle::default().class("panel").visible(false))
-                .child(UiDocumentNode::new("debug_ecs_despawn_label").text("Despawn")),
+                .style(field_button_style(false))
+                .child(
+                    UiDocumentNode::new("debug_ecs_despawn_label")
+                        .text("Despawn")
+                        .style(field_button_label_style()),
+                ),
         )
 }
 
@@ -267,6 +291,9 @@ fn detail_list() -> UiDocumentNode {
     for index in 0..DETAIL_ROWS {
         let label_id = format!("{DETAIL_LABEL_PREFIX}{index}");
         let input_id = format!("{FIELD_PREFIX}{index}");
+        let option_id = format!("{OPTION_PREFIX}{index}");
+        let step_down_id = format!("{STEP_DOWN_PREFIX}{index}");
+        let step_up_id = format!("{STEP_UP_PREFIX}{index}");
         let apply_id = format!("{APPLY_PREFIX}{index}");
         let remove_id = format!("{REMOVE_PREFIX}{index}");
         let input_row_id = format!("{DETAIL_INPUT_ROW_PREFIX}{index}");
@@ -276,41 +303,114 @@ fn detail_list() -> UiDocumentNode {
                 .layout(
                     UiLayout::column()
                         .width_full()
-                        .height(52.0)
                         .gap(2.0)
+                        .padding_edges(UiEdges {
+                            left: ignit_ui::UiLengthPercentage::Zero,
+                            right: ignit_ui::UiLengthPercentage::Zero,
+                            top: ignit_ui::UiLengthPercentage::Zero,
+                            bottom: ignit_ui::UiLengthPercentage::Length(8.0),
+                        })
                         .shrink(0.0),
                 )
                 .style(detail_row_style(false))
                 .child(
                     UiDocumentNode::new(label_id)
-                        .layout(UiLayout::default().width_full().height(30.0).shrink(0.0))
+                        .layout(UiLayout {
+                            width: UiDimension::Percent(100.0),
+                            min_height: UiDimension::Length(14.0),
+                            flex_shrink: 0.0,
+                            ..Default::default()
+                        })
                         .text("")
                         .style(field_label_style()),
                 )
                 .child(
                     UiDocumentNode::new(input_row_id)
-                        .layout(
-                            UiLayout::row()
-                                .width_full()
-                                .height(21.0)
-                                .gap(4.0)
-                                .shrink(0.0),
-                        )
+                        .layout(UiLayout::row().width_full().gap(4.0).shrink(0.0))
                         .style(UiStyle::default().visible(false))
                         .child(
                             UiDocumentNode::new(input_id)
-                                .layout(UiLayout {
-                                    flex_grow: 1.0,
-                                    height: UiDimension::Length(21.0),
-                                    ..Default::default()
-                                })
+                                .layout(
+                                    UiLayout {
+                                        flex_grow: 1.0,
+                                        height: UiDimension::Length(24.0),
+                                        ..Default::default()
+                                    }
+                                    .padding_edges(UiEdges {
+                                        left: ignit_ui::UiLengthPercentage::Length(6.0),
+                                        right: ignit_ui::UiLengthPercentage::Length(4.0),
+                                        top: ignit_ui::UiLengthPercentage::Zero,
+                                        bottom: ignit_ui::UiLengthPercentage::Zero,
+                                    }),
+                                )
                                 .widget(UiWidgetSpec::TextBox {
                                     value: String::new(),
                                     placeholder: "value".into(),
                                     multiline: false,
+                                    numeric: true,
                                 })
                                 .focusable()
                                 .style(field_input_style()),
+                        )
+                        .child(
+                            UiDocumentNode::new(option_id)
+                                .layout(UiLayout {
+                                    flex_grow: 1.0,
+                                    height: UiDimension::Length(38.0),
+                                    ..Default::default()
+                                })
+                                .widget(UiWidgetSpec::Dropdown {
+                                    options: Vec::new(),
+                                    selected: 0,
+                                    open: false,
+                                })
+                                .focusable()
+                                .style(
+                                    UiStyle::default()
+                                        .class("panel")
+                                        .visible(false)
+                                        .padding_text(UiTextStyle {
+                                            size: 12.0,
+                                            wrap: UiTextWrap::NoWrap,
+                                            ..Default::default()
+                                        }),
+                                ),
+                        )
+                        .child(
+                            UiDocumentNode::new(step_down_id)
+                                .layout(
+                                    UiLayout::row()
+                                        .size(18.0, 20.0)
+                                        .justify(ignit_ui::UiJustify::Center)
+                                        .align_items(ignit_ui::UiAlign::Center),
+                                )
+                                .widget(UiWidgetSpec::Button { label: "-".into() })
+                                .action(UiAction::new(format!("{STEP_DOWN_PREFIX}{index}")))
+                                .focusable()
+                                .style(field_button_style(false))
+                                .child(
+                                    UiDocumentNode::new(format!("{STEP_DOWN_PREFIX}{index}_label"))
+                                        .text("-")
+                                        .style(field_button_label_style()),
+                                ),
+                        )
+                        .child(
+                            UiDocumentNode::new(step_up_id)
+                                .layout(
+                                    UiLayout::row()
+                                        .size(18.0, 20.0)
+                                        .justify(ignit_ui::UiJustify::Center)
+                                        .align_items(ignit_ui::UiAlign::Center),
+                                )
+                                .widget(UiWidgetSpec::Button { label: "+".into() })
+                                .action(UiAction::new(format!("{STEP_UP_PREFIX}{index}")))
+                                .focusable()
+                                .style(field_button_style(false))
+                                .child(
+                                    UiDocumentNode::new(format!("{STEP_UP_PREFIX}{index}_label"))
+                                        .text("+")
+                                        .style(field_button_label_style()),
+                                ),
                         )
                         .child(
                             UiDocumentNode::new(apply_id)
@@ -325,10 +425,11 @@ fn detail_list() -> UiDocumentNode {
                                 })
                                 .action(UiAction::new(format!("{APPLY_PREFIX}{index}")))
                                 .focusable()
-                                .style(UiStyle::default().class("panel"))
+                                .style(field_button_style(true))
                                 .child(
                                     UiDocumentNode::new(format!("{APPLY_PREFIX}{index}_label"))
-                                        .text("set"),
+                                        .text("set")
+                                        .style(field_button_label_style()),
                                 ),
                         )
                         .child(
@@ -342,10 +443,11 @@ fn detail_list() -> UiDocumentNode {
                                 .widget(UiWidgetSpec::Button { label: "×".into() })
                                 .action(UiAction::new(format!("{REMOVE_PREFIX}{index}")))
                                 .focusable()
-                                .style(UiStyle::default().class("panel").visible(false))
+                                .style(field_button_style(false))
                                 .child(
                                     UiDocumentNode::new(format!("{REMOVE_PREFIX}{index}_label"))
-                                        .text("×"),
+                                        .text("×")
+                                        .style(field_button_label_style()),
                                 ),
                         ),
                 ),
@@ -378,7 +480,7 @@ fn row_style(visible: bool, selected: bool) -> UiStyle {
     let style = UiStyle::default()
         .radius(4.0)
         .padding_text(UiTextStyle {
-            size: 11.0,
+            size: 12.0,
             color: if selected {
                 UiColor::token("accent")
             } else {
@@ -402,16 +504,35 @@ fn detail_row_style(visible: bool) -> UiStyle {
 
 fn field_label_style() -> UiStyle {
     UiStyle::default().padding_text(UiTextStyle {
-        size: 10.0,
+        size: 12.0,
         color: UiColor::token("text_muted"),
-        wrap: UiTextWrap::Word,
+        wrap: UiTextWrap::Glyph,
         ..Default::default()
     })
 }
 
 fn field_input_style() -> UiStyle {
     UiStyle::default().class("panel").padding_text(UiTextStyle {
-        size: 11.0,
+        size: 12.0,
+        wrap: UiTextWrap::NoWrap,
+        ..Default::default()
+    })
+}
+
+fn field_button_style(visible: bool) -> UiStyle {
+    UiStyle::default()
+        .class("panel")
+        .visible(visible)
+        .padding_text(UiTextStyle {
+            size: 12.0,
+            wrap: UiTextWrap::NoWrap,
+            ..Default::default()
+        })
+}
+
+fn field_button_label_style() -> UiStyle {
+    UiStyle::default().padding_text(UiTextStyle {
+        size: 12.0,
         wrap: UiTextWrap::NoWrap,
         ..Default::default()
     })
@@ -419,7 +540,7 @@ fn field_input_style() -> UiStyle {
 
 fn small_style() -> UiStyle {
     UiStyle::default().padding_text(UiTextStyle {
-        size: 11.0,
+        size: 12.0,
         color: UiColor::token("text_muted"),
         wrap: UiTextWrap::NoWrap,
         ..Default::default()
@@ -431,6 +552,23 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
         UiEvent::ValueChanged { id, value, .. } => {
             if id.as_str() == FILTER_ID {
                 crate::handle_debug_message_world(DebugMessage::SetFilter(value.clone()), world);
+                return true;
+            }
+            if let Some(index) = row_index(id.as_str(), OPTION_PREFIX) {
+                if let Some(detail) = selected_detail(world, index)
+                    && let Some(options) = field_options(detail.kind)
+                    && let Some(option) = value
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|selected| options.get(selected))
+                    && let Some(key) = detail.key
+                {
+                    crate::handle_debug_message_world(
+                        DebugMessage::EditField(key.clone(), (*option).to_string()),
+                        world,
+                    );
+                    crate::handle_debug_message_world(DebugMessage::ApplyField(key), world);
+                }
                 return true;
             }
             if let Some(index) = row_index(id.as_str(), FIELD_PREFIX) {
@@ -474,6 +612,34 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                         world,
                     );
                 }
+                return true;
+            }
+            let step = row_index(name, STEP_DOWN_PREFIX)
+                .map(|index| (index, -1.0))
+                .or_else(|| row_index(name, STEP_UP_PREFIX).map(|index| (index, 1.0)));
+            if let Some((index, direction)) = step {
+                let Some(detail) = selected_detail(world, index) else {
+                    return true;
+                };
+                if !matches!(detail.kind, EditableFieldKind::Number) {
+                    return true;
+                }
+                let Some(key) = detail.key else {
+                    return true;
+                };
+                let current = world.get_resource::<DebugUiState>().map_or_else(
+                    || detail.value.clone(),
+                    |state| state.field_buffer(&key, &detail.value),
+                );
+                let Ok(value) = current.trim().parse::<f32>() else {
+                    return true;
+                };
+                let next = value + direction * step_for(value);
+                crate::handle_debug_message_world(
+                    DebugMessage::EditField(key.clone(), stepped_text(next)),
+                    world,
+                );
+                crate::handle_debug_message_world(DebugMessage::ApplyField(key), world);
                 return true;
             }
             if let Some(index) = row_index(name, APPLY_PREFIX) {
@@ -585,33 +751,68 @@ pub(super) fn refresh(world: &mut World) {
         };
 
         set_style(world, row, detail_row_style(true));
-        super::set_text(
-            world,
-            &format!("{DETAIL_LABEL_PREFIX}{index}"),
-            detail.label.clone(),
-        );
+        let label_id = format!("{DETAIL_LABEL_PREFIX}{index}");
+        super::set_text(world, &label_id, detail.label.clone());
 
+        let options = field_options(detail.kind);
+        let is_options = options.is_some();
+        let is_numeric = matches!(
+            detail.kind,
+            EditableFieldKind::Number | EditableFieldKind::Numbers
+        );
+        let has_steps = matches!(detail.kind, EditableFieldKind::Number);
         let input_row_visible = detail.editable;
         set_visible_by_id(
             world,
             &format!("{DETAIL_INPUT_ROW_PREFIX}{index}"),
             input_row_visible,
         );
-        set_visible_by_id(world, &format!("{APPLY_PREFIX}{index}"), input_row_visible);
+        set_visible_by_id(
+            world,
+            &format!("{FIELD_PREFIX}{index}"),
+            input_row_visible && !is_options,
+        );
+        set_visible_by_id(
+            world,
+            &format!("{OPTION_PREFIX}{index}"),
+            input_row_visible && is_options,
+        );
+        set_visible_by_id(
+            world,
+            &format!("{STEP_DOWN_PREFIX}{index}"),
+            input_row_visible && has_steps,
+        );
+        set_visible_by_id(
+            world,
+            &format!("{STEP_UP_PREFIX}{index}"),
+            input_row_visible && has_steps,
+        );
+        set_visible_by_id(
+            world,
+            &format!("{APPLY_PREFIX}{index}"),
+            input_row_visible && !is_options,
+        );
         set_visible_by_id(
             world,
             &format!("{REMOVE_PREFIX}{index}"),
             detail.remove_instance,
         );
 
-        if detail.editable
-            && let Some(key) = detail.key.as_ref()
-        {
+        if input_row_visible && let Some(key) = detail.key.as_ref() {
             let buffer = world.get_resource::<DebugUiState>().map_or_else(
                 || detail.value.clone(),
                 |state| state.field_buffer(key, &detail.value),
             );
-            set_text_box_value(world, &format!("{FIELD_PREFIX}{index}"), &buffer);
+            if let Some(options) = options {
+                let selected = options
+                    .iter()
+                    .position(|option| option.eq_ignore_ascii_case(detail.value.trim()))
+                    .unwrap_or(0);
+                set_dropdown(world, &format!("{OPTION_PREFIX}{index}"), options, selected);
+            } else {
+                set_text_box_numeric(world, &format!("{FIELD_PREFIX}{index}"), is_numeric);
+                set_text_box_value(world, &format!("{FIELD_PREFIX}{index}"), &buffer);
+            }
         }
     }
 
@@ -641,6 +842,7 @@ struct DetailField {
     key: Option<FieldKey>,
     label: String,
     value: String,
+    kind: EditableFieldKind,
     editable: bool,
     remove_instance: bool,
 }
@@ -680,6 +882,7 @@ fn detail_fields(world: &World, entity: &Entity) -> Vec<DetailField> {
                     key: Some(FieldKey::new(*entity, type_id, field.id)),
                     label: format!("{} · {}", short_type_name(name), field.label),
                     value: field.value,
+                    kind: field.kind,
                     editable: true,
                     remove_instance,
                 });
@@ -693,6 +896,7 @@ fn detail_fields(world: &World, entity: &Entity) -> Vec<DetailField> {
                     key: Some(FieldKey::new(*entity, type_id, String::new())),
                     label: short_type_name(name),
                     value,
+                    kind: EditableFieldKind::Text,
                     editable: true,
                     remove_instance: false,
                 }),
@@ -720,6 +924,7 @@ fn read_only_detail(
         key: None,
         label: format!("{}\n{value}", short_type_name(name)),
         value,
+        kind: EditableFieldKind::Text,
         editable: false,
         remove_instance: false,
     }
@@ -733,6 +938,72 @@ fn selected_detail(world: &World, index: usize) -> Option<DetailField> {
         .and_then(|state| state.selected)
         .filter(|entity| world.is_valid(entity))?;
     detail_fields(world, &entity).into_iter().nth(index)
+}
+
+/// The fixed choices for a dropdown-style field, if it has any.
+fn field_options(kind: EditableFieldKind) -> Option<&'static [&'static str]> {
+    match kind {
+        EditableFieldKind::Boolean => Some(&["false", "true"]),
+        EditableFieldKind::Options(options) => Some(options),
+        EditableFieldKind::Text | EditableFieldKind::Number | EditableFieldKind::Numbers => None,
+    }
+}
+
+/// Mirrors the field's allowed options into a dropdown without disturbing an
+/// open popup.
+fn set_dropdown(world: &mut World, id: &str, options: &'static [&'static str], selected: usize) {
+    let Some(entity) = find(world, id) else {
+        return;
+    };
+
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::Dropdown {
+            options: current,
+            selected: current_selected,
+            ..
+        } = &mut widget.spec
+    {
+        let next = options
+            .iter()
+            .map(|option| (*option).to_string())
+            .collect::<Vec<_>>();
+        if *current != next {
+            *current = next;
+            changed = true;
+        }
+        if *current_selected != selected {
+            *current_selected = selected;
+            changed = true;
+        }
+    }
+    if changed {
+        super::mark_dirty(
+            world,
+            entity,
+            ignit_ui::UiDirty::LAYOUT | ignit_ui::UiDirty::PAINT,
+        );
+    }
+}
+
+/// A sensible step for a numeric field based on its current magnitude.
+fn step_for(value: f32) -> f32 {
+    let magnitude = value.abs();
+    if magnitude >= 1000.0 {
+        100.0
+    } else if magnitude >= 100.0 {
+        10.0
+    } else if magnitude >= 10.0 {
+        1.0
+    } else {
+        0.1
+    }
+}
+
+fn stepped_text(value: f32) -> String {
+    let text = format!("{value:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn row_index(name: &str, prefix: &str) -> Option<usize> {
@@ -837,6 +1108,28 @@ fn set_row_style(world: &mut World, entity: Entity, visible: bool, selected: boo
 fn set_visible_by_id(world: &mut World, id: &str, visible: bool) {
     if let Some(entity) = find(world, id) {
         super::set_visible(world, entity, visible);
+    }
+}
+
+/// Switches a text box between free-form and numeric input.
+fn set_text_box_numeric(world: &mut World, id: &str, numeric: bool) {
+    let Some(entity) = find(world, id) else {
+        return;
+    };
+
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::TextBox {
+            numeric: current, ..
+        } = &mut widget.spec
+        && *current != numeric
+    {
+        *current = numeric;
+        changed = true;
+    }
+    if changed {
+        super::mark_dirty(world, entity, ignit_ui::UiDirty::PAINT);
     }
 }
 
@@ -1319,5 +1612,113 @@ mod tests {
         assert!(entity_matches(&world, &camera, "camera"));
         assert!(entity_matches(&world, &camera, "cameradescriptor"));
         assert!(!entity_matches(&world, &camera, "definitely-missing"));
+    }
+
+    #[test]
+    fn projection_mode_is_a_dropdown_and_applies_the_selection() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, CameraDescriptor::default())
+            .expect("camera attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (_, panel) = build_document(&mut world).expect("document");
+        refresh(&mut world);
+
+        let details = detail_fields(&world, &entity);
+        let index = details
+            .iter()
+            .position(|detail| {
+                detail
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key.field == "projection_mode")
+            })
+            .expect("projection mode field");
+        assert!(matches!(
+            details[index].kind,
+            EditableFieldKind::Options(["perspective", "orthographic"])
+        ));
+
+        let option = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{OPTION_PREFIX}{index}").into())
+            .expect("option dropdown");
+        let options = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| store.get_component(option.index).cloned())
+            .and_then(|widget| match widget.spec {
+                UiWidgetSpec::Dropdown { options, .. } => Some(options),
+                _ => None,
+            });
+        assert_eq!(
+            options,
+            Some(vec!["perspective".to_string(), "orthographic".to_string()])
+        );
+
+        send(
+            &mut world,
+            UiEvent::ValueChanged {
+                entity: option,
+                id: UiId::from(format!("{OPTION_PREFIX}{index}")),
+                value: "1".into(),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+
+        let mode = world
+            .component_debug(TypeId::of::<CameraDescriptor>(), &entity)
+            .and_then(|handle| {
+                handle
+                    .as_any()
+                    .downcast_ref::<CameraDescriptor>()
+                    .map(|camera| camera.projection_mode)
+            });
+        assert_eq!(mode, Some(ignit_camera::ProjectionMode::Orthographic));
+    }
+
+    #[test]
+    fn step_buttons_adjust_numeric_fields() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, CameraDescriptor::default())
+            .expect("camera attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (_, panel) = build_document(&mut world).expect("document");
+        let details = detail_fields(&world, &entity);
+        let index = details
+            .iter()
+            .position(|detail| detail.key.as_ref().is_some_and(|key| key.field == "aspect"))
+            .expect("aspect field");
+
+        let step_up = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{STEP_UP_PREFIX}{index}").into())
+            .expect("step up button");
+        send(
+            &mut world,
+            UiEvent::Action {
+                entity: step_up,
+                id: UiId::from(format!("{STEP_UP_PREFIX}{index}")),
+                action: UiAction::new(format!("{STEP_UP_PREFIX}{index}")),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+
+        let aspect = world
+            .component_debug(TypeId::of::<CameraDescriptor>(), &entity)
+            .and_then(|handle| {
+                handle
+                    .as_any()
+                    .downcast_ref::<CameraDescriptor>()
+                    .map(|camera| camera.aspect)
+            })
+            .expect("camera aspect");
+        assert!((aspect - (16.0 / 9.0 + 0.1)).abs() < 1e-3);
     }
 }
