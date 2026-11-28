@@ -606,7 +606,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
         .child(toolbar())
         .child(panel)
         .child(console::build())
-        .child(rendering::build())
+        .child(rendering::build(world))
         .child(animation::build())
         .child(ecs::build());
     root.view = Some(UiView::new(1280.0, 720.0));
