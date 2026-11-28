@@ -30,6 +30,62 @@ pub const MIN_FLOATING_WINDOW_WIDTH: f32 = 240.0;
 /// Smallest height a floating window may be resized to, in logical pixels.
 pub const MIN_FLOATING_WINDOW_HEIGHT: f32 = 160.0;
 
+/// How a [`UiWidgetSpec::Graph`] series is painted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiGraphStyle {
+    /// Packed bars with touching sample edges.
+    #[default]
+    Bars,
+    /// A dense one-pixel line.
+    Line,
+    /// A translucent fill below a line.
+    Area,
+    /// Small points at each sample.
+    Scatter,
+}
+
+/// One line of a multi-series [`UiWidgetSpec::Graph`].
+///
+/// Values are drawn oldest first. A series with a transparent colour falls
+/// back to the widget's palette, indexed by its position.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UiGraphSeries {
+    pub values: Vec<f32>,
+    #[serde(default)]
+    pub color: [f32; 4],
+    /// Optional per-sample colours. Missing or transparent entries fall back
+    /// to [`Self::color`].
+    #[serde(default)]
+    pub colors: Vec<[f32; 4]>,
+    /// Optional per-series override of the graph's style.
+    #[serde(default)]
+    pub style: Option<UiGraphStyle>,
+}
+
+impl UiGraphSeries {
+    /// A series drawn in `color`.
+    pub fn new(values: Vec<f32>, color: [f32; 4]) -> Self {
+        Self {
+            values,
+            color,
+            colors: Vec::new(),
+            style: None,
+        }
+    }
+
+    /// A series with one colour per sample.
+    pub fn with_colors(mut self, colors: Vec<[f32; 4]>) -> Self {
+        self.colors = colors;
+        self
+    }
+
+    /// Overrides the graph style for this series.
+    pub fn with_style(mut self, style: UiGraphStyle) -> Self {
+        self.style = Some(style);
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum UiWidgetSpec {
     #[default]
@@ -87,6 +143,19 @@ pub enum UiWidgetSpec {
     Sparkline {
         values: Vec<f32>,
         max: f32,
+    },
+    /// Several overlaid series, drawn with the requested style.
+    Graph {
+        series: Vec<UiGraphSeries>,
+        max: f32,
+        #[serde(default)]
+        style: UiGraphStyle,
+        /// Bottom-to-top Y axis labels, e.g. `["0 ms", "10 ms", "20 ms"]`.
+        #[serde(default)]
+        y_labels: Vec<String>,
+        /// Left-to-right X axis labels, e.g. `["-10s", "-5s", "now"]`.
+        #[serde(default)]
+        x_labels: Vec<String>,
     },
     Tooltip {
         text: String,
@@ -1080,6 +1149,50 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 selected,
                 open,
             } => {
+                // Dropdowns are often unstyled or translucent. Give the header
+                // and the open option list an opaque surface so later content
+                // cannot bleed through the popup.
+                let popup_color = style
+                    .background
+                    .filter(|color| color[3] >= 0.99)
+                    .unwrap_or_else(|| token_color(theme, "surface", [0.085, 0.10, 0.14, 1.0]));
+                if style.background.is_none_or(|color| color[3] < 0.99) {
+                    draw.commands.push(UiDrawCommand::Rect {
+                        entity,
+                        rect: rect.rect,
+                        color: popup_color,
+                        radius: [6.0; 4],
+                        clip,
+                    });
+                }
+
+                let popup = UiRect::new(
+                    rect.rect.x,
+                    rect.rect.y + 38.0,
+                    rect.rect.width,
+                    options.len() as f32 * 24.0,
+                );
+                if *open {
+                    draw.commands.push(UiDrawCommand::Rect {
+                        entity,
+                        rect: popup,
+                        color: popup_color,
+                        radius: [0.0, 0.0, 6.0, 6.0],
+                        clip,
+                    });
+                    draw.commands.push(UiDrawCommand::Border {
+                        entity,
+                        rect: popup,
+                        width: 1.0,
+                        color: style.border.as_ref().map_or_else(
+                            || token_color(theme, "border", [0.22, 0.25, 0.33, 1.0]),
+                            |border| border.color,
+                        ),
+                        radius: [0.0, 0.0, 6.0, 6.0],
+                        clip,
+                    });
+                }
+
                 let arrow = UiRect::new(
                     rect.rect.x + rect.rect.width - 22.0,
                     rect.rect.y + 15.0,
@@ -1349,6 +1462,131 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     });
                 }
             }
+            UiWidgetSpec::Graph {
+                series,
+                max,
+                style: graph_style,
+                y_labels,
+                x_labels,
+            } => {
+                let samples = series
+                    .iter()
+                    .map(|series| series.values.len())
+                    .max()
+                    .unwrap_or(0);
+                if samples == 0 || rect.content.width <= 0.0 || rect.content.height <= 0.0 {
+                    continue;
+                }
+
+                let peak = series
+                    .iter()
+                    .flat_map(|series| series.values.iter().copied())
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .fold(0.0f32, f32::max);
+                let max = if max.is_finite() && *max > 0.0 {
+                    *max
+                } else {
+                    peak.max(0.001)
+                };
+
+                let y_gutter = if y_labels.is_empty() {
+                    0.0
+                } else {
+                    44.0_f32.min(rect.content.width * 0.35)
+                };
+                let x_gutter = if x_labels.is_empty() {
+                    0.0
+                } else {
+                    14.0_f32.min(rect.content.height * 0.25)
+                };
+                let plot = UiRect::new(
+                    rect.content.x + y_gutter,
+                    rect.content.y,
+                    (rect.content.width - y_gutter).max(1.0),
+                    (rect.content.height - x_gutter).max(1.0),
+                );
+
+                paint_graph_grid(draw, entity, plot, clip);
+
+                let stacked = series.len() > 1
+                    && matches!(*graph_style, UiGraphStyle::Line | UiGraphStyle::Area);
+                if stacked {
+                    paint_graph_stacked(
+                        draw,
+                        entity,
+                        plot,
+                        series,
+                        max,
+                        *graph_style == UiGraphStyle::Area,
+                        clip,
+                    );
+                } else {
+                    let bar_lanes = series
+                        .iter()
+                        .filter(|series| series.style.unwrap_or(*graph_style) == UiGraphStyle::Bars)
+                        .count()
+                        .max(1) as f32;
+                    let mut bar_lane = 0usize;
+                    for (series_index, series) in series.iter().enumerate() {
+                        match series.style.unwrap_or(*graph_style) {
+                            UiGraphStyle::Bars => {
+                                paint_graph_bars(
+                                    draw,
+                                    entity,
+                                    plot,
+                                    series,
+                                    series_index,
+                                    bar_lane,
+                                    bar_lanes,
+                                    samples,
+                                    max,
+                                    clip,
+                                );
+                                bar_lane += 1;
+                            }
+                            UiGraphStyle::Line => paint_graph_line(
+                                draw,
+                                entity,
+                                plot,
+                                series,
+                                series_index,
+                                max,
+                                clip,
+                            ),
+                            UiGraphStyle::Area => paint_graph_area(
+                                draw,
+                                entity,
+                                plot,
+                                series,
+                                series_index,
+                                max,
+                                clip,
+                            ),
+                            UiGraphStyle::Scatter => paint_graph_scatter(
+                                draw,
+                                entity,
+                                plot,
+                                series,
+                                series_index,
+                                max,
+                                clip,
+                            ),
+                        }
+                    }
+                }
+
+                paint_graph_y_labels(
+                    draw,
+                    entity,
+                    rect.content,
+                    plot,
+                    y_labels,
+                    &style,
+                    theme,
+                    clip,
+                );
+                paint_graph_x_labels(draw, entity, plot, x_labels, &style, theme, clip);
+            }
             UiWidgetSpec::Divider => {
                 draw.commands.push(UiDrawCommand::Line {
                     entity,
@@ -1487,6 +1725,372 @@ fn next_word_boundary(text: &str, cursor: usize) -> usize {
         index = next;
     }
     index
+}
+
+fn graph_sample_color(series: &UiGraphSeries, index: usize, series_index: usize) -> [f32; 4] {
+    series
+        .colors
+        .get(index)
+        .copied()
+        .filter(|color| color[3] > 0.0)
+        .unwrap_or_else(|| {
+            if series.color[3] > 0.0 {
+                series.color
+            } else {
+                graph_palette(series_index)
+            }
+        })
+}
+
+fn graph_sample(values: &[f32], t: f32) -> Option<f32> {
+    if values.is_empty() {
+        return None;
+    }
+    let position = t.clamp(0.0, 1.0) * values.len().saturating_sub(1) as f32;
+    let index = position.floor() as usize;
+    let fraction = position - index as f32;
+    let first = values[index];
+    let second = values[(index + 1).min(values.len() - 1)];
+    match (
+        first.is_finite() && first >= 0.0,
+        second.is_finite() && second >= 0.0,
+    ) {
+        (true, true) => Some(first + (second - first) * fraction),
+        (true, false) => Some(first),
+        (false, true) => Some(second),
+        (false, false) => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_graph_bars(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    content: UiRect,
+    series: &UiGraphSeries,
+    series_index: usize,
+    lane: usize,
+    lanes: f32,
+    samples: usize,
+    max: f32,
+    clip: Option<UiRect>,
+) {
+    let step = content.width / samples as f32;
+
+    for (index, value) in series.values.iter().enumerate() {
+        if !value.is_finite() || *value < 0.0 {
+            continue;
+        }
+        let height = (value / max).clamp(0.0, 1.0) * content.height;
+        let group_start = content.x + index as f32 * step;
+        let group_end = content.x + (index + 1) as f32 * step;
+        let lane_start = group_start + (group_end - group_start) * lane as f32 / lanes;
+        let lane_end = group_start + (group_end - group_start) * (lane + 1) as f32 / lanes;
+        let x = lane_start.round();
+        let width = (lane_end.round() - x).max(1.0);
+        draw.commands.push(UiDrawCommand::Rect {
+            entity,
+            rect: UiRect::new(x, content.y + content.height - height, width, height),
+            color: graph_sample_color(series, index, series_index),
+            radius: [0.0; 4],
+            clip,
+        });
+    }
+}
+
+fn paint_graph_line(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    content: UiRect,
+    series: &UiGraphSeries,
+    series_index: usize,
+    max: f32,
+    clip: Option<UiRect>,
+) {
+    let columns = content.width.floor() as usize;
+    let mut previous_y = None;
+    for column in 0..columns {
+        let t = if columns > 1 {
+            column as f32 / (columns - 1) as f32
+        } else {
+            0.0
+        };
+        let Some(value) = graph_sample(&series.values, t) else {
+            previous_y = None;
+            continue;
+        };
+        let y = content.y + content.height - (value / max).clamp(0.0, 1.0) * content.height;
+        let top = previous_y.map_or(y, |previous: f32| previous.min(y));
+        let height = previous_y.map_or(1.0, |previous: f32| (previous - y).abs().max(1.0));
+        let index = ((t * series.values.len().saturating_sub(1) as f32).round() as usize)
+            .min(series.values.len().saturating_sub(1));
+        draw.commands.push(UiDrawCommand::Rect {
+            entity,
+            rect: UiRect::new(content.x + column as f32, top, 1.0, height),
+            color: graph_sample_color(series, index, series_index),
+            radius: [0.0; 4],
+            clip,
+        });
+        previous_y = Some(y);
+    }
+}
+
+fn paint_graph_area(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    content: UiRect,
+    series: &UiGraphSeries,
+    series_index: usize,
+    max: f32,
+    clip: Option<UiRect>,
+) {
+    let columns = content.width.floor() as usize;
+    for column in 0..columns {
+        let t = if columns > 1 {
+            column as f32 / (columns - 1) as f32
+        } else {
+            0.0
+        };
+        let Some(value) = graph_sample(&series.values, t) else {
+            continue;
+        };
+        let height = (value / max).clamp(0.0, 1.0) * content.height;
+        let index = ((t * series.values.len().saturating_sub(1) as f32).round() as usize)
+            .min(series.values.len().saturating_sub(1));
+        draw.commands.push(UiDrawCommand::Rect {
+            entity,
+            rect: UiRect::new(
+                content.x + column as f32,
+                content.y + content.height - height,
+                1.0,
+                height,
+            ),
+            color: with_alpha(graph_sample_color(series, index, series_index), 0.28),
+            radius: [0.0; 4],
+            clip,
+        });
+    }
+    paint_graph_line(draw, entity, content, series, series_index, max, clip);
+}
+
+fn paint_graph_scatter(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    content: UiRect,
+    series: &UiGraphSeries,
+    series_index: usize,
+    max: f32,
+    clip: Option<UiRect>,
+) {
+    let step = if series.values.len() > 1 {
+        content.width / (series.values.len() - 1) as f32
+    } else {
+        0.0
+    };
+    for (index, value) in series.values.iter().enumerate() {
+        if !value.is_finite() || *value < 0.0 {
+            continue;
+        }
+        let height = (value / max).clamp(0.0, 1.0) * content.height;
+        let x = content.x + index as f32 * step;
+        let y = content.y + content.height - height;
+        draw.commands.push(UiDrawCommand::Rect {
+            entity,
+            rect: UiRect::new(x - 1.0, y - 1.0, 2.0, 2.0),
+            color: graph_sample_color(series, index, series_index),
+            radius: [1.0; 4],
+            clip,
+        });
+    }
+}
+
+fn paint_graph_stacked(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    content: UiRect,
+    series: &[UiGraphSeries],
+    max: f32,
+    fill: bool,
+    clip: Option<UiRect>,
+) {
+    if series.is_empty() {
+        return;
+    }
+    let columns = content.width.floor() as usize;
+    let samples = series
+        .iter()
+        .map(|series| series.values.len())
+        .max()
+        .unwrap_or(0);
+    if columns == 0 || samples == 0 {
+        return;
+    }
+
+    let mut previous = vec![None::<f32>; series.len()];
+    for column in 0..columns {
+        let t = if columns > 1 {
+            column as f32 / (columns - 1) as f32
+        } else {
+            0.0
+        };
+        let sample_index = ((t * samples.saturating_sub(1) as f32).round() as usize)
+            .min(samples.saturating_sub(1));
+        let mut lower = 0.0f32;
+        for (series_index, series) in series.iter().enumerate() {
+            let value = graph_sample(&series.values, t).unwrap_or(0.0).max(0.0);
+            let upper = lower + value;
+            let y_lower =
+                content.y + content.height - (lower / max).clamp(0.0, 1.0) * content.height;
+            let y_upper =
+                content.y + content.height - (upper / max).clamp(0.0, 1.0) * content.height;
+            let color = if series.values.is_empty() {
+                if series.color[3] > 0.0 {
+                    series.color
+                } else {
+                    graph_palette(series_index)
+                }
+            } else {
+                graph_sample_color(
+                    series,
+                    sample_index.min(series.values.len() - 1),
+                    series_index,
+                )
+            };
+
+            if fill {
+                let top = y_lower.min(y_upper);
+                let height = (y_lower - y_upper).abs();
+                if height > 0.0 {
+                    draw.commands.push(UiDrawCommand::Rect {
+                        entity,
+                        rect: UiRect::new(content.x + column as f32, top, 1.0, height),
+                        color: with_alpha(color, 0.32),
+                        radius: [0.0; 4],
+                        clip,
+                    });
+                }
+            }
+
+            let (top, height) = previous[series_index].map_or((y_upper, 1.0), |previous| {
+                (previous.min(y_upper), (previous - y_upper).abs().max(1.0))
+            });
+            draw.commands.push(UiDrawCommand::Rect {
+                entity,
+                rect: UiRect::new(content.x + column as f32, top, 1.0, height),
+                color,
+                radius: [0.0; 4],
+                clip,
+            });
+            previous[series_index] = Some(y_upper);
+            lower = upper;
+        }
+    }
+}
+
+fn paint_graph_grid(draw: &mut UiDrawList, entity: Entity, content: UiRect, clip: Option<UiRect>) {
+    for row in 0..3 {
+        let y = content.y + content.height * row as f32 * 0.5;
+        draw.commands.push(UiDrawCommand::Line {
+            entity,
+            rect: UiRect::new(content.x, y, content.width, 1.0),
+            color: [0.75, 0.80, 0.92, 0.08],
+            clip,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_graph_y_labels(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    content: UiRect,
+    plot: UiRect,
+    labels: &[String],
+    style: &UiResolvedStyle,
+    theme: Option<&UiThemes>,
+    clip: Option<UiRect>,
+) {
+    let mut text_style = style.text.clone().unwrap_or_else(|| default_text(theme));
+    text_style.size = 9.5;
+    text_style.color = token_color(theme, "text_muted", [0.60, 0.64, 0.74, 1.0]);
+    text_style.wrap = UiTextWrap::NoWrap;
+
+    for (index, label) in labels.iter().take(3).enumerate() {
+        let y = match index {
+            0 => plot.y + plot.height - 12.0,
+            1 => plot.y + plot.height * 0.5 - 5.0,
+            _ => plot.y + 2.0,
+        };
+        draw.commands.push(UiDrawCommand::Text {
+            entity,
+            rect: UiRect::new(
+                content.x + 2.0,
+                y,
+                (plot.x - content.x - 4.0).max(8.0),
+                12.0,
+            ),
+            text: label.clone(),
+            style: text_style.clone(),
+            caret: None,
+            selection: None,
+            clip,
+        });
+    }
+}
+
+fn paint_graph_x_labels(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    plot: UiRect,
+    labels: &[String],
+    style: &UiResolvedStyle,
+    theme: Option<&UiThemes>,
+    clip: Option<UiRect>,
+) {
+    if labels.is_empty() {
+        return;
+    }
+    let mut text_style = style.text.clone().unwrap_or_else(|| default_text(theme));
+    text_style.size = 9.5;
+    text_style.color = token_color(theme, "text_muted", [0.60, 0.64, 0.74, 1.0]);
+    text_style.wrap = UiTextWrap::NoWrap;
+
+    let last = (labels.len() - 1).max(1) as f32;
+    for (index, label) in labels.iter().enumerate() {
+        let fraction = index as f32 / last;
+        let tick_x = plot.x + plot.width * fraction;
+        draw.commands.push(UiDrawCommand::Line {
+            entity,
+            rect: UiRect::new(tick_x, plot.y + plot.height - 4.0, 1.0, 4.0),
+            color: [0.75, 0.80, 0.92, 0.20],
+            clip,
+        });
+
+        let label_width = 42.0_f32.min(plot.width);
+        let x = (tick_x - label_width * 0.5)
+            .max(plot.x)
+            .min(plot.x + plot.width - label_width);
+        draw.commands.push(UiDrawCommand::Text {
+            entity,
+            rect: UiRect::new(x, plot.y + plot.height + 1.0, label_width, 12.0),
+            text: label.clone(),
+            style: text_style.clone(),
+            caret: None,
+            selection: None,
+            clip,
+        });
+    }
+}
+
+fn graph_palette(index: usize) -> [f32; 4] {
+    const PALETTE: [[f32; 4]; 4] = [
+        [0.50, 0.90, 0.60, 1.0],
+        [0.40, 0.80, 1.00, 1.0],
+        [0.45, 0.60, 1.00, 1.0],
+        [1.00, 0.80, 0.40, 1.0],
+    ];
+
+    PALETTE[index % PALETTE.len()]
 }
 
 fn token_color(theme: Option<&UiThemes>, name: &str, fallback: [f32; 4]) -> [f32; 4] {

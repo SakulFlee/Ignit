@@ -8,6 +8,7 @@ use ignit_debug_render::BoundsMode;
 use ignit_ecs::Entity;
 use ignit_ecs_bridge::{ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
+use ignit_ui::UiGraphStyle;
 
 /// The Iced renderer type the panels draw with.
 ///
@@ -34,6 +35,8 @@ pub enum DebugMessage {
     ToggleGraphSeries(GraphSeries),
     /// Choose which statistic the performance graphs plot.
     SetGraphMetric(GraphMetric),
+    /// Choose how the performance graphs are painted.
+    SetGraphStyle(UiGraphStyle),
     /// Set the graph history window from the slider.
     SetGraphWindow(f32),
     /// Update the exact graph window text without applying it yet.
@@ -333,7 +336,9 @@ pub struct DebugUiState {
     pub graph_series: BTreeSet<GraphSeries>,
     /// Which statistic those graphs plot.
     pub graph_metric: GraphMetric,
-    /// How many seconds of graph history to retain, in seconds.
+    /// How those graphs are painted.
+    pub graph_style: UiGraphStyle,
+    /// How many seconds of history the graphs display.
     pub graph_window_secs: f32,
     /// Uncommitted exact text for the graph window.
     pub graph_window_input: String,
@@ -377,8 +382,9 @@ impl DebugUiState {
             animation_entity: None,
             expanded: HashSet::new(),
             filter: String::new(),
-            graph_series: BTreeSet::from([GraphSeries::Cdt]),
+            graph_series: BTreeSet::new(),
             graph_metric: GraphMetric::Last,
+            graph_style: UiGraphStyle::default(),
             graph_window_secs: DEFAULT_GRAPH_WINDOW_SECS,
             graph_window_input: format_seconds(DEFAULT_GRAPH_WINDOW_SECS),
             graph_window_error: None,
@@ -441,22 +447,9 @@ impl DebugUiState {
 
     /// Flips the overlay's visibility, logging the new state.
     pub fn toggle_visibility(&mut self) {
-        // A toggle while any panel is closed reopens the panels instead of
-        // hiding the whole overlay and requiring a second press.
-        if self.visible && self.panels.iter().any(|enabled| !enabled) {
-            self.panels = [true; PANEL_COUNT];
-            self.dirty = true;
-            return;
-        }
-
+        // Always hide/show, preserving the current panel selection. The
+        // toolbar is the explicit way to open additional panels.
         self.visible = !self.visible;
-
-        // Turning the overlay back on is also the recovery path for panels the
-        // user closed with their X buttons.
-        if self.visible {
-            self.panels = [true; PANEL_COUNT];
-        }
-
         self.dirty = true;
     }
 
@@ -517,6 +510,10 @@ impl DebugUiState {
             }
             DebugMessage::SetGraphMetric(metric) => {
                 self.graph_metric = *metric;
+                self.dirty = true;
+            }
+            DebugMessage::SetGraphStyle(style) => {
+                self.graph_style = *style;
                 self.dirty = true;
             }
             DebugMessage::SetGraphWindow(seconds) => {
@@ -687,7 +684,7 @@ mod tests {
     }
 
     #[test]
-    fn rendering_panel_can_be_hidden_and_restored() {
+    fn rendering_panel_can_be_hidden_and_preserved() {
         let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
         state.visible = true;
 
@@ -697,8 +694,10 @@ mod tests {
         assert!(!state.is_panel_visible(PanelId::Rendering));
 
         state.toggle_visibility();
-        assert!(state.is_panel_visible(PanelId::Rendering));
+        assert!(!state.visible);
+        state.toggle_visibility();
         assert!(state.visible);
+        assert!(!state.is_panel_visible(PanelId::Rendering));
     }
 
     #[test]
@@ -758,7 +757,10 @@ mod tests {
     #[test]
     fn graph_series_toggle_and_ignore_out_of_range_stages() {
         let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
-        assert!(state.graph_series.contains(&GraphSeries::Cdt));
+        assert!(
+            state.graph_series.is_empty(),
+            "no series is pinned by default"
+        );
 
         state.apply(&DebugMessage::ToggleGraphSeries(GraphSeries::Stage(2)));
         assert!(state.graph_series.contains(&GraphSeries::Stage(2)));
@@ -821,6 +823,15 @@ mod tests {
     }
 
     #[test]
+    fn graph_style_defaults_to_bars_and_can_change() {
+        let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
+        assert_eq!(state.graph_style, UiGraphStyle::Bars);
+
+        state.apply(&DebugMessage::SetGraphStyle(UiGraphStyle::Area));
+        assert_eq!(state.graph_style, UiGraphStyle::Area);
+    }
+
+    #[test]
     fn hiding_a_panel_only_hides_that_panel() {
         let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
         state.visible = true;
@@ -832,12 +843,13 @@ mod tests {
     }
 
     #[test]
-    fn showing_the_overlay_again_restores_closed_panels() {
+    fn showing_the_overlay_again_preserves_closed_panels() {
         let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
         state.apply(&DebugMessage::HidePanel(PanelId::Console));
 
         state.toggle_visibility();
-        assert!(state.is_panel_visible(PanelId::Console));
+        assert!(state.visible);
+        assert!(!state.is_panel_visible(PanelId::Console));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
-    UiBuilder, UiClipboardResource, UiComputed, UiDimension, UiDocumentNode, UiDrawCommand,
-    UiDrawList, UiFocusState, UiInputState, UiLayout, UiPoint, UiRect, UiSize, UiText,
-    UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget, UiWidgetSpec, init, update,
+    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiDimension, UiDocumentNode,
+    UiDrawCommand, UiDrawList, UiFocusState, UiInputState, UiLayout, UiPoint, UiRect, UiSize,
+    UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget, UiWidgetSpec,
+    init, update,
 };
 
 struct TenPixelMeasure;
@@ -1229,6 +1230,422 @@ fn golden_progress_draw_list_signature() {
 }
 
 #[test]
+fn graph_widget_paints_every_series_with_distinct_colours() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "graph",
+        UiWidgetSpec::Graph {
+            series: vec![
+                ignit_ui::UiGraphSeries::new(vec![0.0, 50.0, 100.0], [0.5, 0.9, 0.6, 1.0]),
+                ignit_ui::UiGraphSeries::new(vec![100.0, 50.0, 0.0], [1.0, 0.8, 0.4, 1.0]),
+            ],
+            max: 100.0,
+            style: ignit_ui::UiGraphStyle::Bars,
+            y_labels: Vec::new(),
+            x_labels: Vec::new(),
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let bars = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Rect {
+                entity: command_entity,
+                rect,
+                color,
+                ..
+            } if *command_entity == entity => Some((*rect, *color)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(bars.len(), 6, "one bar per sample per series");
+    assert!(bars.iter().all(|(rect, _)| rect.width >= 1.0));
+    assert!(
+        bars.iter().any(|(_, color)| *color == [0.5, 0.9, 0.6, 1.0])
+            && bars.iter().any(|(_, color)| *color == [1.0, 0.8, 0.4, 1.0]),
+        "each series keeps its own colour"
+    );
+}
+
+#[test]
+fn graph_widget_styles_paint_lines_areas_and_scatter_points() {
+    let colours = [
+        [0.5, 0.9, 0.6, 1.0],
+        [1.0, 0.8, 0.4, 1.0],
+        [1.0, 0.5, 0.45, 1.0],
+    ];
+
+    for style in [ignit_ui::UiGraphStyle::Line, ignit_ui::UiGraphStyle::Area] {
+        let mut world = World::new();
+        init(&mut world);
+        let entity = build(
+            &mut world,
+            "graph_style",
+            UiWidgetSpec::Graph {
+                series: vec![ignit_ui::UiGraphSeries::new(
+                    vec![0.0, 50.0, 100.0],
+                    colours[0],
+                )],
+                max: 100.0,
+                style,
+                y_labels: Vec::new(),
+                x_labels: Vec::new(),
+            },
+        );
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        update(&mut world, &mut text);
+
+        let draw = world.get_resource::<UiDrawList>().unwrap();
+        let rects = draw
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                UiDrawCommand::Rect {
+                    entity: command_entity,
+                    rect,
+                    ..
+                } if *command_entity == entity => Some(*rect),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(!rects.is_empty());
+        assert!(
+            rects.iter().all(|rect| rect.width == 1.0),
+            "line and area use dense one-pixel columns"
+        );
+        if style == ignit_ui::UiGraphStyle::Area {
+            assert!(rects.len() > 240, "the area adds a fill under the line");
+        }
+    }
+
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "graph_scatter",
+        UiWidgetSpec::Graph {
+            series: vec![
+                ignit_ui::UiGraphSeries::new(vec![0.0, 50.0, 100.0], colours[0])
+                    .with_colors(colours.to_vec()),
+            ],
+            max: 100.0,
+            style: ignit_ui::UiGraphStyle::Scatter,
+            y_labels: Vec::new(),
+            x_labels: Vec::new(),
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let points = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Rect {
+                entity: command_entity,
+                rect,
+                color,
+                ..
+            } if *command_entity == entity => Some((*rect, *color)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(points.len(), 3, "one point per sample");
+    assert!(
+        points
+            .iter()
+            .all(|(rect, _)| rect.width == 2.0 && rect.height == 2.0)
+    );
+    assert_eq!(
+        points.iter().map(|(_, color)| *color).collect::<Vec<_>>(),
+        colours,
+        "scatter uses the per-sample colours"
+    );
+}
+
+#[test]
+fn graph_widget_stacks_series_and_draws_axis_labels() {
+    for style in [ignit_ui::UiGraphStyle::Line, ignit_ui::UiGraphStyle::Area] {
+        let mut world = World::new();
+        init(&mut world);
+        let entity = build(
+            &mut world,
+            "graph_stacked",
+            UiWidgetSpec::Graph {
+                series: vec![
+                    ignit_ui::UiGraphSeries::new(vec![10.0, 20.0, 10.0], [0.5, 0.9, 0.6, 1.0]),
+                    ignit_ui::UiGraphSeries::new(vec![5.0, 5.0, 5.0], [1.0, 0.8, 0.4, 1.0]),
+                ],
+                max: 50.0,
+                style,
+                y_labels: vec!["0 ms".into(), "25 ms".into(), "50 ms".into()],
+                x_labels: vec!["-10s".into(), "-5s".into(), "now".into()],
+            },
+        );
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        update(&mut world, &mut text);
+
+        let draw = world.get_resource::<UiDrawList>().unwrap();
+        let rects = draw
+            .commands
+            .iter()
+            .filter(
+                |command| matches!(command, UiDrawCommand::Rect { entity: e, .. } if *e == entity),
+            )
+            .count();
+        assert!(rects > 0, "{style:?} paints stacked bands");
+        let labels = draw
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                UiDrawCommand::Text {
+                    entity: e, text, ..
+                } if *e == entity => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(&labels[..3], &["0 ms", "25 ms", "50 ms"]);
+        assert_eq!(&labels[3..], &["-10s", "-5s", "now"]);
+        if style == ignit_ui::UiGraphStyle::Area {
+            assert!(
+                draw.commands.iter().any(|command| matches!(
+                    command,
+                    UiDrawCommand::Rect {
+                        entity: e,
+                        color,
+                        ..
+                    } if *e == entity && color[3] < 0.9
+                )),
+                "area adds translucent stacked fills"
+            );
+        }
+    }
+}
+
+#[test]
+fn graph_widget_packed_bars_have_no_seams() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "graph_bars",
+        UiWidgetSpec::Graph {
+            series: vec![ignit_ui::UiGraphSeries::new(
+                (0..100).map(|index| index as f32).collect(),
+                [0.5, 0.9, 0.6, 1.0],
+            )],
+            max: 100.0,
+            style: ignit_ui::UiGraphStyle::Bars,
+            y_labels: Vec::new(),
+            x_labels: Vec::new(),
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let bars = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Rect {
+                entity: e, rect, ..
+            } if *e == entity => Some(*rect),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(bars.len() > 2);
+    for pair in bars.windows(2) {
+        assert_eq!(
+            pair[1].x,
+            pair[0].x + pair[0].width,
+            "adjacent packed bars touch exactly"
+        );
+    }
+}
+
+#[test]
+fn bar_graph_reserves_a_left_gutter_for_axis_labels() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "graph_axis",
+        UiWidgetSpec::Graph {
+            series: vec![ignit_ui::UiGraphSeries::new(
+                (0..60).map(|index| index as f32 % 20.0).collect(),
+                [0.5, 0.9, 0.6, 1.0],
+            )],
+            max: 20.0,
+            style: ignit_ui::UiGraphStyle::Bars,
+            y_labels: vec!["0 ms".into(), "10 ms".into(), "20 ms".into()],
+            x_labels: vec!["-5s".into(), "now".into()],
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let bar_x = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Rect {
+                entity: e, rect, ..
+            } if *e == entity => Some(rect.x),
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    let label_right = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Text {
+                entity: e,
+                rect,
+                text,
+                ..
+            } if *e == entity && text.ends_with("ms") => Some(rect.x + rect.width),
+            _ => None,
+        })
+        .fold(0.0f32, f32::max);
+    assert!(
+        label_right <= bar_x,
+        "axis labels stay left of the bars ({label_right} > {bar_x})"
+    );
+}
+
+#[test]
+fn graph_widget_ignores_empty_series() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "graph_empty",
+        UiWidgetSpec::Graph {
+            series: vec![ignit_ui::UiGraphSeries::default()],
+            max: 1.0,
+            style: ignit_ui::UiGraphStyle::Bars,
+            y_labels: Vec::new(),
+            x_labels: Vec::new(),
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    assert!(!draw.commands.iter().any(|command| matches!(
+        command,
+        UiDrawCommand::Rect {
+            entity: command_entity,
+            ..
+        } if *command_entity == entity
+    )));
+}
+
+#[test]
+fn open_dropdown_paints_an_opaque_popup_above_following_content() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("root")
+        .layout(UiLayout::column().size(400.0, 300.0).padding(20.0).gap(8.0))
+        .child(
+            UiDocumentNode::new("dropdown")
+                .layout(UiLayout::default().size(240.0, 38.0))
+                .widget(UiWidgetSpec::Dropdown {
+                    options: vec!["one".into(), "two".into(), "three".into()],
+                    selected: 0,
+                    open: false,
+                })
+                .focusable(),
+        )
+        .child(
+            UiDocumentNode::new("below")
+                .layout(UiLayout::default().size(240.0, 80.0))
+                .style(UiStyle::default().background(UiColor::rgba([1.0, 0.0, 0.0, 1.0]))),
+        );
+    root.view = Some(UiView::new(400.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let dropdown = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"dropdown".into())
+        .unwrap();
+    let below = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"below".into())
+        .unwrap();
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let header = rect(&world, dropdown);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(header.rect.x + 5.0, header.rect.y + 5.0),
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut input = world.get_resource::<UiInputState>().unwrap().clone();
+    input.primary_down = false;
+    input.primary_pressed = false;
+    input.primary_released = true;
+    world.insert_resource(input);
+    update(&mut world, &mut text);
+    update(&mut world, &mut text);
+
+    let open = rect(&world, dropdown);
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let popup_background = draw
+        .commands
+        .iter()
+        .enumerate()
+        .find_map(|(index, command)| match command {
+            UiDrawCommand::Rect {
+                entity,
+                rect,
+                color,
+                ..
+            } if *entity == dropdown
+                && rect.y >= open.rect.y + 38.0
+                && rect.height >= 72.0
+                && color[3] >= 0.99 =>
+            {
+                Some(index)
+            }
+            _ => None,
+        })
+        .expect("opaque popup background");
+    let below_background = draw
+        .commands
+        .iter()
+        .position(|command| {
+            matches!(
+                command,
+                UiDrawCommand::Rect {
+                    entity,
+                    color,
+                    ..
+                } if *entity == below && *color == [1.0, 0.0, 0.0, 1.0]
+            )
+        })
+        .expect("following content background");
+
+    assert!(
+        popup_background > below_background,
+        "the popup paints above later siblings"
+    );
+}
+
+#[test]
 fn open_dropdown_height_matches_its_options() {
     let mut world = World::new();
     init(&mut world);
@@ -1265,4 +1682,43 @@ fn open_dropdown_height_matches_its_options() {
         "height {}",
         opened.rect.height
     );
+}
+
+#[test]
+fn tabs_in_scroll_content_draw_their_labels() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("scroll_root")
+        .layout(UiLayout::column().size(400.0, 300.0).padding(16.0).gap(8.0))
+        .scroll()
+        .child(UiDocumentNode::new("spacer").layout(UiLayout::default().height(120.0)))
+        .child(
+            UiDocumentNode::new("tabs")
+                .layout(UiLayout::default().width(360.0).height(44.0))
+                .widget(UiWidgetSpec::Tabs {
+                    tabs: vec!["Overview".into(), "Rendering".into(), "Console".into()],
+                    active: 0,
+                    contents: Vec::new(),
+                }),
+        );
+    root.view = Some(UiView::new(400.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let tabs = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"tabs".into())
+        .unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let labels = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Text { entity, text, .. } if *entity == tabs => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(labels, vec!["Overview", "Rendering", "Console"]);
 }

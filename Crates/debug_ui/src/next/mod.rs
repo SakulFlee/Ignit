@@ -5,6 +5,7 @@
 //! The existing iced-backed [`crate::DebugUiModule`] stays available until the
 //! port is complete and iced is removed.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, UiSystem};
@@ -13,14 +14,14 @@ use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
 };
 use ignit_ui::{
-    UiAction, UiBuilder, UiDirty, UiDocumentNode, UiEvent, UiInteraction, UiLayout, UiStyle,
-    UiText, UiView, UiWidget, UiWidgetSpec,
+    UiAction, UiBuilder, UiDirty, UiDocumentNode, UiEvent, UiGraphSeries, UiGraphStyle,
+    UiInteraction, UiLayout, UiStyle, UiText, UiView, UiWidget, UiWidgetSpec,
 };
 use ignit_ui_render::UiTextResource;
 use log::{debug, warn};
 use winit::keyboard::KeyCode;
 
-use crate::state::{DebugMessage, DebugUiState, PanelId};
+use crate::state::{DebugMessage, DebugUiState, GraphMetric, GraphSeries, PanelId, format_seconds};
 
 mod animation;
 mod console;
@@ -28,8 +29,50 @@ mod ecs;
 mod rendering;
 
 const REFRESH: Duration = Duration::from_millis(33);
+/// Graphs are heavier than the table and stable axes make them readable at a
+/// lower cadence. Values and row highlights still refresh at [`REFRESH`].
+const GRAPH_REFRESH: Duration = Duration::from_millis(50);
 const PANEL_ID: &str = "debug_next_perf_window";
 const ROOT_ID: &str = "debug_next_root";
+/// One slot per selectable series, hidden until it is pinned.
+const GRAPH_SLOTS: usize = ignit_ecs_bridge::TIMING_STAGES.len() + 2;
+/// Bars drawn per series. Longer windows are aggregated into this many
+/// buckets so the bars keep their width instead of squeezing more samples in.
+const MAX_GRAPH_SAMPLES: usize = 120;
+/// Rolling window used by the average/min/max metrics, in seconds.
+const ROLLING_WINDOW_SECS: f64 = 1.0;
+/// Values above this are treated as timestamp-readback garbage.
+const MAX_GRAPH_VALUE: f32 = 10_000.0;
+
+const GOOD_COLOR: [f32; 4] = [0.50, 0.90, 0.60, 1.0];
+const WARN_COLOR: [f32; 4] = [1.00, 0.80, 0.40, 1.0];
+const BAD_COLOR: [f32; 4] = [1.00, 0.50, 0.45, 1.0];
+
+const LAST_COLOR: [f32; 4] = GOOD_COLOR;
+const AVG_COLOR: [f32; 4] = [0.40, 0.80, 1.00, 1.0];
+const MIN_COLOR: [f32; 4] = [0.45, 0.60, 1.00, 1.0];
+const MAX_COLOR: [f32; 4] = WARN_COLOR;
+
+/// `All` modes keep the four statistics visually distinct. Only the average
+/// follows the health palette.
+const ALL_LAST_COLOR: [f32; 4] = [0.30, 0.85, 1.00, 1.0];
+const ALL_MIN_COLOR: [f32; 4] = [0.72, 0.45, 1.00, 1.0];
+const ALL_MAX_COLOR: [f32; 4] = [1.00, 0.55, 0.25, 1.0];
+
+const METRICS: [GraphMetric; 5] = [
+    GraphMetric::Last,
+    GraphMetric::Avg,
+    GraphMetric::Min,
+    GraphMetric::Max,
+    GraphMetric::All,
+];
+
+const CHART_STYLES: [UiGraphStyle; 4] = [
+    UiGraphStyle::Bars,
+    UiGraphStyle::Line,
+    UiGraphStyle::Area,
+    UiGraphStyle::Scatter,
+];
 
 /// New-UI debug overlay. Add after `UiRenderModule`.
 pub struct DebugUiNextModule {
@@ -87,7 +130,9 @@ impl Module for DebugUiNextModule {
             return Vec::new();
         }
 
-        ecs.insert_resource(DebugUiState::new(self.toggle_key));
+        let mut state = DebugUiState::new(self.toggle_key);
+        state.panels = [true, false, false, false, false];
+        ecs.insert_resource(state);
         ecs.insert_resource(DebugSelectedEntity::default());
         if ecs.get_resource::<TimingsHistoryConfig>().is_none() {
             ecs.insert_resource(TimingsHistoryConfig::default());
@@ -119,6 +164,7 @@ impl Module for DebugUiNextModule {
                 panel: root.panel,
             },
             last_refresh: Instant::now() - REFRESH,
+            last_graph_refresh: Instant::now() - GRAPH_REFRESH,
             last_visible: None,
         })]
     }
@@ -127,6 +173,7 @@ impl Module for DebugUiNextModule {
 struct DebugUiNextSystem {
     state: DebugUiNextRoot,
     last_refresh: Instant,
+    last_graph_refresh: Instant,
     last_visible: Option<bool>,
 }
 
@@ -142,20 +189,6 @@ impl UiSystem for DebugUiNextSystem {
         if self.last_visible != Some(visible) {
             self.last_visible = Some(visible);
             set_visible(world, self.state.root, visible);
-            if visible {
-                // The toolbar can reopen them; don't cover the screen with
-                // every panel on the first show.
-                crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Console), world);
-                crate::handle_debug_message_world(
-                    DebugMessage::HidePanel(PanelId::Rendering),
-                    world,
-                );
-                crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Ecs), world);
-                crate::handle_debug_message_world(
-                    DebugMessage::HidePanel(PanelId::Animation),
-                    world,
-                );
-            }
             debug!("debug UI next {}", if visible { "shown" } else { "hidden" });
         }
         if !visible {
@@ -167,7 +200,11 @@ impl UiSystem for DebugUiNextSystem {
             return;
         }
         self.last_refresh = Instant::now();
-        refresh_performance(world);
+        let graph_due = self.last_graph_refresh.elapsed() >= GRAPH_REFRESH;
+        if graph_due {
+            self.last_graph_refresh = Instant::now();
+        }
+        refresh_performance(world, graph_due);
         console::refresh(world);
         rendering::refresh(world);
         animation::refresh(world);
@@ -188,6 +225,35 @@ fn handle_events(world: &mut World, panel: Entity) {
             continue;
         }
         match event {
+            UiEvent::ValueChanged { id, value, .. } if id.as_str() == "debug_perf_window" => {
+                if let Ok(seconds) = value.parse::<f32>()
+                    && seconds.is_finite()
+                {
+                    crate::handle_debug_message_world(DebugMessage::SetGraphWindow(seconds), world);
+                }
+            }
+            UiEvent::Action { action, .. } if action.name == "debug_perf_series_fps" => {
+                crate::handle_debug_message_world(
+                    DebugMessage::ToggleGraphSeries(GraphSeries::Fps),
+                    world,
+                );
+            }
+            UiEvent::Action { action, .. } if action.name == "debug_perf_series_cdt" => {
+                crate::handle_debug_message_world(
+                    DebugMessage::ToggleGraphSeries(GraphSeries::Cdt),
+                    world,
+                );
+            }
+            UiEvent::Action { action, .. } if action.name.starts_with("debug_perf_series_") => {
+                if let Some(index) = stage_series_action(&action.name)
+                    && index < ignit_ecs_bridge::TIMING_STAGES.len()
+                {
+                    crate::handle_debug_message_world(
+                        DebugMessage::ToggleGraphSeries(GraphSeries::Stage(index)),
+                        world,
+                    );
+                }
+            }
             UiEvent::ValueChanged { id, value, .. } if id.as_str() == "debug_perf_console" => {
                 if let Ok(on) = value.parse::<bool>() {
                     crate::handle_debug_message_world(
@@ -262,6 +328,14 @@ fn handle_events(world: &mut World, panel: Entity) {
 }
 
 fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
+    let initial_style = world
+        .get_resource::<DebugUiState>()
+        .map_or_else(UiGraphStyle::default, |state| state.graph_style);
+    let initial_chart = CHART_STYLES
+        .iter()
+        .position(|style| *style == initial_style)
+        .unwrap_or(0);
+
     let mut content = UiDocumentNode::new("debug_next_perf_scroll")
         .layout(
             UiLayout::column()
@@ -277,49 +351,166 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
         .scroll();
 
     content = content
-        .child(UiDocumentNode::new("debug_perf_fps").text("FPS: --").style(
-            UiStyle::default().padding_text(ignit_ui::UiTextStyle {
-                size: 22.0,
-                weight: 600,
-                ..Default::default()
-            }),
-        ))
-        .child(UiDocumentNode::new("debug_perf_frame").text("Frame: -- ms"))
         .child(
-            UiDocumentNode::new("debug_perf_graph")
-                .layout(UiLayout::default().width_full().height(90.0).shrink(0.0))
-                .widget(UiWidgetSpec::Sparkline {
-                    values: Vec::new(),
-                    max: 1.0,
-                }),
+            UiDocumentNode::new("debug_perf_fps")
+                .text("FPS: --")
+                .action(UiAction::new("debug_perf_series_fps"))
+                .focusable()
+                .style(UiStyle::default().padding_text(ignit_ui::UiTextStyle {
+                    size: 22.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
         )
         .child(
-            UiDocumentNode::new("debug_perf_stage_header")
+            UiDocumentNode::new("debug_perf_frame")
+                .text("Frame: -- ms")
+                .action(UiAction::new("debug_perf_series_cdt"))
+                .focusable(),
+        )
+        .child(
+            UiDocumentNode::new("debug_perf_window_row")
                 .layout(
                     UiLayout::row()
                         .width_full()
-                        .height(16.0)
-                        .gap(4.0)
+                        .height(24.0)
+                        .gap(6.0)
+                        .padding_edges(ignit_ui::UiEdges {
+                            left: ignit_ui::UiLengthPercentage::Zero,
+                            right: ignit_ui::UiLengthPercentage::Length(8.0),
+                            top: ignit_ui::UiLengthPercentage::Zero,
+                            bottom: ignit_ui::UiLengthPercentage::Zero,
+                        })
                         .shrink(0.0),
                 )
                 .child(
-                    UiDocumentNode::new("debug_perf_stage_header_name")
-                        .layout(UiLayout::default().width_percent(38.0))
-                        .text("Stage")
+                    UiDocumentNode::new("debug_perf_window_label")
+                        .layout(UiLayout::default().width(92.0))
+                        .text("window 10s")
                         .style(small_style(true)),
                 )
                 .child(
-                    UiDocumentNode::new("debug_perf_stage_header_values")
+                    UiDocumentNode::new("debug_perf_window")
                         .layout(UiLayout {
                             flex_grow: 1.0,
+                            height: ignit_ui::UiDimension::Length(22.0),
                             ..Default::default()
                         })
-                        .text("last      avg      max")
+                        .widget(UiWidgetSpec::Slider {
+                            value: crate::state::DEFAULT_GRAPH_WINDOW_SECS,
+                            min: crate::state::MIN_GRAPH_WINDOW_SECS,
+                            max: crate::state::MAX_GRAPH_WINDOW_SECS,
+                        })
+                        .focusable(),
+                ),
+        )
+        .child(
+            UiDocumentNode::new("debug_perf_metric_label")
+                .text("metric")
+                .style(small_style(true)),
+        )
+        .child(
+            UiDocumentNode::new("debug_perf_metric")
+                .layout(UiLayout::default().width_full().height(38.0).shrink(0.0))
+                .widget(UiWidgetSpec::Dropdown {
+                    options: METRICS
+                        .iter()
+                        .map(|metric| metric_label(*metric).to_string())
+                        .collect(),
+                    selected: 0,
+                    open: false,
+                })
+                .focusable()
+                .style(small_style(false)),
+        )
+        .child(
+            UiDocumentNode::new("debug_perf_chart_label")
+                .text("chart")
+                .style(small_style(true)),
+        )
+        .child(
+            UiDocumentNode::new("debug_perf_chart")
+                .layout(UiLayout::default().width_full().height(38.0).shrink(0.0))
+                .widget(UiWidgetSpec::Dropdown {
+                    options: CHART_STYLES
+                        .iter()
+                        .map(|style| chart_label(*style).to_string())
+                        .collect(),
+                    selected: initial_chart,
+                    open: false,
+                })
+                .focusable()
+                .style(small_style(false)),
+        )
+        .child(
+            UiDocumentNode::new("debug_perf_graph_empty")
+                .text("no graphs pinned — click a row")
+                .style(small_style(true)),
+        );
+
+    for slot in 0..GRAPH_SLOTS {
+        content = content.child(
+            UiDocumentNode::new(format!("debug_perf_graph_slot_{slot}"))
+                .layout(
+                    UiLayout::column()
+                        .width_full()
+                        .height(126.0)
+                        .gap(2.0)
+                        .shrink(0.0),
+                )
+                .style(UiStyle::default().visible(false))
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_title_{slot}"))
+                        .text("--")
+                        .style(small_style(false)),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_{slot}"))
+                        .layout(UiLayout::default().width_full().height(92.0).shrink(0.0))
+                        .widget(UiWidgetSpec::Graph {
+                            series: Vec::new(),
+                            max: 1.0,
+                            style: initial_style,
+                            y_labels: Vec::new(),
+                            x_labels: Vec::new(),
+                        }),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_axis_{slot}"))
+                        .text("0 — 1")
                         .style(small_style(true)),
                 ),
         );
+    }
+
+    content = content.child(
+        UiDocumentNode::new("debug_perf_stage_header")
+            .layout(
+                UiLayout::row()
+                    .width_full()
+                    .height(16.0)
+                    .gap(4.0)
+                    .shrink(0.0),
+            )
+            .child(
+                UiDocumentNode::new("debug_perf_stage_header_name")
+                    .layout(UiLayout::default().width_percent(38.0))
+                    .text("Stage")
+                    .style(small_style(true)),
+            )
+            .child(
+                UiDocumentNode::new("debug_perf_stage_header_values")
+                    .layout(UiLayout {
+                        flex_grow: 1.0,
+                        ..Default::default()
+                    })
+                    .text("last      avg      max")
+                    .style(small_style(true)),
+            ),
+    );
 
     for index in 0..ignit_ecs_bridge::TIMING_STAGES.len() {
+        let action = format!("debug_perf_series_{index}");
         content = content.child(
             UiDocumentNode::new(format!("debug_perf_stage_row_{index}"))
                 .layout(
@@ -333,7 +524,8 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                     UiDocumentNode::new(format!("debug_perf_stage_name_{index}"))
                         .layout(UiLayout::default().width_percent(38.0))
                         .text("--")
-                        .style(small_style(true)),
+                        .style(small_style(true))
+                        .action(UiAction::new(action.clone())),
                 )
                 .child(
                     UiDocumentNode::new(format!("debug_perf_stage_{index}"))
@@ -342,8 +534,11 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                             ..Default::default()
                         })
                         .text("--")
-                        .style(small_style(false)),
-                ),
+                        .style(small_style(false))
+                        .action(UiAction::new(action.clone())),
+                )
+                .action(UiAction::new(action))
+                .focusable(),
         );
     }
 
@@ -439,6 +634,456 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
 fn sane_ms(value: f64) -> Option<f32> {
     let value = value as f32;
     (value.is_finite() && value.abs() <= 10_000.0).then_some(value.max(0.0))
+}
+
+/// Parses `debug_perf_series_<index>` into the stage index it toggles.
+fn stage_series_action(name: &str) -> Option<usize> {
+    name.strip_prefix("debug_perf_series_")
+        .and_then(|value| value.parse().ok())
+}
+
+fn metric_label(metric: GraphMetric) -> &'static str {
+    match metric {
+        GraphMetric::Last => "last",
+        GraphMetric::Avg => "avg",
+        GraphMetric::Min => "min",
+        GraphMetric::Max => "max",
+        GraphMetric::All => "all",
+    }
+}
+
+fn metric_title(metric: GraphMetric) -> &'static str {
+    match metric {
+        GraphMetric::Last => "Last",
+        GraphMetric::Avg => "Avg",
+        GraphMetric::Min => "Min",
+        GraphMetric::Max => "Max",
+        GraphMetric::All => "All",
+    }
+}
+
+fn chart_label(style: UiGraphStyle) -> &'static str {
+    match style {
+        UiGraphStyle::Bars => "Bars",
+        UiGraphStyle::Line => "Line",
+        UiGraphStyle::Area => "Area",
+        UiGraphStyle::Scatter => "Scatter",
+    }
+}
+
+/// One ready-to-paint graph.
+struct GraphPlot {
+    title: String,
+    series: Vec<UiGraphSeries>,
+    max: f32,
+    axis: String,
+    y_labels: Vec<String>,
+    x_labels: Vec<String>,
+}
+
+/// Builds the plotted series for one graph.
+///
+/// The graph window comes from [`DebugUiState::graph_window_secs`]. Metrics
+/// use a fixed one-second rolling window per retained frame; `All` draws the
+/// four statistics as separate series.
+fn graph_plot(
+    timings: &FrameTimings,
+    series: GraphSeries,
+    metric: GraphMetric,
+    window_secs: f64,
+    style: UiGraphStyle,
+) -> GraphPlot {
+    let start = timings.window_start(window_secs);
+    let pairs = graph_pairs(timings, series, start);
+    let times = pairs.iter().map(|(time, _)| *time).collect::<Vec<_>>();
+    let values = pairs.iter().map(|(_, value)| *value).collect::<Vec<_>>();
+    let buckets = time_buckets(&times);
+
+    let plotted = match metric {
+        GraphMetric::Last => vec![health_series(
+            series,
+            bucket_values(&values, &buckets, Downsample::Max),
+            LAST_COLOR,
+        )],
+        GraphMetric::Avg => {
+            let (average, _, _) = rolling_stats(&times, &values, ROLLING_WINDOW_SECS);
+            vec![health_series(
+                series,
+                bucket_values(&average, &buckets, Downsample::Mean),
+                AVG_COLOR,
+            )]
+        }
+        GraphMetric::Min => {
+            let (_, minimum, _) = rolling_stats(&times, &values, ROLLING_WINDOW_SECS);
+            vec![health_series(
+                series,
+                bucket_values(&minimum, &buckets, Downsample::Min),
+                MIN_COLOR,
+            )]
+        }
+        GraphMetric::Max => {
+            let (_, _, maximum) = rolling_stats(&times, &values, ROLLING_WINDOW_SECS);
+            vec![health_series(
+                series,
+                bucket_values(&maximum, &buckets, Downsample::Max),
+                MAX_COLOR,
+            )]
+        }
+        GraphMetric::All => {
+            let (average, minimum, maximum) = rolling_stats(&times, &values, ROLLING_WINDOW_SECS);
+            vec![
+                fixed_series(
+                    bucket_values(&values, &buckets, Downsample::Max),
+                    ALL_LAST_COLOR,
+                ),
+                health_series(
+                    series,
+                    bucket_values(&average, &buckets, Downsample::Mean),
+                    AVG_COLOR,
+                ),
+                fixed_series(
+                    bucket_values(&minimum, &buckets, Downsample::Min),
+                    ALL_MIN_COLOR,
+                ),
+                fixed_series(
+                    bucket_values(&maximum, &buckets, Downsample::Max),
+                    ALL_MAX_COLOR,
+                ),
+            ]
+        }
+    };
+
+    let max = graph_axis_max(graph_peak(&plotted, style));
+    let unit = graph_unit(series);
+    let y_labels = vec![
+        format!("0 {unit}"),
+        format!("{} {unit}", format_axis_value(max * 0.5)),
+        format!("{} {unit}", format_axis_value(max)),
+    ];
+
+    GraphPlot {
+        title: format!("{} ({})", series_name(series), metric_title(metric)),
+        series: plotted,
+        max,
+        axis: format!(
+            "0 {unit} — {} {unit} · last {} s",
+            format_axis_value(max),
+            format_seconds(window_secs as f32)
+        ),
+        y_labels,
+        x_labels: time_tick_labels(window_secs),
+    }
+}
+
+/// Chooses a readable 1/5/10/15-second tick step and returns labels relative
+/// to the newest sample.
+fn time_tick_labels(window_secs: f64) -> Vec<String> {
+    let window_secs = window_secs.max(0.0);
+    let step = match window_secs {
+        value if value <= 5.0 => 1.0,
+        value if value <= 15.0 => 5.0,
+        value if value <= 30.0 => 10.0,
+        _ => 15.0,
+    };
+
+    let mut labels = Vec::new();
+    let mut offset = 0.0;
+    while offset < window_secs - 1.0e-6 {
+        let remaining = window_secs - offset;
+        labels.push(format!("-{}s", format_seconds(remaining as f32)));
+        offset += step;
+    }
+    labels.push("now".to_string());
+    labels
+}
+
+/// A robust peak for the axis. Multi-series Line/Area graphs stack, so they use
+/// the cumulative total; the 98th percentile keeps one noisy frame from
+/// rescaling the whole graph.
+fn graph_peak(series: &[UiGraphSeries], style: UiGraphStyle) -> f32 {
+    let stacked = series.len() > 1 && matches!(style, UiGraphStyle::Line | UiGraphStyle::Area);
+    if stacked {
+        let samples = series
+            .iter()
+            .map(|series| series.values.len())
+            .max()
+            .unwrap_or(0);
+        let mut totals = vec![0.0f32; samples];
+        for series in series {
+            for (index, value) in series.values.iter().enumerate() {
+                if value.is_finite() && *value >= 0.0 {
+                    totals[index] += *value;
+                }
+            }
+        }
+        robust_peak(totals)
+    } else {
+        robust_peak(
+            series
+                .iter()
+                .flat_map(|series| series.values.iter().copied()),
+        )
+    }
+}
+
+fn robust_peak(values: impl IntoIterator<Item = f32>) -> f32 {
+    let mut values = values
+        .into_iter()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f32::total_cmp);
+    let index = ((values.len() - 1) as f32 * 0.98).floor() as usize;
+    values[index]
+}
+
+fn graph_unit(series: GraphSeries) -> &'static str {
+    if matches!(series, GraphSeries::Fps) {
+        "fps"
+    } else {
+        "ms"
+    }
+}
+
+/// Rounds an axis maximum up to a readable 1/1.5/2/... step so small frame
+/// changes do not rescale the graph on every refresh.
+fn graph_axis_max(peak: f32) -> f32 {
+    let target = (peak * 1.1).max(1.0);
+    let magnitude = 10f32.powf(target.log10().floor());
+    let normalized = target / magnitude;
+    let step = [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+        .into_iter()
+        .find(|step| normalized <= *step)
+        .unwrap_or(10.0);
+    (step * magnitude).max(1.0)
+}
+
+fn format_axis_value(value: f32) -> String {
+    if value >= 100.0 {
+        format!("{value:.0}")
+    } else if value >= 10.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.2}")
+    }
+}
+
+fn fixed_series(values: Vec<f32>, color: [f32; 4]) -> UiGraphSeries {
+    UiGraphSeries::new(values, color)
+}
+
+fn health_series(series: GraphSeries, values: Vec<f32>, fallback: [f32; 4]) -> UiGraphSeries {
+    let colors = values
+        .iter()
+        .map(|value| graph_health_color(series, *value))
+        .collect();
+    UiGraphSeries::new(values, fallback).with_colors(colors)
+}
+
+/// The same good/warn/bad limits the table uses.
+fn graph_health_color(series: GraphSeries, value: f32) -> [f32; 4] {
+    if !value.is_finite() {
+        return BAD_COLOR;
+    }
+
+    let (good, warn, higher_is_better) = match series {
+        GraphSeries::Fps => (60.0, 30.0, true),
+        GraphSeries::Cdt => (1000.0 / 60.0, 1000.0 / 30.0, false),
+        GraphSeries::Stage(index) => {
+            if index >= ignit_ecs_bridge::GPU_STAGE_START {
+                (2.0, 4.0, false)
+            } else {
+                (1.0, 2.0, false)
+            }
+        }
+    };
+
+    if higher_is_better {
+        if value >= good {
+            GOOD_COLOR
+        } else if value >= warn {
+            WARN_COLOR
+        } else {
+            BAD_COLOR
+        }
+    } else if value <= good {
+        GOOD_COLOR
+    } else if value <= warn {
+        WARN_COLOR
+    } else {
+        BAD_COLOR
+    }
+}
+
+fn series_name(series: GraphSeries) -> &'static str {
+    match series {
+        GraphSeries::Fps => "FPS",
+        GraphSeries::Cdt => "Frame time",
+        GraphSeries::Stage(index) => ignit_ecs_bridge::TIMING_STAGES
+            .get(index)
+            .copied()
+            .unwrap_or("stage"),
+    }
+}
+
+fn graph_pairs(timings: &FrameTimings, series: GraphSeries, start: usize) -> Vec<(f64, f32)> {
+    let times = timings.history_times();
+
+    match series {
+        GraphSeries::Stage(index) => timings
+            .history()
+            .iter()
+            .zip(times.iter())
+            .skip(start)
+            .filter_map(|(frame, time)| {
+                let value = *frame.get(index)? as f32;
+                sane_graph_value(value).map(|value| (*time, value))
+            })
+            .collect(),
+        GraphSeries::Cdt => timings
+            .cdt_history()
+            .iter()
+            .zip(times.iter())
+            .skip(start)
+            .filter_map(|(value, time)| sane_graph_value(*value).map(|value| (*time, value)))
+            .collect(),
+        GraphSeries::Fps => timings
+            .cdt_history()
+            .iter()
+            .zip(times.iter())
+            .skip(start)
+            .filter_map(|(&cdt, time)| {
+                if cdt > 0.0 && cdt.is_finite() {
+                    sane_graph_value(1000.0 / cdt).map(|value| (*time, value))
+                } else {
+                    None
+                }
+            })
+            .collect(),
+    }
+}
+
+fn sane_graph_value(value: f32) -> Option<f32> {
+    (value.is_finite() && (0.0..=MAX_GRAPH_VALUE).contains(&value)).then_some(value)
+}
+
+#[derive(Clone, Copy)]
+enum Downsample {
+    Mean,
+    Min,
+    Max,
+}
+
+/// Splits the selected history into at most [`MAX_GRAPH_SAMPLES`] buckets with
+/// equal *time* spans. Every metric and every `All` series uses these same
+/// ranges, so a spike lands at the same horizontal position in each graph.
+fn time_buckets(times: &[f64]) -> Vec<(usize, usize)> {
+    let len = times.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    if len <= MAX_GRAPH_SAMPLES {
+        return (0..len).map(|index| (index, index + 1)).collect();
+    }
+
+    let first = times[0];
+    let last = times[len - 1];
+    let span = (last - first).max(f64::EPSILON);
+    let mut buckets = Vec::with_capacity(MAX_GRAPH_SAMPLES);
+    let mut start = 0usize;
+    for bucket in 1..=MAX_GRAPH_SAMPLES {
+        let cutoff = first + span * bucket as f64 / MAX_GRAPH_SAMPLES as f64;
+        let mut end = if bucket == MAX_GRAPH_SAMPLES {
+            len
+        } else {
+            times.partition_point(|time| *time < cutoff)
+        };
+        end = end.max(start + 1).min(len);
+        buckets.push((start, end));
+        start = end;
+        if start >= len {
+            break;
+        }
+    }
+
+    buckets
+}
+
+fn bucket_values(values: &[f32], buckets: &[(usize, usize)], mode: Downsample) -> Vec<f32> {
+    buckets
+        .iter()
+        .map(|(start, end)| {
+            let slice = &values[*start..*end];
+            match mode {
+                Downsample::Mean => slice.iter().copied().sum::<f32>() / slice.len().max(1) as f32,
+                Downsample::Min => slice.iter().copied().fold(f32::INFINITY, f32::min),
+                Downsample::Max => slice.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+            }
+        })
+        .collect()
+}
+
+/// Rolling mean/min/max over a time window, one sample per input frame.
+fn rolling_stats(
+    times: &[f64],
+    values: &[f32],
+    window_secs: f64,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let len = times.len().min(values.len());
+    let mut average = Vec::with_capacity(len);
+    let mut minimum = Vec::with_capacity(len);
+    let mut maximum = Vec::with_capacity(len);
+
+    if len == 0 {
+        return (average, minimum, maximum);
+    }
+
+    let window = window_secs.max(0.0);
+    let mut start = 0usize;
+    let mut sum = 0.0f64;
+    let mut min_queue = VecDeque::new();
+    let mut max_queue = VecDeque::new();
+
+    for index in 0..len {
+        sum += values[index] as f64;
+
+        while start < index && times[index] - times[start] > window {
+            sum -= values[start] as f64;
+            start += 1;
+        }
+
+        while min_queue.front().is_some_and(|front| *front < start) {
+            min_queue.pop_front();
+        }
+        while max_queue.front().is_some_and(|front| *front < start) {
+            max_queue.pop_front();
+        }
+
+        while min_queue
+            .back()
+            .is_some_and(|back| values[*back] >= values[index])
+        {
+            min_queue.pop_back();
+        }
+        min_queue.push_back(index);
+
+        while max_queue
+            .back()
+            .is_some_and(|back| values[*back] <= values[index])
+        {
+            max_queue.pop_back();
+        }
+        max_queue.push_back(index);
+
+        let count = (index - start + 1) as f64;
+        average.push((sum / count) as f32);
+        minimum.push(values[min_queue.front().copied().unwrap_or(index)]);
+        maximum.push(values[max_queue.front().copied().unwrap_or(index)]);
+    }
+
+    (average, minimum, maximum)
 }
 
 fn close_button(id: &str, action: &str) -> UiDocumentNode {
@@ -569,7 +1214,7 @@ fn toolbar() -> UiDocumentNode {
     )
 }
 
-fn refresh_performance(world: &mut World) {
+fn refresh_performance(world: &mut World, update_graphs: bool) {
     let fps = world.get_resource::<FpsStats>().map_or(0.0, |stats| {
         if stats.fps > 0 {
             stats.fps as f32
@@ -594,26 +1239,48 @@ fn refresh_performance(world: &mut World) {
         format!("Frame: {frame_ms:.2} ms"),
     );
 
-    let (values, max, rows) = world.get_resource::<FrameTimings>().map_or_else(
-        || (Vec::new(), 1.0, Vec::new()),
+    let (graph_series, metric, window_secs, mut chart_style) = world
+        .get_resource::<DebugUiState>()
+        .map(|state| {
+            (
+                state.graph_series.clone(),
+                state.graph_metric,
+                state.graph_window_secs as f64,
+                state.graph_style,
+            )
+        })
+        .unwrap_or_default();
+    let chart_index = CHART_STYLES
+        .iter()
+        .position(|style| *style == chart_style)
+        .unwrap_or(0);
+    poll_chart_dropdown(world, chart_index);
+    if let Some(state) = world.get_resource::<DebugUiState>() {
+        chart_style = state.graph_style;
+    }
+
+    let (plots, rows) = world.get_resource::<FrameTimings>().map_or_else(
+        || (Vec::new(), Vec::new()),
         |timings| {
-            let mut values: Vec<f32> = timings
-                .cdt_history()
-                .iter()
-                .rev()
-                .filter(|value| value.is_finite() && value.abs() < 10_000.0)
-                .take(120)
-                .copied()
-                .collect();
-            values.reverse();
-            let max = values.iter().copied().fold(1.0, f32::max) * 1.1;
+            let plots = if update_graphs {
+                graph_series
+                    .iter()
+                    .copied()
+                    .filter(|series| match series {
+                        GraphSeries::Stage(index) => *index < ignit_ecs_bridge::TIMING_STAGES.len(),
+                        GraphSeries::Fps | GraphSeries::Cdt => true,
+                    })
+                    .map(|series| graph_plot(&timings, series, metric, window_secs, chart_style))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+
             let rows = timings
                 .samples()
                 .iter()
                 .enumerate()
                 .map(|(index, sample)| {
-                    let gpu = index >= ignit_ecs_bridge::GPU_STAGE_START;
-                    let (good, warn) = if gpu { (2.0, 4.0) } else { (1.0, 2.0) };
                     let (value, color) = match (
                         sane_ms(sample.last_ms),
                         sane_ms(sample.avg_ms),
@@ -621,27 +1288,78 @@ fn refresh_performance(world: &mut World) {
                     ) {
                         (Some(last), Some(avg), Some(max)) => (
                             format!("{last:>6.2}  {avg:>6.2}  {max:>6.2}"),
-                            if last <= good {
-                                [0.5, 0.9, 0.6, 1.0]
-                            } else if last <= warn {
-                                [1.0, 0.8, 0.4, 1.0]
-                            } else {
-                                [1.0, 0.5, 0.45, 1.0]
-                            },
+                            graph_health_color(GraphSeries::Stage(index), last),
                         ),
-                        _ => ("     --      --      --".to_string(), [1.0, 0.5, 0.45, 1.0]),
+                        _ => ("     --      --      --".to_string(), BAD_COLOR),
                     };
-                    (sample.name.to_string(), value, color)
+                    let pinned = graph_series.contains(&GraphSeries::Stage(index));
+                    (sample.name.to_string(), value, color, pinned)
                 })
                 .collect();
-            (values, max, rows)
+            (plots, rows)
         },
     );
-    set_sparkline(world, "debug_perf_graph", values, max);
-    for (index, (name, value, color)) in rows.into_iter().enumerate() {
+
+    set_slider(world, "debug_perf_window", window_secs as f32);
+    set_text(
+        world,
+        "debug_perf_window_label",
+        format!("window {}s", format_seconds(window_secs as f32)),
+    );
+    let metric_index = METRICS
+        .iter()
+        .position(|value| *value == metric)
+        .unwrap_or(0);
+    poll_metric_dropdown(world, metric_index);
+
+    if update_graphs {
+        for slot in 0..GRAPH_SLOTS {
+            let slot_id = format!("debug_perf_graph_slot_{slot}");
+            match plots.get(slot) {
+                Some(plot) => {
+                    set_text(
+                        world,
+                        &format!("debug_perf_graph_title_{slot}"),
+                        format!("{} · {}", slot + 1, plot.title),
+                    );
+                    set_text(
+                        world,
+                        &format!("debug_perf_graph_axis_{slot}"),
+                        plot.axis.clone(),
+                    );
+                    set_graph(
+                        world,
+                        &format!("debug_perf_graph_{slot}"),
+                        plot.series.clone(),
+                        plot.max,
+                        chart_style,
+                        plot.y_labels.clone(),
+                        plot.x_labels.clone(),
+                    );
+                    set_visible_by_id(world, &slot_id, true);
+                }
+                None => set_visible_by_id(world, &slot_id, false),
+            }
+        }
+        set_visible_by_id(world, "debug_perf_graph_empty", plots.is_empty());
+    }
+
+    set_row_highlight(
+        world,
+        "debug_perf_fps",
+        graph_series.contains(&GraphSeries::Fps),
+    );
+    set_row_highlight(
+        world,
+        "debug_perf_frame",
+        graph_series.contains(&GraphSeries::Cdt),
+    );
+    for (index, (name, value, color, pinned)) in rows.into_iter().enumerate() {
+        let name = if pinned { format!("● {name}") } else { name };
         set_text(world, &format!("debug_perf_stage_name_{index}"), name);
         set_text(world, &format!("debug_perf_stage_{index}"), value);
         set_text_color(world, &format!("debug_perf_stage_{index}"), color);
+        set_row_highlight(world, &format!("debug_perf_stage_row_{index}"), pinned);
     }
 
     let config = world
@@ -720,7 +1438,35 @@ fn set_text_color(world: &mut World, id: &str, color: [f32; 4]) {
     mark_dirty(world, entity, UiDirty::PAINT | UiDirty::TEXT);
 }
 
-fn set_sparkline(world: &mut World, id: &str, values: Vec<f32>, max: f32) {
+fn set_row_highlight(world: &mut World, id: &str, selected: bool) {
+    let Some(entity) = world
+        .get_resource::<ignit_ui::UiForest>()
+        .and_then(|forest| forest.find(&id.into()))
+    else {
+        return;
+    };
+    let current = world
+        .get_component_store::<UiStyle>()
+        .and_then(|store| store.get_component(entity.index).cloned());
+    let mut style = current.unwrap_or_default();
+    let background = selected.then(|| ignit_ui::UiColor::rgba([0.28, 0.42, 0.68, 0.35]));
+    if style.background == background {
+        return;
+    }
+    style.background = background;
+    let _ = world.attach_component(&entity, style);
+    mark_dirty(world, entity, UiDirty::PAINT);
+}
+
+fn set_graph(
+    world: &mut World,
+    id: &str,
+    series: Vec<UiGraphSeries>,
+    max: f32,
+    style: UiGraphStyle,
+    y_labels: Vec<String>,
+    x_labels: Vec<String>,
+) {
     let Some(entity) = world
         .get_resource::<ignit_ui::UiForest>()
         .and_then(|forest| forest.find(&id.into()))
@@ -730,15 +1476,104 @@ fn set_sparkline(world: &mut World, id: &str, values: Vec<f32>, max: f32) {
     let mut changed = false;
     if let Some(store) = world.get_component_store_mut::<UiWidget>()
         && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
-        && let UiWidgetSpec::Sparkline { values: v, max: m } = &mut widget.spec
-        && (*v != values || *m != max)
+        && let UiWidgetSpec::Graph {
+            series: current,
+            max: current_max,
+            style: current_style,
+            y_labels: current_labels,
+            x_labels: current_x_labels,
+        } = &mut widget.spec
+        && (*current != series
+            || *current_max != max
+            || *current_style != style
+            || *current_labels != y_labels
+            || *current_x_labels != x_labels)
     {
-        *v = values;
-        *m = max;
+        *current = series;
+        *current_max = max;
+        *current_style = style;
+        *current_labels = y_labels;
+        *current_x_labels = x_labels;
         changed = true;
     }
     if changed {
         mark_dirty(world, entity, UiDirty::PAINT);
+    }
+}
+
+fn set_slider(world: &mut World, id: &str, value: f32) {
+    let Some(entity) = world
+        .get_resource::<ignit_ui::UiForest>()
+        .and_then(|forest| forest.find(&id.into()))
+    else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::Slider { value: current, .. } = &mut widget.spec
+        && *current != value
+    {
+        *current = value;
+        changed = true;
+    }
+    if changed {
+        mark_dirty(world, entity, UiDirty::PAINT);
+    }
+}
+
+fn poll_chart_dropdown(world: &mut World, expected: usize) {
+    let Some(entity) = world
+        .get_resource::<ignit_ui::UiForest>()
+        .and_then(|forest| forest.find(&"debug_perf_chart".into()))
+    else {
+        return;
+    };
+    let selected = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .and_then(|widget| match widget.spec {
+            UiWidgetSpec::Dropdown { selected, .. } => Some(selected),
+            _ => None,
+        });
+    if let Some(selected) = selected
+        && selected != expected
+        && let Some(style) = CHART_STYLES.get(selected).copied()
+    {
+        crate::handle_debug_message_world(DebugMessage::SetGraphStyle(style), world);
+    }
+}
+
+/// The dropdown owns its selection; dispatch when it no longer matches the
+/// state, mirroring the other polled dropdowns in the new UI.
+fn poll_metric_dropdown(world: &mut World, expected: usize) {
+    let Some(entity) = world
+        .get_resource::<ignit_ui::UiForest>()
+        .and_then(|forest| forest.find(&"debug_perf_metric".into()))
+    else {
+        return;
+    };
+    let selected = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .and_then(|widget| match widget.spec {
+            UiWidgetSpec::Dropdown { selected, .. } => Some(selected),
+            _ => None,
+        });
+    if let Some(selected) = selected
+        && selected != expected
+        && let Some(metric) = METRICS.get(selected).copied()
+    {
+        crate::handle_debug_message_world(DebugMessage::SetGraphMetric(metric), world);
+    }
+}
+
+fn set_visible_by_id(world: &mut World, id: &str, visible: bool) {
+    if let Some(entity) = world
+        .get_resource::<ignit_ui::UiForest>()
+        .and_then(|forest| forest.find(&id.into()))
+    {
+        set_visible(world, entity, visible);
     }
 }
 
@@ -809,6 +1644,56 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!(style.visible, Some(false));
+    }
+
+    #[test]
+    fn performance_panel_exposes_the_persisted_chart_dropdown() {
+        let mut world = World::new();
+        let mut state = DebugUiState::new(KeyCode::F1);
+        state.graph_style = UiGraphStyle::Area;
+        world.insert_resource(state);
+        let _ = build_document(&mut world).expect("document");
+
+        let chart = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_chart".into()))
+            .expect("chart dropdown");
+        let spec = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| store.get_component(chart.index).cloned())
+            .expect("chart widget");
+        let UiWidgetSpec::Dropdown {
+            options, selected, ..
+        } = spec.spec
+        else {
+            panic!("chart selector is a dropdown");
+        };
+        assert_eq!(
+            options,
+            vec![
+                "Bars".to_string(),
+                "Line".into(),
+                "Area".into(),
+                "Scatter".into()
+            ]
+        );
+        assert_eq!(selected, 2);
+
+        let graph = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_0".into()))
+            .expect("graph widget");
+        let spec = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| store.get_component(graph.index).cloned())
+            .expect("graph spec");
+        assert!(matches!(
+            spec.spec,
+            UiWidgetSpec::Graph {
+                style: UiGraphStyle::Area,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -957,6 +1842,397 @@ mod tests {
     }
 
     #[test]
+    fn graph_actions_toggle_series_and_the_metric_dropdown_updates_state() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let (_, panel) = build_document(&mut world).expect("document");
+        let stage = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_stage_row_0".into()))
+            .expect("stage row");
+        let fps = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_fps".into()))
+            .expect("fps row");
+        {
+            let mut events = world
+                .get_resource_mut::<ignit_ecs::Events<UiEvent>>()
+                .expect("ui events");
+            events.send(UiEvent::Action {
+                entity: stage,
+                id: "debug_perf_stage_row_0".into(),
+                action: UiAction::new("debug_perf_series_0"),
+            });
+            events.send(UiEvent::Action {
+                entity: fps,
+                id: "debug_perf_fps".into(),
+                action: UiAction::new("debug_perf_series_fps"),
+            });
+        }
+
+        handle_events(&mut world, panel);
+
+        {
+            let state = world.get_resource::<DebugUiState>().expect("state");
+            assert!(state.graph_series.contains(&GraphSeries::Stage(0)));
+            assert!(state.graph_series.contains(&GraphSeries::Fps));
+        }
+
+        let metric = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_metric".into()))
+            .expect("metric dropdown");
+        {
+            let store = world
+                .get_component_store_mut::<UiWidget>()
+                .expect("widgets");
+            let widget = store
+                .get_mut_store()
+                .get_component_mut(metric.index)
+                .expect("metric widget");
+            let UiWidgetSpec::Dropdown { selected, .. } = &mut widget.spec else {
+                panic!("metric selector is a dropdown");
+            };
+            *selected = METRICS
+                .iter()
+                .position(|metric| *metric == GraphMetric::All)
+                .expect("All metric");
+        }
+
+        refresh_performance(&mut world, true);
+
+        assert_eq!(
+            world
+                .get_resource::<DebugUiState>()
+                .expect("state")
+                .graph_metric,
+            GraphMetric::All
+        );
+    }
+
+    #[test]
+    fn five_selected_series_get_their_own_numbered_slots() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let _ = build_document(&mut world).expect("document");
+        world.insert_resource(FrameTimings::new());
+        for index in 0..5 {
+            crate::handle_debug_message_world(
+                DebugMessage::ToggleGraphSeries(GraphSeries::Stage(index)),
+                &mut world,
+            );
+        }
+
+        refresh_performance(&mut world, true);
+
+        for slot in 0..5 {
+            let slot_entity = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| forest.find(&format!("debug_perf_graph_slot_{slot}").into()))
+                .expect("graph slot");
+            let style = world
+                .get_component_store::<ignit_ui::UiStyle>()
+                .and_then(|store| store.get_component(slot_entity.index).cloned())
+                .expect("slot style");
+            assert_eq!(style.visible, Some(true), "slot {slot} is visible");
+            let title = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| forest.find(&format!("debug_perf_graph_title_{slot}").into()))
+                .and_then(|entity| {
+                    world
+                        .get_component_store::<UiText>()
+                        .and_then(|store| store.get_component(entity.index).cloned())
+                })
+                .expect("slot title");
+            assert!(
+                title.value.starts_with(&format!("{} · ", slot + 1)),
+                "{}",
+                title.value
+            );
+            assert!(title.value.contains('('), "{}", title.value);
+        }
+
+        let hidden = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_slot_5".into()))
+            .and_then(|entity| {
+                world
+                    .get_component_store::<ignit_ui::UiStyle>()
+                    .and_then(|store| store.get_component(entity.index).cloned())
+            })
+            .expect("sixth slot style");
+        assert_eq!(hidden.visible, Some(false));
+
+        let state = world.get_resource::<DebugUiState>().expect("state");
+        assert_eq!(state.graph_series.len(), 5);
+        assert!(!state.graph_series.contains(&GraphSeries::Cdt));
+    }
+
+    #[test]
+    fn chart_dropdown_applies_a_locally_selected_graph_style() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let _ = build_document(&mut world).expect("document");
+        world.insert_resource(FrameTimings::new());
+        crate::handle_debug_message_world(
+            DebugMessage::ToggleGraphSeries(GraphSeries::Fps),
+            &mut world,
+        );
+
+        let chart = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_chart".into()))
+            .expect("chart dropdown");
+        {
+            let store = world
+                .get_component_store_mut::<UiWidget>()
+                .expect("widgets");
+            let widget = store
+                .get_mut_store()
+                .get_component_mut(chart.index)
+                .expect("chart widget");
+            let UiWidgetSpec::Dropdown { selected, .. } = &mut widget.spec else {
+                panic!("chart selector is a dropdown");
+            };
+            *selected = 1;
+        }
+
+        refresh_performance(&mut world, true);
+
+        let graph = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_0".into()))
+            .expect("graph widget");
+        let spec = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| store.get_component(graph.index).cloned())
+            .expect("graph spec");
+        let UiWidgetSpec::Graph { style, .. } = spec.spec else {
+            panic!("graph slot is a graph");
+        };
+        assert_eq!(style, UiGraphStyle::Line);
+        assert_eq!(
+            world
+                .get_resource::<DebugUiState>()
+                .expect("state")
+                .graph_style,
+            UiGraphStyle::Line
+        );
+    }
+
+    #[test]
+    fn clicking_a_stage_row_toggles_that_rows_series() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let (root, panel) = build_document(&mut world).expect("document");
+        set_visible(&mut world, root, true);
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let index = 3;
+        let row = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&format!("debug_perf_stage_row_{index}").into()))
+            .expect("stage row");
+        let rect = world
+            .get_component_store::<ignit_ui::UiComputed>()
+            .and_then(|store| store.get_component(row.index).copied())
+            .expect("row rect");
+        let pointer = ignit_ui::UiPoint::new(
+            rect.rect.x + rect.rect.width * 0.8,
+            rect.rect.y + rect.rect.height * 0.5,
+        );
+        world.insert_resource(ignit_ui::UiInputState {
+            pointer,
+            primary_down: true,
+            primary_pressed: true,
+            ..Default::default()
+        });
+        ignit_ui::update(&mut world, &mut text);
+        let mut input = world
+            .get_resource::<ignit_ui::UiInputState>()
+            .expect("input")
+            .clone();
+        input.primary_down = false;
+        input.primary_pressed = false;
+        input.primary_released = true;
+        world.insert_resource(input);
+        ignit_ui::update(&mut world, &mut text);
+        handle_events(&mut world, panel);
+
+        let state = world.get_resource::<DebugUiState>().expect("state");
+        assert!(state.graph_series.contains(&GraphSeries::Stage(index)));
+        assert!(
+            !state.graph_series.contains(&GraphSeries::Stage(
+                ignit_ecs_bridge::TIMING_STAGES.len() - 1
+            )),
+            "the bottom row must not be toggled"
+        );
+    }
+
+    #[test]
+    fn graph_plot_samples_the_selected_window_instead_of_truncating_it() {
+        let mut timings = FrameTimings::new();
+        let config = TimingsHistoryConfig {
+            enabled: true,
+            window_secs: 150.0,
+        };
+        let mut durations = vec![0.0; ignit_ecs_bridge::TIMING_STAGES.len()];
+        for index in 0..300 {
+            durations[0] = index as f64;
+            timings.record_at(&durations, index as f64 * 0.5, 16.0, config);
+        }
+
+        let wide = graph_plot(
+            &timings,
+            GraphSeries::Stage(0),
+            GraphMetric::Last,
+            150.0,
+            UiGraphStyle::Bars,
+        );
+        assert_eq!(wide.series[0].values.len(), MAX_GRAPH_SAMPLES);
+        assert!(
+            (wide.series[0].values[0] - 2.0).abs() < 1.0e-4,
+            "the first bucket keeps its raw peak"
+        );
+
+        let narrow = graph_plot(
+            &timings,
+            GraphSeries::Stage(0),
+            GraphMetric::Last,
+            10.0,
+            UiGraphStyle::Bars,
+        );
+        assert!(
+            narrow.series[0].values.len() < MAX_GRAPH_SAMPLES,
+            "a short window keeps its own sample count"
+        );
+        assert!(
+            (narrow.series[0].values[0] - 279.0).abs() < 1.0e-4,
+            "the short window starts at the window cutoff"
+        );
+        assert!(wide.axis.contains("last 150 s"), "{}", wide.axis);
+        assert!(narrow.axis.contains("last 10 s"), "{}", narrow.axis);
+        assert_eq!(wide.y_labels.len(), 3);
+        assert_eq!(wide.y_labels[0], "0 ms");
+    }
+
+    #[test]
+    fn time_ticks_choose_a_readable_step() {
+        assert_eq!(time_tick_labels(10.0), vec!["-10s", "-5s", "now"]);
+        assert_eq!(time_tick_labels(30.0), vec!["-30s", "-20s", "-10s", "now"]);
+        assert_eq!(
+            time_tick_labels(60.0),
+            vec!["-60s", "-45s", "-30s", "-15s", "now"]
+        );
+    }
+
+    #[test]
+    fn last_and_all_keep_a_spike_at_the_same_position() {
+        let mut timings = FrameTimings::new();
+        let config = TimingsHistoryConfig {
+            enabled: true,
+            window_secs: 150.0,
+        };
+        let mut durations = vec![0.0; ignit_ecs_bridge::TIMING_STAGES.len()];
+        for index in 0..300 {
+            durations[0] = if index == 150 { 100.0 } else { 1.0 };
+            timings.record_at(&durations, index as f64 * 0.5, 16.0, config);
+        }
+
+        let last = graph_plot(
+            &timings,
+            GraphSeries::Stage(0),
+            GraphMetric::Last,
+            150.0,
+            UiGraphStyle::Bars,
+        );
+        let all = graph_plot(
+            &timings,
+            GraphSeries::Stage(0),
+            GraphMetric::All,
+            150.0,
+            UiGraphStyle::Bars,
+        );
+        let last_index = last.series[0]
+            .values
+            .iter()
+            .position(|value| *value >= 100.0)
+            .expect("Last spike");
+        let all_index = all.series[0]
+            .values
+            .iter()
+            .position(|value| *value >= 100.0)
+            .expect("All spike");
+        assert_eq!(last_index, all_index);
+        assert!(last_index > 0 && last_index < last.series[0].values.len() - 1);
+    }
+
+    #[test]
+    fn graph_axis_max_and_health_colours_are_stable() {
+        assert_eq!(graph_axis_max(0.2), 1.0);
+        assert_eq!(graph_axis_max(15.0), 20.0);
+        assert_eq!(graph_axis_max(120.0), 150.0);
+
+        let mut samples = vec![10.0; 120];
+        samples[37] = 1_000.0;
+        assert!(
+            graph_axis_max(robust_peak(samples)) <= 12.0,
+            "one transient spike must not blow up the axis"
+        );
+
+        assert_eq!(graph_health_color(GraphSeries::Fps, 60.0), GOOD_COLOR);
+        assert_eq!(graph_health_color(GraphSeries::Fps, 45.0), WARN_COLOR);
+        assert_eq!(graph_health_color(GraphSeries::Fps, 20.0), BAD_COLOR);
+        assert_eq!(graph_health_color(GraphSeries::Cdt, 16.0), GOOD_COLOR);
+        assert_eq!(graph_health_color(GraphSeries::Cdt, 25.0), WARN_COLOR);
+        assert_eq!(graph_health_color(GraphSeries::Cdt, 40.0), BAD_COLOR);
+    }
+
+    #[test]
+    fn graph_plot_builds_the_all_band_from_rolling_stats() {
+        let mut timings = FrameTimings::new();
+        let config = TimingsHistoryConfig {
+            enabled: true,
+            window_secs: 10.0,
+        };
+        let mut durations = vec![0.0; ignit_ecs_bridge::TIMING_STAGES.len()];
+        for (index, value) in [1.0, 3.0, 2.0, 4.0].into_iter().enumerate() {
+            durations[0] = value;
+            timings.record_at(&durations, index as f64 * 0.5, 16.0, config);
+        }
+
+        let plot = graph_plot(
+            &timings,
+            GraphSeries::Stage(0),
+            GraphMetric::All,
+            10.0,
+            UiGraphStyle::Bars,
+        );
+
+        assert_eq!(plot.series.len(), 4, "last, avg, min, max");
+        assert_eq!(plot.series[0].values, vec![1.0, 3.0, 2.0, 4.0]);
+        assert_eq!(plot.series[1].values, vec![1.0, 2.0, 2.0, 3.0]);
+        assert_eq!(plot.series[2].values, vec![1.0, 1.0, 1.0, 2.0]);
+        assert_eq!(plot.series[3].values, vec![1.0, 3.0, 3.0, 4.0]);
+        assert!(
+            plot.series[0].colors.is_empty(),
+            "Last keeps its own colour in All mode"
+        );
+        assert_eq!(
+            plot.series[1].colors.len(),
+            4,
+            "only Avg uses health colours"
+        );
+        assert_ne!(plot.series[0].color, plot.series[2].color);
+        assert_ne!(plot.series[2].color, plot.series[3].color);
+        assert_ne!(plot.series[1].color, plot.series[3].color);
+        assert!((plot.max - 5.0).abs() < 1.0e-4, "rounded axis maximum");
+        assert!(plot.title.ends_with("(All)"), "{}", plot.title);
+        assert!(plot.axis.contains("ms"), "{}", plot.axis);
+    }
+
+    #[test]
     fn refresh_updates_fps_and_toggles() {
         let mut world = World::new();
         let _ = build_document(&mut world).expect("document");
@@ -969,7 +2245,7 @@ mod tests {
             console: true,
             csv: false,
         });
-        refresh_performance(&mut world);
+        refresh_performance(&mut world, true);
 
         let text = world
             .get_resource::<ignit_ui::UiForest>()
