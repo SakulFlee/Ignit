@@ -206,6 +206,7 @@ impl UiSystem for DebugUiNextSystem {
             return;
         }
 
+        sync_windows(world);
         handle_events(world, self.state.panel);
         if self.last_refresh.elapsed() < REFRESH {
             return;
@@ -215,11 +216,33 @@ impl UiSystem for DebugUiNextSystem {
         if graph_due {
             self.last_graph_refresh = Instant::now();
         }
-        refresh_performance(world, graph_due);
-        console::refresh(world);
-        rendering::refresh(world);
-        animation::refresh(world);
-        ecs::refresh(world);
+        let panels = world
+            .get_resource::<DebugUiState>()
+            .map(|state| {
+                (
+                    state.is_next_panel_visible(PanelId::Performance),
+                    state.is_next_panel_visible(PanelId::Console),
+                    state.is_next_panel_visible(PanelId::Rendering),
+                    state.is_next_panel_visible(PanelId::Animation),
+                    state.is_next_panel_visible(PanelId::Ecs),
+                )
+            })
+            .unwrap_or_default();
+        if panels.0 {
+            refresh_performance(world, graph_due);
+        }
+        if panels.1 {
+            console::refresh(world);
+        }
+        if panels.2 {
+            rendering::refresh(world);
+        }
+        if panels.3 {
+            animation::refresh(world);
+        }
+        if panels.4 {
+            ecs::refresh(world);
+        }
     }
 }
 
@@ -280,46 +303,52 @@ fn handle_events(world: &mut World, panel: Entity) {
             }
             UiEvent::Action { action, .. } if action.name == "debug_perf_hide" => {
                 crate::handle_debug_message_world(
-                    DebugMessage::HidePanel(PanelId::Performance),
+                    DebugMessage::HideNextPanel(PanelId::Performance),
                     world,
                 );
                 let _ = panel;
             }
             UiEvent::Action { action, .. } if action.name == "debug_toggle_perf" => {
                 crate::handle_debug_message_world(
-                    DebugMessage::TogglePanel(PanelId::Performance),
+                    DebugMessage::ToggleNextPanel(PanelId::Performance),
                     world,
                 );
             }
             UiEvent::Action { action, .. } if action.name == "debug_toggle_console" => {
                 crate::handle_debug_message_world(
-                    DebugMessage::TogglePanel(PanelId::Console),
+                    DebugMessage::ToggleNextPanel(PanelId::Console),
                     world,
                 );
             }
             UiEvent::Action { action, .. } if action.name == "debug_toggle_ecs" => {
-                crate::handle_debug_message_world(DebugMessage::TogglePanel(PanelId::Ecs), world);
+                crate::handle_debug_message_world(
+                    DebugMessage::ToggleNextPanel(PanelId::Ecs),
+                    world,
+                );
             }
             UiEvent::Action { action, .. } if action.name == "debug_toggle_rendering" => {
                 crate::handle_debug_message_world(
-                    DebugMessage::TogglePanel(PanelId::Rendering),
+                    DebugMessage::ToggleNextPanel(PanelId::Rendering),
                     world,
                 );
             }
             UiEvent::Action { action, .. } if action.name == "debug_toggle_animation" => {
                 crate::handle_debug_message_world(
-                    DebugMessage::TogglePanel(PanelId::Animation),
+                    DebugMessage::ToggleNextPanel(PanelId::Animation),
                     world,
                 );
             }
             UiEvent::Action { action, .. } if action.name == "debug_hide_all" => {
-                crate::handle_debug_message_world(DebugMessage::HideDebugUi, world);
+                crate::handle_debug_message_world(DebugMessage::HideDebugUiNext, world);
             }
             UiEvent::Action { action, .. } if action.name == "debug_console_clear" => {
                 crate::handle_debug_message_world(DebugMessage::ClearLog, world);
             }
             UiEvent::Action { action, .. } if action.name == "debug_console_hide" => {
-                crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Console), world);
+                crate::handle_debug_message_world(
+                    DebugMessage::HideNextPanel(PanelId::Console),
+                    world,
+                );
             }
             UiEvent::Action { action, .. } if action.name.starts_with("debug_console_level_") => {
                 let index = action
@@ -1588,8 +1617,37 @@ fn set_visible_by_id(world: &mut World, id: &str, visible: bool) {
     }
 }
 
+/// Keeps every panel window aligned with the new overlay's panel flags.
+///
+/// Content refreshes are skipped for disabled panels, so window open/close
+/// state cannot rely on each panel's own refresh running. This also runs while
+/// the refresh interval is waiting, making toolbar toggles feel immediate.
+fn sync_windows(world: &mut World) {
+    for (panel, id) in [
+        (PanelId::Performance, PANEL_ID),
+        (PanelId::Console, console::WINDOW_ID),
+        (PanelId::Rendering, rendering::WINDOW_ID),
+        (PanelId::Animation, animation::WINDOW_ID),
+        (PanelId::Ecs, ecs::WINDOW_ID),
+    ] {
+        let open = world
+            .get_resource::<DebugUiState>()
+            .is_some_and(|state| state.is_next_panel_visible(panel));
+        if let Some(entity) = find(world, id) {
+            set_panel_open(world, entity, open);
+        }
+    }
+}
+
+fn find(world: &World, id: &str) -> Option<Entity> {
+    world
+        .get_resource::<ignit_ui::UiForest>()
+        .and_then(|forest| forest.find(&id.into()))
+}
+
 fn set_panel_open(world: &mut World, panel: Entity, open: bool) {
     let mut changed = false;
+    let mut opened = false;
     if let Some(store) = world.get_component_store_mut::<UiWidget>()
         && let Some(widget) = store.get_mut_store().get_component_mut(panel.index)
         && let UiWidgetSpec::FloatingWindow { open: value, .. } = &mut widget.spec
@@ -1597,14 +1655,45 @@ fn set_panel_open(world: &mut World, panel: Entity, open: bool) {
     {
         *value = open;
         changed = true;
+        opened = open;
     }
     if changed {
         mark_dirty(world, panel, UiDirty::LAYOUT | UiDirty::PAINT);
+    }
+    if opened {
+        raise_panel(world, panel);
     }
     // Keep the style in sync as well: once a widget is display:none it no
     // longer receives update_widgets work, so the open flag alone cannot
     // bring a closed window back.
     set_visible(world, panel, open);
+}
+
+/// Brings a newly opened panel above the other floating windows.
+///
+/// Panels are laid out at fixed starting positions and several overlap, so
+/// enabling a panel from the toolbar must also raise it. Otherwise the window
+/// opens underneath an already visible panel and appears to do nothing.
+fn raise_panel(world: &mut World, panel: Entity) {
+    let next = world
+        .get_resource_mut::<ignit_ui::UiWindowOrder>()
+        .map(|mut order| {
+            order.next = order.next.saturating_add(10_000);
+            order.next
+        })
+        .unwrap_or(10_000);
+
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(panel.index)
+        && widget.raise != next
+    {
+        widget.raise = next;
+        changed = true;
+    }
+    if changed {
+        mark_dirty(world, panel, UiDirty::LAYOUT);
+    }
 }
 
 fn set_visible(world: &mut World, root: Entity, visible: bool) {
@@ -1638,6 +1727,53 @@ fn mark_dirty(world: &mut World, entity: Entity, dirty: UiDirty) {
 mod tests {
     use super::*;
     use ignit_ecs_bridge::{FpsStats, PerformanceLogConfig};
+
+    #[test]
+    fn windows_follow_next_panel_flags_and_raise_when_opened() {
+        let mut world = World::new();
+        let mut state = DebugUiState::new(KeyCode::F1);
+        state.next_visible = true;
+        world.insert_resource(state);
+        let _ = build_document(&mut world).expect("document");
+
+        sync_windows(&mut world);
+
+        let performance = find(&world, PANEL_ID).expect("performance window");
+        let ecs = find(&world, ecs::WINDOW_ID).expect("ecs window");
+        let performance_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(performance.index).cloned())
+            .and_then(|style| style.visible);
+        let ecs_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(ecs.index).cloned())
+            .and_then(|style| style.visible);
+        assert_eq!(performance_visible, Some(true));
+        assert_eq!(ecs_visible, Some(false));
+
+        world
+            .get_resource_mut::<DebugUiState>()
+            .unwrap()
+            .next_panels[PanelId::Animation.index()] = true;
+        sync_windows(&mut world);
+
+        let animation = find(&world, animation::WINDOW_ID).expect("animation window");
+        let animation_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(animation.index).cloned())
+            .and_then(|style| style.visible);
+        assert_eq!(animation_visible, Some(true));
+
+        let raise = |entity: Entity| {
+            world
+                .get_component_store::<UiWidget>()
+                .and_then(|store| store.get_component(entity.index).map(|widget| widget.raise))
+        };
+        assert!(
+            raise(animation) > raise(performance),
+            "a newly opened panel must be raised above the existing window"
+        );
+    }
 
     #[test]
     fn document_builds_with_a_hidden_performance_window() {
@@ -1711,8 +1847,11 @@ mod tests {
     fn performance_content_scrolls() {
         let mut world = World::new();
         let (root, _) = build_document(&mut world).expect("document");
-        crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Ecs), &mut world);
-        crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Animation), &mut world);
+        crate::handle_debug_message_world(DebugMessage::HideNextPanel(PanelId::Ecs), &mut world);
+        crate::handle_debug_message_world(
+            DebugMessage::HideNextPanel(PanelId::Animation),
+            &mut world,
+        );
         set_visible(&mut world, root, true);
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);

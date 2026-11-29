@@ -22,7 +22,7 @@ use ignit_ui::{
 
 use crate::state::{DebugMessage, DebugUiState, PanelId};
 
-const WINDOW_ID: &str = "debug_render_window";
+pub(super) const WINDOW_ID: &str = "debug_render_window";
 const LABEL_WIDTH: f32 = 142.0;
 const RADIO_LABEL_WIDTH: f32 = 112.0;
 const ROW_HEIGHT: f32 = 24.0;
@@ -885,7 +885,10 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
             .unwrap_or(false)
         }
         UiEvent::Action { action, .. } if action.name == "debug_render_hide" => {
-            crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Rendering), world);
+            crate::handle_debug_message_world(
+                DebugMessage::HideNextPanel(PanelId::Rendering),
+                world,
+            );
             true
         }
         _ => false,

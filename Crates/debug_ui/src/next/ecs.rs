@@ -12,7 +12,7 @@ use ignit_ui::{
 
 use crate::state::{DebugMessage, DebugUiState, PanelId};
 
-const WINDOW_ID: &str = "debug_ecs_window";
+pub(super) const WINDOW_ID: &str = "debug_ecs_window";
 const FILTER_ID: &str = "debug_ecs_filter";
 const STATUS_ID: &str = "debug_ecs_status";
 const SELECTED_ID: &str = "debug_ecs_selected";
@@ -284,7 +284,7 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
         UiEvent::Action { action, .. } => {
             let name = action.name.as_str();
             if name == "debug_ecs_hide" {
-                crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Ecs), world);
+                crate::handle_debug_message_world(DebugMessage::HideNextPanel(PanelId::Ecs), world);
                 return true;
             }
             if name == "debug_ecs_filter_clear" {
@@ -666,6 +666,10 @@ mod tests {
             .get_resource_mut::<DebugUiState>()
             .unwrap()
             .next_visible = true;
+        world
+            .get_resource_mut::<DebugUiState>()
+            .unwrap()
+            .next_panels[PanelId::Ecs.index()] = true;
         crate::next::set_visible(&mut world, root, true);
         refresh(&mut world);
 

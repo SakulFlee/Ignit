@@ -846,7 +846,7 @@ impl LayerRenderer for UiLayerRenderer {
     }
 
     fn submission(&self) -> OverlaySubmission {
-        OverlaySubmission::MainEncoder
+        OverlaySubmission::MainSubmit
     }
 
     fn debug_name(&self) -> &str {
@@ -860,19 +860,60 @@ impl LayerRenderer for UiLayerRenderer {
         let Some(draw) = ctx.ecs.get_resource::<UiDrawList>() else {
             return;
         };
-        let mut text = self.text.lock().expect("ui text mutex poisoned");
-        text.begin_frame();
-        self.renderer
-            .upload_atlas(ctx.device, ctx.queue, &mut text.atlas);
-        self.renderer.render(
+        self.render_draw(
             ctx.device,
             ctx.queue,
             encoder,
             ctx.target_view,
             &draw,
-            &mut text,
             ctx.ecs,
             ctx.screen_size,
+        );
+    }
+
+    fn render_main_submit(&mut self, ctx: RenderOverlayContext) -> Vec<wgpu::CommandBuffer> {
+        let Some(draw) = ctx.ecs.get_resource::<UiDrawList>() else {
+            return Vec::new();
+        };
+        let mut encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("ignit ui overlay"),
+            });
+        self.render_draw(
+            ctx.device,
+            ctx.queue,
+            &mut encoder,
+            ctx.target_view,
+            &draw,
+            ctx.ecs,
+            ctx.screen_size,
+        );
+        vec![encoder.finish()]
+    }
+}
+
+impl UiLayerRenderer {
+    /// Records the UI pass into `encoder`.
+    ///
+    /// Main-submit overlays record after every main-encoder layer, including
+    /// the debug renderer, so the debug UI stays above wireframes and bounds.
+    #[allow(clippy::too_many_arguments)]
+    fn render_draw(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        target: &wgpu::TextureView,
+        draw: &UiDrawList,
+        world: &World,
+        screen: (f32, f32),
+    ) {
+        let mut text = self.text.lock().expect("ui text mutex poisoned");
+        text.begin_frame();
+        self.renderer.upload_atlas(device, queue, &mut text.atlas);
+        self.renderer.render(
+            device, queue, encoder, target, draw, &mut text, world, screen,
         );
     }
 }

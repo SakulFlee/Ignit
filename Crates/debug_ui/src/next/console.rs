@@ -11,7 +11,7 @@ use crate::state::DebugUiState;
 
 const ROWS: usize = 80;
 
-const WINDOW_ID: &str = "debug_next_console_window";
+pub(super) const WINDOW_ID: &str = "debug_next_console_window";
 const ROW_PREFIX: &str = "debug_console_row_";
 
 pub(super) fn build() -> UiDocumentNode {

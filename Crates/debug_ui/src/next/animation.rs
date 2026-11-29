@@ -9,7 +9,7 @@ use ignit_ui::{
 
 use crate::state::{DebugMessage, DebugUiState, PanelId};
 
-const WINDOW_ID: &str = "debug_anim_window";
+pub(super) const WINDOW_ID: &str = "debug_anim_window";
 const ENTITY_PREFIX: &str = "debug_anim_entity_";
 const CLIP_PREFIX: &str = "debug_anim_clip_";
 const ROWS: usize = 12;
@@ -431,7 +431,10 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
             false
         }
         UiEvent::Action { action, .. } if action.name == "debug_anim_hide" => {
-            crate::handle_debug_message_world(DebugMessage::HidePanel(PanelId::Animation), world);
+            crate::handle_debug_message_world(
+                DebugMessage::HideNextPanel(PanelId::Animation),
+                world,
+            );
             true
         }
         UiEvent::ValueChanged { id, value, .. } => {
