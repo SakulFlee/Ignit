@@ -34,6 +34,7 @@ const STEP_DOWN_PREFIX: &str = "debug_ecs_step_down_";
 const STEP_UP_PREFIX: &str = "debug_ecs_step_up_";
 const APPLY_PREFIX: &str = "debug_ecs_apply_";
 const REMOVE_PREFIX: &str = "debug_ecs_remove_";
+const EXPAND_PREFIX: &str = "debug_ecs_expand_";
 
 /// Fixed number of entity rows built once and reused by refreshing their text.
 const ENTITY_ROWS: usize = 48;
@@ -47,6 +48,8 @@ const DETAIL_ROWS: usize = 20;
 /// A world with hundreds of thousands of entities would otherwise stall the
 /// UI thread formatting labels and walking component stores every refresh.
 const MAX_SCANNED_ENTITIES: usize = 2_000;
+/// Character budget when the user expands a read-only component preview.
+const EXPANDED_PREVIEW_CHARS: usize = 8_192;
 
 pub(super) fn build() -> UiDocumentNode {
     let left = UiDocumentNode::new("debug_ecs_left")
@@ -299,6 +302,7 @@ fn detail_list() -> UiDocumentNode {
         let step_up_id = format!("{STEP_UP_PREFIX}{index}");
         let apply_id = format!("{APPLY_PREFIX}{index}");
         let remove_id = format!("{REMOVE_PREFIX}{index}");
+        let expand_id = format!("{EXPAND_PREFIX}{index}");
         let input_row_id = format!("{DETAIL_INPUT_ROW_PREFIX}{index}");
 
         list = list.child(
@@ -457,6 +461,26 @@ fn detail_list() -> UiDocumentNode {
                                 .child(
                                     UiDocumentNode::new(format!("{REMOVE_PREFIX}{index}_label"))
                                         .text("×")
+                                        .style(field_button_label_style()),
+                                ),
+                        )
+                        .child(
+                            UiDocumentNode::new(expand_id)
+                                .layout(
+                                    UiLayout::row()
+                                        .size(70.0, 20.0)
+                                        .justify(ignit_ui::UiJustify::Center)
+                                        .align_items(ignit_ui::UiAlign::Center),
+                                )
+                                .widget(UiWidgetSpec::Button {
+                                    label: "show all".into(),
+                                })
+                                .action(UiAction::new(format!("{EXPAND_PREFIX}{index}")))
+                                .focusable()
+                                .style(field_button_style(false))
+                                .child(
+                                    UiDocumentNode::new(format!("{EXPAND_PREFIX}{index}_label"))
+                                        .text("show all")
                                         .style(field_button_label_style()),
                                 ),
                         ),
@@ -652,6 +676,23 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 crate::handle_debug_message_world(DebugMessage::ApplyField(key), world);
                 return true;
             }
+            if let Some(index) = row_index(name, EXPAND_PREFIX) {
+                let entity = world
+                    .get_resource::<DebugUiState>()
+                    .and_then(|state| state.selected)
+                    .filter(|entity| world.is_valid(entity));
+                let type_id = selected_detail(world, index).and_then(|detail| detail.type_id);
+                if let (Some(entity), Some(type_id)) = (entity, type_id)
+                    && let Some(mut state) = world.get_resource_mut::<DebugUiState>()
+                {
+                    let key = (entity, type_id);
+                    if !state.expanded_details.remove(&key) {
+                        state.expanded_details.insert(key);
+                    }
+                    state.dirty = true;
+                }
+                return true;
+            }
             if let Some(index) = row_index(name, APPLY_PREFIX) {
                 if let Some(key) = selected_detail(world, index).and_then(|detail| detail.key) {
                     crate::handle_debug_message_world(DebugMessage::ApplyField(key), world);
@@ -771,7 +812,7 @@ pub(super) fn refresh(world: &mut World) {
             EditableFieldKind::Number | EditableFieldKind::Numbers
         );
         let has_steps = matches!(detail.kind, EditableFieldKind::Number);
-        let input_row_visible = detail.editable;
+        let input_row_visible = detail.editable || detail.expandable;
         set_visible_by_id(
             world,
             &format!("{DETAIL_INPUT_ROW_PREFIX}{index}"),
@@ -780,35 +821,49 @@ pub(super) fn refresh(world: &mut World) {
         set_visible_by_id(
             world,
             &format!("{FIELD_PREFIX}{index}"),
-            input_row_visible && !is_options,
+            detail.editable && !is_options,
         );
         set_visible_by_id(
             world,
             &format!("{OPTION_PREFIX}{index}"),
-            input_row_visible && is_options,
+            detail.editable && is_options,
         );
         set_visible_by_id(
             world,
             &format!("{STEP_DOWN_PREFIX}{index}"),
-            input_row_visible && has_steps,
+            detail.editable && has_steps,
         );
         set_visible_by_id(
             world,
             &format!("{STEP_UP_PREFIX}{index}"),
-            input_row_visible && has_steps,
+            detail.editable && has_steps,
         );
         set_visible_by_id(
             world,
             &format!("{APPLY_PREFIX}{index}"),
-            input_row_visible && !is_options,
+            detail.editable && !is_options,
         );
         set_visible_by_id(
             world,
             &format!("{REMOVE_PREFIX}{index}"),
             detail.remove_instance,
         );
+        set_visible_by_id(world, &format!("{EXPAND_PREFIX}{index}"), detail.expandable);
+        if detail.expandable {
+            super::set_text(
+                world,
+                &format!("{EXPAND_PREFIX}{index}_label"),
+                if detail.expanded {
+                    "show less".to_string()
+                } else {
+                    "show all".to_string()
+                },
+            );
+        }
 
-        if input_row_visible && let Some(key) = detail.key.as_ref() {
+        if detail.editable
+            && let Some(key) = detail.key.as_ref()
+        {
             let buffer = world.get_resource::<DebugUiState>().map_or_else(
                 || detail.value.clone(),
                 |state| state.field_buffer(key, &detail.value),
@@ -850,10 +905,13 @@ pub(super) fn refresh(world: &mut World) {
 #[derive(Clone)]
 struct DetailField {
     key: Option<FieldKey>,
+    type_id: Option<TypeId>,
     label: String,
     value: String,
     kind: EditableFieldKind,
     editable: bool,
+    expandable: bool,
+    expanded: bool,
     remove_instance: bool,
 }
 
@@ -890,10 +948,13 @@ fn detail_fields(world: &World, entity: &Entity) -> Vec<DetailField> {
                     type_id == TypeId::of::<ModelInstances>() && field.id.ends_with("/position");
                 rows.push(DetailField {
                     key: Some(FieldKey::new(*entity, type_id, field.id)),
+                    type_id: Some(type_id),
                     label: format!("{} · {}", short_type_name(name), field.label),
                     value: field.value,
                     kind: field.kind,
                     editable: true,
+                    expandable: false,
+                    expanded: false,
                     remove_instance,
                 });
             }
@@ -904,10 +965,13 @@ fn detail_fields(world: &World, entity: &Entity) -> Vec<DetailField> {
             match value {
                 Some(value) => rows.push(DetailField {
                     key: Some(FieldKey::new(*entity, type_id, String::new())),
+                    type_id: Some(type_id),
                     label: short_type_name(name),
                     value,
                     kind: EditableFieldKind::Text,
                     editable: true,
+                    expandable: false,
+                    expanded: false,
                     remove_instance: false,
                 }),
                 None => rows.push(read_only_detail(world, entity, type_id, name)),
@@ -926,16 +990,28 @@ fn read_only_detail(
     type_id: TypeId,
     name: &'static str,
 ) -> DetailField {
-    let value = world
-        .component_debug_pretty_preview(type_id, entity, VALUE_PREVIEW_CHARS)
+    let expanded = world
+        .get_resource::<DebugUiState>()
+        .is_some_and(|state| state.expanded_details.contains(&(*entity, type_id)));
+    let budget = if expanded {
+        EXPANDED_PREVIEW_CHARS
+    } else {
+        VALUE_PREVIEW_CHARS
+    };
+    let raw = world
+        .component_debug_pretty_preview(type_id, entity, budget)
         .unwrap_or_else(|| "<unavailable>".to_string());
-    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated = raw.ends_with('…');
+    let value = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     DetailField {
         key: None,
+        type_id: Some(type_id),
         label: format!("{}\n{value}", short_type_name(name)),
         value,
         kind: EditableFieldKind::Text,
         editable: false,
+        expandable: truncated || expanded,
+        expanded,
         remove_instance: false,
     }
 }
@@ -1740,6 +1816,45 @@ mod tests {
             })
             .expect("camera aspect");
         assert!((aspect - (16.0 / 9.0 + 0.1)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn long_read_only_previews_can_be_expanded() {
+        #[derive(Debug)]
+        #[allow(dead_code)]
+        struct LongPreview(String);
+
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, LongPreview("value ".repeat(80)))
+            .expect("long preview attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (_, panel) = build_document(&mut world).expect("document");
+        let collapsed = detail_fields(&world, &entity);
+        assert!(collapsed[0].expandable);
+        assert!(collapsed[0].value.ends_with('…'));
+
+        let expand = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{EXPAND_PREFIX}0").into())
+            .expect("expand button");
+        send(
+            &mut world,
+            UiEvent::Action {
+                entity: expand,
+                id: UiId::from(format!("{EXPAND_PREFIX}0")),
+                action: UiAction::new(format!("{EXPAND_PREFIX}0")),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+
+        let expanded = detail_fields(&world, &entity);
+        assert!(expanded[0].expanded);
+        assert!(!expanded[0].value.ends_with('…'));
+        assert!(expanded[0].value.len() > collapsed[0].value.len());
     }
 
     #[test]
