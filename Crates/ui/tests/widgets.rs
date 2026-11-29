@@ -1898,7 +1898,7 @@ fn open_dropdown_height_matches_its_options() {
     let opened = rect(&world, entity);
     assert_eq!(
         opened.rect.height,
-        38.0 + 8.0 * 24.0,
+        start.rect.height + 8.0 * 24.0,
         "height {}",
         opened.rect.height
     );

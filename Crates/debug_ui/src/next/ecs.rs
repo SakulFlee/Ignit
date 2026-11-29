@@ -69,6 +69,7 @@ pub(super) fn build() -> UiDocumentNode {
     let right = UiDocumentNode::new("debug_ecs_right")
         .layout(UiLayout {
             flex_grow: 1.0,
+            min_width: UiDimension::Length(0.0),
             ..UiLayout::column().height_full().gap(4.0)
         })
         .child(selected_section())
@@ -220,6 +221,7 @@ fn selected_section() -> UiDocumentNode {
             UiDocumentNode::new(SELECTED_ID)
                 .layout(UiLayout {
                     flex_grow: 1.0,
+                    min_width: UiDimension::Length(0.0),
                     ..Default::default()
                 })
                 .text("No entity selected")
@@ -283,6 +285,7 @@ fn selected_footer() -> UiDocumentNode {
 fn detail_list() -> UiDocumentNode {
     let mut list = UiDocumentNode::new("debug_ecs_detail_scroll").layout(UiLayout {
         flex_grow: 1.0,
+        min_width: UiDimension::Length(0.0),
         min_height: UiDimension::Length(0.0),
         ..UiLayout::column().width_full().gap(2.0)
     });
@@ -300,8 +303,9 @@ fn detail_list() -> UiDocumentNode {
 
         list = list.child(
             UiDocumentNode::new(format!("{DETAIL_PREFIX}{index}"))
-                .layout(
-                    UiLayout::column()
+                .layout(UiLayout {
+                    min_width: UiDimension::Length(0.0),
+                    ..UiLayout::column()
                         .width_full()
                         .gap(2.0)
                         .padding_edges(UiEdges {
@@ -310,13 +314,14 @@ fn detail_list() -> UiDocumentNode {
                             top: ignit_ui::UiLengthPercentage::Zero,
                             bottom: ignit_ui::UiLengthPercentage::Length(8.0),
                         })
-                        .shrink(0.0),
-                )
+                        .shrink(0.0)
+                })
                 .style(detail_row_style(false))
                 .child(
                     UiDocumentNode::new(label_id)
                         .layout(UiLayout {
                             width: UiDimension::Percent(100.0),
+                            min_width: UiDimension::Length(0.0),
                             min_height: UiDimension::Length(14.0),
                             flex_shrink: 0.0,
                             ..Default::default()
@@ -326,13 +331,17 @@ fn detail_list() -> UiDocumentNode {
                 )
                 .child(
                     UiDocumentNode::new(input_row_id)
-                        .layout(UiLayout::row().width_full().gap(4.0).shrink(0.0))
+                        .layout(UiLayout {
+                            min_width: UiDimension::Length(0.0),
+                            ..UiLayout::row().width_full().gap(4.0).shrink(0.0)
+                        })
                         .style(UiStyle::default().visible(false))
                         .child(
                             UiDocumentNode::new(input_id)
                                 .layout(
                                     UiLayout {
                                         flex_grow: 1.0,
+                                        min_width: UiDimension::Length(0.0),
                                         height: UiDimension::Length(24.0),
                                         ..Default::default()
                                     }
@@ -356,7 +365,8 @@ fn detail_list() -> UiDocumentNode {
                             UiDocumentNode::new(option_id)
                                 .layout(UiLayout {
                                     flex_grow: 1.0,
-                                    height: UiDimension::Length(38.0),
+                                    min_width: UiDimension::Length(0.0),
+                                    height: UiDimension::Length(28.0),
                                     ..Default::default()
                                 })
                                 .widget(UiWidgetSpec::Dropdown {
@@ -1730,5 +1740,48 @@ mod tests {
             })
             .expect("camera aspect");
         assert!((aspect - (16.0 / 9.0 + 0.1)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn read_only_previews_wrap_inside_the_detail_list() {
+        #[derive(Debug)]
+        #[allow(dead_code)]
+        struct LongPreview(String);
+
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, LongPreview("value ".repeat(80)))
+            .expect("long preview attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (root, _) = build_document(&mut world).expect("document");
+        world.get_resource_mut::<DebugUiState>().unwrap().visible = true;
+        crate::next::set_visible(&mut world, root, true);
+        refresh(&mut world);
+
+        let mut text = ignit_ui_text::TextEngine::new();
+        ignit_ui::update(&mut world, &mut text);
+
+        let label = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{DETAIL_LABEL_PREFIX}0").into())
+            .expect("detail label");
+        let computed = world
+            .get_component_store::<ignit_ui::UiComputed>()
+            .and_then(|store| store.get_component(label.index).copied())
+            .expect("label layout");
+        assert!(
+            computed.rect.height > 30.0,
+            "a long preview should wrap onto several lines, height was {} (width {})",
+            computed.rect.height,
+            computed.rect.width
+        );
+        assert!(
+            computed.rect.width < 450.0,
+            "the detail column should stay inside the window, width was {}",
+            computed.rect.width
+        );
     }
 }
