@@ -322,7 +322,6 @@ fn text_box_edits_when_focused() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn only_text_fields_capture_game_text_input() {
     let mut world = World::new();
     init(&mut world);
@@ -344,6 +343,7 @@ fn only_text_fields_capture_game_text_input() {
                     value: String::new(),
                     placeholder: String::new(),
                     multiline: false,
+                    numeric: false,
                 })
                 .focusable(),
         );

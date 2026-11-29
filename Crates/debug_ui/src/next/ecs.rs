@@ -1842,7 +1842,14 @@ mod tests {
         world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
 
         let (root, _) = build_document(&mut world).expect("document");
-        world.get_resource_mut::<DebugUiState>().unwrap().visible = true;
+        world
+            .get_resource_mut::<DebugUiState>()
+            .unwrap()
+            .next_visible = true;
+        world
+            .get_resource_mut::<DebugUiState>()
+            .unwrap()
+            .next_panels[PanelId::Ecs.index()] = true;
         crate::next::set_visible(&mut world, root, true);
         refresh(&mut world);
 
