@@ -49,7 +49,7 @@ const DETAIL_ROWS: usize = 20;
 /// UI thread formatting labels and walking component stores every refresh.
 const MAX_SCANNED_ENTITIES: usize = 2_000;
 /// Character budget when the user expands a read-only component preview.
-const EXPANDED_PREVIEW_CHARS: usize = 8_192;
+const EXPANDED_PREVIEW_CHARS: usize = 16_384;
 
 pub(super) fn build() -> UiDocumentNode {
     let left = UiDocumentNode::new("debug_ecs_left")
@@ -966,7 +966,7 @@ fn read_only_detail(
         VALUE_PREVIEW_CHARS
     };
     let raw = world
-        .component_debug_pretty_preview(type_id, entity, budget)
+        .component_debug_preview(type_id, entity, budget)
         .unwrap_or_else(|| "<unavailable>".to_string());
     let truncated = raw.ends_with('…');
     let value = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -979,7 +979,7 @@ fn read_only_detail(
     DetailField {
         key: None,
         type_id: Some(type_id),
-        label: format!("{}{marker}\n{value}", short_type_name(name)),
+        label: format!("{}\n{value}{marker}", short_type_name(name)),
         value,
         kind: EditableFieldKind::Text,
         editable: false,
