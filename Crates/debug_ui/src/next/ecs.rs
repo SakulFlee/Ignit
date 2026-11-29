@@ -302,7 +302,6 @@ fn detail_list() -> UiDocumentNode {
         let step_up_id = format!("{STEP_UP_PREFIX}{index}");
         let apply_id = format!("{APPLY_PREFIX}{index}");
         let remove_id = format!("{REMOVE_PREFIX}{index}");
-        let expand_id = format!("{EXPAND_PREFIX}{index}");
         let input_row_id = format!("{DETAIL_INPUT_ROW_PREFIX}{index}");
 
         list = list.child(
@@ -331,6 +330,7 @@ fn detail_list() -> UiDocumentNode {
                             ..Default::default()
                         })
                         .text("")
+                        .action(UiAction::new(format!("{EXPAND_PREFIX}{index}")))
                         .style(field_label_style()),
                 )
                 .child(
@@ -461,26 +461,6 @@ fn detail_list() -> UiDocumentNode {
                                 .child(
                                     UiDocumentNode::new(format!("{REMOVE_PREFIX}{index}_label"))
                                         .text("×")
-                                        .style(field_button_label_style()),
-                                ),
-                        )
-                        .child(
-                            UiDocumentNode::new(expand_id)
-                                .layout(
-                                    UiLayout::row()
-                                        .size(70.0, 20.0)
-                                        .justify(ignit_ui::UiJustify::Center)
-                                        .align_items(ignit_ui::UiAlign::Center),
-                                )
-                                .widget(UiWidgetSpec::Button {
-                                    label: "show all".into(),
-                                })
-                                .action(UiAction::new(format!("{EXPAND_PREFIX}{index}")))
-                                .focusable()
-                                .style(field_button_style(false))
-                                .child(
-                                    UiDocumentNode::new(format!("{EXPAND_PREFIX}{index}_label"))
-                                        .text("show all")
                                         .style(field_button_label_style()),
                                 ),
                         ),
@@ -812,7 +792,7 @@ pub(super) fn refresh(world: &mut World) {
             EditableFieldKind::Number | EditableFieldKind::Numbers
         );
         let has_steps = matches!(detail.kind, EditableFieldKind::Number);
-        let input_row_visible = detail.editable || detail.expandable;
+        let input_row_visible = detail.editable;
         set_visible_by_id(
             world,
             &format!("{DETAIL_INPUT_ROW_PREFIX}{index}"),
@@ -848,18 +828,11 @@ pub(super) fn refresh(world: &mut World) {
             &format!("{REMOVE_PREFIX}{index}"),
             detail.remove_instance,
         );
-        set_visible_by_id(world, &format!("{EXPAND_PREFIX}{index}"), detail.expandable);
-        if detail.expandable {
-            super::set_text(
-                world,
-                &format!("{EXPAND_PREFIX}{index}_label"),
-                if detail.expanded {
-                    "show less".to_string()
-                } else {
-                    "show all".to_string()
-                },
-            );
-        }
+        set_visible_by_id(
+            world,
+            &format!("{REMOVE_PREFIX}{index}"),
+            detail.remove_instance,
+        );
 
         if detail.editable
             && let Some(key) = detail.key.as_ref()
@@ -910,8 +883,6 @@ struct DetailField {
     value: String,
     kind: EditableFieldKind,
     editable: bool,
-    expandable: bool,
-    expanded: bool,
     remove_instance: bool,
 }
 
@@ -953,8 +924,6 @@ fn detail_fields(world: &World, entity: &Entity) -> Vec<DetailField> {
                     value: field.value,
                     kind: field.kind,
                     editable: true,
-                    expandable: false,
-                    expanded: false,
                     remove_instance,
                 });
             }
@@ -970,8 +939,6 @@ fn detail_fields(world: &World, entity: &Entity) -> Vec<DetailField> {
                     value,
                     kind: EditableFieldKind::Text,
                     editable: true,
-                    expandable: false,
-                    expanded: false,
                     remove_instance: false,
                 }),
                 None => rows.push(read_only_detail(world, entity, type_id, name)),
@@ -1003,15 +970,19 @@ fn read_only_detail(
         .unwrap_or_else(|| "<unavailable>".to_string());
     let truncated = raw.ends_with('…');
     let value = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let expandable = truncated || expanded;
+    let marker = if expandable {
+        if expanded { "  [-]" } else { "  [+]" }
+    } else {
+        ""
+    };
     DetailField {
         key: None,
         type_id: Some(type_id),
-        label: format!("{}\n{value}", short_type_name(name)),
+        label: format!("{}{marker}\n{value}", short_type_name(name)),
         value,
         kind: EditableFieldKind::Text,
         editable: false,
-        expandable: truncated || expanded,
-        expanded,
         remove_instance: false,
     }
 }
@@ -1833,18 +1804,18 @@ mod tests {
 
         let (_, panel) = build_document(&mut world).expect("document");
         let collapsed = detail_fields(&world, &entity);
-        assert!(collapsed[0].expandable);
+        assert!(collapsed[0].label.contains("[+]"));
         assert!(collapsed[0].value.ends_with('…'));
 
-        let expand = world
+        let label = world
             .get_resource::<ignit_ui::UiForest>()
             .unwrap()
-            .find(&format!("{EXPAND_PREFIX}0").into())
-            .expect("expand button");
+            .find(&format!("{DETAIL_LABEL_PREFIX}0").into())
+            .expect("detail label");
         send(
             &mut world,
             UiEvent::Action {
-                entity: expand,
+                entity: label,
                 id: UiId::from(format!("{EXPAND_PREFIX}0")),
                 action: UiAction::new(format!("{EXPAND_PREFIX}0")),
             },
@@ -1852,7 +1823,7 @@ mod tests {
         crate::next::handle_events(&mut world, panel);
 
         let expanded = detail_fields(&world, &entity);
-        assert!(expanded[0].expanded);
+        assert!(expanded[0].label.contains("[-]"));
         assert!(!expanded[0].value.ends_with('…'));
         assert!(expanded[0].value.len() > collapsed[0].value.len());
     }
