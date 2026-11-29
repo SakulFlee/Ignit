@@ -80,12 +80,18 @@ pub enum DebugMessage {
     TogglePanel(PanelId),
     /// Close one panel's window.
     HidePanel(PanelId),
+    /// Flip a panel's visibility in the new-UI overlay.
+    ToggleNextPanel(PanelId),
+    /// Close one panel's window in the new-UI overlay.
+    HideNextPanel(PanelId),
     /// Show the overlay and restore every panel. Used by the mobile touch
     /// toggle, where no keyboard is available to press the toggle key.
     ShowDebugUi,
     /// Hide the whole overlay. Used by the tabbed layout, which has no title
     /// bars to close.
     HideDebugUi,
+    /// Hide only the new-UI overlay.
+    HideDebugUiNext,
     /// Select the 3D scene anti-aliasing mode.
     SetAntiAliasing(AntiAliasing),
     /// Display a raw render-stage buffer.
@@ -369,6 +375,22 @@ pub struct DebugUiState {
     /// `IntoSystem` impl taking two `ResMut` parameters, so a toggle system
     /// cannot update two resources at once.
     toggle_was_pressed: bool,
+    /// Whether the new-UI overlay is being shown.
+    ///
+    /// Kept separate from [`Self::visible`] so the iced overlay and the new
+    /// overlay can be toggled independently while both are registered.
+    pub next_visible: bool,
+    /// Per-panel visibility for the new-UI overlay.
+    ///
+    /// The iced overlay keeps its own [`Self::panels`] array. Keeping them
+    /// separate lets the new overlay start with just Performance while the
+    /// iced layout keeps all five windows available for comparison.
+    pub next_panels: [bool; PANEL_COUNT],
+    /// The new-UI overlay's toggle key.
+    pub next_toggle_key: winit::keyboard::KeyCode,
+    /// Whether the new-UI toggle key was down on the previous frame, for edge
+    /// detection.
+    next_toggle_was_pressed: bool,
 }
 
 impl DebugUiState {
@@ -394,6 +416,10 @@ impl DebugUiState {
             dirty: true,
             toggle_key,
             toggle_was_pressed: false,
+            next_visible: false,
+            next_panels: [true, false, false, false, false],
+            next_toggle_key: toggle_key,
+            next_toggle_was_pressed: false,
         }
     }
 
@@ -422,12 +448,25 @@ impl DebugUiState {
         self.visible && self.panel_enabled(panel)
     }
 
+    /// Whether the new-UI overlay's `panel` should be drawn.
+    pub fn is_next_panel_visible(&self, panel: PanelId) -> bool {
+        self.next_visible && self.next_panels[panel.index()]
+    }
+
     fn panel_enabled(&self, panel: PanelId) -> bool {
         self.panels[panel.index()]
     }
 
     fn set_panel_enabled(&mut self, panel: PanelId, enabled: bool) {
         self.panels[panel.index()] = enabled;
+    }
+
+    fn next_panel_enabled(&self, panel: PanelId) -> bool {
+        self.next_panels[panel.index()]
+    }
+
+    fn set_next_panel_enabled(&mut self, panel: PanelId, enabled: bool) {
+        self.next_panels[panel.index()] = enabled;
     }
 
     /// Whether `entity`'s component list is expanded.
@@ -450,6 +489,23 @@ impl DebugUiState {
         // Always hide/show, preserving the current panel selection. The
         // toolbar is the explicit way to open additional panels.
         self.visible = !self.visible;
+        self.dirty = true;
+    }
+
+    /// Whether the new-UI toggle key was down on the previous frame.
+    pub fn next_toggle_was_pressed(&self) -> bool {
+        self.next_toggle_was_pressed
+    }
+
+    /// Records the new-UI toggle key's state for the next frame's edge
+    /// detection.
+    pub fn set_next_toggle_was_pressed(&mut self, pressed: bool) {
+        self.next_toggle_was_pressed = pressed;
+    }
+
+    /// Flips the new-UI overlay's visibility.
+    pub fn toggle_next_visibility(&mut self) {
+        self.next_visible = !self.next_visible;
         self.dirty = true;
     }
 
@@ -580,6 +636,15 @@ impl DebugUiState {
                 self.set_panel_enabled(*panel, false);
                 self.dirty = true;
             }
+            DebugMessage::ToggleNextPanel(panel) => {
+                let enabled = self.next_panel_enabled(*panel);
+                self.set_next_panel_enabled(*panel, !enabled);
+                self.dirty = true;
+            }
+            DebugMessage::HideNextPanel(panel) => {
+                self.set_next_panel_enabled(*panel, false);
+                self.dirty = true;
+            }
             DebugMessage::ShowDebugUi => {
                 self.visible = true;
                 self.panels = [true; PANEL_COUNT];
@@ -587,6 +652,10 @@ impl DebugUiState {
             }
             DebugMessage::HideDebugUi => {
                 self.visible = false;
+                self.dirty = true;
+            }
+            DebugMessage::HideDebugUiNext => {
+                self.next_visible = false;
                 self.dirty = true;
             }
             DebugMessage::SetAntiAliasing(_)
@@ -681,6 +750,44 @@ mod tests {
         assert!(!state.is_panel_visible(PanelId::Performance));
         assert!(state.panels[1], "ECS panel enabled");
         assert_eq!(state.panels.len(), PANEL_COUNT);
+    }
+
+    #[test]
+    fn iced_and_next_overlays_toggle_independently() {
+        let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
+        state.next_toggle_key = winit::keyboard::KeyCode::F2;
+
+        state.toggle_visibility();
+        state.toggle_next_visibility();
+
+        assert!(state.visible);
+        assert!(state.next_visible);
+        assert!(state.is_panel_visible(PanelId::Performance));
+        assert!(state.is_next_panel_visible(PanelId::Performance));
+
+        state.toggle_visibility();
+
+        assert!(!state.visible);
+        assert!(state.next_visible);
+        assert!(!state.is_panel_visible(PanelId::Performance));
+        assert!(state.is_next_panel_visible(PanelId::Performance));
+    }
+
+    #[test]
+    fn the_new_overlay_starts_with_only_the_performance_panel() {
+        let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
+        state.next_visible = true;
+
+        assert!(state.is_next_panel_visible(PanelId::Performance));
+        assert!(!state.is_next_panel_visible(PanelId::Ecs));
+        assert!(!state.is_next_panel_visible(PanelId::Console));
+        assert!(!state.is_next_panel_visible(PanelId::Rendering));
+        assert!(!state.is_next_panel_visible(PanelId::Animation));
+
+        state.apply(&DebugMessage::ToggleNextPanel(PanelId::Animation));
+        assert!(state.is_next_panel_visible(PanelId::Animation));
+        state.apply(&DebugMessage::HideNextPanel(PanelId::Animation));
+        assert!(!state.is_next_panel_visible(PanelId::Animation));
     }
 
     #[test]

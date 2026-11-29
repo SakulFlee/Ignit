@@ -10,8 +10,11 @@ use log::LevelFilter;
 use crate::state::DebugUiState;
 
 const ROWS: usize = 80;
+/// Keep a single log line bounded so a pathological message cannot dominate
+/// shaping and layout work for the whole panel.
+const MAX_MESSAGE_CHARS: usize = 512;
 
-const WINDOW_ID: &str = "debug_next_console_window";
+pub(super) const WINDOW_ID: &str = "debug_next_console_window";
 const ROW_PREFIX: &str = "debug_console_row_";
 
 pub(super) fn build() -> UiDocumentNode {
@@ -146,6 +149,11 @@ pub(super) fn refresh(world: &mut World) {
         };
         if let Some((level, target, message)) = lines.get(index) {
             let message = message.replace(['\n', '\r'], " ");
+            let mut chars = message.chars();
+            let mut message = chars.by_ref().take(MAX_MESSAGE_CHARS).collect::<String>();
+            if chars.next().is_some() {
+                message.push('…');
+            }
             super::set_text(world, &id, format!("[{level}] {target}: {message}"));
             set_row_style(world, entity, Some(level_color(*level)));
         } else {
@@ -155,7 +163,7 @@ pub(super) fn refresh(world: &mut World) {
 
     let open = world
         .get_resource::<DebugUiState>()
-        .map(|state| state.is_panel_visible(crate::state::PanelId::Console))
+        .map(|state| state.is_next_panel_visible(crate::state::PanelId::Console))
         .unwrap_or(false);
     if let Some(entity) = world
         .get_resource::<ignit_ui::UiForest>()
@@ -186,13 +194,15 @@ fn set_row_style(world: &mut World, entity: Entity, color: Option<UiColor>) {
         Some(UiColor::Rgba(color)) => UiStyle::default().padding_text(UiTextStyle {
             size: 10.0,
             color: UiColor::Rgba(color),
-            wrap: ignit_ui::UiTextWrap::Word,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ellipsis: true,
             ..Default::default()
         }),
         Some(color) => UiStyle::default().padding_text(UiTextStyle {
             size: 10.0,
             color,
-            wrap: ignit_ui::UiTextWrap::Word,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ellipsis: true,
             ..Default::default()
         }),
         None => UiStyle {

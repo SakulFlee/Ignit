@@ -232,14 +232,11 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
         capture.keyboard = true;
     }
 
-    if let Some(entity) = focused {
+    if let Some(_entity) = focused {
         capture.keyboard = true;
-        if world
-            .get_component_store::<UiText>()
-            .is_some_and(|store| store.get_component(entity.index).is_some())
-        {
-            capture.text = true;
-        }
+        // Only an actual text field owns text input. Buttons and labels can
+        // receive focus from a click, but they must not mask game hotkeys.
+        capture.text = editing;
     }
     if hit.is_some() {
         capture.pointer = true;
