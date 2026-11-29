@@ -245,6 +245,8 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
         .and_then(|state| state.focused);
 
     let entities: Vec<Entity> = world.entities().collect();
+    let pointer_target = crate::input::hit_test(world, input.pointer).map(|hit| hit.entity);
+    let top_floating = top_floating_at(world, input.pointer);
     let mut changes: Vec<(Entity, UiWidget, Option<UiEvent>)> = Vec::new();
     let mut text_changes: Vec<(Entity, String)> = Vec::new();
 
@@ -290,7 +292,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 });
             }
             UiWidgetSpec::Slider { value, min, max } => {
-                if input.primary_pressed && rect.rect.contains(input.pointer) {
+                if input.primary_pressed && pointer_target == Some(entity) {
                     widget.dragging = true;
                 }
                 if widget.dragging && input.primary_down && rect.rect.width > 0.0 {
@@ -348,7 +350,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
 
                 let pointer_x = input.pointer.x - rect.content.x + widget.scroll_x;
                 let pointer_y = input.pointer.y - rect.content.y + widget.scroll_y;
-                if input.primary_pressed && rect.rect.contains(input.pointer) {
+                if input.primary_pressed && pointer_target == Some(entity) {
                     let next = measure.cursor_index(
                         &edited,
                         &edit_style,
@@ -757,7 +759,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 let grip = 18.0;
                 let on_grip = input.pointer.x >= rect.rect.x + rect.rect.width - grip
                     && input.pointer.y >= rect.rect.y + rect.rect.height - grip;
-                if input.primary_pressed && rect.rect.contains(input.pointer) {
+                if input.primary_pressed
+                    && rect.is_hit(input.pointer)
+                    && top_floating == Some(entity.index)
+                {
                     raise_floating(world, entity, &mut widget);
                     if on_grip {
                         widget.resizing = true;
@@ -948,6 +953,35 @@ fn move_widget(world: &mut World, entity: Entity, x: f32, y: f32) {
     layout.inset.top = UiDimension::Length(y);
     let _ = world.attach_component(&entity, layout);
     mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
+}
+
+/// The highest floating window whose visible rect contains `point`.
+///
+/// Hovering overlapping windows must target exactly one of them; otherwise
+/// every window under the pointer starts dragging on the same press.
+fn top_floating_at(world: &World, point: crate::geometry::UiPoint) -> Option<usize> {
+    let computed = world.get_component_store::<UiComputed>()?;
+    let widgets = world.get_component_store::<UiWidget>()?;
+    let mut best: Option<(i32, usize)> = None;
+    for entity in world.entities() {
+        let Some(rect) = computed.get_component(entity.index) else {
+            continue;
+        };
+        if !rect.is_hit(point) {
+            continue;
+        }
+        let Some(widget) = widgets.get_component(entity.index) else {
+            continue;
+        };
+        if !matches!(widget.spec, UiWidgetSpec::FloatingWindow { .. }) {
+            continue;
+        }
+        let key = (rect.z_index, entity.index);
+        if best.is_none_or(|best| key > best) {
+            best = Some(key);
+        }
+    }
+    best.map(|(_, index)| index)
 }
 
 fn raise_floating(world: &mut World, entity: Entity, widget: &mut UiWidget) {
