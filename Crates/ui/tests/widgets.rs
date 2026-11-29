@@ -1,9 +1,9 @@
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
     UiBuilder, UiClipboardResource, UiColor, UiComputed, UiDimension, UiDocumentNode,
-    UiDrawCommand, UiDrawList, UiFocusState, UiInputState, UiLayout, UiPoint, UiRect, UiSize,
-    UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget, UiWidgetSpec,
-    init, update,
+    UiDrawCommand, UiDrawList, UiFocusState, UiInputCapture, UiInputState, UiLayout, UiPoint,
+    UiRect, UiSize, UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView,
+    UiWidget, UiWidgetSpec, init, update,
 };
 
 struct TenPixelMeasure;
@@ -206,6 +206,69 @@ fn text_box_edits_when_focused() {
         panic!("unexpected widget");
     };
     assert_eq!(value, "hello");
+}
+
+#[test]
+fn only_text_fields_capture_game_text_input() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("root")
+        .layout(UiLayout::column().size(400.0, 300.0).padding(20.0).gap(8.0))
+        .child(
+            UiDocumentNode::new("button")
+                .layout(UiLayout::default().size(200.0, 30.0))
+                .text("Button")
+                .focusable()
+                .widget(UiWidgetSpec::Button {
+                    label: "Button".into(),
+                }),
+        )
+        .child(
+            UiDocumentNode::new("text")
+                .layout(UiLayout::default().size(200.0, 30.0))
+                .widget(UiWidgetSpec::TextBox {
+                    value: String::new(),
+                    placeholder: String::new(),
+                    multiline: false,
+                })
+                .focusable(),
+        );
+    root.view = Some(UiView::new(400.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let click = |world: &mut World, id: &str, text: &mut dyn UiTextMeasure| {
+        let rect = computed(world, id).rect;
+        world.insert_resource(UiInputState {
+            pointer: UiPoint::new(rect.x + 5.0, rect.y + 5.0),
+            primary_down: true,
+            primary_pressed: true,
+            ..Default::default()
+        });
+        update(world, text);
+        world.insert_resource(UiInputState {
+            pointer: UiPoint::new(rect.x + 5.0, rect.y + 5.0),
+            primary_released: true,
+            ..Default::default()
+        });
+        update(world, text);
+    };
+
+    click(&mut world, "button", &mut text);
+    let capture = world.get_resource::<UiInputCapture>().unwrap().clone();
+    assert!(capture.keyboard, "the button still owns keyboard focus");
+    assert!(
+        !capture.text,
+        "a focused button or label must not mask game hotkeys"
+    );
+
+    click(&mut world, "text", &mut text);
+    assert!(
+        world.get_resource::<UiInputCapture>().unwrap().text,
+        "a focused text field owns text input"
+    );
 }
 
 #[test]
