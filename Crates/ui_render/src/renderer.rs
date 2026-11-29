@@ -875,6 +875,9 @@ impl LayerRenderer for UiLayerRenderer {
         let Some(draw) = ctx.ecs.get_resource::<UiDrawList>() else {
             return Vec::new();
         };
+        if draw.commands.is_empty() {
+            return Vec::new();
+        }
         let mut encoder = ctx
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
