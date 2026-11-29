@@ -1,9 +1,9 @@
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
     UiBuilder, UiClipboardResource, UiColor, UiComputed, UiDimension, UiDocumentNode,
-    UiDrawCommand, UiDrawList, UiFocusState, UiInputCapture, UiInputState, UiLayout, UiPoint,
-    UiRect, UiSize, UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView,
-    UiWidget, UiWidgetSpec, init, update,
+    UiDrawCommand, UiDrawList, UiEdges, UiFocusState, UiInputCapture, UiInputState, UiLayout,
+    UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes,
+    UiView, UiWidget, UiWidgetSpec, init, update,
 };
 
 struct TenPixelMeasure;
@@ -165,6 +165,118 @@ fn slider_updates_while_dragging() {
         panic!("unexpected widget");
     };
     assert!(*value > 70.0);
+}
+
+#[test]
+fn overlapping_floating_windows_only_drag_the_top_one() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("root").layout(UiLayout::column().size(400.0, 300.0));
+    for id in ["back", "front"] {
+        root = root.child(
+            UiDocumentNode::new(id)
+                .layout(
+                    UiLayout::default()
+                        .size(200.0, 150.0)
+                        .absolute()
+                        .inset(UiEdges::all(UiDimension::Length(10.0))),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: id.into(),
+                    open: true,
+                }),
+        );
+    }
+    root.view = Some(UiView::new(400.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(20.0, 20.0),
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+
+    let dragging = |world: &World, id: &str| {
+        let entity = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&id.into())
+            .unwrap();
+        world
+            .get_component_store::<UiWidget>()
+            .unwrap()
+            .get_component(entity.index)
+            .unwrap()
+            .dragging
+    };
+    assert!(!dragging(&world, "back"), "the lower window must stay put");
+    assert!(dragging(&world, "front"), "the top window owns the drag");
+}
+
+#[test]
+fn clipped_slider_does_not_respond_to_pointer() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("root")
+        .layout(UiLayout::column().size(300.0, 300.0))
+        .child(
+            UiDocumentNode::new("scroll")
+                .layout(UiLayout::default().width(200.0).height(80.0))
+                .scroll()
+                .child(
+                    UiDocumentNode::new("spacer")
+                        .layout(UiLayout::default().height(120.0).shrink(0.0)),
+                )
+                .child(
+                    UiDocumentNode::new("slider")
+                        .layout(UiLayout::default().size(200.0, 24.0).shrink(0.0))
+                        .widget(UiWidgetSpec::Slider {
+                            value: 0.5,
+                            min: 0.0,
+                            max: 1.0,
+                        }),
+                ),
+        );
+    root.view = Some(UiView::new(300.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let scroll = computed(&world, "scroll").rect;
+    let slider = computed(&world, "slider").rect;
+    assert!(
+        slider.y >= scroll.y + scroll.height,
+        "slider starts clipped"
+    );
+
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(slider.x + 10.0, slider.y + 10.0),
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+
+    let entity = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"slider".into())
+        .unwrap();
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .cloned()
+        .unwrap();
+    assert!(!widget.dragging);
+    let UiWidgetSpec::Slider { value, .. } = widget.spec else {
+        panic!("unexpected widget");
+    };
+    assert_eq!(value, 0.5);
 }
 
 #[test]
