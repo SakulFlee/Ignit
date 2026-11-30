@@ -1,7 +1,8 @@
 //! New-UI animation debug panel (first slice).
 
+use ignit_debug_render::DebugToggleState;
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::{AnimationClips, AnimationPlayer};
+use ignit_ecs_bridge::{AnimationClips, AnimationPlayer, SkeletonComponent, SkinningMode};
 use ignit_ui::{
     UiAction, UiColor, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiStyle, UiTextStyle,
     UiWidget, UiWidgetSpec,
@@ -12,8 +13,12 @@ use crate::state::{DebugMessage, DebugUiState, PanelId};
 pub(super) const WINDOW_ID: &str = "debug_anim_window";
 const ENTITY_PREFIX: &str = "debug_anim_entity_";
 const CLIP_PREFIX: &str = "debug_anim_clip_";
-const ROWS: usize = 12;
-const CLIP_ROWS: usize = 8;
+const JOINT_PREFIX: &str = "debug_anim_joint_";
+const ROWS: usize = 64;
+const CLIP_ROWS: usize = 64;
+const JOINT_ROWS: usize = 64;
+/// Crossfade used when switching clips from the picker, in seconds.
+const CROSSFADE_SECS: f32 = 0.25;
 
 pub(super) fn build() -> UiDocumentNode {
     let mut left = UiDocumentNode::new("debug_anim_entities").layout(
@@ -23,6 +28,7 @@ pub(super) fn build() -> UiDocumentNode {
             .gap(2.0)
             .shrink(0.0),
     );
+    left = left.scroll();
     for index in 0..ROWS {
         left = left.child(
             UiDocumentNode::new(format!("{ENTITY_PREFIX}{index}"))
@@ -51,9 +57,25 @@ pub(super) fn build() -> UiDocumentNode {
         );
     }
 
+    let mut joints =
+        UiDocumentNode::new("debug_anim_joints").layout(UiLayout::column().width_full().gap(2.0));
+    for index in 0..JOINT_ROWS {
+        joints = joints.child(
+            UiDocumentNode::new(format!("{JOINT_PREFIX}{index}"))
+                .layout(UiLayout::default().width_full().height(20.0).shrink(0.0))
+                .widget(UiWidgetSpec::Button {
+                    label: String::new(),
+                })
+                .action(UiAction::new(format!("{JOINT_PREFIX}{index}")))
+                .focusable()
+                .style(row_style(false, false)),
+        );
+    }
+
     let right = UiDocumentNode::new("debug_anim_right")
         .layout(UiLayout {
             flex_grow: 1.0,
+            min_width: UiDimension::Length(0.0),
             ..UiLayout::column().height_full().gap(4.0)
         })
         .child(
@@ -98,6 +120,25 @@ pub(super) fn build() -> UiDocumentNode {
                 ),
         )
         .child(
+            UiDocumentNode::new("debug_anim_skinning_label")
+                .text("Skinning")
+                .style(text_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_anim_skinning")
+                .layout(UiLayout::default().width_full().height(28.0).shrink(0.0))
+                .widget(UiWidgetSpec::Dropdown {
+                    options: SkinningMode::ALL
+                        .iter()
+                        .map(|mode| mode.label().to_string())
+                        .collect(),
+                    selected: 0,
+                    open: false,
+                })
+                .focusable()
+                .style(dropdown_style()),
+        )
+        .child(
             UiDocumentNode::new("debug_anim_speed_label")
                 .text("Speed 1.00")
                 .style(text_style()),
@@ -137,7 +178,25 @@ pub(super) fn build() -> UiDocumentNode {
                 .text("Clips")
                 .style(text_style()),
         )
-        .child(clips);
+        .child(clips)
+        .child(
+            UiDocumentNode::new("debug_anim_crossfade")
+                .text(format!(
+                    "Clip switches crossfade over {CROSSFADE_SECS:.2}s."
+                ))
+                .style(note_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_anim_joint_heading")
+                .text("Skin weights")
+                .style(UiStyle::default().visible(false).padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                })),
+        )
+        .child(joints.style(UiStyle::default().visible(false)))
+        .scroll();
 
     let body = UiDocumentNode::new("debug_anim_body")
         .layout(
@@ -200,7 +259,24 @@ pub(super) fn build() -> UiDocumentNode {
 fn text_style() -> UiStyle {
     UiStyle::default().padding_text(UiTextStyle {
         size: 11.0,
+        wrap: ignit_ui::UiTextWrap::Word,
+        ..Default::default()
+    })
+}
+
+fn dropdown_style() -> UiStyle {
+    UiStyle::default().class("panel").padding_text(UiTextStyle {
+        size: 11.0,
         wrap: ignit_ui::UiTextWrap::NoWrap,
+        ..Default::default()
+    })
+}
+
+fn note_style() -> UiStyle {
+    UiStyle::default().padding_text(UiTextStyle {
+        size: 10.0,
+        color: UiColor::token("text_muted"),
+        wrap: ignit_ui::UiTextWrap::Word,
         ..Default::default()
     })
 }
@@ -321,6 +397,7 @@ pub(super) fn refresh(world: &mut World) {
         },
     );
     set_toggle(world, "debug_anim_loop", player.looping);
+    set_skinning(world, player.skinning);
     super::set_text(
         world,
         "debug_anim_speed_label",
@@ -376,6 +453,33 @@ pub(super) fn refresh(world: &mut World) {
             format!("Clips ({})", clips.len())
         },
     );
+    set_visible_by_id(world, "debug_anim_crossfade", clips.len() > 1);
+
+    let joints = skeleton_joints(world, selected);
+    let settings = world
+        .get_resource::<DebugToggleState>()
+        .map(|state| state.settings);
+    let weights_enabled = settings.is_some_and(|settings| settings.weights);
+    let show_joints = weights_enabled && !joints.is_empty();
+    set_visible_by_id(world, "debug_anim_joint_heading", show_joints);
+    set_visible_by_id(world, "debug_anim_joints", show_joints);
+    if show_joints {
+        let current = settings.and_then(|settings| settings.weight_joint);
+        super::set_text(
+            world,
+            "debug_anim_joint_heading",
+            format!("Skin weights ({})", joints.len()),
+        );
+        for index in 0..JOINT_ROWS {
+            let id = format!("{JOINT_PREFIX}{index}");
+            if let Some(joint) = joints.get(index) {
+                super::set_text(world, &id, joint.clone());
+                set_row_style(world, &id, true, current == Some(index));
+            } else {
+                set_row_style(world, &id, false, false);
+            }
+        }
+    }
 }
 
 pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
@@ -430,6 +534,19 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
             }
             false
         }
+        UiEvent::Action { action, .. } if action.name.starts_with(JOINT_PREFIX) => {
+            if let Some(index) = parse_index(&action.name, JOINT_PREFIX)
+                && let Some(entity) = selected_entity(world)
+                && let Some(joint) = skeleton_joints(world, entity).get(index).cloned()
+            {
+                crate::handle_debug_message_world(
+                    DebugMessage::SetAnimationWeightJoint { entity, joint },
+                    world,
+                );
+                return true;
+            }
+            false
+        }
         UiEvent::Action { action, .. } if action.name == "debug_anim_hide" => {
             crate::handle_debug_message_world(
                 DebugMessage::HideNextPanel(PanelId::Animation),
@@ -442,6 +559,17 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 return false;
             };
             match id.as_str() {
+                "debug_anim_skinning" => {
+                    if let Ok(index) = value.parse::<usize>()
+                        && let Some(mode) = SkinningMode::ALL.get(index).copied()
+                    {
+                        crate::handle_debug_message_world(
+                            DebugMessage::SetAnimationSkinning { entity, mode },
+                            world,
+                        );
+                        return true;
+                    }
+                }
                 "debug_anim_loop" => {
                     if let Ok(looping) = value.parse::<bool>() {
                         crate::handle_debug_message_world(
@@ -490,6 +618,61 @@ fn clip_name(world: &World, entity: Entity, index: usize) -> Option<String> {
                 .and_then(|clips| clips.0.get(index))
                 .map(|clip| clip.name.clone())
         })
+}
+
+fn skeleton_joints(world: &World, entity: Entity) -> Vec<String> {
+    world
+        .get_component_store::<SkeletonComponent>()
+        .and_then(|store| {
+            store
+                .sparse
+                .get(entity.index)
+                .copied()
+                .flatten()
+                .and_then(|row| store.components.get(row))
+                .map(|skeleton| {
+                    skeleton
+                        .0
+                        .joints()
+                        .iter()
+                        .take(JOINT_ROWS)
+                        .map(|joint| joint.name.clone())
+                        .collect()
+                })
+        })
+        .unwrap_or_default()
+}
+
+fn set_skinning(world: &mut World, mode: SkinningMode) {
+    let Some(entity) = find(world, "debug_anim_skinning") else {
+        return;
+    };
+    let Some(selected) = SkinningMode::ALL
+        .iter()
+        .position(|candidate| *candidate == mode)
+    else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::Dropdown {
+            selected: current, ..
+        } = &mut widget.spec
+        && *current != selected
+    {
+        *current = selected;
+        changed = true;
+    }
+    if changed {
+        super::mark_dirty(world, entity, ignit_ui::UiDirty::PAINT);
+    }
+}
+
+fn set_visible_by_id(world: &mut World, id: &str, visible: bool) {
+    if let Some(entity) = find(world, id) {
+        super::set_visible(world, entity, visible);
+    }
 }
 
 fn parse_index(action: &str, prefix: &str) -> Option<usize> {
@@ -560,4 +743,82 @@ fn find(world: &World, id: &str) -> Option<Entity> {
     world
         .get_resource::<ignit_ui::UiForest>()
         .and_then(|forest| forest.find(&id.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ignit_animation::AnimationClip;
+    use ignit_ecs_bridge::AnimationPlayer;
+    use ignit_ui::UiId;
+    use winit::keyboard::KeyCode;
+
+    use super::*;
+
+    fn test_world() -> World {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        world
+    }
+
+    fn clip(name: &str) -> Arc<AnimationClip> {
+        Arc::new(AnimationClip {
+            name: name.to_string(),
+            duration: 1.0,
+            channels: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn panel_builds_scrollable_lists_and_skinning_controls() {
+        let mut world = test_world();
+        let _ = crate::next::build_document(&mut world).expect("document");
+        let forest = world.get_resource::<ignit_ui::UiForest>().unwrap();
+
+        assert!(forest.find(&"debug_anim_skinning".into()).is_some());
+        assert!(forest.find(&"debug_anim_joint_0".into()).is_some());
+        assert!(
+            forest
+                .find(&format!("{CLIP_PREFIX}{}", CLIP_ROWS - 1).into())
+                .is_some()
+        );
+        assert!(
+            forest
+                .find(&format!("{ENTITY_PREFIX}{}", ROWS - 1).into())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn skinning_selection_updates_the_player() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, AnimationPlayer::new(clip("Idle")))
+            .expect("animation player");
+        world
+            .get_resource_mut::<DebugUiState>()
+            .unwrap()
+            .animation_entity = Some(entity);
+
+        assert!(handle_event(
+            &mut world,
+            &UiEvent::ValueChanged {
+                entity,
+                id: UiId::from("debug_anim_skinning"),
+                value: "2".into(),
+            },
+        ));
+
+        let skinning = world
+            .component_debug(std::any::TypeId::of::<AnimationPlayer>(), &entity)
+            .and_then(|handle| {
+                handle
+                    .as_any()
+                    .downcast_ref::<AnimationPlayer>()
+                    .map(|player| player.skinning)
+            });
+        assert_eq!(skinning, Some(SkinningMode::Compute));
+    }
 }

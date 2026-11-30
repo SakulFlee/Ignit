@@ -460,10 +460,17 @@ fn mobile_debug_toggle(
 /// routes the message there and performs any component write.
 pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut World) {
     if let DebugMessage::ApplyField(ref key) = message {
-        let input = world
+        let Some(input) = world
             .get_resource::<DebugUiState>()
             .and_then(|state| state.field_buffers.get(key).cloned())
-            .unwrap_or_default();
+        else {
+            // Nothing was typed: `set` on an untouched field is a no-op.
+            // Applying the empty fallback used to clear string fields.
+            if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
+                state.last_error = None;
+            }
+            return;
+        };
 
         let result = edit::apply_edit(world, key, &input);
         let failure = result.as_ref().err().cloned();

@@ -1404,6 +1404,54 @@ mod tests {
     }
 
     #[test]
+    fn set_without_typing_keeps_the_current_value() {
+        let mut world = test_world();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, CameraDescriptor::default())
+            .expect("camera attach");
+        world.get_resource_mut::<DebugUiState>().unwrap().selected = Some(entity);
+
+        let (_, panel) = build_document(&mut world).expect("document");
+        let details = detail_fields(&world, &entity);
+        let index = details
+            .iter()
+            .position(|detail| detail.key.as_ref().is_some_and(|key| key.field == "label"))
+            .expect("label field");
+        let apply = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&format!("{APPLY_PREFIX}{index}").into())
+            .expect("apply button");
+        send(
+            &mut world,
+            UiEvent::Action {
+                entity: apply,
+                id: UiId::from(format!("{APPLY_PREFIX}{index}")),
+                action: UiAction::new(format!("{APPLY_PREFIX}{index}")),
+            },
+        );
+        crate::next::handle_events(&mut world, panel);
+
+        let label = world
+            .component_debug(TypeId::of::<CameraDescriptor>(), &entity)
+            .and_then(|handle| {
+                handle
+                    .as_any()
+                    .downcast_ref::<CameraDescriptor>()
+                    .map(|camera| camera.label.clone())
+            });
+        assert_eq!(label.as_deref(), Some("Default"));
+        assert!(
+            world
+                .get_resource::<DebugUiState>()
+                .unwrap()
+                .last_error
+                .is_none()
+        );
+    }
+
+    #[test]
     fn field_edit_event_applies_a_numeric_value() {
         let mut world = test_world();
         let entity = world.spawn_entity();
