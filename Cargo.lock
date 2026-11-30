@@ -2225,6 +2225,7 @@ dependencies = [
  "ignit_renderer",
  "ignit_ui",
  "ignit_ui_render",
+ "ignit_ui_text",
  "ignit_world_environment",
  "log",
  "wgpu",

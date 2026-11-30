@@ -130,6 +130,7 @@ impl Module for DebugUiNextModule {
             return Vec::new();
         }
 
+        crate::editable::register_builtin_editable_fields();
         let shared_state = if let Some(mut state) = ecs.get_resource_mut::<DebugUiState>() {
             // The iced overlay is also registered. Share its panel and graph
             // settings, but keep the new overlay on its own toggle key.

@@ -150,6 +150,7 @@ pub fn editable_fields(item: TokenStream) -> TokenStream {
                 id: ::std::string::String::from(stringify!(#ident)),
                 label: ::std::string::String::from(stringify!(#ident)),
                 value: #support::EditableValue::to_edit_string(&self.#ident),
+                kind: #support::EditableValue::edit_kind(&self.#ident),
             });
         }
     });

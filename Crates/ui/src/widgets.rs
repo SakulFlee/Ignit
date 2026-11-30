@@ -108,6 +108,9 @@ pub enum UiWidgetSpec {
         value: String,
         placeholder: String,
         multiline: bool,
+        /// Rejects characters that cannot appear in a number.
+        #[serde(default)]
+        numeric: bool,
     },
     ProgressBar {
         value: f32,
@@ -309,7 +312,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
             }
             UiWidgetSpec::TextBox {
-                value, multiline, ..
+                value,
+                multiline,
+                numeric,
+                ..
             } if focused == Some(entity) => {
                 let mut edited = value.clone();
                 let mut cursor = widget.cursor.min(edited.len());
@@ -623,6 +629,18 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     anchor = cursor;
                     changed = true;
                 }
+                if changed && *numeric {
+                    let length = edited.len();
+                    edited.retain(|character| {
+                        character.is_ascii_digit()
+                            || matches!(character, '+' | '-' | '.' | ',' | 'e' | 'E' | ' ')
+                    });
+                    if edited.len() != length {
+                        cursor = cursor.min(edited.len());
+                        anchor = anchor.min(edited.len());
+                        widget.goal_x = None;
+                    }
+                }
                 if changed {
                     widget.goal_x = None;
                 }
@@ -671,11 +689,21 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 selected,
                 open,
             } if clicks.contains(&id) => {
-                let header = 38.0;
+                let header = dropdown_header_height(*open, options.len(), rect.rect.height);
                 if *open {
-                    let option_index = ((input.pointer.y - (rect.rect.y + header)) / 24.0).floor();
+                    let option_index = ((input.pointer.y - (rect.rect.y + header))
+                        / DROPDOWN_OPTION_HEIGHT)
+                        .floor();
                     if option_index >= 0.0 && (option_index as usize) < options.len() {
-                        *selected = option_index as usize;
+                        let next = option_index as usize;
+                        if next != *selected {
+                            *selected = next;
+                            event = Some(UiEvent::ValueChanged {
+                                entity,
+                                id: id.clone(),
+                                value: selected.to_string(),
+                            });
+                        }
                     }
                     *open = false;
                 } else {
@@ -685,19 +713,24 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     world,
                     entity,
                     if *open {
-                        header + options.len() as f32 * 24.0
+                        header + options.len() as f32 * DROPDOWN_OPTION_HEIGHT
                     } else {
                         header
                     },
+                    header,
                 );
             }
             UiWidgetSpec::Dropdown { options, open, .. } => {
                 if *open && input.primary_pressed && !rect.rect.contains(input.pointer) {
                     *open = false;
-                    set_widget_height(world, entity, 38.0);
+                    let header = dropdown_header_height(true, options.len(), rect.rect.height);
+                    set_widget_height(world, entity, header, header);
                 }
                 widget.hovered_option = if *open {
-                    let option_index = ((input.pointer.y - (rect.rect.y + 38.0)) / 24.0).floor();
+                    let header = dropdown_header_height(true, options.len(), rect.rect.height);
+                    let option_index = ((input.pointer.y - (rect.rect.y + header))
+                        / DROPDOWN_OPTION_HEIGHT)
+                        .floor();
                     (option_index >= 0.0 && (option_index as usize) < options.len())
                         .then_some(option_index as usize)
                 } else {
@@ -920,7 +953,24 @@ fn set_entity_visible(world: &mut World, entity: Entity, visible: bool) {
     mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
 }
 
-fn set_widget_height(world: &mut World, entity: Entity, height: f32) {
+/// Row height of one option in an open dropdown.
+const DROPDOWN_OPTION_HEIGHT: f32 = 24.0;
+
+/// The closed header height of a dropdown.
+///
+/// The header is whatever height the document gave the closed widget, so the
+/// same widget serves compact inline editors and taller panel controls. When
+/// open, the option list is appended and the original header is recovered from
+/// the total height.
+fn dropdown_header_height(open: bool, options: usize, rect_height: f32) -> f32 {
+    if open {
+        (rect_height - options as f32 * DROPDOWN_OPTION_HEIGHT).max(20.0)
+    } else {
+        rect_height.max(20.0)
+    }
+}
+
+fn set_widget_height(world: &mut World, entity: Entity, height: f32, header: f32) {
     let Some(mut layout) = world
         .get_component_store::<UiLayout>()
         .and_then(|store| store.get_component(entity.index).cloned())
@@ -928,7 +978,7 @@ fn set_widget_height(world: &mut World, entity: Entity, height: f32) {
         return;
     };
     layout.height = UiDimension::Length(height);
-    layout.margin.bottom = UiDimension::Length(-(height - 38.0).max(0.0));
+    layout.margin.bottom = UiDimension::Length(-(height - header).max(0.0));
     let _ = world.attach_component(&entity, layout);
     mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
 }
@@ -1200,11 +1250,12 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     });
                 }
 
+                let header = dropdown_header_height(*open, options.len(), rect.rect.height);
                 let popup = UiRect::new(
                     rect.rect.x,
-                    rect.rect.y + 38.0,
+                    rect.rect.y + header,
                     rect.rect.width,
-                    options.len() as f32 * 24.0,
+                    options.len() as f32 * DROPDOWN_OPTION_HEIGHT,
                 );
                 if *open {
                     draw.commands.push(UiDrawCommand::Rect {
@@ -1229,7 +1280,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
 
                 let arrow = UiRect::new(
                     rect.rect.x + rect.rect.width - 22.0,
-                    rect.rect.y + 15.0,
+                    rect.rect.y + header * 0.5 - 4.0,
                     8.0,
                     8.0,
                 );
@@ -1242,11 +1293,12 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 });
                 let text_style = style.text.clone().unwrap_or_else(|| default_text(theme));
                 if let Some(option) = options.get(*selected) {
+                    let line_height = text_style.line_height.unwrap_or(text_style.size * 1.25);
                     draw.commands.push(UiDrawCommand::Text {
                         entity,
                         rect: UiRect::new(
                             rect.rect.x + 10.0,
-                            rect.rect.y + 9.0,
+                            rect.rect.y + ((header - line_height) * 0.5).max(0.0),
                             rect.rect.width - 34.0,
                             20.0,
                         ),
@@ -1259,7 +1311,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 }
                 if *open {
                     for (index, option) in options.iter().enumerate() {
-                        let y = rect.rect.y + 38.0 + index as f32 * 24.0;
+                        let y = rect.rect.y + header + index as f32 * DROPDOWN_OPTION_HEIGHT;
                         if index == *selected || Some(index) == widget.hovered_option {
                             let color = if Some(index) == widget.hovered_option {
                                 with_alpha(

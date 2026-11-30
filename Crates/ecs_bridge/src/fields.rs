@@ -10,6 +10,22 @@ use ulid::Ulid;
 
 use crate::{EditableValue, ModelInstances};
 
+/// How an [`EditableField`] should be presented by an inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditableFieldKind {
+    /// Free-form text.
+    #[default]
+    Text,
+    /// One number; inspectors may offer step buttons and reject other input.
+    Number,
+    /// Several numbers; inspectors reject non-numeric input but offer no steps.
+    Numbers,
+    /// A boolean, presented as false/true.
+    Boolean,
+    /// A fixed set of accepted strings, presented as a dropdown.
+    Options(&'static [&'static str]),
+}
+
 /// One editable field of a component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditableField {
@@ -19,6 +35,8 @@ pub struct EditableField {
     pub label: String,
     /// Current value, already formatted for a text box.
     pub value: String,
+    /// How the field should be presented.
+    pub kind: EditableFieldKind,
 }
 
 /// A component whose primitive/string fields can be edited individually.
@@ -102,16 +120,19 @@ impl EditableFields for ModelInstances {
                 id: model_instance_field_id(ulid, "position"),
                 label: format!("{short} position"),
                 value: transform.position.to_edit_string(),
+                kind: EditableFieldKind::Numbers,
             });
             fields.push(EditableField {
                 id: model_instance_field_id(ulid, "rotation"),
                 label: format!("{short} rotation (deg)"),
                 value: euler_degrees_text(&transform.rotation),
+                kind: EditableFieldKind::Numbers,
             });
             fields.push(EditableField {
                 id: model_instance_field_id(ulid, "scale"),
                 label: format!("{short} scale"),
                 value: transform.scale.to_edit_string(),
+                kind: EditableFieldKind::Numbers,
             });
         }
 
@@ -155,10 +176,10 @@ mod tests {
     #[test]
     fn the_camera_derive_exposes_every_primitive_field() {
         let camera = CameraDescriptor::default();
-        let ids = camera
-            .editable_fields()
-            .into_iter()
-            .map(|field| field.id)
+        let fields = camera.editable_fields();
+        let ids = fields
+            .iter()
+            .map(|field| field.id.clone())
             .collect::<Vec<_>>();
 
         assert_eq!(
@@ -173,6 +194,19 @@ mod tests {
                 "far",
                 "global_gamma"
             ]
+        );
+
+        let kind = |id: &str| {
+            fields
+                .iter()
+                .find(|field| field.id == id)
+                .map(|field| field.kind)
+        };
+        assert_eq!(kind("label"), Some(EditableFieldKind::Text));
+        assert_eq!(kind("aspect"), Some(EditableFieldKind::Number));
+        assert_eq!(
+            kind("projection_mode"),
+            Some(EditableFieldKind::Options(&["perspective", "orthographic"]))
         );
     }
 

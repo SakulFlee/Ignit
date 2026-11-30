@@ -1,5 +1,6 @@
 //! Shared UI state and message type for the debug panels.
 
+use std::any::TypeId;
 use std::collections::{BTreeSet, HashSet};
 
 use ignit_app::OrthographicForwardMode;
@@ -335,6 +336,8 @@ pub struct DebugUiState {
     pub animation_entity: Option<Entity>,
     /// Entities whose component list is expanded.
     pub expanded: HashSet<Entity>,
+    /// Read-only component previews the user expanded to their full text.
+    pub expanded_details: HashSet<(Entity, TypeId)>,
     /// Entity-tree filter; matches the entity index, label or component type
     /// name.
     pub filter: String,
@@ -403,6 +406,7 @@ impl DebugUiState {
             selected: None,
             animation_entity: None,
             expanded: HashSet::new(),
+            expanded_details: HashSet::new(),
             filter: String::new(),
             graph_series: BTreeSet::new(),
             graph_metric: GraphMetric::Last,
@@ -527,6 +531,7 @@ impl DebugUiState {
                     && let Some(previous) = self.selected
                 {
                     self.expanded.remove(&previous);
+                    self.expanded_details.clear();
                     self.last_error = None;
                 }
 

@@ -299,6 +299,7 @@ fn build_showcase(world: &mut World) {
                             value: "Edit me".into(),
                             placeholder: "Type here".into(),
                             multiline: false,
+                            numeric: false,
                         })
                         .focusable()
                         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -324,6 +325,7 @@ fn build_showcase(world: &mut World) {
                             value: "Multi-line text area.\nArrow keys move between lines.\nHome/End stay on the line.".into(),
                             placeholder: "Write something".into(),
                             multiline: true,
+                            numeric: false,
                         })
                         .focusable()
                         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {

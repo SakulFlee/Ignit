@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use cgmath::{Vector2, Vector3};
-use ignit_ecs_bridge::{EditableField, EditableFields, EditableValue};
+use ignit_ecs_bridge::{EditableField, EditableFieldKind, EditableFields, EditableValue};
 use ignit_material_shader::{AlphaMode, MaterialShaderDescriptor, RenderQueue, VertexStageLayout};
 use ignit_mesh::MeshDescriptor;
 use ignit_shader_core::VariableType;
@@ -331,26 +331,31 @@ impl EditableFields for Text {
                 id: "text".to_string(),
                 label: "text".to_string(),
                 value: self.value.clone(),
+                kind: EditableFieldKind::Text,
             },
             EditableField {
                 id: "font_size".to_string(),
                 label: "font_size".to_string(),
                 value: self.font_size.to_edit_string(),
+                kind: EditableFieldKind::Number,
             },
             EditableField {
                 id: "color".to_string(),
                 label: "color (RGBA)".to_string(),
                 value: color_text(self.color),
+                kind: EditableFieldKind::Text,
             },
             EditableField {
                 id: "world_scale".to_string(),
                 label: "world_scale".to_string(),
                 value: self.world_scale.to_edit_string(),
+                kind: EditableFieldKind::Number,
             },
             EditableField {
                 id: "atlas_size".to_string(),
                 label: "atlas_size (px)".to_string(),
                 value: self.atlas_size.to_edit_string(),
+                kind: EditableFieldKind::Number,
             },
         ]
     }
