@@ -14,8 +14,9 @@ use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
 };
 use ignit_ui::{
-    UiAction, UiBuilder, UiDirty, UiDocumentNode, UiEvent, UiGraphSeries, UiGraphStyle,
-    UiInteraction, UiLayout, UiStyle, UiText, UiView, UiWidget, UiWidgetSpec,
+    UiAction, UiBuilder, UiDimension, UiDirty, UiDocumentNode, UiEdges, UiEvent, UiGraphSeries,
+    UiGraphStyle, UiInteraction, UiLayout, UiStyle, UiText, UiTextStyle, UiView, UiWidget,
+    UiWidgetSpec,
 };
 use ignit_ui_render::UiTextResource;
 use log::{debug, warn};
@@ -34,6 +35,9 @@ const REFRESH: Duration = Duration::from_millis(33);
 const GRAPH_REFRESH: Duration = Duration::from_millis(50);
 const PANEL_ID: &str = "debug_next_perf_window";
 const ROOT_ID: &str = "debug_next_root";
+const MOBILE_ROOT_ID: &str = "debug_next_mobile_root";
+const MOBILE_BUTTON_ID: &str = "debug_next_mobile_toggle";
+const MOBILE_TOGGLE_ACTION: &str = "debug_next_mobile_toggle";
 /// One slot per selectable series, hidden until it is pinned.
 const GRAPH_SLOTS: usize = ignit_ecs_bridge::TIMING_STAGES.len() + 2;
 /// Bars drawn per series. Longer windows are aggregated into this many
@@ -113,6 +117,7 @@ impl DebugUiNextModule {
 struct DebugUiNextRoot {
     root: Entity,
     panel: Entity,
+    mobile: Entity,
 }
 
 impl Module for DebugUiNextModule {
@@ -154,7 +159,18 @@ impl Module for DebugUiNextModule {
             warn!("DebugUiNextModule: failed to build the debug document");
             return Vec::new();
         };
-        ecs.insert_resource(DebugUiNextRoot { root, panel });
+        let Some(mobile) = ecs
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&MOBILE_ROOT_ID.into()))
+        else {
+            warn!("DebugUiNextModule: mobile toggle root missing");
+            return Vec::new();
+        };
+        ecs.insert_resource(DebugUiNextRoot {
+            root,
+            panel,
+            mobile,
+        });
 
         vec![
             crate::sys_debug_ui_next_toggle.into_system(),
@@ -174,6 +190,7 @@ impl Module for DebugUiNextModule {
             state: DebugUiNextRoot {
                 root: root.root,
                 panel: root.panel,
+                mobile: root.mobile,
             },
             last_refresh: Instant::now() - REFRESH,
             last_graph_refresh: Instant::now() - GRAPH_REFRESH,
@@ -189,6 +206,23 @@ struct DebugUiNextSystem {
     last_visible: Option<bool>,
 }
 
+fn is_mobile() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+fn mobile_toggle_requested(world: &World) -> bool {
+    world
+        .get_resource::<ignit_ecs::Events<UiEvent>>()
+        .is_some_and(|events| {
+            events.read().any(|event| {
+                matches!(
+                    event,
+                    UiEvent::Action { action, .. } if action.name == MOBILE_TOGGLE_ACTION
+                )
+            })
+        })
+}
+
 impl UiSystem for DebugUiNextSystem {
     fn name(&self) -> &str {
         "ignit-debug-ui-next"
@@ -201,10 +235,20 @@ impl UiSystem for DebugUiNextSystem {
         if self.last_visible != Some(visible) {
             self.last_visible = Some(visible);
             set_visible(world, self.state.root, visible);
+            set_visible(world, self.state.mobile, !visible && is_mobile());
             debug!("debug UI next {}", if visible { "shown" } else { "hidden" });
         }
         if !visible {
-            return;
+            if !mobile_toggle_requested(world) {
+                return;
+            }
+            if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
+                state.toggle_next_visibility();
+            }
+            self.last_visible = Some(true);
+            set_visible(world, self.state.root, true);
+            set_visible(world, self.state.mobile, false);
+            debug!("debug UI next shown");
         }
 
         sync_windows(world);
@@ -366,6 +410,42 @@ fn handle_events(world: &mut World, panel: Entity) {
             _ => {}
         }
     }
+}
+
+fn mobile_root() -> UiDocumentNode {
+    let mut root = UiDocumentNode::new(MOBILE_ROOT_ID)
+        .layout(UiLayout::column().width_full().height_full())
+        .style(UiStyle::default().visible(false))
+        .child(
+            UiDocumentNode::new(MOBILE_BUTTON_ID)
+                .layout(UiLayout::row().size(88.0, 32.0).absolute().inset(UiEdges {
+                    left: UiDimension::Auto,
+                    right: UiDimension::Length(12.0),
+                    top: UiDimension::Auto,
+                    bottom: UiDimension::Length(12.0),
+                }))
+                .widget(UiWidgetSpec::Button {
+                    label: "Debug".into(),
+                })
+                .action(UiAction::new(MOBILE_TOGGLE_ACTION))
+                .focusable()
+                .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
+                    size: 12.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                }))
+                .child(
+                    UiDocumentNode::new("debug_next_mobile_toggle_label")
+                        .text("Debug")
+                        .style(UiStyle::default().padding_text(UiTextStyle {
+                            size: 12.0,
+                            wrap: ignit_ui::UiTextWrap::NoWrap,
+                            ..Default::default()
+                        })),
+                ),
+        );
+    root.view = Some(UiView::new(1280.0, 720.0));
+    root
 }
 
 fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
@@ -653,19 +733,26 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
     root.view = Some(UiView::new(1280.0, 720.0));
 
     ignit_ui::init(world);
-    let handles = UiBuilder::new().root(root).build(world).ok()?;
+    let handles = UiBuilder::new()
+        .root(root)
+        .root(mobile_root())
+        .build(world)
+        .ok()?;
     let root = handles.first()?.entity;
+    let mobile = handles.get(1)?.entity;
     let panel = world
         .get_resource::<ignit_ui::UiForest>()?
         .find(&PANEL_ID.into())?;
     if let Some(store) = world.get_component_store_mut::<UiInteraction>() {
-        store.get_mut_store().attach(
-            root.index,
-            UiInteraction {
-                disabled: true,
-                ..Default::default()
-            },
-        );
+        for entity in [root, mobile] {
+            store.get_mut_store().attach(
+                entity.index,
+                UiInteraction {
+                    disabled: true,
+                    ..Default::default()
+                },
+            );
+        }
     }
     Some((root, panel))
 }
@@ -2420,5 +2507,65 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(toggle.spec, UiWidgetSpec::Toggle { on: true }));
+    }
+
+    #[test]
+    fn mobile_toggle_root_is_built_hidden() {
+        let mut world = World::new();
+        let _ = build_document(&mut world).expect("document");
+        let forest = world.get_resource::<ignit_ui::UiForest>().unwrap();
+        let root = forest.find(&MOBILE_ROOT_ID.into()).expect("mobile root");
+        let button = forest
+            .find(&MOBILE_BUTTON_ID.into())
+            .expect("mobile toggle button");
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(root.index).cloned())
+            .unwrap();
+        assert_eq!(style.visible, Some(false));
+        let action = world
+            .get_component_store::<ignit_ui::UiAction>()
+            .and_then(|store| store.get_component(button.index).cloned())
+            .unwrap();
+        assert_eq!(action.name, MOBILE_TOGGLE_ACTION);
+    }
+
+    #[test]
+    fn mobile_toggle_action_shows_the_overlay() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let (root, panel) = build_document(&mut world).expect("document");
+        let mobile = world
+            .get_resource::<ignit_ui::UiForest>()
+            .unwrap()
+            .find(&MOBILE_ROOT_ID.into())
+            .expect("mobile root");
+        world
+            .get_resource_mut::<ignit_ecs::Events<UiEvent>>()
+            .unwrap()
+            .send(UiEvent::Action {
+                entity: mobile,
+                id: ignit_ui::UiId::from(MOBILE_BUTTON_ID),
+                action: UiAction::new(MOBILE_TOGGLE_ACTION),
+            });
+
+        let mut system = DebugUiNextSystem {
+            state: DebugUiNextRoot {
+                root,
+                panel,
+                mobile,
+            },
+            last_refresh: Instant::now() - REFRESH,
+            last_graph_refresh: Instant::now() - GRAPH_REFRESH,
+            last_visible: Some(false),
+        };
+        system.run(&mut world);
+
+        assert!(world.get_resource::<DebugUiState>().unwrap().next_visible);
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(root.index).cloned())
+            .unwrap();
+        assert_eq!(style.visible, Some(true));
     }
 }
