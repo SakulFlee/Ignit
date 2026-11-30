@@ -424,10 +424,8 @@ pub fn entrypoint(
                 .with_toggle_key(KeyCode::F3)
                 .with_freeze_key(KeyCode::F4),
         )
-        // F1 keeps the iced overlay available during the new-UI port; F2
-        // toggles the new overlay independently.
+        // F1 toggles the debug overlay; F3/F4 control the debug renderer.
         .add_module(ignit::debug_ui::DebugUiModule::new())
-        .add_module(ignit::debug_ui::DebugUiNextModule::new().with_toggle_key(KeyCode::F2))
         .add_module(ignit::touch_ui::TouchUiModule)
         .liftoff(event_loop, app_settings)
     {

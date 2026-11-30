@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use ignit::app::{App, AppSettings, Module};
 use ignit::app::{LayerRenderer, RenderLayer, RenderOverlayContext};
 use ignit::ecs::{System, World};
@@ -20,6 +22,9 @@ pub fn entrypoint(
 
     let event_loop = event_loop_result.expect("Event Loop failure");
 
+    // The debug overlay renders through the same text engine as the UI layer.
+    let ui_text = Arc::new(Mutex::new(ignit::ui_text::TextEngine::new()));
+
     let app_settings = AppSettings {
         fullscreen: std::env::var("IGNIT_FULLSCREEN").map_or(true, |value| value != "0"),
         name: NAME.to_string(),
@@ -28,6 +33,7 @@ pub fn entrypoint(
     };
 
     match App::new()
+        .add_module(ignit::ui_render::UiRenderModule::new(ui_text))
         .add_module(Scene2DModule {
             vertices: std::sync::Mutex::new(Vec::new()),
         })

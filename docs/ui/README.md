@@ -12,7 +12,7 @@ input.
 | `ignit_ui_text` | cosmic-text shaping, RON-independent text cache, R8 alpha atlas, editing model |
 | `ignit_ui_render` | wgpu batching, scissor clipping, textures, glyphs, `UiLayerRenderer`, UI phase |
 | `ignit_app` | `UiSchedule`/`UiSystem` hook and generic input capture |
-| `ignit_debug_ui` | Legacy iced debug panels; still present until #1222/#1223 |
+| `ignit_debug_ui` | ECS-native debug overlay: panels, editor widgets, mobile toggle |
 
 The facade re-exports them as `ignit::ui`, `ignit::ui_text`, and
 `ignit::ui_render`.
@@ -116,7 +116,7 @@ Per frame:
 4. the `UiSchedule` runs with `&mut World`:
    reconcile → resolve styles → layout if dirty → hit-test/route → focus and
    keyboard navigation → widget state → draw list;
-5. deferred game touch/wheel input is filtered by iced capture and generic
+5. deferred game touch/wheel input is filtered by generic
    `InputCapture`;
 6. a focused text field clears game keyboard input;
 7. `InputSnapshot` is published;
@@ -152,4 +152,4 @@ window, modal, sparkline, and notifications.
   complete; the generic text/image/list paths cover the basic cases.
 - `TextBox` supports multi-line editing with wrapped rows and vertical
   scrolling. IME composition and accessibility stay deferred.
-- The iced debug UI still exists until #1222/#1223; do not add new iced UI.
+- The debug UI uses the same stack as application UI; there is no second overlay backend.

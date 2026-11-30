@@ -14,19 +14,14 @@ document-first. This note maps the common iced concepts to the new crates.
 | `scrollable` | `UiScroll` + `UiScrollContainer` and a clipped scroll view |
 | `text_input` | `UiWidgetSpec::TextBox` + `TextEditState` in `ignit_ui_text` |
 | iced overlay renderer | `ignit_ui_render::UiLayerRenderer` at `RenderLayer::UI` |
-| `window::Event` queue | generic `WindowEventQueue`; iced queue is transition-only |
+| `window::Event` queue | generic `WindowEventQueue` and `InputCapture` |
 | Cursor grab workarounds | `InputCapture` + runtime capture masking |
 
 ## Debug panels
 
-The Performance, ECS, Console, Rendering, and Animation panels are still
-implemented on iced in this branch. Porting them is #1222, which is intentionally
-out of scope for this change. Removing iced (#1223) is blocked until that port
-lands; do not add another iced feature or widget in the meantime.
-
-The new UI can coexist with the iced debug overlay: rendering uses separate
-layer renderers at `RenderLayer::UI`, and input capture is the union of
-`IcedCaptured*` resources and the generic `InputCapture`.
+The Performance, ECS, Console, Rendering, and Animation panels now run on the
+same ECS-native stack. `DebugUiModule` is the single debug overlay; there is no
+separate iced backend.
 
 ## Migration sequence
 
@@ -36,4 +31,5 @@ layer renderers at `RenderLayer::UI`, and input capture is the union of
 4. Move colors/typography into `UiTheme` tokens and classes.
 5. Move text editing to `UiWidgetSpec::TextBox` + `TextEditState`.
 6. Attach `UiRenderModule` and let `UiSchedule` run the UI phase.
-7. Remove iced imports only after #1222 ports the debug panels.
+7. Remove the iced dependency from your project; `DebugUiModule` already runs
+   on `ignit_ui`.

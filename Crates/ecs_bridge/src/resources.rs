@@ -118,7 +118,7 @@ pub struct TimingWindow {
 /// frame. The GPU stages are derived from timestamp query results read back
 /// from the renderer, and are only meaningful on backends that support
 /// timestamp queries; elsewhere they stay at zero.
-pub const TIMING_STAGES: [&str; 47] = [
+pub const TIMING_STAGES: [&str; 45] = [
     "surface_acq",
     "update",
     "ui_events",
@@ -141,8 +141,6 @@ pub const TIMING_STAGES: [&str; 47] = [
     "timestamp readback",
     "overlay main",
     "overlay layers",
-    "iced draw",
-    "iced submit",
     "present",
     "render_total",
     "frame limiter",
@@ -192,34 +190,32 @@ pub const STAGE_SCENE_SUBMIT: usize = 18;
 pub const STAGE_TIMESTAMP_READBACK: usize = 19;
 pub const STAGE_OVERLAY_MAIN: usize = 20;
 pub const STAGE_OVERLAY_LAYERS: usize = 21;
-pub const STAGE_ICED_DRAW: usize = 22;
-pub const STAGE_ICED_SUBMIT: usize = 23;
-pub const STAGE_PRESENT: usize = 24;
+pub const STAGE_PRESENT: usize = 22;
 /// The renderer-only span from the end of update/surface acquisition to the
 /// end of present. This is not the wall-clock frame period; see
 /// [`RENDER_TOTAL_STAGE_INDEX`] and the `cdt_ms` timing window field.
-pub const STAGE_RENDER_TOTAL: usize = 25;
-pub const STAGE_FRAME_LIMITER: usize = 26;
-pub const STAGE_FRAME_GAP: usize = 27;
-pub const STAGE_SURFACE_LOCK: usize = 28;
-pub const STAGE_SURFACE_ACQUIRE: usize = 29;
-pub const STAGE_SURFACE_VIEW: usize = 30;
-pub const STAGE_GPU_COMPLETE: usize = 31;
-pub const STAGE_GPU_SHADOW: usize = 32;
-pub const STAGE_GPU_SKYBOX: usize = 33;
-pub const STAGE_GPU_GBUFFER: usize = 34;
-pub const STAGE_GPU_LIGHT_CULLING: usize = 35;
-pub const STAGE_GPU_DEFERRED: usize = 36;
-pub const STAGE_GPU_MODELS: usize = 37;
-pub const STAGE_GPU_TRANSPARENT: usize = 38;
-pub const STAGE_GPU_VOLUMETRIC_INJECT: usize = 39;
-pub const STAGE_GPU_VOLUMETRIC_ACCUMULATE: usize = 40;
-pub const STAGE_GPU_VOLUMETRIC_INTEGRATE: usize = 41;
-pub const STAGE_GPU_VOLUMETRIC_COMPOSITE: usize = 42;
-pub const STAGE_GPU_SCENE_TOTAL: usize = 43;
-pub const STAGE_GPU_VOLUMETRICS: usize = 44;
-pub const STAGE_GPU_TONEMAP: usize = 45;
-pub const STAGE_GPU_AA: usize = 46;
+pub const STAGE_RENDER_TOTAL: usize = 23;
+pub const STAGE_FRAME_LIMITER: usize = 24;
+pub const STAGE_FRAME_GAP: usize = 25;
+pub const STAGE_SURFACE_LOCK: usize = 26;
+pub const STAGE_SURFACE_ACQUIRE: usize = 27;
+pub const STAGE_SURFACE_VIEW: usize = 28;
+pub const STAGE_GPU_COMPLETE: usize = 29;
+pub const STAGE_GPU_SHADOW: usize = 30;
+pub const STAGE_GPU_SKYBOX: usize = 31;
+pub const STAGE_GPU_GBUFFER: usize = 32;
+pub const STAGE_GPU_LIGHT_CULLING: usize = 33;
+pub const STAGE_GPU_DEFERRED: usize = 34;
+pub const STAGE_GPU_MODELS: usize = 35;
+pub const STAGE_GPU_TRANSPARENT: usize = 36;
+pub const STAGE_GPU_VOLUMETRIC_INJECT: usize = 37;
+pub const STAGE_GPU_VOLUMETRIC_ACCUMULATE: usize = 38;
+pub const STAGE_GPU_VOLUMETRIC_INTEGRATE: usize = 39;
+pub const STAGE_GPU_VOLUMETRIC_COMPOSITE: usize = 40;
+pub const STAGE_GPU_SCENE_TOTAL: usize = 41;
+pub const STAGE_GPU_VOLUMETRICS: usize = 42;
+pub const STAGE_GPU_TONEMAP: usize = 43;
+pub const STAGE_GPU_AA: usize = 44;
 
 /// The index of the `render_total` stage, which is the renderer-only duration
 /// after surface acquisition and update. Add `update`, `surface_acq`,
@@ -810,96 +806,15 @@ pub struct QueueResource(pub Arc<wgpu::Queue>);
 
 /// Shared reference to the wgpu [`Adapter`].
 ///
-/// Needed by iced's `Engine::new()` to construct its renderer.
+/// Kept for tooling that needs the selected adapter after startup.
 #[derive(Debug, Clone)]
 pub struct AdapterResource(pub Arc<wgpu::Adapter>);
 
-/// An owned window event relevant to iced UI processing.
-///
-/// Stored in [`IcedEventQueue`] so the iced overlay can consume events
-/// without lifetime issues from `winit::event::WindowEvent<'_>`.
-#[derive(Debug, Clone)]
-pub enum IcedWindowEvent {
-    CursorMoved {
-        position: winit::dpi::PhysicalPosition<f64>,
-    },
-    MouseInput {
-        state: winit::event::ElementState,
-        button: winit::event::MouseButton,
-    },
-    MouseWheel {
-        delta: winit::event::MouseScrollDelta,
-    },
-    KeyboardInput {
-        event: winit::event::KeyEvent,
-        is_synthetic: bool,
-    },
-    ModifiersChanged(winit::keyboard::ModifiersState),
-    Resized(winit::dpi::PhysicalSize<u32>),
-    Focused(bool),
-    RedrawRequested,
-    /// A touch event. On Android (and other touch-only platforms) winit emits
-    /// *only* `WindowEvent::Touch` — no synthetic mouse events — so this is the
-    /// sole pointer input iced can consume there.
-    Touch(winit::event::Touch),
-}
-
-/// Queue of winit events to be forwarded to iced UI overlays.
-///
-/// Populated each frame by `module_runtime.rs` before overlay rendering.
-/// Consumed by `IcedLayerRenderer::render()` and drained.
-pub struct IcedEventQueue {
-    pub events: Vec<IcedWindowEvent>,
-    pub cursor_position: Option<winit::dpi::PhysicalPosition<f64>>,
-    pub modifiers: winit::keyboard::ModifiersState,
-    pub scale_factor: f64,
-}
-
-impl Default for IcedEventQueue {
-    fn default() -> Self {
-        Self {
-            events: Vec::new(),
-            cursor_position: None,
-            modifiers: winit::keyboard::ModifiersState::empty(),
-            scale_factor: 1.0,
-        }
-    }
-}
-
-impl IcedEventQueue {
-    pub fn push(&mut self, event: IcedWindowEvent) {
-        match &event {
-            IcedWindowEvent::CursorMoved { position } => {
-                self.cursor_position = Some(*position);
-            }
-            // Like `iced_winit::window::State::update`, a touch updates the
-            // cursor position too — otherwise the cursor stays `Unavailable`
-            // on touch-only platforms and *all* hit-testing fails.
-            IcedWindowEvent::Touch(touch) => {
-                self.cursor_position = Some(touch.location);
-            }
-            IcedWindowEvent::ModifiersChanged(mods) => {
-                self.modifiers = *mods;
-            }
-            _ => {}
-        }
-        self.events.push(event);
-    }
-
-    pub fn set_scale_factor(&mut self, scale: f64) {
-        self.scale_factor = scale;
-    }
-
-    pub fn drain(&mut self) -> Vec<IcedWindowEvent> {
-        std::mem::take(&mut self.events)
-    }
-}
-
 /// Generic window event forwarded to the engine UI phases.
 ///
-/// This is the non-iced counterpart of [`IcedWindowEvent`]. Both queues are
-/// populated during the transition; the iced queue is removed with the debug
-/// UI port.
+/// This is the event queue consumed by the engine UI update phase.
+/// Each event is converted to the generic UI input model.
+
 #[derive(Debug, Clone)]
 pub enum WindowEvent {
     CursorMoved {
@@ -998,8 +913,8 @@ pub enum CursorIcon {
 /// Generic UI input capture for the current frame.
 ///
 /// `pointer`/`wheel`/`keyboard`/`text` mask the corresponding game input.
-/// `captured_touches` and `mouse_drag` mirror the iced capture resources while
-/// both stacks coexist.
+/// `captured_touches` and `mouse_drag` describe pointer ownership while
+/// the engine UI is processing input.
 #[derive(Debug, Clone, Default)]
 pub struct InputCapture {
     pub pointer: bool,
@@ -1026,97 +941,6 @@ impl InputCapture {
         self.captured_touches.contains(&id)
     }
 }
-
-/// Winit touch ids currently **captured** by an iced UI overlay.
-///
-/// Populated by the iced overlay renderers (`ignit_iced`): whenever a
-/// `WindowEvent::Touch` is converted and handed to iced and the widget tree
-/// consumes it (`event::Status::Captured` — e.g. a button press, a
-/// `FloatingPanel` title-bar drag or a slider), the touch id is inserted
-/// here. Lifted/lost fingers are removed again so stale ids cannot
-/// accumulate.
-///
-/// `module_runtime.rs` consults this resource *before* feeding touch events
-/// into the engine's game-input path (`ignit_input::InputState`), so that
-/// touches interacting with UI panels don't also drive the virtual joystick
-/// or the drag-to-look camera. The iced event queue itself keeps receiving
-/// every touch event regardless — capture only masks the game-input path.
-///
-/// Mirrors [`IcedEventQueue`]: populated during the render pass (iced
-/// consumes events *while* rendering), which means capture information for a
-/// freshly pressed finger is one frame late. The consumer compensates by
-/// synthesizing a `TouchPhase::Cancelled` for the finger once, fully
-/// releasing it from the game-input state.
-#[derive(Debug, Clone, Default)]
-pub struct IcedCapturedTouches(pub hashbrown::HashSet<u64>);
-
-impl IcedCapturedTouches {
-    /// Whether the given winit touch id is currently captured by the UI.
-    pub fn contains(&self, touch_id: u64) -> bool {
-        self.0.contains(&touch_id)
-    }
-
-    /// Mark a touch id as captured by the UI. Returns `true` if the id was
-    /// newly inserted (i.e. it wasn't captured already).
-    pub fn capture(&mut self, touch_id: u64) -> bool {
-        self.0.insert(touch_id)
-    }
-
-    /// Release a touch id (finger lifted/lost/cancelled).
-    pub fn release(&mut self, touch_id: u64) {
-        self.0.remove(&touch_id);
-    }
-
-    /// Whether any finger is currently captured by the UI.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-/// Whether the current mouse-button drag is owned by the iced UI.
-///
-/// Set when iced reports `Status::Captured` for a primary-button press
-/// (the press started on a widget), cleared when the button is released
-/// or focus is lost. The mouse-event path itself is not masked — the
-/// camera controller reads this to keep drag-to-look from also firing
-/// while the user is dragging a UI element.
-///
-/// Mirrors [`IcedCapturedTouches`]: populated during
-/// `process_events()`. Unlike touch capture there is no need to defer
-/// game input — the camera system runs after `process_events()` within
-/// the same update, so the verdict is always current when look deltas
-/// are consumed.
-#[derive(Debug, Clone, Default)]
-pub struct IcedCapturedMouseDrag(pub bool);
-
-impl IcedCapturedMouseDrag {
-    /// Mark the current mouse drag as captured by the UI.
-    pub fn capture(&mut self) {
-        self.0 = true;
-    }
-
-    /// End capture (button released or focus lost).
-    pub fn release(&mut self) {
-        self.0 = false;
-    }
-}
-
-/// Whether an iced overlay captured the mouse wheel during the current update.
-///
-/// A wheel is an instantaneous event rather than a gesture, so the runtime
-/// clears this before `process_events()` and each renderer sets it when the
-/// wheel's event status is `Status::Captured`. The runtime then decides whether
-/// the wheel events it deferred in `window_event` reach the game's input state.
-#[derive(Debug, Clone, Default)]
-pub struct IcedCapturedMouseWheel(pub bool);
-
-/// Whether a text input in an iced overlay currently has keyboard focus.
-///
-/// The overlay renderers set this each update by probing the widget tree. The
-/// runtime suppresses game input while it is set, so typing into a debug field
-/// cannot also move the player or rotate the camera.
-#[derive(Debug, Clone, Default)]
-pub struct IcedTextInputFocus(pub bool);
 
 // ---------------------------------------------------------------------------
 // Engine events (replace AppEvent)
@@ -1514,42 +1338,6 @@ mod tests {
         let drained = events.drain();
         assert_eq!(drained.len(), 10);
         assert!(events.is_empty());
-    }
-
-    #[test]
-    fn iced_captured_touches_lifecycle() {
-        let mut captured = IcedCapturedTouches::default();
-        assert!(captured.is_empty());
-        assert!(!captured.contains(42));
-
-        // A widget captures the finger...
-        captured.capture(42);
-        assert!(captured.contains(42));
-        assert!(!captured.is_empty());
-
-        // ...and the finger is eventually lifted.
-        captured.release(42);
-        assert!(!captured.contains(42));
-        assert!(captured.is_empty());
-    }
-
-    #[test]
-    fn iced_captured_touches_track_multiple_fingers() {
-        let mut captured = IcedCapturedTouches::default();
-
-        captured.capture(1);
-        captured.capture(2);
-        assert!(captured.contains(1) && captured.contains(2));
-
-        // Releasing one finger must not disturb the other (multi-touch:
-        // one finger on the UI while another drives the camera).
-        captured.release(1);
-        assert!(!captured.contains(1));
-        assert!(captured.contains(2));
-
-        // Capturing again is idempotent.
-        captured.capture(2);
-        assert!(captured.contains(2));
     }
 }
 

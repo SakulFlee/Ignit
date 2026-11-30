@@ -11,16 +11,10 @@ use ignit_ecs_bridge::{ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
 use ignit_ui::UiGraphStyle;
 
-/// The Iced renderer type the panels draw with.
-///
-/// Aliased so panel signatures do not have to spell out the whole
-/// `iced_wgpu::Renderer` path.
-pub type Renderer = iced_wgpu::Renderer;
-
 /// A message published by one of the debug panels.
 ///
-/// Panels are registered as `IcedLayerRenderer<DebugMessage>` directly rather
-/// than through `IcedUiState`, so this enum is private to this crate and does
+/// Panels are ECS-native widgets built from the debug document, so this
+/// enum is private to this crate and does
 /// not constrain the application's own panel messages.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DebugMessage {
@@ -81,9 +75,9 @@ pub enum DebugMessage {
     TogglePanel(PanelId),
     /// Close one panel's window.
     HidePanel(PanelId),
-    /// Flip a panel's visibility in the new-UI overlay.
+    /// Flip a panel's visibility in the debug overlay.
     ToggleNextPanel(PanelId),
-    /// Close one panel's window in the new-UI overlay.
+    /// Close one panel's window in the debug overlay.
     HideNextPanel(PanelId),
     /// Show the overlay and restore every panel. Used by the mobile touch
     /// toggle, where no keyboard is available to press the toggle key.
@@ -91,7 +85,7 @@ pub enum DebugMessage {
     /// Hide the whole overlay. Used by the tabbed layout, which has no title
     /// bars to close.
     HideDebugUi,
-    /// Hide only the new-UI overlay.
+    /// Hide only the debug overlay.
     HideDebugUiNext,
     /// Select the 3D scene anti-aliasing mode.
     SetAntiAliasing(AntiAliasing),
@@ -320,7 +314,7 @@ pub const MAX_ROWS: usize = 200;
 
 /// All debug-UI state, held as an ECS resource.
 ///
-/// The Iced bridge rebuilds each panel's widget tree every frame, so this is
+/// The UI refreshes panels at a fixed cadence, so this is
 /// where a panel's own state has to live — there is no persistent program.
 #[derive(Debug, Clone)]
 pub struct DebugUiState {
@@ -365,7 +359,7 @@ pub struct DebugUiState {
     pub last_error: Option<String>,
     /// Set whenever something changed that the panels should redraw for.
     ///
-    /// The per-panel rebuild cadence lives in `ignit_iced::IcedState`; this
+    /// The rebuild cadence lives in the debug UI system; this
     /// flag is the debug state's single place to record that an interaction
     /// changed something.
     pub dirty: bool,
@@ -378,20 +372,20 @@ pub struct DebugUiState {
     /// `IntoSystem` impl taking two `ResMut` parameters, so a toggle system
     /// cannot update two resources at once.
     toggle_was_pressed: bool,
-    /// Whether the new-UI overlay is being shown.
+    /// Whether the debug overlay is being shown.
     ///
-    /// Kept separate from [`Self::visible`] so the iced overlay and the new
-    /// overlay can be toggled independently while both are registered.
+    /// Kept separate from the legacy overlay state so the debug UI can
+    /// be toggled independently.
     pub next_visible: bool,
-    /// Per-panel visibility for the new-UI overlay.
+    /// Per-panel visibility for the debug overlay.
     ///
-    /// The iced overlay keeps its own [`Self::panels`] array. Keeping them
-    /// separate lets the new overlay start with just Performance while the
-    /// iced layout keeps all five windows available for comparison.
+    /// The legacy panel array is kept separate, letting the debug UI
+    /// start with just Performance while the legacy layout
+    /// keeps all five windows available for comparison.
     pub next_panels: [bool; PANEL_COUNT],
-    /// The new-UI overlay's toggle key.
+    /// The debug overlay's toggle key.
     pub next_toggle_key: winit::keyboard::KeyCode,
-    /// Whether the new-UI toggle key was down on the previous frame, for edge
+    /// Whether the debug toggle key was down on the previous frame, for edge
     /// detection.
     next_toggle_was_pressed: bool,
 }
@@ -452,7 +446,7 @@ impl DebugUiState {
         self.visible && self.panel_enabled(panel)
     }
 
-    /// Whether the new-UI overlay's `panel` should be drawn.
+    /// Whether the debug overlay's `panel` should be drawn.
     pub fn is_next_panel_visible(&self, panel: PanelId) -> bool {
         self.next_visible && self.next_panels[panel.index()]
     }
@@ -496,18 +490,18 @@ impl DebugUiState {
         self.dirty = true;
     }
 
-    /// Whether the new-UI toggle key was down on the previous frame.
+    /// Whether the debug toggle key was down on the previous frame.
     pub fn next_toggle_was_pressed(&self) -> bool {
         self.next_toggle_was_pressed
     }
 
-    /// Records the new-UI toggle key's state for the next frame's edge
+    /// Records the debug toggle key's state for the next frame's edge
     /// detection.
     pub fn set_next_toggle_was_pressed(&mut self, pressed: bool) {
         self.next_toggle_was_pressed = pressed;
     }
 
-    /// Flips the new-UI overlay's visibility.
+    /// Flips the debug overlay's visibility.
     pub fn toggle_next_visibility(&mut self) {
         self.next_visible = !self.next_visible;
         self.dirty = true;
@@ -516,7 +510,7 @@ impl DebugUiState {
     /// Applies a message to this state.
     ///
     /// Kept separate from the view so the panels stay pure functions of the
-    /// ECS, which is the model `ignit_iced` uses everywhere else.
+    /// ECS.
     pub fn apply(&mut self, message: &DebugMessage) {
         match message {
             DebugMessage::SetTab(tab) => {
@@ -616,7 +610,7 @@ impl DebugUiState {
                 self.dirty = true;
             }
             DebugMessage::ApplyField(_) => {
-                // The apply itself happens in `IcedState::handle_message`, which
+                // The apply itself happens in `handle_debug_message_world`, which
                 // is the only place with both the world and the panel state.
                 self.dirty = true;
             }
@@ -758,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn iced_and_next_overlays_toggle_independently() {
+    fn overlay_toggles_independently() {
         let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
         state.next_toggle_key = winit::keyboard::KeyCode::F2;
 

@@ -20,9 +20,7 @@ use wgpu::TextureViewDescriptor;
 use winit::{
     application::ApplicationHandler,
     error::EventLoopError,
-    event::{
-        DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
-    },
+    event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, NamedKey},
     window::{CursorGrabMode, WindowId},
@@ -38,22 +36,21 @@ use crate::{AppContext, AppSettings, AppState, FrameLimiter, Module, Timer, make
 use ignit_ecs_bridge::{
     ActiveCamera, AdapterResource, CameraDescriptor, CameraDirty, CameraStore, CursorGrabConfig,
     CursorGrabState, CursorPosition, DeltaTime, DeviceResource, EngineEvent, EngineEvents,
-    FpsStats, FrameCounter, FrameTimings, IcedCapturedMouseDrag, IcedCapturedMouseWheel,
-    IcedCapturedTouches, IcedEventQueue, IcedTextInputFocus, InputCapture, InputSnapshot,
-    PerformanceLogConfig, QueueResource, STAGE_BIND_MODELS, STAGE_CORE_SCHEDULE,
-    STAGE_CULL_EXTRACT, STAGE_ENGINE_EVENTS, STAGE_FRAME_GAP, STAGE_FRAME_LIMITER,
-    STAGE_GAME_SCHEDULE, STAGE_GPU_AA, STAGE_GPU_COMPLETE, STAGE_GPU_DEFERRED, STAGE_GPU_GBUFFER,
-    STAGE_GPU_LIGHT_CULLING, STAGE_GPU_MODELS, STAGE_GPU_SCENE_TOTAL, STAGE_GPU_SHADOW,
-    STAGE_GPU_SKYBOX, STAGE_GPU_TONEMAP, STAGE_GPU_TRANSPARENT, STAGE_GPU_VOLUMETRIC_ACCUMULATE,
-    STAGE_GPU_VOLUMETRIC_COMPOSITE, STAGE_GPU_VOLUMETRIC_INJECT, STAGE_GPU_VOLUMETRIC_INTEGRATE,
-    STAGE_GPU_VOLUMETRICS, STAGE_ICED_DRAW, STAGE_ICED_SUBMIT, STAGE_IMPORTER_POLL, STAGE_INPUT,
-    STAGE_OVERLAY_LAYERS, STAGE_OVERLAY_MAIN, STAGE_PRESENT, STAGE_REALIZE, STAGE_REALIZE_CAMERAS,
-    STAGE_REALIZE_ENV, STAGE_REALIZE_LIGHTS, STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL,
-    STAGE_SCENE_ENCODE, STAGE_SCENE_SUBMIT, STAGE_STAGGER, STAGE_SURFACE_ACQ,
-    STAGE_SURFACE_ACQUIRE, STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK,
-    STAGE_UI_EVENTS, STAGE_UPDATE, STAGE_VOLUMETRICS, ShadowCubeFaceCount, ShadowDebugData,
-    ShadowLayerCount, ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig,
-    TotalTime, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize,
+    FpsStats, FrameCounter, FrameTimings, InputCapture, InputSnapshot, PerformanceLogConfig,
+    QueueResource, STAGE_BIND_MODELS, STAGE_CORE_SCHEDULE, STAGE_CULL_EXTRACT, STAGE_ENGINE_EVENTS,
+    STAGE_FRAME_GAP, STAGE_FRAME_LIMITER, STAGE_GAME_SCHEDULE, STAGE_GPU_AA, STAGE_GPU_COMPLETE,
+    STAGE_GPU_DEFERRED, STAGE_GPU_GBUFFER, STAGE_GPU_LIGHT_CULLING, STAGE_GPU_MODELS,
+    STAGE_GPU_SCENE_TOTAL, STAGE_GPU_SHADOW, STAGE_GPU_SKYBOX, STAGE_GPU_TONEMAP,
+    STAGE_GPU_TRANSPARENT, STAGE_GPU_VOLUMETRIC_ACCUMULATE, STAGE_GPU_VOLUMETRIC_COMPOSITE,
+    STAGE_GPU_VOLUMETRIC_INJECT, STAGE_GPU_VOLUMETRIC_INTEGRATE, STAGE_GPU_VOLUMETRICS,
+    STAGE_IMPORTER_POLL, STAGE_INPUT, STAGE_OVERLAY_LAYERS, STAGE_OVERLAY_MAIN, STAGE_PRESENT,
+    STAGE_REALIZE, STAGE_REALIZE_CAMERAS, STAGE_REALIZE_ENV, STAGE_REALIZE_LIGHTS,
+    STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL, STAGE_SCENE_ENCODE, STAGE_SCENE_SUBMIT,
+    STAGE_STAGGER, STAGE_SURFACE_ACQ, STAGE_SURFACE_ACQUIRE, STAGE_SURFACE_LOCK,
+    STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK, STAGE_UI_EVENTS, STAGE_UPDATE, STAGE_VOLUMETRICS,
+    ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount, ShadowSettings, SurfaceFormatResource,
+    TIMING_STAGES, TimingsHistoryConfig, TotalTime, VolumetricSettings, WindowEventQueue,
+    WindowScaleFactor, WindowSize,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -251,7 +248,7 @@ struct PerfCounterSnapshot {
     sky_updates: u64,
 }
 
-/// A wheel event held back from game input until iced has processed it.
+/// A wheel event held back from game input until the UI has processed it.
 ///
 /// Winit reports wheel deltas as Copy values, so this keeps the event alive
 /// without borrowing the original `WindowEvent`.
@@ -342,17 +339,14 @@ pub struct ModuleRuntime {
     last_back_press: Option<std::time::Instant>,
     /// Touch events deferred for game-input processing.
     ///
-    /// During `window_event`, touches are pushed to the iced event queue
-    /// immediately but game-input processing is deferred to `update()`.
-    /// This allows `IcedLayerRenderer::process_events()` to run first and
-    /// populate `IcedCapturedTouches`, so the game knows which touches the
-    /// UI consumed before deciding whether to forward them.
+    /// During `window_event`, touches are queued for the UI update phase but
+    /// game-input processing is deferred to `update()`. This lets the UI
+    /// declare pointer capture before the game decides whether to forward them.
     deferred_touches: Vec<winit::event::Touch>,
     /// Wheel events deferred for game-input processing.
     ///
-    /// Like touches, a wheel is pushed to the iced queue immediately but its
-    /// game-input handling waits for `update()`, so `process_events()` can
-    /// decide whether a panel captured it first.
+    /// Like touches, a wheel is queued for the UI immediately but its
+    /// game-input handling waits for `update()`, so the UI can claim it first.
     deferred_wheels: Vec<DeferredWheel>,
     /// Whether the mouse pointer is currently over the window surface.
     ///
@@ -1157,11 +1151,8 @@ impl ModuleRuntime {
                 renderer.prev_gpu_ns()
             });
 
-        // Owned-submission layers always run after the main submission, while
-        // main-submit layers (iced) have already recorded into it.
+        // Owned-submission layers always run after the main submission.
         let mut d_overlay_layers = d_overlay_submit;
-        let mut d_iced_draw = std::time::Duration::ZERO;
-        let mut d_iced_submit = std::time::Duration::ZERO;
         if self.perf_detail {
             self.overlay_detail
                 .resize_with(layer_renderers.len(), OverlayTiming::default);
@@ -1175,8 +1166,6 @@ impl ModuleRuntime {
                 continue;
             }
             let timings = layer.take_render_timings();
-            d_iced_draw += timings.draw;
-            d_iced_submit += timings.submit;
             if self.perf_detail {
                 let timing = &mut self.overlay_detail[index];
                 timing.name = layer.debug_name().to_string();
@@ -1203,8 +1192,6 @@ impl ModuleRuntime {
                 };
                 layer.render(ctx);
                 let timings = layer.take_render_timings();
-                d_iced_draw += timings.draw;
-                d_iced_submit += timings.submit;
                 if self.perf_detail {
                     let timing = &mut self.overlay_detail[index];
                     timing.name = layer.debug_name().to_string();
@@ -1213,13 +1200,6 @@ impl ModuleRuntime {
                 }
             }
             d_overlay_layers += t_layers_start.elapsed();
-
-            // Drain iced events once after all layer renderers have processed.
-            // Each IcedLayerRenderer clones (not drains) the queue so that
-            // multiple panels all receive the same events.
-            if let Some(mut queue) = self.ecs_world.get_resource_mut::<IcedEventQueue>() {
-                queue.drain();
-            }
         }
         drop(layer_renderers);
 
@@ -1290,8 +1270,6 @@ impl ModuleRuntime {
         self.frame_timings.set(STAGE_OVERLAY_MAIN, d_overlay_main);
         self.frame_timings
             .set(STAGE_OVERLAY_LAYERS, d_overlay_layers);
-        self.frame_timings.set(STAGE_ICED_DRAW, d_iced_draw);
-        self.frame_timings.set(STAGE_ICED_SUBMIT, d_iced_submit);
         self.frame_timings.set(STAGE_PRESENT, d_present);
         self.frame_timings.set(STAGE_RENDER_TOTAL, d_render_total);
         self.frame_timings
@@ -1620,19 +1598,9 @@ impl ModuleRuntime {
         // Write frame-computed engine state into the ECS world
         self.ecs_world.insert_resource(DeltaTime(delta_time));
 
-        // ── Process iced UI events BEFORE game systems ──────────────
-        // IcedLayerRenderer::process_events() clones the queued events,
-        // runs UserInterface::update(), and populates IcedCapturedTouches.
-        // This must happen before game touch input so the capture state
-        // is current when we decide which touches reach the game.
-        if let Some(mut captured) = self.ecs_world.get_resource_mut::<IcedCapturedMouseWheel>() {
-            // Wheel capture is per-event, not a persistent gesture.
-            captured.0 = false;
-        }
-        if let Some(mut focus) = self.ecs_world.get_resource_mut::<IcedTextInputFocus>() {
-            // Focus is re-probed from every panel below.
-            focus.0 = false;
-        }
+        // ── Process overlay UI events BEFORE game systems ───────────
+        // Layer renderers that need per-frame event work declare pointer and
+        // keyboard capture before the game sees touch/wheel/text input.
         if let Some(mut capture) = self.ecs_world.get_resource_mut::<InputCapture>() {
             capture.clear();
         }
@@ -1693,9 +1661,8 @@ impl ModuleRuntime {
         }
 
         // ── Process deferred game touch input ───────────────────────
-        // Touches were deferred in window_event() so iced and the generic UI
-        // phase can declare captures first. Both capture sources are unioned
-        // while the iced debug UI coexists with the new stack.
+        // Touches were deferred in window_event() so the UI phase can declare
+        // pointer capture before the game sees them.
         let generic_capture = self
             .ecs_world
             .get_resource::<ignit_ecs_bridge::InputCapture>()
@@ -1703,11 +1670,7 @@ impl ModuleRuntime {
             .unwrap_or_default();
         let deferred = std::mem::take(&mut self.deferred_touches);
         for touch in deferred {
-            let iced_captured = self
-                .ecs_world
-                .get_resource::<IcedCapturedTouches>()
-                .is_some_and(|captured| captured.contains(touch.id));
-            if iced_captured || generic_capture.captures_touch(touch.id) {
+            if generic_capture.captures_touch(touch.id) {
                 let game_phases =
                     touch.phase == TouchPhase::Started || touch.phase == TouchPhase::Moved;
                 if game_phases && self.input_state.touch_position(touch.id).is_some() {
@@ -1737,11 +1700,7 @@ impl ModuleRuntime {
         }
 
         // ── Process deferred game wheel input ───────────────────────
-        let wheel_captured = self
-            .ecs_world
-            .get_resource::<IcedCapturedMouseWheel>()
-            .is_some_and(|captured| captured.0)
-            || generic_capture.wheel;
+        let wheel_captured = generic_capture.wheel;
         let deferred_wheels = std::mem::take(&mut self.deferred_wheels);
 
         if !wheel_captured {
@@ -1754,15 +1713,10 @@ impl ModuleRuntime {
             }
         }
 
-        // A focused text field in either UI stack owns all game keyboard
-        // input. Clear the live input state after all event sources have been
-        // polled so typing cannot also move the player or camera.
-        let text_focus = self
-            .ecs_world
-            .get_resource::<IcedTextInputFocus>()
-            .is_some_and(|focus| focus.0)
-            || generic_capture.text;
-        if text_focus {
+        // A focused text field owns all game keyboard input. Clear the live
+        // input state after all event sources have been polled so typing
+        // cannot also move the player or camera.
+        if generic_capture.text {
             self.input_state.clear();
         }
 
@@ -1978,15 +1932,6 @@ impl ApplicationHandler for ModuleRuntime {
                 ));
             self.ecs_world
                 .insert_resource(SurfaceFormatResource(config.format));
-            self.ecs_world.insert_resource(IcedEventQueue::default());
-            self.ecs_world
-                .insert_resource(IcedCapturedTouches::default());
-            self.ecs_world
-                .insert_resource(IcedCapturedMouseDrag::default());
-            self.ecs_world
-                .insert_resource(IcedCapturedMouseWheel::default());
-            self.ecs_world
-                .insert_resource(IcedTextInputFocus::default());
             self.ecs_world.insert_resource(WindowEventQueue::default());
             self.ecs_world
                 .insert_resource(WindowScaleFactor(self.scale_factor));
@@ -2297,64 +2242,7 @@ impl ApplicationHandler for ModuleRuntime {
             }
         }
 
-        // Forward relevant events to iced UI overlays
-        if let Some(mut queue) = self.ecs_world.get_resource_mut::<IcedEventQueue>() {
-            use ignit_ecs_bridge::IcedWindowEvent;
-
-            // Update scale factor from window
-            let scale = ctx_lock!(ctx).window().scale_factor();
-            queue.set_scale_factor(scale);
-
-            match &event {
-                WindowEvent::CursorMoved { position, .. } => {
-                    queue.push(IcedWindowEvent::CursorMoved {
-                        position: *position,
-                    });
-                }
-                WindowEvent::MouseInput { state, button, .. } => {
-                    queue.push(IcedWindowEvent::MouseInput {
-                        state: *state,
-                        button: *button,
-                    });
-                }
-                WindowEvent::MouseWheel { delta, .. } => {
-                    queue.push(IcedWindowEvent::MouseWheel { delta: *delta });
-                }
-                WindowEvent::KeyboardInput {
-                    event,
-                    is_synthetic,
-                    ..
-                } => {
-                    queue.push(IcedWindowEvent::KeyboardInput {
-                        event: event.clone(),
-                        is_synthetic: *is_synthetic,
-                    });
-                }
-                WindowEvent::ModifiersChanged(mods) => {
-                    queue.push(IcedWindowEvent::ModifiersChanged(mods.state()));
-                }
-                WindowEvent::Resized(size) => {
-                    queue.push(IcedWindowEvent::Resized(*size));
-                }
-                WindowEvent::Focused(focused) => {
-                    queue.push(IcedWindowEvent::Focused(*focused));
-                }
-                WindowEvent::Touch(touch) => {
-                    // Touch-only platforms (Android) emit no synthetic mouse
-                    // events, so forward these for iced hit-testing.
-                    queue.push(IcedWindowEvent::Touch(*touch));
-                }
-                WindowEvent::RedrawRequested => {
-                    // Not forwarded: a winit-level signal, not iced input.
-                    // Forwarding it forces a useless interface.update() with a
-                    // Window(RedrawRequested) event on every frame per panel.
-                }
-                _ => {}
-            }
-        }
-
-        // Forward the same events to the generic UI phase. Both queues are
-        // populated while the iced debug UI and the new UI coexist.
+        // Forward UI-relevant events to the generic UI phase.
         {
             use ignit_ecs_bridge::WindowEvent as UiWindowEvent;
             let scale = ctx_lock!(ctx).window().scale_factor();
@@ -2412,26 +2300,12 @@ impl ApplicationHandler for ModuleRuntime {
             }
         }
 
-        // A released primary button ends any UI-captured look-drag before
-        // the next process_events() run.
-        if let WindowEvent::MouseInput {
-            state: ElementState::Released,
-            button: MouseButton::Left,
-            ..
-        } = &event
-            && let Some(mut captured) = self.ecs_world.get_resource_mut::<IcedCapturedMouseDrag>()
-        {
-            captured.release();
-        }
-
         // Keep the OS-level cursor grab in sync with focus, while treating
         // `CursorGrabState` as the *desired* state (owned by CursorToggle/Alt)
         // rather than a snapshot of the OS grab:
         //   focus lost  -> release the grab + show the cursor so the
         //                  compositor doesn't keep pointer constraints
-        //                  active (the Wayland "cursor visible but iced UI
-        //                  unresponsive" issue), but leave the desired state
-        //                  untouched;
+        //                  active, but leave the desired state untouched;
         //   focus gained -> re-apply the desired grab. Without this, mouse
         //                  look stays dead after any alt-tab or an
         //                  unfocused startup: on Wayland mouse-motion device
@@ -2453,13 +2327,6 @@ impl ApplicationHandler for ModuleRuntime {
                 let lock = ctx_lock!(ctx);
                 apply_cursor_grab(lock.window(), CursorGrabMode::None);
                 lock.window().set_cursor_visible(true);
-                // A missed button release must not leave look-drag
-                // suppressed forever.
-                if let Some(mut captured) =
-                    self.ecs_world.get_resource_mut::<IcedCapturedMouseDrag>()
-                {
-                    captured.release();
-                }
             }
             WindowEvent::Focused(true) => {
                 self.window_focused = true;
@@ -2530,7 +2397,7 @@ impl ApplicationHandler for ModuleRuntime {
                 delta,
                 phase,
             } => {
-                // Deferred until iced has decided whether a panel captured it.
+                // Deferred until the UI phase has decided whether it captured it.
                 self.deferred_wheels.push(DeferredWheel {
                     device_id,
                     delta,
@@ -2540,10 +2407,8 @@ impl ApplicationHandler for ModuleRuntime {
             }
             WindowEvent::Touch(touch) => {
                 // Game-input processing is deferred to update() — see
-                // `deferred_touches`.  By the time those touches are
-                // processed, IcedLayerRenderer::process_events() will have
-                // populated IcedCapturedTouches so we know which touches
-                // the UI consumed.
+                // `deferred_touches`. By the time those touches are processed,
+                // the UI phase has published which touches it captured.
                 self.deferred_touches.push(touch);
                 None
             }

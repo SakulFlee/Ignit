@@ -9,8 +9,7 @@ use cgmath::{Rad, Vector2};
 use ignit_camera::{CameraDescriptor as CameraLimits, ProjectionMode};
 use ignit_ecs::{ComponentAccess, Res, System, World};
 use ignit_ecs_bridge::{
-    CameraDescriptor, CursorGrabState, DeltaTime, IcedCapturedMouseDrag, InputSnapshot, Position,
-    Rotation,
+    CameraDescriptor, CursorGrabState, DeltaTime, InputCapture, InputSnapshot, Position, Rotation,
 };
 use ignit_input::{InputAxis, InputButton, InputState};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -99,8 +98,8 @@ impl Default for ControllerState {
 ///
 /// Mouse look is skipped when [`CursorGrabState`] is `false` (cursor visible),
 /// so the user can interact with UI while the camera holds position. It is
-/// also skipped while iced owns the current primary-button drag (the press
-/// started on a widget), so dragging UI elements never turns the camera.
+/// also skipped while the engine UI owns the current primary-button drag (the
+/// press started on a widget), so dragging UI elements never turns the camera.
 pub fn sys_camera_controller() -> Box<dyn System> {
     Box::new(CameraControllerSystem::new())
 }
@@ -141,8 +140,8 @@ impl System for CameraControllerSystem {
             return;
         };
         let ui_drag = world
-            .get_resource::<IcedCapturedMouseDrag>()
-            .map(|drag| drag.0)
+            .get_resource::<InputCapture>()
+            .map(|capture| capture.mouse_drag)
             .unwrap_or(false);
         let settings = world
             .get_resource::<CameraControlSettings>()

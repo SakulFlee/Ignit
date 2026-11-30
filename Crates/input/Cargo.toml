@@ -27,7 +27,7 @@ log = { workspace = true }
 gilrs = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Linux needs a winit backend selected explicitly. `ignit_iced` enables
-# these through its own Linux target section; input does not pull iced, so it
-# must enable them itself for standalone crate builds.
+# Linux needs a winit backend selected explicitly. Crates that reach winit
+# directly must enable these for standalone builds.
+
 winit = { workspace = true, features = ["x11", "wayland"] }

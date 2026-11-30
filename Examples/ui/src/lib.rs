@@ -43,7 +43,7 @@ pub fn entrypoint(
     match App::new()
         .add_module(UiRenderModule::new(text))
         .add_module(UiDemoModule)
-        .add_module(ignit::debug_ui::DebugUiNextModule::new())
+        .add_module(ignit::debug_ui::DebugUiModule::new())
         .liftoff(event_loop, app_settings)
     {
         Ok(()) => info!("Cleanly exited!"),
