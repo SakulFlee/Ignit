@@ -591,14 +591,14 @@ impl UiRenderer {
 
         let mut outlines: Vec<(UiRect, [f32; 4], f32)> = Vec::new();
         if debug.batches {
-            for (index, batch) in batches.iter().enumerate() {
+            for batch in batches.iter() {
                 let start = batch.start as usize;
                 let end = start.saturating_add(batch.count as usize);
                 let Some(slice) = vertices.get(start..end) else {
                     continue;
                 };
                 if let Some(rect) = vertex_bounds(slice) {
-                    outlines.push((rect, debug_palette(index), 1.0));
+                    outlines.push((rect, debug_batch_color(batch.texture), 1.0));
                 }
             }
         }
@@ -826,6 +826,13 @@ impl UiRenderer {
                 let (scale, origin) = self.transform(world, *entity);
                 let text_style = text_style(style);
                 let shaped = text.shape(value, &text_style, rect.width);
+                if collect_text_outlines {
+                    text_outlines.push(transform_rect(
+                        UiRect::new(rect.x, rect.y, shaped.width, shaped.height),
+                        scale,
+                        origin,
+                    ));
+                }
                 let quads = text.quads(&shaped);
                 let clip = clip.map(|clip| transform_rect(clip, scale, origin));
                 if let Some((start, end)) = selection {
@@ -874,9 +881,6 @@ impl UiRenderer {
                         clip,
                         UiTextureRef::Atlas(quad.page),
                     );
-                    if collect_text_outlines {
-                        text_outlines.push(rect);
-                    }
                 }
                 if let Some(cursor) = caret
                     && let Some(caret_rect) = text.cursor_rect(&shaped, *cursor)
@@ -1070,16 +1074,12 @@ fn vertex_bounds(vertices: &[UiVertex]) -> Option<UiRect> {
         .then(|| UiRect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]))
 }
 
-fn debug_palette(index: usize) -> [f32; 4] {
-    const PALETTE: [[f32; 4]; 6] = [
-        [0.30, 0.85, 1.00, 0.90],
-        [0.45, 1.00, 0.55, 0.90],
-        [1.00, 0.75, 0.25, 0.90],
-        [1.00, 0.45, 0.45, 0.90],
-        [0.80, 0.55, 1.00, 0.90],
-        [0.30, 1.00, 0.90, 0.90],
-    ];
-    PALETTE[index % PALETTE.len()]
+fn debug_batch_color(texture: UiTextureRef) -> [f32; 4] {
+    match texture {
+        UiTextureRef::White => [0.30, 0.82, 1.00, 0.55],
+        UiTextureRef::Atlas(_) => [0.45, 1.00, 0.55, 0.55],
+        UiTextureRef::Image(_) => [1.00, 0.72, 0.25, 0.55],
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

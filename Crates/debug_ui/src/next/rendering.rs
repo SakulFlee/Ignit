@@ -563,7 +563,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             ui_debug.focus,
         ))
         .child(toggle_row(
-            "Text quads",
+            "Text bounds",
             "debug_render_ui_text",
             ui_debug.text_quads,
         ))
