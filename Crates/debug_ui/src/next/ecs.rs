@@ -1,9 +1,8 @@
-//! New-UI ECS panel.
+//! ECS panel.
 //!
 //! Lists entities under a filter and inspects the selected entity's
-//! components. Editable fields use the same registry as the iced panel, so
-//! both UIs share `EditableFields`, the field message buffers and the apply
-//! path.
+//! components. Editable fields use the shared `EditableFields` registry, the
+//! field message buffers and the apply path.
 
 use std::any::TypeId;
 

@@ -32,7 +32,7 @@ wgpu = { workspace = true }
 winit = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Linux needs a winit backend selected explicitly. `ignit_iced` enables
-# these through its own Linux target section; bridge crates that reach winit
-# without pulling iced must do the same so standalone crate builds work.
+# Linux needs a winit backend selected explicitly. Crates that reach winit
+# directly must enable these for standalone builds.
+
 winit = { workspace = true, features = ["x11", "wayland"] }

@@ -1,90 +1,14 @@
-//! The individual debug panels.
-//!
-//! Each panel is a pure function from the ECS world to a widget tree, which is
-//! what `ignit_iced` expects of `IcedState::with_view`.
+//! Shared helpers for the debug panels.
 
-pub mod animation;
-pub mod console;
-pub mod ecs;
 pub mod edit;
-pub mod performance;
-pub mod rendering;
-
-pub use animation::animation_panel;
-pub use console::console_panel;
-pub use ecs::ecs_panel;
-
-pub use performance::performance_panel;
-pub use rendering::rendering_panel;
 
 use std::any::TypeId;
-
-use iced_widget::Column;
-use iced_winit::core::{Color, Element, Length, Theme};
 
 use ignit_billboard::Text;
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, LightDescriptor, ModelDescriptor, ModelInstances,
 };
-
-use crate::state::DebugMessage;
-use crate::state::Renderer as IcedRenderer;
-
-/// The view a panel renders when it is hidden or its state is missing.
-///
-/// Must fill the whole window: the runtime builds a full-window
-/// `UserInterface` per panel, and a zero-sized tree would break hit-testing for
-/// the panels drawn after it. Two widgets is also cheap enough that a hidden
-/// panel costs almost nothing per frame.
-pub(crate) fn blank<'a>() -> Element<'a, DebugMessage, Theme, IcedRenderer> {
-    iced_widget::container(iced_widget::text(""))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-}
-
-/// A horizontal rule, used to separate sections.
-pub(crate) fn divider<'a>() -> Element<'a, DebugMessage, Theme, IcedRenderer> {
-    iced_widget::container(iced_widget::text(""))
-        .height(1)
-        .width(Length::Fill)
-        .into()
-}
-
-/// A section heading.
-///
-/// Slightly larger than body text and with breathing room above it so related
-/// controls group visually instead of reading as one long list.
-pub(crate) fn caption<'a>(
-    label: &str,
-    color: Color,
-) -> Element<'a, DebugMessage, Theme, IcedRenderer> {
-    iced_widget::container(iced_widget::text(label.to_string()).size(13).color(color))
-        .padding([4.0, 0.0])
-        .into()
-}
-
-/// Lays out already-collected rows.
-///
-/// `column!` only accepts a literal list, and every panel here builds its rows
-/// in a loop under a budget, so the builder is assembled by hand.
-pub(crate) fn column_of<'a>(
-    rows: Vec<Element<'a, DebugMessage, Theme, IcedRenderer>>,
-    spacing: f32,
-) -> Column<'a, DebugMessage, Theme, IcedRenderer> {
-    iced_widget::column(rows).spacing(spacing).padding(8)
-}
-
-/// A scrollable, full-size body, for panels that can overflow.
-pub(crate) fn scrolling<'a>(
-    content: impl Into<Element<'a, DebugMessage, Theme, IcedRenderer>>,
-) -> Element<'a, DebugMessage, Theme, IcedRenderer> {
-    iced_widget::scrollable(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-}
 
 /// A human-readable label for `entity`, if the engine knows one.
 /// A human-readable role/label summary for `entity`, if the engine knows one.
@@ -236,35 +160,6 @@ fn format_count(value: usize) -> String {
     }
 }
 
-/// A high-contrast text-field style for the debug panels.
-///
-/// The default iced input is a mid-gray box that reads as disabled against the
-/// debug windows' darker background. This keeps the value bright and gives the
-/// field a deliberate border, with an accent when focused.
-pub(crate) fn input_style(
-    theme: &Theme,
-    status: iced_widget::text_input::Status,
-) -> iced_widget::text_input::Style {
-    let mut style = iced_widget::text_input::default(theme, status);
-
-    style.value = Color::from_rgb(0.93, 0.95, 0.98);
-    style.placeholder = Color::from_rgb(0.52, 0.56, 0.64);
-    style.background =
-        iced_widget::core::Background::Color(Color::from_rgba(0.10, 0.10, 0.16, 0.95));
-    style.border = iced_widget::core::border::Border {
-        color: Color::from_rgba(0.45, 0.5, 0.65, 0.65),
-        width: 1.0,
-        radius: 3.0.into(),
-    };
-
-    if matches!(status, iced_widget::text_input::Status::Focused { .. }) {
-        style.border.color = Color::from_rgb(0.45, 0.7, 1.0);
-    } else if matches!(status, iced_widget::text_input::Status::Hovered) {
-        style.border.color = Color::from_rgba(0.65, 0.7, 0.85, 0.8);
-    }
-
-    style
-}
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

@@ -38,7 +38,6 @@ cargo clippy -- -D warnings
 cargo test --no-fail-fast
 ```
 
-- The forked iced crates are fetched automatically by Cargo from the `ignit-iced` git dependency; no submodule initialization is required.
 - Forgejo CI runs `cargo fmt --all -- --check` and `cargo clippy -- -D warnings`. GitHub and TeamCity are looser. Use the strict Forgejo commands locally.
 - Run the affected example(s) from the table in section 6.
 - For changes to `Crates/cli` or its templates, test the CLI end to end: build it, scaffold a throwaway project, and exercise the affected `ignit build`/`ignit run` path.
@@ -88,10 +87,10 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 
 | Path | Purpose |
 |------|---------|
-| `Crates/ignit` | Facade crate. Re-exports engine modules (`twod`, `app`, `debug_render`, `ecs`, `ecs_bridge`, `file_manager`, `iced`, `importer`, `procgeo`, `renderer`, `resources`, `shader_preprocessor`, `text`, `touch_ui`, `ui`) plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
+| `Crates/ignit` | Facade crate. Re-exports engine modules (`twod`, `app`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `file_manager`, `importer`, `procgeo`, `renderer`, `resources`, `shader_preprocessor`, `text`, `touch_ui`, `ui`) plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
 | `Crates/app` | `App` builder, `Module` trait, `ModuleRuntime`, core/game schedules, realization systems, render layers and overlays. |
 | `Crates/ecs` (`ignit_ecs`) | ECS: world, entities, components, queries, systems, schedules, events. |
-| `Crates/ecs_bridge` | Engine-specific ECS components/resources: camera, model, light, time, input snapshots, GPU resources, importer, iced events. |
+| `Crates/ecs_bridge` | Engine-specific ECS components/resources: camera, model, light, time, input snapshots, GPU resources, and importer state. |
 | `Crates/core` | Caches, logging, MIP helpers, quaternion/projection utilities, `wgpu_util`. |
 | `Crates/macros` | `#[ignit::main]` procedural macro generating desktop, Android, and iOS entry points. |
 | `Crates/input` | Keyboard, mouse, touch, and gamepad input abstraction. |
@@ -114,11 +113,10 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/ui` | ECS-native retained UI core: nodes, Taffy layout, themes, RON documents, focus, input routing, events, widgets. |
 | `Crates/ui_text` | cosmic-text shaping, R8 alpha atlas, shaped-run cache, text editing. |
 | `Crates/ui_render` | Batched wgpu UI overlay, scissor clipping, textures, glyphs, and the UI update module. |
-| `Crates/iced` | Legacy iced panel integration (`IcedBridgeModule`, `IcedLayerRenderer`, `IcedState`); debug UI only until #1222/#1223. |
+| `Crates/debug_ui` | ECS-native debug overlay: Performance, ECS, Console, Rendering, Animation, and mobile toggle. |
 | `Crates/touch_ui`, `Crates/debug_render` | Touch controls and debug overlays. |
 | `Crates/importer_gltf` | glTF 2.0 importer with `KHR_lights_punctual`, async rayon tasks. |
 | `Crates/cli` | `ignit-cli` package with the `ignit` binary. Project scaffolding (`init`, `init-android`, `init-ios`), templates, desktop/Android/iOS build and run, and `Ignit.toml` handling. |
-| `ignit-iced` (external) | Forked iced sub-crates (`iced`, `iced_core`, `iced_widget`, `iced_wgpu`, `iced_winit`, …), consumed as Cargo `git` dependencies from `SakulFlee/ignit-iced`. Not the same as `ignit_iced`. |
 | `Examples/` | Official templates as runnable workspace example crates. |
 | `Images/` | README screenshots. |
 
@@ -131,14 +129,14 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 - Entry point: `App::new().add_module(MyModule).liftoff(event_loop, AppSettings)`.
 - A `Module` is a plugin: it receives `&mut World`, `&Device`, `&Queue` in `setup` and returns systems. It can also register render overlays and save/restore/clear state.
 - `App` combines modules in registration order; `ModuleRuntime` owns the ECS `World`, schedules, renderer, and overlay renderers.
-- Overlays use the unified `LayerRenderer` API. `OverlaySubmission::MainEncoder` records into the scene encoder; `OverlaySubmission::MainSubmit` records its own command buffer but merges it into the scene submission (currently iced); `OverlaySubmission::Owned` submits separately after the scene.
+- Overlays use the unified `LayerRenderer` API. `OverlaySubmission::MainEncoder` records into the scene encoder; `OverlaySubmission::MainSubmit` records its own command buffer but merges it into the scene submission (the UI layer); `OverlaySubmission::Owned` submits separately after the scene.
 - Examples use `#[ignit::main]` on an `entrypoint(Result<EventLoop, EventLoopError>)`; the macro generates desktop, Android, and iOS entry points.
 
 ### Frame order
 
-Per update: tick timers → process iced events → poll gamepads → run core schedule → run the `UiSchedule` UI phase → process deferred touch/wheel input with iced + generic capture → mask focused-text keyboard input → snapshot input → poll importer → run game schedule with `TotalTime` → process engine events.
+Per update: tick timers → process overlay events → poll gamepads → run core schedule → run the `UiSchedule` UI phase → process deferred touch/wheel input with UI capture → mask focused-text keyboard input → snapshot input → poll importer → run game schedule with `TotalTime` → process engine events.
 
-Per redraw: realize cameras → lights → environment → models → shadow stagger and CPU frustum cull → build bind groups and extract scene data → shadow pass → skybox → models → main-encoder layer renderers (new UI at `RenderLayer::UI`) → main-submit layer renderers (iced debug UI) → submit → owned-submission layer renderers → present.
+Per redraw: realize cameras → lights → environment → models → shadow stagger and CPU frustum cull → build bind groups and extract scene data → shadow pass → skybox → models → main-encoder layer renderers (UI at `RenderLayer::UI`) → main-submit UI overlay → submit → owned-submission layer renderers → present.
 
 ### ECS
 
@@ -149,7 +147,7 @@ Per redraw: realize cameras → lights → environment → models → shadow sta
 - `Schedule` preserves registration order and batches non-conflicting systems. The default executor currently runs batches sequentially.
 - Interval systems: `System::desired_interval`, `Schedule::add_system_with_interval`, `add_low_priority_system` (1 s), and `with_interval`. The first tick always runs, missed ticks are dropped, and plain `Schedule::run` ignores intervals.
 - Commands are deferred and flushed after schedule execution.
-- Messaging uses ECS `Events<T>`, `EngineEvents`, `IcedEventQueue`, and importer channels.
+- Messaging uses ECS `Events<T>`, `EngineEvents`, `WindowEventQueue`, and importer channels.
 
 ### Resource realization
 
@@ -179,8 +177,7 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_renderer` exposes `Renderer2D`, `TextRenderer`, and the legacy `UiRenderer` shim.
 - `ignit_ui` is the ECS-native retained UI core. `UiSchedule` systems run after the core schedule and before the game schedule with `&mut World`; widgets are components driven by `UiInputState`/`UiEvent`.
 - `ignit_ui_text` implements `UiTextMeasure` for Taffy and provides the R8 glyph atlas/quads.
-- `ignit_ui_render` provides `UiLayerRenderer` (main-encoder overlay at `RenderLayer::UI`) and `UiRenderModule`, which installs the UI phase and renderer.
-- `ignit_iced` still drives the debug overlay only. Generic `WindowEventQueue`/`InputCapture` coexist with the iced capture resources and are unioned by the runtime.
+- `ignit_ui_render` provides `UiLayerRenderer` (main-submit overlay at `RenderLayer::UI`) and `UiRenderModule`, which installs the UI phase and renderer.
 - `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, and Animation panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, raw render-stage debug views, and the debug-overlay toggles including skeleton bones. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
@@ -317,7 +314,7 @@ The release also publishes to crates.io:
 
 - the `ignit` facade and the `ignit_*` engine crates at the workspace version
 - `ignit-cli`, whose binary is named `ignit`
-- the fork packages `ignit-winit`, `ignit-cosmic-text`, `ignit-cryoglyph`, and the `ignit-iced-*` closure
+- the fork packages `ignit-winit` and `ignit-cryoglyph`
 
 `Examples/*` are `publish = false`. The CLI templates are vendored under
 `Crates/cli/src/template/app` so the `ignit-cli` crate is self-contained;
@@ -344,8 +341,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 
 ## 8. Gotchas
 
-- **Two similarly named projects.** `Crates/iced` is the in-repo Ignit integration crate; `ignit-iced` is the external forked iced repo consumed as a Cargo `git` dependency.
-- **Two UI stacks during the transition.** `ignit_ui`/`ignit_ui_text`/`ignit_ui_render` are the v1.7 stack. `ignit_iced` and `ignit_debug_ui` still power the debug overlay until #1222; the runtime unions iced and generic input capture. Do not add new iced UI.
+- **One UI stack.** `ignit_ui`/`ignit_ui_text`/`ignit_ui_render` power both application UI and the debug overlay. Do not add a second widget or overlay stack.
 - **Taffy is thread-affine.** Taffy 0.15 stores numeric lengths in a tagged `*const ()`; `UiLayoutEngine` asserts only `Send` and lives in a `Mutex`. Keep it on the UI thread.
 - **`ignit_resources` is a shim.** It only re-exports types from the fine-grained resource crates.
 - **There is no `ignit_shaders` crate.** Use the `ignit_shader_*` family.
@@ -397,7 +393,6 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/renderer/src/renderer.rs` | Pass ordering, models, overlays, 2D/UI/text. |
 | `Crates/renderer/src/volumetric.rs` | Froxel injection/composite pipelines for volumetric lighting and height fog. |
 | `Crates/importer_gltf/src/lib.rs` | Async glTF importer. |
-| `Crates/iced/src/bridge.rs` | Iced panel/module bridge. |
 | `.forgejo/workflows/lint.yml` | Strict Forgejo fmt/clippy. |
 | `.forgejo/workflows/release.yml` | Forgejo release entry point (calls `.github/workflows/release-shared.yml`). |
 | `.github/workflows/release.yml` | GitHub release entry point (calls `release-github.yml`). |

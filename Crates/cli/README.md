@@ -112,10 +112,8 @@ ignit = "1.6"
 
 The engine crates are published under `ignit` and `ignit_*`; the windowing
 forks are published as `ignit-winit` and `ignit-cryoglyph`. The v1.7 UI stack
-uses `ignit_ui`, `ignit_ui_text`, and `ignit_ui_render`. The iced fork
-(`ignit-iced-*`) remains only for the legacy debug overlay until #1222/#1223,
-and the `ignit-cosmic-text` fork is being removed with it. To track the
-repository instead:
+uses `ignit_ui`, `ignit_ui_text`, and `ignit_ui_render`, and powers both
+application UI and the debug overlay. To track the repository instead:
 
 ```toml
 ignit = { git = "https://forgejo.sakul-flee.de/SakulFlee/Ignit.git", branch = "main" }

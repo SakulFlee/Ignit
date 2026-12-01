@@ -13,7 +13,6 @@ pub use ignit_debug_ui as debug_ui;
 pub use ignit_ecs as ecs;
 pub use ignit_ecs_bridge as ecs_bridge;
 pub use ignit_file_manager as file_manager;
-pub use ignit_iced as iced;
 pub use ignit_importer_gltf as importer;
 pub use ignit_procgeo as procgeo;
 pub use ignit_renderer as renderer;

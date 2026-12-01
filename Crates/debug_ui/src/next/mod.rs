@@ -1,9 +1,6 @@
-//! New-UI debug overlay, ported panel by panel from the iced implementation.
+//! ECS-native debug overlay.
 //!
-//! This module is opt-in while the port is in progress: add
-//! [`DebugUiNextModule`] after `UiRenderModule`, then press its toggle key.
-//! The existing iced-backed [`crate::DebugUiModule`] stays available until the
-//! port is complete and iced is removed.
+//! Add [`DebugUiModule`] after `UiRenderModule`, then press its toggle key.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -79,18 +76,18 @@ const CHART_STYLES: [UiGraphStyle; 4] = [
 ];
 
 /// New-UI debug overlay. Add after `UiRenderModule`.
-pub struct DebugUiNextModule {
+pub struct DebugUiModule {
     toggle_key: KeyCode,
     allow_in_release: bool,
 }
 
-impl Default for DebugUiNextModule {
+impl Default for DebugUiModule {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl DebugUiNextModule {
+impl DebugUiModule {
     pub fn new() -> Self {
         Self {
             toggle_key: KeyCode::F1,
@@ -114,13 +111,13 @@ impl DebugUiNextModule {
 }
 
 #[derive(Clone, Copy)]
-struct DebugUiNextRoot {
+struct DebugUiRoot {
     root: Entity,
     panel: Entity,
     mobile: Entity,
 }
 
-impl Module for DebugUiNextModule {
+impl Module for DebugUiModule {
     fn setup(
         &self,
         ecs: &mut World,
@@ -131,14 +128,14 @@ impl Module for DebugUiNextModule {
             return Vec::new();
         }
         if ecs.get_resource::<UiTextResource>().is_none() {
-            warn!("DebugUiNextModule requires UiRenderModule; debug UI stays hidden");
+            warn!("DebugUiModule requires UiRenderModule; debug UI stays hidden");
             return Vec::new();
         }
 
         crate::editable::register_builtin_editable_fields();
         let shared_state = if let Some(mut state) = ecs.get_resource_mut::<DebugUiState>() {
-            // The iced overlay is also registered. Share its panel and graph
-            // settings, but keep the new overlay on its own toggle key.
+            // Reuse the state a host may already have inserted (for example
+            // from a custom module) but keep this module's toggle key.
             state.next_toggle_key = self.toggle_key;
             true
         } else {
@@ -156,24 +153,24 @@ impl Module for DebugUiNextModule {
         }
 
         let Some((root, panel)) = build_document(ecs) else {
-            warn!("DebugUiNextModule: failed to build the debug document");
+            warn!("DebugUiModule: failed to build the debug document");
             return Vec::new();
         };
         let Some(mobile) = ecs
             .get_resource::<ignit_ui::UiForest>()
             .and_then(|forest| forest.find(&MOBILE_ROOT_ID.into()))
         else {
-            warn!("DebugUiNextModule: mobile toggle root missing");
+            warn!("DebugUiModule: mobile toggle root missing");
             return Vec::new();
         };
-        ecs.insert_resource(DebugUiNextRoot {
+        ecs.insert_resource(DebugUiRoot {
             root,
             panel,
             mobile,
         });
 
         vec![
-            crate::sys_debug_ui_next_toggle.into_system(),
+            crate::sys_debug_ui_toggle.into_system(),
             Box::new(crate::DebugUiCursorSync::new()),
             crate::sys_sync_timings_history.into_system(),
         ]
@@ -183,11 +180,11 @@ impl Module for DebugUiNextModule {
         if !self.enabled() {
             return Vec::new();
         }
-        let Some(root) = ecs.get_resource::<DebugUiNextRoot>().map(|root| *root) else {
+        let Some(root) = ecs.get_resource::<DebugUiRoot>().map(|root| *root) else {
             return Vec::new();
         };
-        vec![Box::new(DebugUiNextSystem {
-            state: DebugUiNextRoot {
+        vec![Box::new(DebugUiSystem {
+            state: DebugUiRoot {
                 root: root.root,
                 panel: root.panel,
                 mobile: root.mobile,
@@ -199,8 +196,8 @@ impl Module for DebugUiNextModule {
     }
 }
 
-struct DebugUiNextSystem {
-    state: DebugUiNextRoot,
+struct DebugUiSystem {
+    state: DebugUiRoot,
     last_refresh: Instant,
     last_graph_refresh: Instant,
     last_visible: Option<bool>,
@@ -223,7 +220,7 @@ fn mobile_toggle_requested(world: &World) -> bool {
         })
 }
 
-impl UiSystem for DebugUiNextSystem {
+impl UiSystem for DebugUiSystem {
     fn name(&self) -> &str {
         "ignit-debug-ui-next"
     }
@@ -236,7 +233,7 @@ impl UiSystem for DebugUiNextSystem {
             self.last_visible = Some(visible);
             set_visible(world, self.state.root, visible);
             set_visible(world, self.state.mobile, !visible && is_mobile());
-            debug!("debug UI next {}", if visible { "shown" } else { "hidden" });
+            debug!("debug UI {}", if visible { "shown" } else { "hidden" });
         }
         if !visible {
             if !mobile_toggle_requested(world) {
@@ -248,7 +245,7 @@ impl UiSystem for DebugUiNextSystem {
             self.last_visible = Some(true);
             set_visible(world, self.state.root, true);
             set_visible(world, self.state.mobile, false);
-            debug!("debug UI next shown");
+            debug!("debug UI shown");
         }
 
         sync_windows(world);
@@ -1501,7 +1498,7 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
         .get_resource::<DebugUiState>()
         .map(|state| state.is_next_panel_visible(PanelId::Performance))
         .unwrap_or(false);
-    let root = world.get_resource::<DebugUiNextRoot>().map(|root| *root);
+    let root = world.get_resource::<DebugUiRoot>().map(|root| *root);
     if let Some(root) = root {
         set_panel_open(world, root.panel, panel_open);
     }
@@ -2549,8 +2546,8 @@ mod tests {
                 action: UiAction::new(MOBILE_TOGGLE_ACTION),
             });
 
-        let mut system = DebugUiNextSystem {
-            state: DebugUiNextRoot {
+        let mut system = DebugUiSystem {
+            state: DebugUiRoot {
                 root,
                 panel,
                 mobile,

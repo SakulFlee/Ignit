@@ -7,7 +7,7 @@ use crate::render_layer::RenderLayer;
 
 /// Optional CPU timings reported by a layer renderer.
 ///
-/// The runtime aggregates these into the `iced draw` / `iced submit` frame
+/// The runtime aggregates these into the overlay frame
 /// stages. Renderers that do not report timings leave both values at zero.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OverlayRenderTimings {
@@ -29,7 +29,7 @@ pub struct RenderOverlayContext<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     /// Shared encoder for overlays that record into the main scene encoder.
-    /// Layer renderers that record their own command buffer (for example iced)
+    /// Layer renderers that record their own command buffer
     /// receive `None`.
     pub encoder: Option<&'a mut wgpu::CommandEncoder>,
     /// Read‑only access to the ECS world so the overlay can query
@@ -54,7 +54,7 @@ pub enum OverlaySubmission {
     /// The command buffer is submitted after the scene's command buffer, so
     /// the layer still draws on top of the scene, but the driver only handles
     /// one `queue.submit` call for the whole frame. This is the preferred mode
-    /// for overlays whose renderer exposes an encoder, such as iced.
+    /// for overlays whose renderer exposes an encoder.
     MainSubmit,
     /// Own a command buffer and submit it after the main scene submission.
     ///
@@ -81,7 +81,7 @@ pub trait LayerRenderer: Send + Sync {
     /// Whether this renderer is currently visible.
     ///
     /// Used for capture metadata only. A renderer that hides itself through
-    /// ECS state (for example an iced panel) should override this.
+    /// ECS state that hides itself should override this.
     fn is_visible(&self, _ecs: &ignit_ecs::World) -> bool {
         true
     }
@@ -122,10 +122,10 @@ pub trait LayerRenderer: Send + Sync {
     /// Process input events and update capture state (no GPU rendering).
     ///
     /// Called from `ModuleRuntime::update()` **before** game systems run so
-    /// that touch-capture information (e.g. `IcedCapturedTouches`) is current
+    /// that touch-capture information is current when game touch input is
     /// when game touch input is processed.  The default implementation is a
     /// no-op — only renderers that need per-frame event processing (like
-    /// iced UI panels) should override this.
+    /// UI panels) should override this.
     fn process_events(&mut self, _ecs: &mut ignit_ecs::World) {}
 
     /// Returns and clears the CPU timings from the last [`render`](Self::render)

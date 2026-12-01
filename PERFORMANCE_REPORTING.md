@@ -295,7 +295,7 @@ elapsed_s,fps,cdt_ms,<timing stage means>,<cache counters>,<surface counters>,vi
   `realize_cameras`, `realize_lights`, `realize_models`, `realize_env`,
   `stagger`, `cull+extract`, `bind+models`, `volumetrics`, `scene_encode`,
   `scene_submit`, `timestamp_readback`, `overlay_main`, `overlay_layers`,
-  `iced_draw`, `iced_submit`, `present`, `render_total`, `frame_limiter`,
+  `present`, `render_total`, `frame_limiter`,
   `frame_gap`, `surface_lock`, `surface_acquire`, `surface_view`,
   `gpu_complete`, `gpu_shadow`, `gpu_skybox`, `gpu_gbuffer`,
   `gpu_light_culling`, `gpu_deferred`, `gpu_models`, `gpu_transparent`,

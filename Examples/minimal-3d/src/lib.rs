@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ignit::app::{App, AppSettings, Module, sys_camera_controller, sys_ortho_dolly};
 use ignit::cgmath::{InnerSpace, Point3, Rad, Vector3};
@@ -31,6 +31,9 @@ pub fn entrypoint(
 
     let event_loop = event_loop_result.expect("Event Loop failure");
 
+    // The debug overlay renders through the same text engine as the UI layer.
+    let ui_text = Arc::new(Mutex::new(ignit::ui_text::TextEngine::new()));
+
     let app_settings = AppSettings {
         fullscreen: std::env::var("IGNIT_FULLSCREEN").map_or(true, |value| value != "0"),
         name: NAME.to_string(),
@@ -39,6 +42,7 @@ pub fn entrypoint(
     };
 
     match App::new()
+        .add_module(ignit::ui_render::UiRenderModule::new(ui_text))
         .add_module(GameModule)
         .add_module(ignit::debug_ui::DebugUiModule::new())
         .add_module(ignit::touch_ui::TouchUiModule)
