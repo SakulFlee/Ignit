@@ -36,21 +36,21 @@ use crate::{AppContext, AppSettings, AppState, FrameLimiter, Module, Timer, make
 use ignit_ecs_bridge::{
     ActiveCamera, AdapterResource, CameraDescriptor, CameraDirty, CameraStore, CursorGrabConfig,
     CursorGrabState, CursorPosition, DeltaTime, DeviceResource, EngineEvent, EngineEvents,
-    FpsStats, FrameCounter, FrameTimings, InputCapture, InputSnapshot, PerformanceLogConfig,
-    QueueResource, STAGE_BIND_MODELS, STAGE_CORE_SCHEDULE, STAGE_CULL_EXTRACT, STAGE_ENGINE_EVENTS,
-    STAGE_FRAME_GAP, STAGE_FRAME_LIMITER, STAGE_GAME_SCHEDULE, STAGE_GPU_AA, STAGE_GPU_COMPLETE,
-    STAGE_GPU_DEFERRED, STAGE_GPU_GBUFFER, STAGE_GPU_LIGHT_CULLING, STAGE_GPU_MODELS,
-    STAGE_GPU_SCENE_TOTAL, STAGE_GPU_SHADOW, STAGE_GPU_SKYBOX, STAGE_GPU_TONEMAP,
-    STAGE_GPU_TRANSPARENT, STAGE_GPU_VOLUMETRIC_ACCUMULATE, STAGE_GPU_VOLUMETRIC_COMPOSITE,
-    STAGE_GPU_VOLUMETRIC_INJECT, STAGE_GPU_VOLUMETRIC_INTEGRATE, STAGE_GPU_VOLUMETRICS,
-    STAGE_IMPORTER_POLL, STAGE_INPUT, STAGE_OVERLAY_LAYERS, STAGE_OVERLAY_MAIN, STAGE_PRESENT,
-    STAGE_REALIZE, STAGE_REALIZE_CAMERAS, STAGE_REALIZE_ENV, STAGE_REALIZE_LIGHTS,
-    STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL, STAGE_SCENE_ENCODE, STAGE_SCENE_SUBMIT,
-    STAGE_STAGGER, STAGE_SURFACE_ACQ, STAGE_SURFACE_ACQUIRE, STAGE_SURFACE_LOCK,
-    STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK, STAGE_UI_EVENTS, STAGE_UPDATE, STAGE_VOLUMETRICS,
-    ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount, ShadowSettings, SurfaceFormatResource,
-    TIMING_STAGES, TimingsHistoryConfig, TotalTime, VolumetricSettings, WindowEventQueue,
-    WindowScaleFactor, WindowSize,
+    FpsStats, FrameCounter, FrameTimings, InputCapture, InputModifiers, InputSnapshot,
+    PerformanceLogConfig, QueueResource, STAGE_BIND_MODELS, STAGE_CORE_SCHEDULE,
+    STAGE_CULL_EXTRACT, STAGE_ENGINE_EVENTS, STAGE_FRAME_GAP, STAGE_FRAME_LIMITER,
+    STAGE_GAME_SCHEDULE, STAGE_GPU_AA, STAGE_GPU_COMPLETE, STAGE_GPU_DEFERRED, STAGE_GPU_GBUFFER,
+    STAGE_GPU_LIGHT_CULLING, STAGE_GPU_MODELS, STAGE_GPU_SCENE_TOTAL, STAGE_GPU_SHADOW,
+    STAGE_GPU_SKYBOX, STAGE_GPU_TONEMAP, STAGE_GPU_TRANSPARENT, STAGE_GPU_VOLUMETRIC_ACCUMULATE,
+    STAGE_GPU_VOLUMETRIC_COMPOSITE, STAGE_GPU_VOLUMETRIC_INJECT, STAGE_GPU_VOLUMETRIC_INTEGRATE,
+    STAGE_GPU_VOLUMETRICS, STAGE_IMPORTER_POLL, STAGE_INPUT, STAGE_OVERLAY_LAYERS,
+    STAGE_OVERLAY_MAIN, STAGE_PRESENT, STAGE_REALIZE, STAGE_REALIZE_CAMERAS, STAGE_REALIZE_ENV,
+    STAGE_REALIZE_LIGHTS, STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL, STAGE_SCENE_ENCODE,
+    STAGE_SCENE_SUBMIT, STAGE_STAGGER, STAGE_SURFACE_ACQ, STAGE_SURFACE_ACQUIRE,
+    STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK, STAGE_UI_EVENTS,
+    STAGE_UPDATE, STAGE_VOLUMETRICS, ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount,
+    ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig, TotalTime,
+    VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -936,11 +936,19 @@ impl ModuleRuntime {
             static PREV_FREEZE: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
 
-            let freeze_key = self
+            let (freeze_key, freeze_modifiers) = self
                 .ecs_world
                 .get_resource::<crate::FreezeKeyConfig>()
-                .map(|c| c.0)
-                .unwrap_or(winit::keyboard::KeyCode::F4);
+                .map(|c| (c.key, c.modifiers))
+                .unwrap_or((
+                    winit::keyboard::KeyCode::F1,
+                    winit::keyboard::ModifiersState::SHIFT,
+                ));
+            let modifiers = self
+                .ecs_world
+                .get_resource::<InputModifiers>()
+                .map(|modifiers| modifiers.0)
+                .unwrap_or_default();
 
             let input_res = self.ecs_world.get_resource::<InputSnapshot>();
             let pressed = input_res
@@ -951,7 +959,8 @@ impl ModuleRuntime {
                         .map(|(_, s)| s)
                         .unwrap_or(false)
                 })
-                .unwrap_or(false);
+                .unwrap_or(false)
+                && modifiers.contains(freeze_modifiers);
 
             if pressed && !PREV_FREEZE.load(Ordering::Relaxed) {
                 // Rising edge — toggle frozen state.
@@ -1936,6 +1945,7 @@ impl ApplicationHandler for ModuleRuntime {
             self.ecs_world
                 .insert_resource(WindowScaleFactor(self.scale_factor));
             self.ecs_world.insert_resource(InputCapture::default());
+            self.ecs_world.insert_resource(InputModifiers::default());
 
             // Initialize import pipeline resources
             self.ecs_world
@@ -2277,6 +2287,11 @@ impl ApplicationHandler for ModuleRuntime {
                         });
                     }
                     WindowEvent::ModifiersChanged(mods) => {
+                        if let Some(mut modifiers) =
+                            self.ecs_world.get_resource_mut::<InputModifiers>()
+                        {
+                            modifiers.0 = mods.state();
+                        }
                         queue.push(UiWindowEvent::ModifiersChanged(mods.state()));
                     }
                     WindowEvent::Resized(size) => {
@@ -2324,6 +2339,9 @@ impl ApplicationHandler for ModuleRuntime {
                 self.input_state.clear();
                 self.deferred_touches.clear();
                 self.deferred_wheels.clear();
+                if let Some(mut modifiers) = self.ecs_world.get_resource_mut::<InputModifiers>() {
+                    modifiers.0 = winit::keyboard::ModifiersState::empty();
+                }
                 let lock = ctx_lock!(ctx);
                 apply_cursor_grab(lock.window(), CursorGrabMode::None);
                 lock.window().set_cursor_visible(true);

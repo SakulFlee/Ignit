@@ -1,9 +1,9 @@
 use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix, Vector3, Vector4};
 use ignit_app::{LayerRenderer, Module, RenderLayer, RenderOverlayContext};
-use ignit_ecs::{Entity, IntoSystem, Res, ResMut, System, World};
+use ignit_ecs::{ComponentAccess, Entity, System, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraStore, DebugSelectedEntity, InputSnapshot, LightDescriptor, ModelInstances,
-    ModelRealization, Position, ShadowDebugData, SkeletonComponent, SkinComponent,
+    ActiveCamera, CameraStore, DebugSelectedEntity, InputModifiers, InputSnapshot, LightDescriptor,
+    ModelInstances, ModelRealization, Position, ShadowDebugData, SkeletonComponent, SkinComponent,
 };
 use ignit_instance::Instance;
 use ignit_light::LightType;
@@ -18,7 +18,7 @@ use wgpu::{
     ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat, VertexAttribute,
     VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -614,23 +614,57 @@ impl Default for DebugRenderSettings {
 /// Toggle state — stores configured key, edge-detection state, and settings.
 pub struct DebugToggleState {
     pub key: winit::keyboard::KeyCode,
+    pub modifiers: ModifiersState,
     pub was_pressed: bool,
     pub settings: DebugRenderSettings,
 }
 
 /// ECS system that toggles the debug overlay on keypress.
-pub fn sys_debug_toggle(input: Res<InputSnapshot>, mut state: ResMut<DebugToggleState>) {
-    let pressed = input
-        .0
-        .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
-            state.key,
-        )))
-        .map(|(_, s)| s)
-        .unwrap_or(false);
-    if pressed && !state.was_pressed {
-        state.settings.enabled = !state.settings.enabled;
+struct DebugToggleSystem {
+    access: ComponentAccess,
+}
+
+impl DebugToggleSystem {
+    fn new() -> Self {
+        Self {
+            access: ComponentAccess::new().writes::<DebugToggleState>(),
+        }
     }
-    state.was_pressed = pressed;
+}
+
+impl System for DebugToggleSystem {
+    fn name(&self) -> &str {
+        "debug_render_toggle"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
+        let Some(input) = world.get_resource::<InputSnapshot>() else {
+            return;
+        };
+        let modifiers = world
+            .get_resource::<InputModifiers>()
+            .map(|modifiers| modifiers.0)
+            .unwrap_or_default();
+        let Some(mut state) = world.get_resource_mut::<DebugToggleState>() else {
+            return;
+        };
+        let pressed = input
+            .0
+            .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
+                state.key,
+            )))
+            .map(|(_, s)| s)
+            .unwrap_or(false)
+            && modifiers.contains(state.modifiers);
+        if pressed && !state.was_pressed {
+            state.settings.enabled = !state.settings.enabled;
+        }
+        state.was_pressed = pressed;
+    }
 }
 
 /// [`LayerRenderer`] implementation that draws bounding spheres and frustum.
@@ -813,35 +847,55 @@ impl LayerRenderer for DebugRenderOverlay {
 ///
 /// ```ignore
 /// App::new()
-///     .add_module(DebugModule::new().with_keybind(KeyCode::F3))
+///     .add_module(DebugModule::new())
 ///     .liftoff(...);
 /// ```
 pub struct DebugModule {
     toggle_key: Option<KeyCode>,
+    toggle_modifiers: Option<ModifiersState>,
     freeze_key: Option<KeyCode>,
+    freeze_modifiers: Option<ModifiersState>,
 }
 
 impl DebugModule {
     pub fn new() -> Self {
         Self {
             toggle_key: None,
+            toggle_modifiers: None,
             freeze_key: None,
+            freeze_modifiers: None,
         }
     }
 
     /// Set the key that toggles the debug overlay.
     ///
-    /// Defaults to `F3` when not called.
+    /// Defaults to `Shift+F2` when not called. Setting a key without calling
+    /// [`Self::with_toggle_modifiers`] requires no modifiers.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = Some(key);
+        self.toggle_modifiers = Some(ModifiersState::empty());
+        self
+    }
+
+    /// Set the modifiers required to toggle the debug overlay.
+    pub fn with_toggle_modifiers(mut self, modifiers: ModifiersState) -> Self {
+        self.toggle_modifiers = Some(modifiers);
         self
     }
 
     /// Set the key that freezes / unfreezes the culling frustum.
     ///
-    /// Defaults to `F4` when not called.
+    /// Defaults to `Shift+F1` when not called. Setting a key without calling
+    /// [`Self::with_freeze_modifiers`] requires no modifiers.
     pub fn with_freeze_key(mut self, key: KeyCode) -> Self {
         self.freeze_key = Some(key);
+        self.freeze_modifiers = Some(ModifiersState::empty());
+        self
+    }
+
+    /// Set the modifiers required to freeze / unfreeze the culling frustum.
+    pub fn with_freeze_modifiers(mut self, modifiers: ModifiersState) -> Self {
+        self.freeze_modifiers = Some(modifiers);
         self
     }
 }
@@ -854,16 +908,18 @@ impl Default for DebugModule {
 
 impl Module for DebugModule {
     fn setup(&self, ecs: &mut World, _device: &Device, _queue: &Queue) -> Vec<Box<dyn System>> {
-        ecs.insert_resource(ignit_app::FreezeKeyConfig(
-            self.freeze_key.unwrap_or(KeyCode::F4),
-        ));
+        ecs.insert_resource(ignit_app::FreezeKeyConfig {
+            key: self.freeze_key.unwrap_or(KeyCode::F1),
+            modifiers: self.freeze_modifiers.unwrap_or(ModifiersState::SHIFT),
+        });
         ecs.insert_resource(DebugToggleState {
-            key: self.toggle_key.unwrap_or(KeyCode::F3),
+            key: self.toggle_key.unwrap_or(KeyCode::F2),
+            modifiers: self.toggle_modifiers.unwrap_or(ModifiersState::SHIFT),
             was_pressed: false,
             settings: DebugRenderSettings::default(),
         });
 
-        vec![sys_debug_toggle.into_system()]
+        vec![Box::new(DebugToggleSystem::new())]
     }
 
     fn register_overlays(
