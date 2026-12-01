@@ -910,6 +910,10 @@ pub enum CursorIcon {
     Grabbing,
 }
 
+/// Current keyboard modifiers, mirrored for systems that need shortcuts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputModifiers(pub winit::keyboard::ModifiersState);
+
 /// Generic UI input capture for the current frame.
 ///
 /// `pointer`/`wheel`/`keyboard`/`text` mask the corresponding game input.

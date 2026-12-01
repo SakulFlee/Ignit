@@ -27,13 +27,14 @@ use ignit_debug_render::DebugToggleState;
 use ignit_ecs::{ComponentAccess, Entity, Res, ResMut, System, World};
 use ignit_ecs_bridge::{
     ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CursorGrabState,
-    DebugSelectedEntity, EngineEvent, EngineEvents, InputSnapshot, PerformanceLogConfig,
-    ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig, VolumetricSettings,
+    DebugSelectedEntity, EngineEvent, EngineEvents, InputModifiers, InputSnapshot,
+    PerformanceLogConfig, ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig,
+    VolumetricSettings,
 };
-use winit::keyboard::PhysicalKey;
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::panels::edit;
-use crate::state::{DebugMessage, DebugUiState, MAX_GRAPH_WINDOW_SECS};
+use crate::state::{DebugMessage, DebugUiState, MAX_GRAPH_WINDOW_SECS, PanelId};
 
 pub use next::DebugUiModule;
 
@@ -93,26 +94,106 @@ impl System for DebugUiCursorSync {
 
 /// Shows or hides the whole overlay when the configured key is pressed.
 ///
-/// Mirrors `ignit_debug_render`'s toggle so the two overlays behave alike.
-/// The edge-detection state lives in [`DebugUiState`] because the ECS has no
-pub fn sys_debug_ui_toggle(input: Res<InputSnapshot>, mut ui: ResMut<DebugUiState>) {
-    let pressed = input
-        .0
-        .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(
-            ui.next_toggle_key,
-        )))
-        .map(|(_, pressed)| pressed)
-        .unwrap_or(false);
+/// Shortcut handler for the F1–F7 debug keys.
+///
+/// Plain debug keys must not fire while Shift/Ctrl/Alt/Super is held; those are
+/// reserved for debug-render shortcuts such as Shift+F1/F2.
+struct DebugUiToggleSystem {
+    access: ComponentAccess,
+}
 
-    if pressed && !ui.next_toggle_was_pressed() {
+impl DebugUiToggleSystem {
+    fn new() -> Self {
+        Self {
+            access: ComponentAccess::new().writes::<DebugUiState>(),
+        }
+    }
+}
+
+impl System for DebugUiToggleSystem {
+    fn name(&self) -> &str {
+        "debug_ui_toggle"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
+        const SHORTCUTS: [KeyCode; 7] = [
+            KeyCode::F1,
+            KeyCode::F2,
+            KeyCode::F3,
+            KeyCode::F4,
+            KeyCode::F5,
+            KeyCode::F6,
+            KeyCode::F7,
+        ];
+
+        let Some(input) = world.get_resource::<InputSnapshot>() else {
+            return;
+        };
+        let modifiers = world
+            .get_resource::<InputModifiers>()
+            .map(|modifiers| modifiers.0)
+            .unwrap_or_default();
+        let Some(mut ui) = world.get_resource_mut::<DebugUiState>() else {
+            return;
+        };
+
+        for (index, default_key) in SHORTCUTS.into_iter().enumerate() {
+            let key = if index == 0 {
+                ui.next_toggle_key
+            } else {
+                default_key
+            };
+            let pressed = input
+                .0
+                .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
+                .map(|(_, pressed)| pressed)
+                .unwrap_or(false);
+
+            if pressed && !ui.shortcut_was_pressed(index) && modifiers.is_empty() {
+                apply_debug_shortcut(&mut ui, index);
+            }
+
+            ui.set_shortcut_was_pressed(index, pressed);
+        }
+    }
+}
+
+fn apply_debug_shortcut(ui: &mut DebugUiState, index: usize) {
+    const PANELS: [Option<PanelId>; 7] = [
+        None,
+        Some(PanelId::Performance),
+        Some(PanelId::Ecs),
+        Some(PanelId::Console),
+        Some(PanelId::Rendering),
+        Some(PanelId::Animation),
+        None,
+    ];
+
+    if index == 0 {
         ui.toggle_next_visibility();
         ignit_core::logging::debug!(
             "debug UI {}",
             if ui.next_visible { "shown" } else { "hidden" }
         );
+    } else if index == 6 {
+        if !ui.next_visible {
+            ui.next_visible = true;
+        }
+        ui.toggle_help();
+    } else if let Some(panel) = PANELS.get(index).copied().flatten() {
+        if !ui.next_visible {
+            ui.next_visible = true;
+            if !ui.is_next_panel_visible(panel) {
+                ui.apply(&DebugMessage::ToggleNextPanel(panel));
+            }
+        } else {
+            ui.apply(&DebugMessage::ToggleNextPanel(panel));
+        }
     }
-
-    ui.set_next_toggle_was_pressed(pressed);
 }
 
 /// Keeps the frame-timing history config in sync with the Performance panel.
@@ -730,5 +811,60 @@ fn apply_projection(world: &mut World, projection: ProjectionMode) {
             "debug UI: camera {} projection set to {projection}",
             active.index
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use winit::keyboard::KeyCode;
+
+    use super::*;
+
+    fn state() -> DebugUiState {
+        let mut state = DebugUiState::new(KeyCode::F1);
+        state.next_panels = [false; crate::state::PANEL_COUNT];
+        state
+    }
+
+    #[test]
+    fn panel_shortcuts_open_and_toggle_their_window() {
+        let mut state = state();
+
+        apply_debug_shortcut(&mut state, 1);
+        assert!(state.next_visible);
+        assert!(state.is_next_panel_visible(PanelId::Performance));
+
+        apply_debug_shortcut(&mut state, 1);
+        assert!(!state.is_next_panel_visible(PanelId::Performance));
+
+        apply_debug_shortcut(&mut state, 0);
+        assert!(!state.next_visible);
+
+        apply_debug_shortcut(&mut state, 1);
+        assert!(state.next_visible);
+        assert!(state.is_next_panel_visible(PanelId::Performance));
+    }
+
+    #[test]
+    fn f1_preserves_the_current_panel_selection() {
+        let mut state = state();
+        apply_debug_shortcut(&mut state, 2);
+        assert!(state.is_next_panel_visible(PanelId::Ecs));
+
+        apply_debug_shortcut(&mut state, 0);
+        apply_debug_shortcut(&mut state, 0);
+        assert!(state.next_visible);
+        assert!(state.is_next_panel_visible(PanelId::Ecs));
+    }
+
+    #[test]
+    fn f7_opens_the_shortcut_help() {
+        let mut state = state();
+        apply_debug_shortcut(&mut state, 6);
+        assert!(state.next_visible);
+        assert!(state.help_visible);
+
+        apply_debug_shortcut(&mut state, 6);
+        assert!(!state.help_visible);
     }
 }

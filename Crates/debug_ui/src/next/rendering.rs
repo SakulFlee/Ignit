@@ -1530,6 +1530,7 @@ mod tests {
         });
         world.insert_resource(DebugToggleState {
             key: KeyCode::F3,
+            modifiers: winit::keyboard::ModifiersState::empty(),
             was_pressed: false,
             settings: DebugRenderSettings {
                 enabled: true,

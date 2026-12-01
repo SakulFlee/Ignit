@@ -32,6 +32,7 @@ const REFRESH: Duration = Duration::from_millis(33);
 const GRAPH_REFRESH: Duration = Duration::from_millis(50);
 const PANEL_ID: &str = "debug_next_perf_window";
 const ROOT_ID: &str = "debug_next_root";
+const HELP_WINDOW_ID: &str = "debug_help_window";
 const MOBILE_ROOT_ID: &str = "debug_next_mobile_root";
 const MOBILE_BUTTON_ID: &str = "debug_next_mobile_toggle";
 const MOBILE_TOGGLE_ACTION: &str = "debug_next_mobile_toggle";
@@ -170,7 +171,7 @@ impl Module for DebugUiModule {
         });
 
         vec![
-            crate::sys_debug_ui_toggle.into_system(),
+            Box::new(crate::DebugUiToggleSystem::new()),
             Box::new(crate::DebugUiCursorSync::new()),
             crate::sys_sync_timings_history.into_system(),
         ]
@@ -380,6 +381,16 @@ fn handle_events(world: &mut World, panel: Entity) {
                     world,
                 );
             }
+            UiEvent::Action { action, .. } if action.name == "debug_toggle_help" => {
+                if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
+                    state.toggle_help();
+                }
+            }
+            UiEvent::Action { action, .. } if action.name == "debug_help_hide" => {
+                if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
+                    state.hide_help();
+                }
+            }
             UiEvent::Action { action, .. } if action.name == "debug_hide_all" => {
                 crate::handle_debug_message_world(DebugMessage::HideDebugUiNext, world);
             }
@@ -443,6 +454,75 @@ fn mobile_root() -> UiDocumentNode {
         );
     root.view = Some(UiView::new(1280.0, 720.0));
     root
+}
+
+fn help_window() -> UiDocumentNode {
+    let mut content = UiDocumentNode::new("debug_help_content")
+        .layout(
+            UiLayout::column()
+                .absolute()
+                .inset(ignit_ui::UiEdges {
+                    left: UiDimension::Length(10.0),
+                    right: UiDimension::Length(10.0),
+                    top: UiDimension::Length(34.0),
+                    bottom: UiDimension::Length(10.0),
+                })
+                .gap(5.0),
+        )
+        .child(
+            UiDocumentNode::new("debug_help_title")
+                .text("Debug shortcuts")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 14.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                })),
+        );
+    for (index, (key, description)) in [
+        ("F1", "Show/hide the debug UI"),
+        ("F2", "Performance panel"),
+        ("F3", "ECS panel"),
+        ("F4", "Console panel"),
+        ("F5", "Rendering panel"),
+        ("F6", "Animation panel"),
+        ("F7", "This shortcut window"),
+        ("Shift+F1", "Freeze the culling frustum"),
+        ("Shift+F2", "Debug render overlay"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        content = content.child(
+            UiDocumentNode::new(format!("debug_help_row_{index}"))
+                .text(format!("{key:<9} {description}"))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                })),
+        );
+    }
+
+    UiDocumentNode::new(HELP_WINDOW_ID)
+        .layout(
+            UiLayout::column()
+                .width(420.0)
+                .height(360.0)
+                .absolute()
+                .inset(ignit_ui::UiEdges {
+                    left: UiDimension::Length(40.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(300.0),
+                    bottom: UiDimension::Auto,
+                }),
+        )
+        .widget(UiWidgetSpec::FloatingWindow {
+            title: "Shortcuts".into(),
+            open: false,
+        })
+        .style(UiStyle::default().class("panel").visible(false))
+        .child(content)
+        .child(close_button("debug_help_close", "debug_help_hide"))
 }
 
 fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
@@ -726,7 +806,8 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
         .child(console::build())
         .child(rendering::build(world))
         .child(animation::build())
-        .child(ecs::build());
+        .child(ecs::build())
+        .child(help_window());
     root.view = Some(UiView::new(1280.0, 720.0));
 
     ignit_ui::init(world);
@@ -1296,6 +1377,7 @@ fn toolbar() -> UiDocumentNode {
             "debug_toggle_animation",
             100.0,
         ),
+        ("debug_toolbar_help", "Keys", "debug_toggle_help", 52.0),
     ] {
         row = row.child(
             UiDocumentNode::new(id)
@@ -1722,6 +1804,12 @@ fn sync_windows(world: &mut World) {
             set_panel_open(world, entity, open);
         }
     }
+    let help_open = world
+        .get_resource::<DebugUiState>()
+        .is_some_and(|state| state.help_visible);
+    if let Some(entity) = find(world, HELP_WINDOW_ID) {
+        set_panel_open(world, entity, help_open);
+    }
 }
 
 fn find(world: &World, id: &str) -> Option<Entity> {
@@ -1867,6 +1955,7 @@ mod tests {
         let forest = world.get_resource::<ignit_ui::UiForest>().unwrap();
         assert!(forest.find(&ROOT_ID.into()).is_some());
         assert!(forest.find(&PANEL_ID.into()).is_some());
+        assert!(forest.find(&HELP_WINDOW_ID.into()).is_some());
         assert_eq!(forest.find(&ROOT_ID.into()), Some(root));
         assert_eq!(forest.find(&PANEL_ID.into()), Some(panel));
         let style = world

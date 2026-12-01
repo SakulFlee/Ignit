@@ -32,7 +32,6 @@ use ignit::resources::{
 };
 use ignit::text::{DefaultFont, TextConfig};
 use ignit::twod::Vertex2D;
-use ignit::winit::keyboard::KeyCode;
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
@@ -419,12 +418,9 @@ pub fn entrypoint(
         .add_module(ignit::ui_render::UiRenderModule::new(ui_text))
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
-        .add_module(
-            DebugModule::new()
-                .with_toggle_key(KeyCode::F3)
-                .with_freeze_key(KeyCode::F4),
-        )
-        // F1 toggles the debug overlay; F3/F4 control the debug renderer.
+        .add_module(DebugModule::new())
+        // F1 toggles the debug UI; F2-F6 open panels; Shift+F1/F2 drive the
+        // debug renderer.
         .add_module(ignit::debug_ui::DebugUiModule::new())
         .add_module(ignit::touch_ui::TouchUiModule)
         .liftoff(event_loop, app_settings)

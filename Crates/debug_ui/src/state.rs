@@ -388,6 +388,10 @@ pub struct DebugUiState {
     /// Whether the debug toggle key was down on the previous frame, for edge
     /// detection.
     next_toggle_was_pressed: bool,
+    /// Per-key edge state for the F1–F7 debug shortcuts.
+    shortcut_was_pressed: [bool; 7],
+    /// Whether the shortcut help window is open.
+    pub help_visible: bool,
 }
 
 impl DebugUiState {
@@ -418,6 +422,8 @@ impl DebugUiState {
             next_panels: [true, false, false, false, false],
             next_toggle_key: toggle_key,
             next_toggle_was_pressed: false,
+            shortcut_was_pressed: [false; 7],
+            help_visible: false,
         }
     }
 
@@ -505,6 +511,35 @@ impl DebugUiState {
     pub fn toggle_next_visibility(&mut self) {
         self.next_visible = !self.next_visible;
         self.dirty = true;
+    }
+
+    /// Whether shortcut `index` was down on the previous frame.
+    pub fn shortcut_was_pressed(&self, index: usize) -> bool {
+        self.shortcut_was_pressed
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Records shortcut `index` for the next frame's edge detection.
+    pub fn set_shortcut_was_pressed(&mut self, index: usize, pressed: bool) {
+        if let Some(state) = self.shortcut_was_pressed.get_mut(index) {
+            *state = pressed;
+        }
+    }
+
+    /// Flips the shortcut help window.
+    pub fn toggle_help(&mut self) {
+        self.help_visible = !self.help_visible;
+        self.dirty = true;
+    }
+
+    /// Closes the shortcut help window.
+    pub fn hide_help(&mut self) {
+        if self.help_visible {
+            self.help_visible = false;
+            self.dirty = true;
+        }
     }
 
     /// Applies a message to this state.

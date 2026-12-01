@@ -76,7 +76,10 @@ mod ios_gamepad;
 /// Set by [`DebugModule`](ignit_debug_render::DebugModule) during setup.
 /// Read in [`ModuleRuntime::redraw`].
 #[derive(Debug, Clone)]
-pub struct FreezeKeyConfig(pub winit::keyboard::KeyCode);
+pub struct FreezeKeyConfig {
+    pub key: winit::keyboard::KeyCode,
+    pub modifiers: winit::keyboard::ModifiersState,
+}
 
 pub mod systems;
 pub use systems::{
