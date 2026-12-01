@@ -7,7 +7,8 @@ use bytemuck::{Pod, Zeroable};
 use ignit_app::{LayerRenderer, OverlaySubmission, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
-    UiDrawCommand, UiDrawList, UiNode, UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView,
+    UiComputed, UiDebugSettings, UiDrawCommand, UiDrawList, UiFocusState, UiInteraction, UiNode,
+    UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView,
 };
 use ignit_ui_text::{GlyphAtlas, TextEngine};
 use wgpu::{
@@ -486,9 +487,23 @@ impl UiRenderer {
     ) {
         let mut vertices = Vec::new();
         let mut batches: Vec<UiBatch> = Vec::new();
+        let debug = world
+            .get_resource::<UiDebugSettings>()
+            .map(|settings| *settings)
+            .unwrap_or_default();
+        let mut text_outlines = Vec::new();
         for command in &draw.commands {
-            self.push_command(&mut vertices, &mut batches, command, text, world);
+            self.push_command(
+                &mut vertices,
+                &mut batches,
+                command,
+                text,
+                world,
+                debug.enabled && debug.text_quads,
+                &mut text_outlines,
+            );
         }
+        self.push_debug_overlays(&mut vertices, &mut batches, world, debug, &text_outlines);
         self.stats.vertices = vertices.len();
         self.stats.batches = batches.len();
         if vertices.is_empty() {
@@ -562,6 +577,99 @@ impl UiRenderer {
         }
     }
 
+    fn push_debug_overlays(
+        &self,
+        vertices: &mut Vec<UiVertex>,
+        batches: &mut Vec<UiBatch>,
+        world: &World,
+        debug: UiDebugSettings,
+        text_outlines: &[UiRect],
+    ) {
+        if !debug.enabled {
+            return;
+        }
+
+        let mut outlines: Vec<(UiRect, [f32; 4], f32)> = Vec::new();
+        if debug.batches {
+            for batch in batches.iter() {
+                let start = batch.start as usize;
+                let end = start.saturating_add(batch.count as usize);
+                let Some(slice) = vertices.get(start..end) else {
+                    continue;
+                };
+                if let Some(rect) = vertex_bounds(slice) {
+                    outlines.push((rect, debug_batch_color(batch.texture), 1.0));
+                }
+            }
+        }
+        if debug.clips {
+            for batch in batches.iter() {
+                outlines.push((batch.clip, [0.95, 0.35, 0.95, 0.9], 1.0));
+            }
+        }
+        if debug.text_quads {
+            for rect in text_outlines {
+                outlines.push((*rect, [1.0, 1.0, 1.0, 0.55], 1.0));
+            }
+        }
+        if debug.focus {
+            let focused = world
+                .get_resource::<UiFocusState>()
+                .and_then(|state| state.focused);
+            let computed = world.get_component_store::<UiComputed>();
+            if let Some(computed) = computed {
+                for entity in world.entities() {
+                    let Some(rect) = computed.get_component(entity.index) else {
+                        continue;
+                    };
+                    if !rect.visible {
+                        continue;
+                    }
+                    if focused == Some(entity) {
+                        outlines.push((rect.rect, [0.45, 1.0, 0.55, 0.95], 2.0));
+                    }
+                }
+            }
+            if let Some(interactions) = world.get_component_store::<UiInteraction>() {
+                for entity in world.entities() {
+                    let Some(interaction) = interactions.get_component(entity.index) else {
+                        continue;
+                    };
+                    if interaction.disabled || !interaction.hovered {
+                        continue;
+                    }
+                    let Some(rect) = world
+                        .get_component_store::<UiComputed>()
+                        .and_then(|store| store.get_component(entity.index).copied())
+                    else {
+                        continue;
+                    };
+                    if rect.visible {
+                        outlines.push((rect.rect, [1.0, 0.85, 0.25, 0.95], 1.5));
+                    }
+                }
+            }
+        }
+
+        for (rect, color, width) in outlines {
+            if rect.width <= 0.0 || rect.height <= 0.0 {
+                continue;
+            }
+            push_quad(
+                vertices,
+                batches,
+                rect,
+                color,
+                [0.0; 4],
+                [0.0, 3.0, rect.width, rect.height],
+                [width, 0.0],
+                None,
+                UiTextureRef::White,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn push_command(
         &self,
         vertices: &mut Vec<UiVertex>,
@@ -569,6 +677,8 @@ impl UiRenderer {
         command: &UiDrawCommand,
         text: &mut TextEngine,
         world: &World,
+        collect_text_outlines: bool,
+        text_outlines: &mut Vec<UiRect>,
     ) {
         match command {
             UiDrawCommand::Shadow {
@@ -716,6 +826,13 @@ impl UiRenderer {
                 let (scale, origin) = self.transform(world, *entity);
                 let text_style = text_style(style);
                 let shaped = text.shape(value, &text_style, rect.width);
+                if collect_text_outlines {
+                    text_outlines.push(transform_rect(
+                        UiRect::new(rect.x, rect.y, shaped.width, shaped.height),
+                        scale,
+                        origin,
+                    ));
+                }
                 let quads = text.quads(&shaped);
                 let clip = clip.map(|clip| transform_rect(clip, scale, origin));
                 if let Some((start, end)) = selection {
@@ -939,6 +1056,29 @@ fn transform_rect(rect: UiRect, scale: f32, origin: UiPoint) -> UiRect {
         y: origin.y + rect.y * scale,
         width: rect.width * scale,
         height: rect.height * scale,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vertex_bounds(vertices: &[UiVertex]) -> Option<UiRect> {
+    let first = vertices.first()?;
+    let mut min = first.position;
+    let mut max = first.position;
+    for vertex in &vertices[1..] {
+        min[0] = min[0].min(vertex.position[0]);
+        min[1] = min[1].min(vertex.position[1]);
+        max[0] = max[0].max(vertex.position[0]);
+        max[1] = max[1].max(vertex.position[1]);
+    }
+    (max[0] > min[0] && max[1] > min[1])
+        .then(|| UiRect::new(min[0], min[1], max[0] - min[0], max[1] - min[1]))
+}
+
+fn debug_batch_color(texture: UiTextureRef) -> [f32; 4] {
+    match texture {
+        UiTextureRef::White => [0.30, 0.82, 1.00, 0.55],
+        UiTextureRef::Atlas(_) => [0.45, 1.00, 0.55, 0.55],
+        UiTextureRef::Image(_) => [1.00, 0.72, 0.25, 0.55],
     }
 }
 

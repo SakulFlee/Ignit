@@ -16,8 +16,8 @@ use ignit_ecs_bridge::{
 };
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
 use ignit_ui::{
-    UiColor, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiStyle, UiTextStyle, UiTextWrap,
-    UiWidget, UiWidgetSpec,
+    UiColor, UiDebugSettings, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiStats, UiStyle,
+    UiTextStats, UiTextStyle, UiTextWrap, UiWidget, UiWidgetSpec,
 };
 
 use crate::state::{DebugMessage, DebugUiState, PanelId};
@@ -79,6 +79,18 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
     let debug_key = world
         .get_resource::<DebugToggleState>()
         .map(|toggle| format!("{:?}", toggle.key));
+    let ui_debug = world
+        .get_resource::<UiDebugSettings>()
+        .map(|settings| *settings)
+        .unwrap_or_default();
+    let ui_stats = world
+        .get_resource::<UiStats>()
+        .map(|stats| *stats)
+        .unwrap_or_default();
+    let text_stats = world
+        .get_resource::<UiTextStats>()
+        .map(|stats| *stats)
+        .unwrap_or_default();
     let shadow_layers = shadow_layer_limit(world, render.debug_view);
 
     let mut content = UiDocumentNode::new("debug_render_scroll").layout(
@@ -525,6 +537,55 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         ));
     }
 
+    content = content.child(heading("UI debug"));
+    content = content.child(toggle_row(
+        "Inspect UI",
+        "debug_render_ui_debug",
+        ui_debug.enabled,
+    ));
+    let mut ui_details = UiDocumentNode::new("debug_render_ui_details")
+        .layout(UiLayout::column().width_full().gap(4.0))
+        .style(UiStyle::default().visible(ui_debug.enabled));
+    ui_details = ui_details
+        .child(toggle_row(
+            "Batches",
+            "debug_render_ui_batches",
+            ui_debug.batches,
+        ))
+        .child(toggle_row(
+            "Clip rectangles",
+            "debug_render_ui_clips",
+            ui_debug.clips,
+        ))
+        .child(toggle_row(
+            "Focus & hover",
+            "debug_render_ui_focus",
+            ui_debug.focus,
+        ))
+        .child(toggle_row(
+            "Text bounds",
+            "debug_render_ui_text",
+            ui_debug.text_quads,
+        ))
+        .child(note_with_id(
+            "debug_render_ui_stats",
+            &format!(
+                "{} nodes, {} commands, {:.2} ms layout",
+                ui_stats.nodes, ui_stats.draw_commands, ui_stats.layout_ms
+            ),
+        ))
+        .child(note_with_id(
+            "debug_render_ui_text_stats",
+            &format!(
+                "{} atlas pages, {} hits / {} misses, {} raster",
+                text_stats.atlas_pages,
+                text_stats.cache_hits,
+                text_stats.cache_misses,
+                text_stats.rasterizations
+            ),
+        ));
+    content = content.child(ui_details);
+
     UiDocumentNode::new(WINDOW_ID)
         .layout(
             UiLayout::column()
@@ -767,6 +828,21 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
     match event {
         UiEvent::ValueChanged { id, value, .. } => {
             let id = id.as_str();
+            if id.starts_with("debug_render_ui_") {
+                if let Some(on) = parse_bool(value)
+                    && let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>()
+                {
+                    match id {
+                        "debug_render_ui_debug" => settings.enabled = on,
+                        "debug_render_ui_batches" => settings.batches = on,
+                        "debug_render_ui_clips" => settings.clips = on,
+                        "debug_render_ui_focus" => settings.focus = on,
+                        "debug_render_ui_text" => settings.text_quads = on,
+                        _ => {}
+                    }
+                }
+                return true;
+            }
             match id {
                 "debug_render_scale" => parse_f32(value).map(DebugMessage::SetRenderScale),
                 "debug_render_scale_presets" => parse_index(value)
@@ -1240,6 +1316,44 @@ pub(super) fn refresh(world: &mut World) {
         set_toggle(world, "debug_render_bones", debug.bones);
         set_toggle(world, "debug_render_weights", debug.weights);
     }
+
+    let ui_debug = world
+        .get_resource::<UiDebugSettings>()
+        .map(|settings| *settings)
+        .unwrap_or_default();
+    let ui_stats = world
+        .get_resource::<UiStats>()
+        .map(|stats| *stats)
+        .unwrap_or_default();
+    let text_stats = world
+        .get_resource::<UiTextStats>()
+        .map(|stats| *stats)
+        .unwrap_or_default();
+    set_toggle(world, "debug_render_ui_debug", ui_debug.enabled);
+    set_toggle(world, "debug_render_ui_batches", ui_debug.batches);
+    set_toggle(world, "debug_render_ui_clips", ui_debug.clips);
+    set_toggle(world, "debug_render_ui_focus", ui_debug.focus);
+    set_toggle(world, "debug_render_ui_text", ui_debug.text_quads);
+    super::set_visible_by_id(world, "debug_render_ui_details", ui_debug.enabled);
+    super::set_text(
+        world,
+        "debug_render_ui_stats",
+        format!(
+            "{} nodes, {} commands, {:.2} ms layout",
+            ui_stats.nodes, ui_stats.draw_commands, ui_stats.layout_ms
+        ),
+    );
+    super::set_text(
+        world,
+        "debug_render_ui_text_stats",
+        format!(
+            "{} atlas pages, {} hits / {} misses, {} raster",
+            text_stats.atlas_pages,
+            text_stats.cache_hits,
+            text_stats.cache_misses,
+            text_stats.rasterizations
+        ),
+    );
 
     let open = world
         .get_resource::<DebugUiState>()
@@ -1800,5 +1914,23 @@ mod tests {
             .and_then(|store| store.get_component(active.index).cloned())
             .expect("camera descriptor");
         assert_eq!(camera.projection_mode, ProjectionMode::Perspective);
+    }
+
+    #[test]
+    fn ui_debug_toggles_update_the_render_settings() {
+        let mut world = test_world();
+        world.insert_resource(ignit_ui::UiDebugSettings::default());
+
+        send(&mut world, "debug_render_ui_debug", "true");
+        send(&mut world, "debug_render_ui_batches", "false");
+        send(&mut world, "debug_render_ui_text", "true");
+
+        let settings = world
+            .get_resource::<ignit_ui::UiDebugSettings>()
+            .map(|settings| *settings)
+            .unwrap();
+        assert!(settings.enabled);
+        assert!(!settings.batches);
+        assert!(settings.text_quads);
     }
 }

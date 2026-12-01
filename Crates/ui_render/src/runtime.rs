@@ -9,7 +9,7 @@ use ignit_ecs_bridge::{
     WindowEvent, WindowEventQueue, WindowScaleFactor,
 };
 use ignit_ui::{
-    UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint, UiView,
+    UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint, UiTextStats, UiView,
 };
 use ignit_ui_text::TextEngine;
 use wgpu::{Device, Queue, TextureFormat};
@@ -106,6 +106,15 @@ impl UiSystem for UiUpdateSystem {
         }
         let mut text = self.text.lock().expect("ui text mutex poisoned");
         ignit_ui::update(world, &mut *text);
+        let stats = text.stats();
+        world.insert_resource(UiTextStats {
+            cache_hits: stats.cache_hits,
+            cache_misses: stats.cache_misses,
+            rasterizations: stats.rasterizations,
+            atlas_hits: stats.atlas_hits,
+            atlas_pages: stats.atlas_pages,
+            evictions: stats.evictions,
+        });
         publish_capture(world, self.touch);
     }
 }

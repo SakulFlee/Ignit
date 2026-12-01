@@ -272,7 +272,7 @@ fn corners(corners: crate::style::UiCorners) -> [f32; 4] {
     ]
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct UiStats {
     pub nodes: usize,
     pub roots: usize,

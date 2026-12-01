@@ -10,6 +10,7 @@
 
 pub mod builder;
 pub mod clipboard;
+pub mod debug;
 pub mod document;
 pub mod draw;
 pub mod events;
@@ -29,6 +30,7 @@ pub mod widgets;
 
 pub use builder::{UiBuilder, UiHandle};
 pub use clipboard::{UiClipboard, UiClipboardResource, UiMemoryClipboard};
+pub use debug::{UiDebugSettings, UiTextStats};
 pub use document::{
     UI_DOCUMENT_VERSION, UiDocument, UiDocumentEntry, UiDocumentNode, UiDocumentRegistry,
     load_document, reload_changed_documents, reload_document, reload_document_from_source,
@@ -115,6 +117,12 @@ pub fn init(world: &mut World) {
     }
     if world.get_resource::<UiStats>().is_none() {
         world.insert_resource(UiStats::default());
+    }
+    if world.get_resource::<UiDebugSettings>().is_none() {
+        world.insert_resource(UiDebugSettings::default());
+    }
+    if world.get_resource::<UiTextStats>().is_none() {
+        world.insert_resource(UiTextStats::default());
     }
     if world.get_resource::<UiReconcileState>().is_none() {
         world.insert_resource(UiReconcileState::default());
@@ -275,7 +283,7 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
         layout_ms: if layout_ran { layout_ms } else { 0.0 },
         style_ms,
     };
-    world.insert_resource(stats.clone());
+    world.insert_resource(stats);
     let _ = (style_nodes, draw_ms, start);
     stats
 }
