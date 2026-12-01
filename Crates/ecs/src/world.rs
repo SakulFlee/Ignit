@@ -7,7 +7,7 @@ use std::{
     sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
-use crate::{Component, ComponentStore, ECSError, Entity, WorldComponentStorage};
+use crate::{Bundle, Component, ComponentStore, ECSError, Entity, WorldComponentStorage};
 
 pub struct World {
     generations: Vec<usize>,
@@ -113,6 +113,28 @@ impl World {
         typed_store.attach(entity.index, component);
 
         Ok(())
+    }
+
+    /// Attaches every component in `bundle` to `entity`.
+    ///
+    /// This is the multi-component counterpart to
+    /// [`attach_component`](World::attach_component); see [`Bundle`] for the
+    /// tuples that can be passed.
+    pub fn attach_bundle<B: Bundle>(&mut self, entity: &Entity, bundle: B) -> Result<(), ECSError> {
+        bundle.attach_to(self, entity)
+    }
+
+    /// Spawns a new entity and attaches every component in `bundle` to it.
+    ///
+    /// Shorthand for [`spawn_entity`](World::spawn_entity) followed by
+    /// [`attach_bundle`](World::attach_bundle). A freshly spawned handle is
+    /// always valid, so the returned entity needs no error handling.
+    pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity {
+        let entity = self.spawn_entity();
+        bundle
+            .attach_to(self, &entity)
+            .expect("a freshly spawned entity is always valid");
+        entity
     }
 
     pub fn detach_component<C: Component>(&mut self, entity: &Entity) -> Result<(), ECSError> {
