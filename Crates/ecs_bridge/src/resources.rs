@@ -1965,8 +1965,17 @@ impl VolumetricQuality {
     }
 
     /// Depth integration resolution used by the pre-integrated composite.
+    ///
+    /// The froxel grid is only a coarse sampling of the volume along the view
+    /// ray. Integrating at exactly `grid_z` reads the slice centres, so the
+    /// accumulated in-scattering jumps in slope at every slice boundary and
+    /// reads as depth banding when a light moves. Integrate at three times the
+    /// slice count, which restores the 0.15 m composite depth resolution the
+    /// renderer had before the froxel grid was coarsened, while the cheaper
+    /// injection grid stays as it is.
     pub fn integration_steps(self, width: u32, height: u32, max_distance: f32) -> u32 {
         self.resolved_grid(width, height, max_distance)[2]
+            .saturating_mul(3)
             .max(self.composite_steps())
             .min(MAX_INTEGRATION_STEPS)
     }
@@ -2055,30 +2064,35 @@ mod volumetric_tests {
     }
 
     #[test]
-    fn integration_steps_never_undersample_the_froxel_grid() {
-        // The resolved grid has 67 depth slices at this range, so the
-        // composite integrates at that resolution instead of its 32-step
-        // minimum.
+    fn integration_steps_restore_the_pre_coarsening_depth_resolution() {
+        // The resolved grid has 67 depth slices at this range. Integrating at
+        // three times that resolution restores the 0.15 m composite depth
+        // resolution the renderer had before the froxel grid was coarsened.
         assert_eq!(
             VolumetricQuality::Low.integration_steps(1920, 1080, 30.0),
-            67
+            201
         );
-        // A short range leaves the Low grid at 64 slices, which still beats
-        // the tier's minimum.
+        // A short range leaves the Low grid at 64 slices, which also
+        // supersamples.
         assert_eq!(
             VolumetricQuality::Low.integration_steps(1920, 1080, 8.0),
-            64
+            192
         );
-        // Custom tiers can ask for more steps than their grid provides.
+        // The mobile tier keeps its explicit 48 slices and supersamples too.
+        assert_eq!(
+            VolumetricQuality::Mobile.integration_steps(1920, 1080, 30.0),
+            144
+        );
+        // Custom tiers can ask for more steps than three times their grid.
         assert_eq!(
             VolumetricQuality::Custom {
                 grid_x: 64,
                 grid_y: 36,
                 grid_z: 8,
-                composite_steps: 24,
+                composite_steps: 32,
             }
             .integration_steps(1920, 1080, 30.0),
-            24
+            32
         );
     }
 

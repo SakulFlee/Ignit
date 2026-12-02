@@ -458,8 +458,10 @@ impl VolumetricRenderer {
             settings
                 .quality
                 .resolved_grid(resolution.x, resolution.y, settings.max_distance);
-        // Integrate at least at the froxel grid's native depth resolution so
-        // the tonemap does not undersample the volume it reads from.
+        // Supersample the froxel grid along depth so the tonemap samples a
+        // smooth pre-integrated prefix rather than a band at every slice. This
+        // restores the composite depth resolution the renderer had before the
+        // injection grid was coarsened.
         self.integration_steps =
             settings
                 .quality
