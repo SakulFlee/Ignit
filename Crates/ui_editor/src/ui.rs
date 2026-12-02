@@ -24,6 +24,7 @@ pub const STATUS: &str = "editor_status";
 pub const OPEN_DIALOG: &str = "editor_open_dialog";
 pub const OPEN_PATH_INPUT: &str = "editor_open_path";
 pub const OPEN_LIST: &str = "editor_open_list";
+pub const THEME_PATH_INPUT: &str = "editor_theme_path";
 
 /// Label + value row used by the inspector and theme editor.
 pub fn property_row(
@@ -266,19 +267,11 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(button("toolbar_close", "Close"))
         .child(button("toolbar_undo", "Undo"))
         .child(button("toolbar_redo", "Redo"))
-        .child(button("toolbar_add", "+ Child"))
-        .child(button("toolbar_add_sibling", "+ Sibling"))
-        .child(button("toolbar_delete", "Delete"))
-        .child(button("toolbar_up", "Up"))
-        .child(button("toolbar_down", "Down"))
-        .child(button("toolbar_reparent", "Out"))
-        .child(button("toolbar_duplicate", "Duplicate"))
         .child(button("toolbar_play", "Play"))
         .child(button("toolbar_device", "Desktop"))
         .child(button("toolbar_zoom_out", "−"))
         .child(button("toolbar_zoom_in", "+"))
         .child(button("toolbar_reset_view", "Center"))
-        .child(button("toolbar_save_theme", "Save theme"))
         .child(
             UiDocumentNode::new(STATUS)
                 .text("Ready")
@@ -298,6 +291,25 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
 
     let outliner_body = UiDocumentNode::new(OUTLINER_BODY)
         .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+        .child(
+            UiDocumentNode::new("outliner_actions")
+                .layout(UiLayout::column().width_full().gap(4.0).shrink(0.0))
+                .child(
+                    UiDocumentNode::new("outliner_actions_root")
+                        .layout(UiLayout::row().width_full().height(30.0).gap(4.0))
+                        .child(button("toolbar_add", "+ Child"))
+                        .child(button("toolbar_add_sibling", "+ Sibling"))
+                        .child(button("toolbar_delete", "Delete")),
+                )
+                .child(
+                    UiDocumentNode::new("outliner_actions_tree")
+                        .layout(UiLayout::row().width_full().height(30.0).gap(4.0))
+                        .child(button("toolbar_up", "Up"))
+                        .child(button("toolbar_down", "Down"))
+                        .child(button("toolbar_reparent", "Out"))
+                        .child(button("toolbar_duplicate", "Duplicate")),
+                ),
+        )
         .child(
             UiDocumentNode::new("outliner_hint")
                 .text("Select a node. Children are indented.")
@@ -325,6 +337,17 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 170.0,
             ),
         ))
+        .child(property_row(
+            "themes_path_row",
+            "Theme file",
+            text_field(THEME_PATH_INPUT, "editor_theme.ron", false, 190.0),
+        ))
+        .child(
+            UiDocumentNode::new("themes_actions")
+                .layout(UiLayout::row().width_full().height(32.0).gap(6.0))
+                .child(button("toolbar_load_theme", "Load theme"))
+                .child(button("toolbar_save_theme", "Save theme")),
+        )
         .child(section("Colors", "themes_colors_header"))
         .child(
             UiDocumentNode::new(THEMES_LIST)

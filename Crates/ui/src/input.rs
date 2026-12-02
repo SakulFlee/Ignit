@@ -51,6 +51,15 @@ pub struct UiInputState {
     pub pressed_entity: Option<Entity>,
 }
 
+/// One-frame snapshot of raw UI input taken before edge state is cleared.
+///
+/// `UiSchedule` systems that run after the core UI update still need key
+/// presses, wheel deltas, and pointer press/release edges. The core clears them
+/// at the end of the update; this resource keeps the same-frame copy available
+/// to those systems.
+#[derive(Clone, Debug, Default)]
+pub struct UiFrameInput(pub UiInputState);
+
 impl Default for UiInputState {
     fn default() -> Self {
         Self {

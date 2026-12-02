@@ -77,6 +77,13 @@ fn docked_tabs_let_the_tab_strip_control_visibility() {
     let docked = world.get_component_store::<ignit_ui::UiDocked>().unwrap();
     assert!(docked.get_component(outliner.index).is_some());
     assert!(docked.get_component(themes.index).is_some());
+    let tabbed = world
+        .get_component_store::<ignit_ui::UiDockTabbed>()
+        .unwrap();
+    assert!(tabbed.get_component(outliner.index).is_some());
+    assert!(tabbed.get_component(themes.index).is_some());
+    let inspector = forest.find(&"editor_inspector".into()).unwrap();
+    assert!(tabbed.get_component(inspector.index).is_none());
     let styles = world.get_component_store::<ignit_ui::UiStyle>().unwrap();
     let outliner_visible = styles
         .get_component(outliner.index)

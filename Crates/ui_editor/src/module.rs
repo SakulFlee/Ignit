@@ -1,6 +1,6 @@
 //! Editor module: builds the chrome, preview, and per-frame editor systems.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -163,6 +163,7 @@ impl Module for UiEditorModule {
         _queue: &wgpu::Queue,
     ) -> Vec<Box<dyn System>> {
         ignit_ui::init(ecs);
+        install_default_themes(ecs);
 
         let (mut document, mut status) = match self.settings.document_path.as_deref() {
             Some(path) if path_exists(path) => match UiEditorDocument::load(path) {
@@ -209,7 +210,7 @@ impl Module for UiEditorModule {
         }
 
         if let Some(path) = &self.settings.theme_path {
-            load_theme(ecs, path);
+            let _ = load_theme(ecs, path);
         }
 
         let root = chrome::build_editor_root(
@@ -220,6 +221,14 @@ impl Module for UiEditorModule {
             .root(root)
             .build(ecs)
             .expect("editor chrome should build");
+        set_textbox_value(
+            ecs,
+            chrome::THEME_PATH_INPUT,
+            self.settings
+                .theme_path
+                .as_deref()
+                .unwrap_or("editor_theme.ron"),
+        );
 
         let last_modified = self
             .settings
@@ -267,8 +276,13 @@ impl UiSystem for EditorUiSystem {
 
     fn run(&mut self, world: &mut World) {
         let input = world
-            .get_resource::<UiInputState>()
-            .map(|input| (*input).clone())
+            .get_resource::<ignit_ui::UiFrameInput>()
+            .map(|input| input.0.clone())
+            .or_else(|| {
+                world
+                    .get_resource::<UiInputState>()
+                    .map(|input| (*input).clone())
+            })
             .unwrap_or_default();
         let events: Vec<UiEvent> = world
             .get_resource::<ignit_ecs::Events<UiEvent>>()
@@ -286,6 +300,7 @@ impl UiSystem for EditorUiSystem {
 
         update_preview_view(world, &state);
         refresh_preview(world, &mut state);
+        sync_panel_headers(world);
         rebuild_outliner(world, &mut state);
         rebuild_inspector(world, &mut state);
         rebuild_themes(world, &mut state);
@@ -302,6 +317,19 @@ impl UiSystem for EditorUiSystem {
             rebuild_inspector(world, &mut state);
         }
         world.insert_resource(state);
+    }
+}
+
+fn install_default_themes(ecs: &mut World) {
+    if let Some(mut themes) = ecs.get_resource_mut::<UiThemes>() {
+        themes
+            .named
+            .entry("dark".to_string())
+            .or_insert_with(ignit_ui::UiTheme::dark);
+        themes
+            .named
+            .entry("light".to_string())
+            .or_insert_with(ignit_ui::UiTheme::light);
     }
 }
 
@@ -530,6 +558,8 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
                 let id = id.as_str();
                 if let Some(property) = id.strip_prefix("inspector_input_") {
                     properties.push((property.to_string(), value.clone()));
+                } else if id == chrome::THEME_PATH_INPUT {
+                    state.theme_path = Some(value.clone());
                 } else if id == "theme_active" {
                     theme_events.push(("theme_active".to_string(), value.clone()));
                 } else if id.starts_with("theme_color_")
@@ -626,6 +656,7 @@ fn handle_toolbar(world: &mut World, state: &mut EditorUiState, id: &str) {
             }
         }
         "toolbar_save_theme" => save_theme(world, state),
+        "toolbar_load_theme" => reload_theme(world, state),
         _ => {}
     }
 }
@@ -1134,6 +1165,29 @@ fn refresh_preview(world: &mut World, state: &mut EditorUiState) {
 }
 
 fn update_preview_view(world: &mut World, state: &EditorUiState) {
+    if state.play_mode {
+        let (width, height) = window_logical_size(world);
+        let scale = world
+            .get_resource::<WindowScaleFactor>()
+            .map(|scale| scale.0 as f32)
+            .unwrap_or(1.0)
+            .max(0.01);
+        for root in &state.preview_roots {
+            if let Some(store) = world.get_component_store_mut::<UiView>()
+                && let Some(view) = store.get_mut_store().get_component_mut(root.index)
+            {
+                *view = UiView {
+                    size: UiSize::new(width, height),
+                    offset: UiPoint::ZERO,
+                    scale,
+                    order: 20,
+                    visible: true,
+                    modal: false,
+                };
+            }
+        }
+        return;
+    }
     let preview = world
         .get_resource::<EditorShell>()
         .map(|shell| *shell.preview())
@@ -1193,6 +1247,48 @@ fn window_logical_size(world: &World) -> (f32, f32) {
 
 fn canvas_rect(viewport: UiRect) -> UiRect {
     viewport
+}
+
+fn sync_panel_headers(world: &mut World) {
+    let tabbed: HashSet<ignit_ui::UiId> = world
+        .get_resource::<UiDockState>()
+        .map(|state| {
+            state
+                .regions
+                .leaves
+                .iter()
+                .filter(|leaf| leaf.tabs.len() > 1)
+                .flat_map(|leaf| leaf.tabs.iter().cloned())
+                .collect()
+        })
+        .unwrap_or_default();
+    for (panel, body) in [
+        (chrome::OUTLINER, chrome::OUTLINER_BODY),
+        (chrome::THEMES, chrome::THEMES_BODY),
+        (chrome::INSPECTOR, chrome::INSPECTOR_BODY),
+        (chrome::DIAGNOSTICS, chrome::DIAGNOSTICS_BODY),
+    ] {
+        let Some(entity) = ui_entity(world, &format!("{body}_frame")) else {
+            continue;
+        };
+        let top = if tabbed.contains(&ignit_ui::UiId::from(panel)) {
+            ignit_ui::UiLengthPercentage::Length(8.0)
+        } else {
+            ignit_ui::UiLengthPercentage::Length(36.0)
+        };
+        let Some(mut layout) = world
+            .get_component_store::<UiLayout>()
+            .and_then(|store| store.get_component(entity.index).cloned())
+        else {
+            continue;
+        };
+        if layout.padding.top == top {
+            continue;
+        }
+        layout.padding.top = top;
+        let _ = world.attach_component(&entity, layout);
+        mark_dirty(world, entity, UiDirty::LAYOUT);
+    }
 }
 
 fn update_outline(world: &mut World, state: &EditorUiState) {
@@ -1914,17 +2010,28 @@ fn save_theme(world: &mut World, state: &mut EditorUiState) {
     };
 }
 
-fn load_theme(world: &mut World, path: &str) {
-    let Ok(source) = fs::read_to_string(path) else {
+fn reload_theme(world: &mut World, state: &mut EditorUiState) {
+    let Some(path) = state.theme_path.clone() else {
+        state.status = "No theme path configured".to_string();
         return;
     };
-    let Ok(theme) = ron::from_str::<ignit_ui::UiTheme>(&source) else {
-        return;
+    state.status = match load_theme(world, &path) {
+        Ok(()) => {
+            state.theme_signature.clear();
+            format!("Theme loaded from {path}")
+        }
+        Err(error) => format!("Theme load failed: {error}"),
     };
+}
+
+fn load_theme(world: &mut World, path: &str) -> Result<(), String> {
+    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let theme = ron::from_str::<ignit_ui::UiTheme>(&source).map_err(|error| error.to_string())?;
     if let Some(mut themes) = world.get_resource_mut::<UiThemes>() {
         themes.named.insert(theme.name.clone(), theme.clone());
         themes.active = theme;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2096,6 +2203,70 @@ mod tests {
                 .outliner()
                 .len()
                 > before
+        );
+    }
+
+    #[test]
+    fn play_mode_resizes_the_preview_to_the_window() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(ignit_ecs_bridge::WindowSize(cgmath::Vector2::new(
+            1280, 720,
+        )));
+        world.insert_resource(ignit_ecs_bridge::WindowScaleFactor(1.0));
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, UiView::new(800.0, 600.0))
+            .unwrap();
+        let state = EditorUiState {
+            preview_roots: vec![entity],
+            play_mode: true,
+            ..Default::default()
+        };
+        update_preview_view(&mut world, &state);
+        let view = world
+            .get_component_store::<UiView>()
+            .unwrap()
+            .get_component(entity.index)
+            .copied()
+            .unwrap();
+        assert_eq!(view.size, UiSize::new(1280.0, 720.0));
+        assert_eq!(view.offset, UiPoint::ZERO);
+        assert_eq!(view.order, 20);
+    }
+
+    #[test]
+    fn escape_exits_play_mode_from_frame_input() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut state = EditorUiState {
+            play_mode: true,
+            ..Default::default()
+        };
+        let input = UiInputState {
+            keys_pressed: vec![UiKey::Escape],
+            ..Default::default()
+        };
+        handle_shortcuts(&mut world, &mut state, &input);
+        assert!(!state.play_mode);
+    }
+
+    #[test]
+    fn theme_preset_switch_updates_the_active_theme() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        install_default_themes(&mut world);
+        let mut state = EditorUiState::default();
+        refresh_theme_names(&world, &mut state);
+        let light = state
+            .theme_names
+            .iter()
+            .position(|name| name == "light")
+            .expect("light preset");
+        apply_theme_event(&mut world, &mut state, "theme_active", &light.to_string());
+        assert_eq!(
+            world.get_resource::<UiThemes>().unwrap().active.name,
+            "light"
         );
     }
 

@@ -34,7 +34,7 @@ pub use clipboard::{UiClipboard, UiClipboardResource, UiMemoryClipboard};
 pub use debug::{UiDebugSettings, UiTextStats};
 pub use dock::{
     UiDockAxis, UiDockLayout, UiDockNode, UiDockRegion, UiDockRegions, UiDockSide, UiDockSplitter,
-    UiDockState, UiDocked, UiViewportRect,
+    UiDockState, UiDockTabbed, UiDocked, UiViewportRect,
 };
 pub use document::{
     UI_DOCUMENT_VERSION, UiDocument, UiDocumentEntry, UiDocumentNode, UiDocumentRegistry,
@@ -49,7 +49,8 @@ pub use forest::{UiForest, UiIndex};
 pub use geometry::{UiPoint, UiRect, UiSize};
 pub use id::UiId;
 pub use input::{
-    UiHit, UiInputCapture, UiInputState, UiKey, UiModifiers, hit_test, process_pointer,
+    UiFrameInput, UiHit, UiInputCapture, UiInputState, UiKey, UiModifiers, hit_test,
+    process_pointer,
 };
 pub use layout::{
     UiAlign, UiDimension, UiDisplay, UiEdges, UiFlexDirection, UiFlexWrap, UiGap, UiGridAutoFlow,
@@ -92,6 +93,9 @@ pub fn init(world: &mut World) {
     }
     if world.get_resource::<UiInputState>().is_none() {
         world.insert_resource(UiInputState::default());
+    }
+    if world.get_resource::<UiFrameInput>().is_none() {
+        world.insert_resource(UiFrameInput::default());
     }
     if world.get_resource::<UiInputCapture>().is_none() {
         world.insert_resource(UiInputCapture::default());
@@ -261,6 +265,7 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
 
     widgets::update_widgets(world, &input, measure);
     dock::sync_active_from_strips(world);
+    world.insert_resource(UiFrameInput(input.clone()));
     input.end_frame();
     world.insert_resource(input);
     world.insert_resource(capture);

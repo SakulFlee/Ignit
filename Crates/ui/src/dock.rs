@@ -875,6 +875,13 @@ enum DockDrag {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UiDocked;
 
+/// Marker for windows that are part of a multi-window tab group.
+///
+/// Their title is already shown by the dock tab strip, so the floating-window
+/// widget suppresses its own title bar for them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiDockTabbed;
+
 /// Mutable docking state stored as an ECS resource.
 #[derive(Clone, Debug, Default)]
 pub struct UiDockState {
@@ -1350,6 +1357,11 @@ pub fn apply(world: &mut World) {
                 .and_then(|forest| forest.find(window))
             {
                 let _ = world.attach_component(&entity, UiDocked);
+                if has_tabs {
+                    let _ = world.attach_component(&entity, UiDockTabbed);
+                } else {
+                    let _ = world.detach_component::<UiDockTabbed>(&entity);
+                }
                 if leaf.tabs.len() == 1 {
                     set_window_visible(world, entity, true);
                 }
@@ -1364,6 +1376,12 @@ pub fn apply(world: &mut World) {
     let docked: HashSet<UiId> = regions
         .leaves
         .iter()
+        .flat_map(|leaf| leaf.tabs.iter().cloned())
+        .collect();
+    let tabbed: HashSet<UiId> = regions
+        .leaves
+        .iter()
+        .filter(|leaf| leaf.tabs.len() > 1)
         .flat_map(|leaf| leaf.tabs.iter().cloned())
         .collect();
     let stale_docked: Vec<Entity> =
@@ -1384,6 +1402,26 @@ pub fn apply(world: &mut World) {
         };
     for entity in stale_docked {
         let _ = world.detach_component::<UiDocked>(&entity);
+    }
+
+    let stale_tabbed: Vec<Entity> =
+        if let Some(tabbed_store) = world.get_component_store::<UiDockTabbed>() {
+            let nodes = world.get_component_store::<UiNode>();
+            world
+                .entities()
+                .filter(|entity| tabbed_store.get_component(entity.index).is_some())
+                .filter(|entity| {
+                    nodes
+                        .as_ref()
+                        .and_then(|store| store.get_component(entity.index))
+                        .is_none_or(|node| !tabbed.contains(&node.id))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    for entity in stale_tabbed {
+        let _ = world.detach_component::<UiDockTabbed>(&entity);
     }
 
     if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
@@ -1589,6 +1627,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
     let floating = top_floating_at(world, point);
     if let Some((window, rect)) = floating
         && point.y <= rect.y + TAB_STRIP_HEIGHT
+        && !is_tabbed_window(world, &window)
         && let Some(mut state) = world.get_resource_mut::<UiDockState>()
     {
         state.drag = Some(DockDrag::Window {
@@ -1597,6 +1636,18 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
             moved: false,
         });
     }
+}
+
+fn is_tabbed_window(world: &World, id: &UiId) -> bool {
+    world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(id))
+        .and_then(|entity| {
+            world
+                .get_component_store::<UiDockTabbed>()
+                .map(|store| store.get_component(entity.index).is_some())
+        })
+        .unwrap_or(false)
 }
 
 fn update_interaction(world: &mut World, input: &UiInputState) {
