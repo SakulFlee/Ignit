@@ -276,11 +276,13 @@ impl SceneViewport {
             .rect()
             .unwrap_or_default();
         if input.wheel.y.abs() > 0.01 && viewport.contains(input.pointer) {
+            // Positive wheel is scroll-down on the platforms winit reports,
+            // so scrolling down zooms out.
             self.orbit.distance = (self.orbit.distance
-                * if input.wheel.y > 0.0 { 0.9 } else { 1.1 })
+                * if input.wheel.y > 0.0 { 1.1 } else { 0.9 })
             .clamp(0.5, 200.0);
         }
-        if input.primary_pressed {
+        if input.primary_pressed && viewport.contains(input.pointer) {
             if input.modifiers.alt {
                 self.orbit_drag = Some(input.pointer);
             } else {
@@ -300,7 +302,7 @@ impl SceneViewport {
                 let dx = input.pointer.x - last.x;
                 let dy = input.pointer.y - last.y;
                 self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
-                self.orbit.pitch = (self.orbit.pitch - dy * 0.01).clamp(-1.4, 1.4);
+                self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
                 self.orbit_drag = Some(input.pointer);
             }
         }
