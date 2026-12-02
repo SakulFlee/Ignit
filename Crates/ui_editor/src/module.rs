@@ -984,13 +984,7 @@ fn window_logical_size(world: &World) -> (f32, f32) {
 }
 
 fn canvas_rect(viewport: UiRect) -> UiRect {
-    let top = 44.0;
-    UiRect::new(
-        viewport.x,
-        viewport.y + top,
-        viewport.width.max(1.0),
-        (viewport.height - top).max(1.0),
-    )
+    viewport
 }
 
 fn update_outline(world: &mut World, state: &EditorUiState) {
@@ -1141,13 +1135,18 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorUiState) {
     clear_children(world, list);
     for (index, row) in rows.iter().enumerate() {
         let selected = selection.as_deref() == Some(row.id.as_str());
-        let node = chrome::list_row(
-            format!("outliner_row_{index}"),
-            &row.label,
-            row.depth,
-            selected,
-        );
+        let label = outliner_label(row);
+        let node = chrome::list_row(format!("outliner_row_{index}"), &label, selected);
         ignit_ui::spawn_subtree(world, &node, list);
+    }
+}
+
+fn outliner_label(row: &ignit_editor::OutlinerItem) -> String {
+    if row.depth == 0 {
+        format!("* {}", row.label)
+    } else {
+        let guides = "|  ".repeat(row.depth - 1);
+        format!("{guides}|- {}", row.label)
     }
 }
 
@@ -1458,7 +1457,7 @@ fn rebuild_diagnostics(world: &mut World, state: &mut EditorUiState) {
     };
     clear_children(world, list);
     if diagnostics.is_empty() {
-        let row = chrome::list_row("diagnostics_ok", "No diagnostics", 0, false);
+        let row = chrome::list_row("diagnostics_ok", "No diagnostics", false);
         ignit_ui::spawn_subtree(world, &row, list);
         return;
     }
@@ -1859,6 +1858,120 @@ mod tests {
                 .outliner()
                 .len()
                 > before
+        );
+    }
+
+    #[test]
+    fn topbar_stays_inside_the_centre_viewport() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(ignit_ecs_bridge::WindowSize(cgmath::Vector2::new(
+            1440, 900,
+        )));
+        world.insert_resource(ignit_ecs_bridge::WindowScaleFactor(1.0));
+        let mut dock = UiDockState::default();
+        install_dock_state(&mut dock, None);
+        world.insert_resource(dock);
+        let root = chrome::build_editor_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        let mut shell = EditorShell::new();
+        let document_id = shell.open_document(Box::new(starter_document(None)), None);
+        world.insert_resource(shell);
+        world.insert_resource(EditorUiState {
+            document: Some(document_id),
+            ..Default::default()
+        });
+
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        EditorUiSystem.run(&mut world);
+        ignit_ui::update(&mut world, &mut text);
+
+        let viewport = *world.get_resource::<UiViewportRect>().expect("viewport");
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let topbar = forest.find(&chrome::TOPBAR.into()).unwrap();
+        let outliner = forest.find(&chrome::OUTLINER.into()).unwrap();
+        let inspector = forest.find(&chrome::INSPECTOR.into()).unwrap();
+        let computed = world.get_component_store::<UiComputed>().unwrap();
+        let topbar = computed.get_component(topbar.index).unwrap().rect;
+        let outliner = computed.get_component(outliner.index).unwrap().rect;
+        let inspector = computed.get_component(inspector.index).unwrap().rect;
+        assert!(topbar.x.abs() < 0.5);
+        assert!((topbar.width - 1440.0).abs() < 0.5);
+        assert!(topbar.y + topbar.height <= outliner.y + 0.5);
+        assert!(topbar.intersect(outliner).is_none());
+        assert!(topbar.intersect(inspector).is_none());
+        assert!(viewport.y >= topbar.y + topbar.height - 0.5);
+    }
+
+    #[test]
+    fn outliner_rows_accept_pointer_clicks() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(ignit_ecs_bridge::WindowSize(cgmath::Vector2::new(
+            1440, 900,
+        )));
+        world.insert_resource(ignit_ecs_bridge::WindowScaleFactor(1.0));
+        let mut dock = UiDockState::default();
+        install_dock_state(&mut dock, None);
+        world.insert_resource(dock);
+        let root = chrome::build_editor_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        let mut shell = EditorShell::new();
+        let document_id = shell.open_document(Box::new(starter_document(None)), None);
+        world.insert_resource(shell);
+        world.insert_resource(EditorUiState {
+            document: Some(document_id),
+            ..Default::default()
+        });
+
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        EditorUiSystem.run(&mut world);
+        ignit_ui::update(&mut world, &mut text);
+        let state = world.get_resource::<EditorUiState>().unwrap().clone();
+        let target = state.outliner_map[1].clone();
+        let row = {
+            let forest = world.get_resource::<UiForest>().unwrap();
+            let entity = forest.find(&"outliner_row_1".into()).unwrap();
+            let computed = world.get_component_store::<UiComputed>().unwrap();
+            computed.get_component(entity.index).unwrap().rect
+        };
+        let point = UiPoint::new(row.x + row.width * 0.5, row.y + row.height * 0.5);
+
+        let mut press = world
+            .get_resource::<ignit_ui::UiInputState>()
+            .map(|input| (*input).clone())
+            .unwrap_or_default();
+        press.pointer = point;
+        press.primary_pressed = true;
+        press.primary_down = true;
+        world.insert_resource(press);
+        ignit_ui::update(&mut world, &mut text);
+        EditorUiSystem.run(&mut world);
+
+        let mut release = world
+            .get_resource::<ignit_ui::UiInputState>()
+            .map(|input| (*input).clone())
+            .unwrap_or_default();
+        release.pointer = point;
+        release.primary_pressed = false;
+        release.primary_down = false;
+        release.primary_released = true;
+        world.insert_resource(release);
+        ignit_ui::update(&mut world, &mut text);
+        EditorUiSystem.run(&mut world);
+
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary()
+                .map(str::to_string),
+            Some(target)
         );
     }
 }

@@ -429,12 +429,7 @@ pub fn widget_safe(id: &str) -> String {
 }
 
 /// A text-only row for the outliner/diagnostics lists.
-pub fn list_row(
-    id: impl Into<String>,
-    value: impl Into<String>,
-    depth: usize,
-    selected: bool,
-) -> UiDocumentNode {
+pub fn list_row(id: impl Into<String>, value: impl Into<String>, selected: bool) -> UiDocumentNode {
     let id: String = id.into();
     let background = if selected {
         Some(ignit_ui::UiColor::token("surface_alt"))
@@ -447,19 +442,21 @@ pub fn list_row(
         .layout(
             UiLayout::row()
                 .width_full()
-                .height(24.0)
+                .height(36.0)
                 .padding_edges(UiEdges {
-                    left: UiLengthPercentage::Length(6.0 + depth as f32 * 14.0),
+                    left: UiLengthPercentage::Length(6.0),
                     right: UiLengthPercentage::Length(4.0),
-                    top: UiLengthPercentage::Zero,
-                    bottom: UiLengthPercentage::Zero,
+                    top: UiLengthPercentage::Length(2.0),
+                    bottom: UiLengthPercentage::Length(2.0),
                 })
                 .align_items(ignit_ui::UiAlign::Center)
                 .shrink(0.0),
         )
         .text(value)
+        .focusable()
         .style(style.padding_text(UiTextStyle {
             size: 12.0,
+            ellipsis: true,
             ..Default::default()
         }))
 }

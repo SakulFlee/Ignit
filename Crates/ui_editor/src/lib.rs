@@ -53,6 +53,7 @@ pub fn install_dock_state(state: &mut UiDockState, persist_path: Option<String>)
     state.enabled = true;
     state.layout = default_dock_layout();
     state.host = Some("editor_root".into());
+    state.top_inset = 44.0;
     state.persist_path = persist_path;
 }
 

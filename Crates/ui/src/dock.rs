@@ -888,6 +888,10 @@ pub struct UiDockState {
     pub host: Option<UiId>,
     /// Storage path for the serialized layout.
     pub persist_path: Option<String>,
+    /// Logical inset at the top of the host, reserved before the dock tree lays
+    /// out. Editor chrome uses this for a full-width toolbar that sits above
+    /// every panel instead of overlapping them.
+    pub top_inset: f32,
     pub viewport: UiViewportRect,
     pub regions: UiDockRegions,
     layout_dirty: bool,
@@ -1205,6 +1209,20 @@ pub fn apply(world: &mut World) {
         .and_then(|state| host_view_rect(world, &state))
     else {
         return;
+    };
+    let bounds = if let Some(state) = world.get_resource::<UiDockState>() {
+        if state.top_inset > 0.0 {
+            UiRect::new(
+                bounds.x,
+                bounds.y + state.top_inset,
+                bounds.width,
+                (bounds.height - state.top_inset).max(1.0),
+            )
+        } else {
+            bounds
+        }
+    } else {
+        bounds
     };
     let Some(host) = world.get_resource::<UiDockState>().and_then(|state| {
         state
