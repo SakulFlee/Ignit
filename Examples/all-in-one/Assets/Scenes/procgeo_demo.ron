@@ -12,14 +12,14 @@ SceneBuilder(
         Entity(label: Some("R4 Right / R3 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-15.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // Room 4 — all shapes in a circle, metallic
-        Entity(label: Some("R4 Torus"),    shape: Torus(major_radius: 0.6, minor_radius: 0.2, major_segments: 20, minor_segments: 10), material: "gold", transform: Transform(position: (-17.6, 1.5, 1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R4 Sphere"),   shape: UvSphere(radius: 0.6, segments: 20, rings: 10), material: "silver", transform: Transform(position: (-19.1, 1.5, 2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R4 Torus"),    shape: Torus(major_radius: 0.6, minor_radius: 0.2, major_segments: 32, minor_segments: 16), material: "gold", transform: Transform(position: (-17.6, 1.5, 1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R4 Sphere"),   shape: UvSphere(radius: 0.6, segments: 32, rings: 16), material: "silver", transform: Transform(position: (-19.1, 1.5, 2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R4 Cube"),     shape: Cube(size: (0.8, 0.8, 0.8)), material: "copper", transform: Transform(position: (-20.9, 1.5, 2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R4 Ico"),      shape: Icosphere(radius: 0.6, subdivisions: 2), material: "chrome", transform: Transform(position: (-22.4, 1.5, 1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R4 Capsule"),  shape: Capsule(radius: 0.4, height: 0.8, segments: 12, rings: 6), material: "rose_gold", transform: Transform(position: (-23.0, 1.5, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R4 Cylinder"), shape: Cylinder(radius: 0.4, height: 0.9, segments: 16), material: "gunmetal", transform: Transform(position: (-22.4, 1.5, -1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R4 Cone"),     shape: Cone(radius: 0.5, height: 0.9, segments: 16), material: "bronze", transform: Transform(position: (-20.9, 1.5, -2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R4 Disk"),     shape: Disk(radius: 0.5, segments: 16), material: "teal_metal", transform: Transform(position: (-19.1, 1.5, -2.9), rotation: (0.7071, 0.0, 0.7071, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R4 Ico"),      shape: Icosphere(radius: 0.6, subdivisions: 3), material: "chrome", transform: Transform(position: (-22.4, 1.5, 1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R4 Capsule"),  shape: Capsule(radius: 0.4, height: 0.8, segments: 16, rings: 8), material: "rose_gold", transform: Transform(position: (-23.0, 1.5, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R4 Cylinder"), shape: Cylinder(radius: 0.4, height: 0.9, segments: 24), material: "gunmetal", transform: Transform(position: (-22.4, 1.5, -1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R4 Cone"),     shape: Cone(radius: 0.5, height: 0.9, segments: 24), material: "bronze", transform: Transform(position: (-20.9, 1.5, -2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R4 Disk"),     shape: Disk(radius: 0.5, segments: 24), material: "teal_metal", transform: Transform(position: (-19.1, 1.5, -2.9), rotation: (0.7071, 0.0, 0.7071, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R4 Plane"),    shape: Plane(size: (1.0, 1.0), subdivisions: 2), material: "platinum", transform: Transform(position: (-17.6, 1.5, -1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 3: Matte Shape Gallery (x: -15 to -5) ──
@@ -28,14 +28,14 @@ SceneBuilder(
         Entity(label: Some("R3 Right / R1 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-5.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // Room 3 — same shapes, non-metallic rough colors
-        Entity(label: Some("R3 Torus"),    shape: Torus(major_radius: 0.6, minor_radius: 0.2, major_segments: 20, minor_segments: 10), material: "r3_red", transform: Transform(position: (-7.6, 1.5, 1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R3 Sphere"),   shape: UvSphere(radius: 0.6, segments: 20, rings: 10), material: "r3_green", transform: Transform(position: (-9.1, 1.5, 2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R3 Torus"),    shape: Torus(major_radius: 0.6, minor_radius: 0.2, major_segments: 32, minor_segments: 16), material: "r3_red", transform: Transform(position: (-7.6, 1.5, 1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R3 Sphere"),   shape: UvSphere(radius: 0.6, segments: 32, rings: 16), material: "r3_green", transform: Transform(position: (-9.1, 1.5, 2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R3 Cube"),     shape: Cube(size: (0.8, 0.8, 0.8)), material: "r3_blue", transform: Transform(position: (-10.9, 1.5, 2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R3 Ico"),      shape: Icosphere(radius: 0.6, subdivisions: 2), material: "r3_yellow", transform: Transform(position: (-12.4, 1.5, 1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R3 Capsule"),  shape: Capsule(radius: 0.4, height: 0.8, segments: 12, rings: 6), material: "r3_purple", transform: Transform(position: (-13.0, 1.5, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R3 Cylinder"), shape: Cylinder(radius: 0.4, height: 0.9, segments: 16), material: "r3_orange", transform: Transform(position: (-12.4, 1.5, -1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R3 Cone"),     shape: Cone(radius: 0.5, height: 0.9, segments: 16), material: "r3_cyan", transform: Transform(position: (-10.9, 1.5, -2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R3 Disk"),     shape: Disk(radius: 0.5, segments: 16), material: "r3_pink", transform: Transform(position: (-9.1, 1.5, -2.9), rotation: (0.7071, 0.0, 0.7071, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R3 Ico"),      shape: Icosphere(radius: 0.6, subdivisions: 3), material: "r3_yellow", transform: Transform(position: (-12.4, 1.5, 1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R3 Capsule"),  shape: Capsule(radius: 0.4, height: 0.8, segments: 16, rings: 8), material: "r3_purple", transform: Transform(position: (-13.0, 1.5, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R3 Cylinder"), shape: Cylinder(radius: 0.4, height: 0.9, segments: 24), material: "r3_orange", transform: Transform(position: (-12.4, 1.5, -1.8), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R3 Cone"),     shape: Cone(radius: 0.5, height: 0.9, segments: 24), material: "r3_cyan", transform: Transform(position: (-10.9, 1.5, -2.9), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R3 Disk"),     shape: Disk(radius: 0.5, segments: 24), material: "r3_pink", transform: Transform(position: (-9.1, 1.5, -2.9), rotation: (0.7071, 0.0, 0.7071, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R3 Plane"),    shape: Plane(size: (1.0, 1.0), subdivisions: 2), material: "r3_lime", transform: Transform(position: (-7.6, 1.5, -1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 1: Object Showcase (x: -5 to 5) ──
@@ -44,9 +44,9 @@ SceneBuilder(
         Entity(label: Some("R1 Right / R2 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (5.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // Room 1 objects
-        Entity(label: Some("Red Sphere"), shape: UvSphere(radius: 0.5, segments: 20, rings: 10), material: "red", transform: Transform(position: (-2.0, 0.5, -1.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Red Sphere"), shape: UvSphere(radius: 0.5, segments: 32, rings: 16), material: "red", transform: Transform(position: (-2.0, 0.5, -1.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Blue Cube"),  shape: Cube(size: (0.8, 0.8, 0.8)), material: "blue", transform: Transform(position: (2.0, 0.4, -1.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("Green Cyl"),  shape: Cylinder(radius: 0.4, height: 0.8, segments: 16), material: "green", transform: Transform(position: (0.0, 0.4, -2.5), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Green Cyl"),  shape: Cylinder(radius: 0.4, height: 0.8, segments: 24), material: "green", transform: Transform(position: (0.0, 0.4, -2.5), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // Room 7: Anti-Aliasing — high-contrast staircase. The alternating steps create
         // dense geometric and shadow edges for AA/TSAA stress testing.
@@ -78,13 +78,13 @@ SceneBuilder(
         Entity(label: Some("R2 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (15.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // Pedestal for the helmet
-        Entity(label: Some("Pedestal"), shape: Cylinder(radius: 0.5, height: 1.5, segments: 16), material: "pedestal", transform: Transform(position: (10.0, 0.75, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Pedestal"), shape: Cylinder(radius: 0.5, height: 1.5, segments: 24), material: "pedestal", transform: Transform(position: (10.0, 0.75, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 5: Helmet Showcase (x: 15 to 25) ──
         Entity(label: Some("R5 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (20.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R5 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (20.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R5 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (25.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R5 Pedestal"), shape: Cylinder(radius: 0.5, height: 1.5, segments: 16), material: "pedestal", transform: Transform(position: (20.0, 0.75, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R5 Pedestal"), shape: Cylinder(radius: 0.5, height: 1.5, segments: 24), material: "pedestal", transform: Transform(position: (20.0, 0.75, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
     ],
     materials: {
         "wall":       Color(albedo: (0.7, 0.7, 0.72, 1.0), metallic: 0.0, roughness: 0.95),
