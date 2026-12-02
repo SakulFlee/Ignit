@@ -1,4 +1,6 @@
-use cgmath::{EuclideanSpace, Matrix4, Point2, Point3, Rad, SquareMatrix, Vector3, Vector4};
+use cgmath::{
+    EuclideanSpace, Matrix4, Point2, Point3, Rad, SquareMatrix, Vector2, Vector3, Vector4,
+};
 use ignit_math::{ortho_wgpu, perspective_wgpu};
 
 /// A 2D camera that projects world-space coordinates into wgpu clip space.
@@ -9,6 +11,17 @@ use ignit_math::{ortho_wgpu, perspective_wgpu};
 ///
 /// Orthographic `zoom` maps world units to pixels: at `zoom = 1.0`, one world
 /// unit is one pixel; at `zoom = 100.0`, one world unit is 100 pixels.
+///
+/// The projection is rebuilt from the current screen size every frame, so
+/// resizing needs no camera state: both axes scale by the same `zoom`, and a
+/// non-square viewport simply reveals more world horizontally (or vertically)
+/// without stretching geometry. [`visible_world_size`](Self::visible_world_size)
+/// reports the resulting extent.
+///
+/// [`Camera2D::Perspective`] is implemented with the wgpu perspective
+/// projection and is usable for 2.5D and isometric views; `screen_to_world`
+/// unprojects onto the `z = 0` world plane. The retained 2D scene only writes
+/// 2D positions, so it uses the orthographic variant.
 #[derive(Debug, Clone)]
 pub enum Camera2D {
     /// Standard 2D orthographic projection.
@@ -205,6 +218,28 @@ impl Camera2D {
         }
     }
 
+    /// Size of the visible world region for the given screen size, in world
+    /// units.
+    ///
+    /// Orthographic cameras see `screen_size / zoom`; perspective cameras
+    /// report the extent of the `z = 0` plane that the viewport covers.
+    pub fn visible_world_size(&self, screen_width: f32, screen_height: f32) -> Vector2<f32> {
+        let width = screen_width.max(1.0);
+        let height = screen_height.max(1.0);
+
+        match *self {
+            Camera2D::Orthographic { zoom, .. } => {
+                let zoom = zoom.max(f32::EPSILON);
+                Vector2::new(width / zoom, height / zoom)
+            }
+            Camera2D::Perspective { .. } => {
+                let min = self.screen_to_world(Point2::new(0.0, 0.0), width, height);
+                let max = self.screen_to_world(Point2::new(width, height), width, height);
+                Vector2::new((max.x - min.x).abs(), (max.y - min.y).abs())
+            }
+        }
+    }
+
     /// Returns the eye position (center of view for orthographic cameras).
     pub fn eye(&self) -> Point2<f32> {
         match *self {
@@ -348,5 +383,61 @@ mod tests {
         let screen = cam.world_to_screen(world, 800.0, 600.0);
         let back = cam.screen_to_world(screen, 800.0, 600.0);
         assert_point_eq(back, world);
+    }
+
+    #[test]
+    fn non_square_viewport_keeps_a_uniform_scale() {
+        let cam = Camera2D::orthographic(4.0);
+        let (width, height) = (1280.0, 720.0);
+
+        let origin = cam.world_to_screen(Point2::new(0.0, 0.0), width, height);
+        let right = cam.world_to_screen(Point2::new(1.0, 0.0), width, height);
+        let up = cam.world_to_screen(Point2::new(0.0, 1.0), width, height);
+
+        // One world unit is `zoom` pixels on both axes; only the Y sign flips.
+        assert!((right.x - origin.x - 4.0).abs() < 1e-4);
+        assert!((origin.y - up.y - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn visible_world_size_follows_resize() {
+        let cam = Camera2D::orthographic(4.0);
+
+        for (width, height) in [(1280.0, 720.0), (720.0, 1280.0), (1920.0, 1080.0)] {
+            let size = cam.visible_world_size(width, height);
+            assert!((size.x - width / 4.0).abs() < 1e-4);
+            assert!((size.y - height / 4.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn resize_preserves_world_screen_roundtrip() {
+        let cam = Camera2D::orthographic_at(Point2::new(-3.0, 7.0), 2.5);
+        let world = Point2::new(1.5, 4.25);
+
+        for (width, height) in [(800.0, 600.0), (600.0, 800.0), (3440.0, 1440.0)] {
+            let screen = cam.world_to_screen(world, width, height);
+            let back = cam.screen_to_world(screen, width, height);
+            assert_point_eq(back, world);
+        }
+    }
+
+    #[test]
+    fn perspective_visible_size_matches_the_aspect_ratio() {
+        let cam = Camera2D::perspective(
+            Point3::new(0.0, 0.0, 5.0),
+            Rad(std::f32::consts::FRAC_PI_4),
+            0.1,
+            100.0,
+        );
+        let (width, height) = (800.0, 400.0);
+        let size = cam.visible_world_size(width, height);
+
+        assert!(
+            (size.x / size.y - width / height).abs() < 1e-3,
+            "expected aspect {}, got {}",
+            width / height,
+            size.x / size.y
+        );
     }
 }
