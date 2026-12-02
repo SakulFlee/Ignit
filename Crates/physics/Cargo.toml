@@ -1,0 +1,13 @@
+[package]
+name = "ignit_physics"
+description = "Backend-agnostic physics foundation for Ignit"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cgmath = { workspace = true }
+hashbrown = { workspace = true }

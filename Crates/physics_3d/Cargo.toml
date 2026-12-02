@@ -1,0 +1,13 @@
+[package]
+name = "ignit_physics_3d"
+description = "3D physics backend for Ignit, built on Rapier 3D"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ignit_physics = { path = "../physics", version = "1.6.3" }
+rapier3d = { workspace = true }

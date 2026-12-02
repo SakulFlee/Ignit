@@ -30,6 +30,10 @@ gamepad_input_poll = [
 ]
 # Will automatically request a redraw when the last frame was rendered.
 auto_request_redraw = ["ignit_app/auto_request_redraw"]
+# Rapier 2D backend. Bootstrap it only when a scene needs 2D physics.
+physics2d = ["dep:ignit_physics_2d"]
+# Rapier 3D backend. Bootstrap it only when a scene needs 3D physics.
+physics3d = ["dep:ignit_physics_3d"]
 
 
 [dependencies]
@@ -69,6 +73,12 @@ ignit_text = { path = "../text", version = "1.6.3" }
 ignit_ui = { path = "../ui", version = "1.6.3" }
 ignit_ui_text = { path = "../ui_text", version = "1.6.3" }
 ignit_ui_render = { path = "../ui_render", version = "1.6.3" }
+
+# Physics: the common foundation is always available, the Rapier backends are
+# opt-in so a 2D-only or 3D-only game does not build the other dimension.
+ignit_physics = { path = "../physics", version = "1.6.3" }
+ignit_physics_2d = { path = "../physics_2d", version = "1.6.3", optional = true }
+ignit_physics_3d = { path = "../physics_3d", version = "1.6.3", optional = true }
 
 gilrs = { workspace = true, optional = true }
 
