@@ -7,6 +7,9 @@ pub use component::*;
 mod world;
 pub use world::*;
 
+mod bundle;
+pub use bundle::*;
+
 mod error;
 pub use error::*;
 

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{Component, ECSError, Entity, World};
+use crate::{Bundle, Component, ECSError, Entity, World};
 
 type BoxedCommand =
     Box<dyn FnOnce(&mut World, &mut HashMap<usize, Entity>) -> Result<(), ECSError> + Send + Sync>;
@@ -31,6 +31,21 @@ impl Commands {
         Entity::new(local_id, 0)
     }
 
+    /// Queues a spawn of an entity with every component in `bundle` attached.
+    ///
+    /// Like [`spawn_entity`](Commands::spawn_entity), the returned handle is a
+    /// placeholder that is resolved when the commands are flushed.
+    pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity {
+        let local_id = self.next_local_id;
+        self.next_local_id += 1;
+        self.commands.push(Box::new(move |world, mapping| {
+            let entity = world.spawn_bundle(bundle);
+            mapping.insert(local_id, entity);
+            Ok(())
+        }));
+        Entity::new(local_id, 0)
+    }
+
     pub fn despawn_entity(&mut self, entity: &Entity) {
         let entity = *entity;
         self.commands.push(Box::new(move |world, mapping| {
@@ -45,6 +60,15 @@ impl Commands {
         self.commands.push(Box::new(move |world, mapping| {
             let entity = mapping.get(&entity.index).copied().unwrap_or(entity);
             world.attach_component(&entity, component)
+        }));
+    }
+
+    /// Queues attaching every component in `bundle` to `entity`.
+    pub fn attach_bundle<B: Bundle>(&mut self, entity: &Entity, bundle: B) {
+        let entity = *entity;
+        self.commands.push(Box::new(move |world, mapping| {
+            let entity = mapping.get(&entity.index).copied().unwrap_or(entity);
+            world.attach_bundle(&entity, bundle)
         }));
     }
 
