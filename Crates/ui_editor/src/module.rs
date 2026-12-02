@@ -1159,22 +1159,17 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorUiState) {
     clear_children(world, list);
     for (index, row) in rows.iter().enumerate() {
         let selected = selection.as_deref() == Some(row.id.as_str());
-        let label = outliner_label(row);
-        let node = chrome::list_row(format!("outliner_row_{index}"), &label, selected);
+        let node = chrome::outliner_row(
+            format!("outliner_row_{index}"),
+            &row.label,
+            row.depth,
+            &row.ancestors_last,
+            row.is_last,
+            row.has_children,
+            selected,
+        );
         ignit_ui::spawn_subtree(world, &node, list);
     }
-}
-
-fn outliner_label(row: &ignit_editor::OutlinerItem) -> String {
-    if row.depth == 0 {
-        return format!("* {}", row.label);
-    }
-    let mut prefix = String::new();
-    for ancestor_is_last in row.ancestors_last.iter().skip(1) {
-        prefix.push_str(if *ancestor_is_last { "   " } else { "|  " });
-    }
-    prefix.push_str(if row.is_last { "`- " } else { "|- " });
-    format!("{prefix}{}", row.label)
 }
 
 fn rebuild_inspector(world: &mut World, state: &mut EditorUiState) {
@@ -1889,23 +1884,23 @@ mod tests {
     }
 
     #[test]
-    fn outliner_labels_render_tree_guides() {
-        let mut root = ignit_editor::OutlinerItem::new("root", "root", 0);
-        root.is_last = true;
-        let mut first = ignit_editor::OutlinerItem::new("first", "first", 1);
-        first.is_last = false;
-        first.ancestors_last = vec![true];
-        let mut last = ignit_editor::OutlinerItem::new("last", "last", 1);
-        last.is_last = true;
-        last.ancestors_last = vec![true];
-        let mut nested = ignit_editor::OutlinerItem::new("nested", "nested", 2);
-        nested.is_last = true;
-        nested.ancestors_last = vec![true, false];
-
-        assert_eq!(outliner_label(&root), "* root");
-        assert_eq!(outliner_label(&first), "|- first");
-        assert_eq!(outliner_label(&last), "`- last");
-        assert_eq!(outliner_label(&nested), "|  `- nested");
+    fn outliner_rows_draw_tree_guides() {
+        let row = chrome::outliner_row(
+            "outliner_row_test",
+            "label",
+            2,
+            &[true, false],
+            true,
+            true,
+            false,
+        );
+        assert_eq!(row.children.len(), 5);
+        assert_eq!(
+            row.children[0].layout.padding.left,
+            ignit_ui::UiLengthPercentage::Length(38.0)
+        );
+        let root = chrome::outliner_row("outliner_row_root", "root", 0, &[], true, true, false);
+        assert_eq!(root.children.len(), 2);
     }
 
     #[test]

@@ -428,7 +428,7 @@ pub fn widget_safe(id: &str) -> String {
         .collect()
 }
 
-/// A text-only row for the outliner/diagnostics lists.
+/// A text-only row for the diagnostics list.
 pub fn list_row(id: impl Into<String>, value: impl Into<String>, selected: bool) -> UiDocumentNode {
     let id: String = id.into();
     let background = if selected {
@@ -442,22 +442,150 @@ pub fn list_row(id: impl Into<String>, value: impl Into<String>, selected: bool)
         .layout(
             UiLayout::row()
                 .width_full()
-                .height(36.0)
+                .height(24.0)
                 .padding_edges(UiEdges {
                     left: UiLengthPercentage::Length(6.0),
                     right: UiLengthPercentage::Length(4.0),
-                    top: UiLengthPercentage::Length(2.0),
-                    bottom: UiLengthPercentage::Length(2.0),
+                    top: UiLengthPercentage::Zero,
+                    bottom: UiLengthPercentage::Zero,
                 })
                 .align_items(ignit_ui::UiAlign::Center)
                 .shrink(0.0),
         )
         .text(value)
-        .focusable()
         .style(style.padding_text(UiTextStyle {
             size: 12.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ellipsis: true,
             ..Default::default()
         }))
+}
+
+/// An outliner row with shape-drawn tree guides.
+///
+/// Guide lines are real nodes instead of box-drawing glyphs, so the tree works
+/// with the bundled font on every platform. Rows are single-line and ellipsize
+/// when the label does not fit.
+#[allow(clippy::too_many_arguments)]
+pub fn outliner_row(
+    id: impl Into<String>,
+    value: impl Into<String>,
+    depth: usize,
+    ancestors_last: &[bool],
+    is_last: bool,
+    has_children: bool,
+    selected: bool,
+) -> UiDocumentNode {
+    const STEP: f32 = 14.0;
+    const HEIGHT: f32 = 24.0;
+    const INSET: f32 = 6.0;
+    let id: String = id.into();
+    let background = if selected {
+        Some(ignit_ui::UiColor::token("surface_alt"))
+    } else {
+        None
+    };
+    let mut style = UiStyle::default().radius(4.0);
+    style.background = background;
+    let indent = INSET + depth as f32 * STEP + 4.0;
+    let label = UiDocumentNode::new(format!("{id}_label"))
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(HEIGHT)
+                .padding_edges(UiEdges {
+                    left: UiLengthPercentage::Length(indent),
+                    right: UiLengthPercentage::Length(4.0),
+                    top: UiLengthPercentage::Zero,
+                    bottom: UiLengthPercentage::Zero,
+                })
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .text(value)
+        .style(UiStyle::default().padding_text(UiTextStyle {
+            size: 12.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ellipsis: true,
+            ..Default::default()
+        }));
+    let mut row = UiDocumentNode::new(id.clone())
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(HEIGHT)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .focusable()
+        .style(style)
+        .child(label);
+
+    if depth > 0 {
+        for (index, ancestor_last) in ancestors_last.iter().skip(1).enumerate() {
+            if !*ancestor_last {
+                row = row.child(guide(
+                    format!("{id}_guide_{index}"),
+                    INSET + index as f32 * STEP + STEP * 0.5,
+                    0.0,
+                    1.0,
+                    HEIGHT,
+                ));
+            }
+        }
+        let connector_x = INSET + (depth - 1) as f32 * STEP + STEP * 0.5;
+        let connector_height = if is_last { HEIGHT * 0.5 } else { HEIGHT };
+        row = row
+            .child(guide(
+                format!("{id}_connector"),
+                connector_x,
+                0.0,
+                1.0,
+                connector_height,
+            ))
+            .child(guide(
+                format!("{id}_branch"),
+                connector_x,
+                HEIGHT * 0.5 - 0.5,
+                STEP * 0.5,
+                1.0,
+            ));
+        if has_children {
+            row = row.child(guide(
+                format!("{id}_node"),
+                connector_x - 2.0,
+                HEIGHT * 0.5 - 2.0,
+                5.0,
+                5.0,
+            ));
+        }
+    } else if has_children {
+        row = row.child(guide(
+            format!("{id}_node"),
+            1.0,
+            HEIGHT * 0.5 - 2.0,
+            5.0,
+            5.0,
+        ));
+    }
+    row
+}
+
+fn guide(id: impl Into<String>, x: f32, y: f32, width: f32, height: f32) -> UiDocumentNode {
+    let id: String = id.into();
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::default()
+                .absolute()
+                .inset(UiEdges {
+                    left: UiDimension::Length(x),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(y),
+                    bottom: UiDimension::Auto,
+                })
+                .size(width, height),
+        )
+        .style(UiStyle::default().background(ignit_ui::UiColor::token("text_muted")))
 }
 
 /// Editor panels advertised to the shell.
