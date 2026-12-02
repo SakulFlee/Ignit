@@ -1,11 +1,26 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Bundle, Component, ECSError, Entity, World};
 
-type BoxedCommand =
-    Box<dyn FnOnce(&mut World, &mut HashMap<usize, Entity>) -> Result<(), ECSError> + Send + Sync>;
+/// Identifies an entity spawned by a particular command buffer.
+///
+/// Local ids restart at zero for every [`Commands`] instance, so the buffer id
+/// keeps spawns from different buffers distinct when their command lists are
+/// merged by [`Commands::append`].
+type LocalEntityKey = (u64, usize);
+
+type BoxedCommand = Box<
+    dyn FnOnce(&mut World, &mut HashMap<LocalEntityKey, Entity>) -> Result<(), ECSError>
+        + Send
+        + Sync,
+>;
+
+/// Source of unique [`Commands`] buffer ids.
+static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(0);
 
 pub struct Commands {
+    id: u64,
     commands: Vec<BoxedCommand>,
     next_local_id: usize,
 }
@@ -13,6 +28,7 @@ pub struct Commands {
 impl Commands {
     pub fn new() -> Self {
         Self {
+            id: NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed),
             commands: Vec::new(),
             next_local_id: 0,
         }
@@ -21,9 +37,10 @@ impl Commands {
     pub fn spawn_entity(&mut self) -> Entity {
         let local_id = self.next_local_id;
         self.next_local_id += 1;
+        let key = (self.id, local_id);
         self.commands.push(Box::new(move |world, mapping| {
             let entity = world.spawn_entity();
-            mapping.insert(local_id, entity);
+            mapping.insert(key, entity);
             Ok(())
         }));
         // Return a placeholder that will be resolved via the mapping; the
@@ -38,9 +55,10 @@ impl Commands {
     pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity {
         let local_id = self.next_local_id;
         self.next_local_id += 1;
+        let key = (self.id, local_id);
         self.commands.push(Box::new(move |world, mapping| {
             let entity = world.spawn_bundle(bundle);
-            mapping.insert(local_id, entity);
+            mapping.insert(key, entity);
             Ok(())
         }));
         Entity::new(local_id, 0)
@@ -48,8 +66,9 @@ impl Commands {
 
     pub fn despawn_entity(&mut self, entity: &Entity) {
         let entity = *entity;
+        let key = (self.id, entity.index);
         self.commands.push(Box::new(move |world, mapping| {
-            let entity = mapping.get(&entity.index).copied().unwrap_or(entity);
+            let entity = mapping.get(&key).copied().unwrap_or(entity);
             world.despawn_entity(&entity);
             Ok(())
         }));
@@ -57,8 +76,9 @@ impl Commands {
 
     pub fn attach_component<C: Component>(&mut self, entity: &Entity, component: C) {
         let entity = *entity;
+        let key = (self.id, entity.index);
         self.commands.push(Box::new(move |world, mapping| {
-            let entity = mapping.get(&entity.index).copied().unwrap_or(entity);
+            let entity = mapping.get(&key).copied().unwrap_or(entity);
             world.attach_component(&entity, component)
         }));
     }
@@ -66,23 +86,29 @@ impl Commands {
     /// Queues attaching every component in `bundle` to `entity`.
     pub fn attach_bundle<B: Bundle>(&mut self, entity: &Entity, bundle: B) {
         let entity = *entity;
+        let key = (self.id, entity.index);
         self.commands.push(Box::new(move |world, mapping| {
-            let entity = mapping.get(&entity.index).copied().unwrap_or(entity);
+            let entity = mapping.get(&key).copied().unwrap_or(entity);
             world.attach_bundle(&entity, bundle)
         }));
     }
 
     pub fn detach_component<C: Component>(&mut self, entity: &Entity) {
         let entity = *entity;
+        let key = (self.id, entity.index);
         self.commands.push(Box::new(move |world, mapping| {
-            let entity = mapping.get(&entity.index).copied().unwrap_or(entity);
+            let entity = mapping.get(&key).copied().unwrap_or(entity);
             world.detach_component::<C>(&entity)
         }));
     }
 
+    /// Move every queued command from `other` into this buffer.
+    ///
+    /// Local entity ids are scoped by their owning buffer, so commands from
+    /// separate buffers (for example, one per system in a parallel batch) stay
+    /// distinct even when both spawned entities with the same local id.
     pub fn append(&mut self, other: &mut Commands) {
         self.commands.append(&mut other.commands);
-        self.next_local_id = self.next_local_id.max(other.next_local_id);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -234,6 +260,34 @@ mod tests {
         // Should have 3 entities total (2 from cmds1 + 1 from cmds2)
         let e = world.spawn_entity();
         assert_eq!(e.index, 3); // 0, 1, 2 from commands, 3 is next
+    }
+
+    #[test]
+    fn append_keeps_entity_spawned_by_each_buffer() {
+        let mut world = World::new();
+
+        let mut first = Commands::new();
+        let a = first.spawn_entity();
+        first.attach_component(&a, String::from("first"));
+
+        // A separate buffer restarts local ids at zero; its spawn must not be
+        // confused with the first buffer's spawn after merging.
+        let mut second = Commands::new();
+        let b = second.spawn_entity();
+        second.attach_component(&b, String::from("second"));
+
+        first.append(&mut second);
+        first.flush(&mut world).unwrap();
+
+        let store = world.get_component_store::<String>().unwrap();
+        assert_eq!(store.dense.len(), 2);
+        let mut values: Vec<&str> = store
+            .dense
+            .iter()
+            .map(|&eid| store.get_component(eid).unwrap().as_str())
+            .collect();
+        values.sort_unstable();
+        assert_eq!(values, vec!["first", "second"]);
     }
 
     #[test]

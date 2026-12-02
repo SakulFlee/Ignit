@@ -145,7 +145,7 @@ Per redraw: realize cameras → lights → environment → models → shadow sta
 - Bundles are tuples of components attached in one call: `World::spawn_bundle((A, B))` creates an entity with both, and `World::attach_bundle(&entity, (A, B))` adds or replaces them. `Commands` mirrors both for deferred work.
 - Queries: `Query<(Read<T>, Write<U>), (With<X>, Without<Y>)>` with macro-generated tuple impls.
 - Closure systems support component refs, `Res<T>`, `ResMut<T>`, and `Commands`; complex systems can implement `System` directly.
-- `Schedule` preserves registration order and batches non-conflicting systems. The default executor currently runs batches sequentially.
+- `Schedule` preserves registration order and batches non-conflicting systems. The default executor runs systems within a batch in parallel with rayon; each system uses its own command buffer, merged back in batch order.
 - Interval systems: `System::desired_interval`, `Schedule::add_system_with_interval`, `add_low_priority_system` (1 s), and `with_interval`. The first tick always runs, missed ticks are dropped, and plain `Schedule::run` ignores intervals.
 - Commands are deferred and flushed after schedule execution.
 - Messaging uses ECS `Events<T>`, `EngineEvents`, `WindowEventQueue`, and importer channels.
