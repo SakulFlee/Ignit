@@ -164,7 +164,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ -z \"$IGNIT_ASSET_DIR\" ]; then\n  IGNIT_ASSET_DIR=\"$SRCROOT/../Assets\"\nfi\n\nif [ -d \"$IGNIT_ASSET_DIR\" ]; then\n  DEST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n  mkdir -p \"$DEST\"\n  echo \"Ignit: copying assets from $IGNIT_ASSET_DIR\"\n  rsync -a \"$IGNIT_ASSET_DIR/\" \"$DEST/\"\nelse\n  echo \"Ignit: no asset directory configured; skipping asset copy\"\nfi\n";
+			shellScript = "if [ -z \"$IGNIT_ASSET_DIR\" ]; then\n  IGNIT_ASSET_DIR=\"$SRCROOT/../Assets\"\nfi\n\nif [ -d \"$IGNIT_ASSET_DIR\" ]; then\n  DEST=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n  mkdir -p \"$DEST\"\n  echo \"Ignit: copying assets from $IGNIT_ASSET_DIR\"\n  rsync -a --exclude 'Sources' \"$IGNIT_ASSET_DIR/\" \"$DEST/\"\nelse\n  echo \"Ignit: no asset directory configured; skipping asset copy\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

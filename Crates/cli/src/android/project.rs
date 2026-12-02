@@ -294,18 +294,29 @@ android {
         }
     }
 
-    // Bundle the project's Assets/ directory as the APK's asset root so
-    // runtime asset paths resolve on Android the same way they do against
-    // <cwd>/Assets on desktop.
+    // Bundle runtime assets as the APK's asset root. Authoring inputs in
+    // Assets/Sources are excluded so .blend/.fbx sources never ship.
     sourceSets {
         main {
             assets.srcDirs = []
-            def assetsDir = file('../../Assets')
-            if (assetsDir.exists()) {
-                assets.srcDirs += [assetsDir]
-            }
         }
     }
+}
+
+def ignitStageAssets = layout.buildDirectory.dir('ignit-assets')
+def ignitStageAssetsTask = tasks.register('ignitStageAssets', Sync) {
+    from('../../Assets') {
+        exclude 'Sources/**'
+    }
+    into ignitStageAssets
+}
+
+android.sourceSets.main.assets.srcDirs = [ignitStageAssets.get().asFile]
+
+tasks.matching {
+    it.name == 'preBuild' || (it.name.startsWith('merge') && it.name.endsWith('Assets'))
+}.configureEach {
+    dependsOn ignitStageAssetsTask
 }
 
 dependencies {
@@ -351,3 +362,14 @@ validateDistributionUrl=true
 zipStoreBase=GRADLE_USER_HOME
 zipStorePath=wrapper/dists
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::APP_BUILD_GRADLE;
+
+    #[test]
+    fn apk_assets_exclude_conversion_sources() {
+        assert!(APP_BUILD_GRADLE.contains("exclude 'Sources/**'"));
+        assert!(APP_BUILD_GRADLE.contains("ignitStageAssets"));
+    }
+}

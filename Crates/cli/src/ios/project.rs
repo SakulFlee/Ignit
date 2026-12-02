@@ -271,3 +271,13 @@ const APPICON_CONTENTS_JSON: &str = r#"{
   }
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::PROJECT_PBXPROJ;
+
+    #[test]
+    fn app_bundle_excludes_conversion_sources() {
+        assert!(PROJECT_PBXPROJ.contains("--exclude 'Sources'"));
+    }
+}
