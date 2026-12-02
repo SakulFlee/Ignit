@@ -1295,7 +1295,7 @@ pub fn apply(world: &mut World) {
         let wanted: HashSet<String> = regions
             .leaves
             .iter()
-            .filter(|leaf| !leaf.is_viewport && !leaf.tabs.is_empty())
+            .filter(|leaf| !leaf.is_viewport && leaf.tabs.len() > 1)
             .map(|leaf| path_key(&leaf.path))
             .collect();
         let stale = state
@@ -1306,6 +1306,20 @@ pub fn apply(world: &mut World) {
             .collect::<Vec<_>>();
         (regions, skip, stale)
     };
+
+    // Highlight the region a dragged window would dock into.
+    let overlay_rect = world
+        .get_resource::<UiDockState>()
+        .and_then(|state| match &state.drag {
+            Some(DockDrag::Window {
+                current,
+                moved: true,
+                ..
+            }) => Some(*current),
+            _ => None,
+        })
+        .and_then(|point| drop_rect(&drop_target(&regions, bounds, point), &regions));
+    update_drop_overlay(world, host, overlay_rect);
 
     // Remove tab strips that no longer exist.
     for key in strips_to_remove {
@@ -1846,6 +1860,7 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
                 world,
                 &tab_drag.window,
                 drop_target(&regions, bounds, input.pointer),
+                bounds,
             );
         }
     }
@@ -1868,10 +1883,15 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
             state.regions.clone(),
         )
     };
-    apply_drop(world, &window, drop_target(&regions, bounds, input.pointer));
+    apply_drop(
+        world,
+        &window,
+        drop_target(&regions, bounds, input.pointer),
+        bounds,
+    );
 }
 
-fn apply_drop(world: &mut World, window: &UiId, target: DropTarget) {
+fn apply_drop(world: &mut World, window: &UiId, target: DropTarget, bounds: UiRect) {
     match target {
         DropTarget::Viewport(side) => {
             if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
@@ -1893,6 +1913,7 @@ fn apply_drop(world: &mut World, window: &UiId, target: DropTarget) {
             if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
                 state.undock(window);
             }
+            clamp_floating_window(world, window, bounds);
         }
     }
 }
@@ -1937,6 +1958,147 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
         .map_or(DropTarget::Float, |leaf| {
             DropTarget::Leaf(leaf.path.clone())
         })
+}
+
+fn drop_rect(target: &DropTarget, regions: &UiDockRegions) -> Option<UiRect> {
+    match target {
+        DropTarget::Float => None,
+        DropTarget::Leaf(path) => regions
+            .leaves
+            .iter()
+            .find(|leaf| &leaf.path == path)
+            .map(|leaf| leaf.rect),
+        DropTarget::Viewport(side) => regions.viewport.map(|viewport| {
+            let half_width = viewport.width * 0.5;
+            let half_height = viewport.height * 0.5;
+            match side {
+                UiDockSide::Left => {
+                    UiRect::new(viewport.x, viewport.y, half_width, viewport.height)
+                }
+                UiDockSide::Right => UiRect::new(
+                    viewport.x + half_width,
+                    viewport.y,
+                    half_width,
+                    viewport.height,
+                ),
+                UiDockSide::Top => UiRect::new(viewport.x, viewport.y, viewport.width, half_height),
+                UiDockSide::Bottom => UiRect::new(
+                    viewport.x,
+                    viewport.y + half_height,
+                    viewport.width,
+                    half_height,
+                ),
+                UiDockSide::Center => viewport,
+            }
+        }),
+    }
+}
+
+fn update_drop_overlay(world: &mut World, host: Entity, rect: Option<UiRect>) {
+    let id: UiId = "__dock_drop_overlay".into();
+    let existing = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(&id));
+    if existing.is_none() && rect.is_none() {
+        return;
+    }
+    let entity = existing.unwrap_or_else(|| {
+        let entity = world.spawn_entity();
+        let mut node = UiNode::new(id.clone());
+        node.parent = Some(host);
+        world
+            .attach_component(&entity, node)
+            .expect("dock overlay entity");
+        world
+            .attach_component(&entity, UiLayout::default().absolute())
+            .expect("dock overlay entity");
+        world
+            .attach_component(&entity, UiStyle::default().visible(false))
+            .expect("dock overlay entity");
+        world
+            .attach_component(&entity, UiDirty::ALL)
+            .expect("dock overlay entity");
+        world
+            .attach_component(&entity, UiInteraction::default())
+            .expect("dock overlay entity");
+        if let Some(mut forest) = world.get_resource_mut::<UiForest>() {
+            forest.insert(id, entity);
+        }
+        if let Some(store) = world.get_component_store_mut::<UiNode>()
+            && let Some(parent) = store.get_mut_store().get_component_mut(host.index)
+            && !parent.children.contains(&entity)
+        {
+            parent.children.push(entity);
+        }
+        entity
+    });
+
+    let Some(rect) = rect else {
+        if let Some(mut style) = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(entity.index).cloned())
+            && style.visible != Some(false)
+        {
+            style.visible = Some(false);
+            let _ = world.attach_component(&entity, style);
+            mark_dirty(world, entity, UiDirty::PAINT);
+        }
+        return;
+    };
+
+    let layout = UiLayout::default()
+        .absolute()
+        .inset(UiEdges {
+            left: UiDimension::Length(rect.x),
+            right: UiDimension::Auto,
+            top: UiDimension::Length(rect.y),
+            bottom: UiDimension::Auto,
+        })
+        .size(rect.width, rect.height);
+    let mut style = UiStyle::default()
+        .radius(4.0)
+        .visible(true)
+        .background(UiColor::rgba([0.25, 0.5, 0.9, 0.16]));
+    style.border = Some(crate::style::UiBorder {
+        width: 2.0,
+        color: UiColor::token("accent"),
+    });
+    let _ = world.attach_component(&entity, layout);
+    let _ = world.attach_component(&entity, style);
+    mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
+}
+
+/// Keeps a detached window inside the dock bounds after a drop.
+fn clamp_floating_window(world: &mut World, window: &UiId, bounds: UiRect) {
+    let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(window))
+    else {
+        return;
+    };
+    set_window_visible(world, entity, true);
+    let Some(rect) = world
+        .get_component_store::<crate::node::UiComputed>()
+        .and_then(|store| {
+            store
+                .get_component(entity.index)
+                .map(|computed| computed.rect)
+        })
+    else {
+        return;
+    };
+    let max_x = (bounds.x + bounds.width - rect.width.min(bounds.width)).max(bounds.x);
+    let max_y = (bounds.y + bounds.height - 32.0).max(bounds.y);
+    let x = rect.x.clamp(bounds.x, max_x);
+    let y = rect.y.clamp(bounds.y, max_y);
+    if (x - rect.x).abs() > 0.01 || (y - rect.y).abs() > 0.01 {
+        apply_window_layout(
+            world,
+            window,
+            UiRect::new(x, y, rect.width, rect.height),
+            None,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2020,6 +2182,93 @@ mod tests {
             drop_target(&regions, bounds(), UiPoint::new(5000.0, 5000.0)),
             DropTarget::Float
         );
+    }
+
+    #[test]
+    fn strips_follow_tab_group_changes() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let root = crate::UiDocumentNode::new("dock_host")
+            .layout(crate::UiLayout::column().size(1200.0, 800.0))
+            .style(crate::UiStyle::default());
+        let mut root = root;
+        root.view = Some(crate::UiView::new(1200.0, 800.0));
+        crate::UiBuilder::new()
+            .root(root)
+            .build(&mut world)
+            .unwrap();
+
+        let mut state = UiDockState::default();
+        state.enabled = true;
+        state.host = Some("dock_host".into());
+        state.top_inset = 0.0;
+        state.layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.25,
+            UiDockNode::tabs(["outliner", "themes"]),
+            UiDockNode::viewport(),
+        ));
+        world.insert_resource(state);
+        apply(&mut world);
+        assert_eq!(
+            strip_tabs(&world),
+            vec![vec!["outliner".to_string(), "themes".to_string()]]
+        );
+
+        let mut state = world.get_resource_mut::<UiDockState>().unwrap();
+        state.layout.add_tab(&[0], "diagnostics".into()).unwrap();
+        drop(state);
+        apply(&mut world);
+        assert_eq!(
+            strip_tabs(&world),
+            vec![vec![
+                "outliner".to_string(),
+                "themes".to_string(),
+                "diagnostics".to_string()
+            ]]
+        );
+
+        let mut state = world.get_resource_mut::<UiDockState>().unwrap();
+        state.layout.close_tab(&[0], 0);
+        drop(state);
+        apply(&mut world);
+        assert_eq!(
+            strip_tabs(&world),
+            vec![vec!["themes".to_string(), "diagnostics".to_string()]]
+        );
+
+        let mut state = world.get_resource_mut::<UiDockState>().unwrap();
+        state.layout.close_tab(&[0], 0);
+        drop(state);
+        apply(&mut world);
+        assert!(strip_tabs(&world).is_empty());
+        assert!(
+            world
+                .get_resource::<UiForest>()
+                .unwrap()
+                .find(&"__dock_tabs:0".into())
+                .is_none()
+        );
+    }
+
+    fn strip_tabs(world: &World) -> Vec<Vec<String>> {
+        let widgets = world.get_component_store::<UiWidget>().unwrap();
+        world
+            .get_resource::<UiDockState>()
+            .unwrap()
+            .strips
+            .values()
+            .filter_map(|entity| {
+                widgets
+                    .get_component(entity.index)
+                    .and_then(|widget| match &widget.spec {
+                        UiWidgetSpec::Tabs { contents, .. } => {
+                            Some(contents.iter().map(|id| id.as_str().to_string()).collect())
+                        }
+                        _ => None,
+                    })
+            })
+            .collect()
     }
 
     #[test]
