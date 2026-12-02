@@ -90,6 +90,9 @@ pub struct EditorUiState {
     pub theme_names: Vec<String>,
     pub theme_path: Option<String>,
     pub project_path: Option<String>,
+    pub open_dialog: bool,
+    pub open_path: String,
+    pub open_candidates: Vec<String>,
     pub canvas_drag: Option<CanvasDrag>,
     pub pan_drag: Option<UiPoint>,
     pub play_mode: bool,
@@ -115,6 +118,9 @@ impl Default for EditorUiState {
             theme_names: Vec::new(),
             theme_path: None,
             project_path: None,
+            open_dialog: false,
+            open_path: "Assets/Scenes/editor_demo.ui.ron".to_string(),
+            open_candidates: Vec::new(),
             canvas_drag: None,
             pan_drag: None,
             play_mode: false,
@@ -226,6 +232,11 @@ impl Module for UiEditorModule {
             document: Some(document_id),
             theme_path: self.settings.theme_path.clone(),
             project_path: self.settings.project_path.clone(),
+            open_path: self
+                .settings
+                .document_path
+                .clone()
+                .unwrap_or_else(|| "Assets/Scenes/editor_demo.ui.ron".to_string()),
             last_modified,
             status: status.clone(),
             ..Default::default()
@@ -444,6 +455,11 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorUiState, input: &UiInpu
         save_document(world, state);
     }
     if ctrl
+        && (input.key_pressed(UiKey::Character('o')) || input.key_pressed(UiKey::Character('O')))
+    {
+        set_open_dialog(world, state, true);
+    }
+    if ctrl
         && (input.key_pressed(UiKey::Character('z')) || input.key_pressed(UiKey::Character('Z')))
     {
         if input.modifiers.shift {
@@ -486,9 +502,29 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
                     {
                         selection = Some(node.clone());
                     }
+                } else if let Some(index) = id.strip_prefix("open_candidate_") {
+                    if let Ok(index) = index.parse::<usize>()
+                        && let Some(candidate) = state.open_candidates.get(index).cloned()
+                    {
+                        state.open_path = candidate.clone();
+                        set_textbox_value(world, chrome::OPEN_PATH_INPUT, &candidate);
+                        rebuild_open_list(world, state);
+                    }
+                } else if id == "open_confirm" {
+                    let path = state.open_path.clone();
+                    open_from_path(world, state, &path);
+                } else if id == "open_cancel" {
+                    set_open_dialog(world, state, false);
                 } else if id.starts_with("toolbar_") {
                     toolbar.push(id.to_string());
                 }
+            }
+            UiEvent::ValueChanged { id, value, .. } if id.as_str() == chrome::OPEN_PATH_INPUT => {
+                state.open_path = value.clone();
+            }
+            UiEvent::Submit { id, value, .. } if id.as_str() == chrome::OPEN_PATH_INPUT => {
+                state.open_path = value.clone();
+                open_from_path(world, state, &value.clone());
             }
             UiEvent::ValueChanged { id, value, .. } | UiEvent::Submit { id, value, .. } => {
                 let id = id.as_str();
@@ -550,6 +586,7 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
 fn handle_toolbar(world: &mut World, state: &mut EditorUiState, id: &str) {
     match id {
         "toolbar_save" => save_document(world, state),
+        "toolbar_open" => set_open_dialog(world, state, true),
         "toolbar_close" => close_document(world, state),
         "toolbar_undo" => undo(world, state),
         "toolbar_redo" => redo(world, state),
@@ -638,6 +675,136 @@ fn save_document(world: &mut World, state: &mut EditorUiState) {
             .and_then(|metadata| metadata.modified().ok());
     }
     rebuild_diagnostics(world, state);
+}
+
+fn set_open_dialog(world: &mut World, state: &mut EditorUiState, open: bool) {
+    state.open_dialog = open;
+    if let Some(entity) = ui_entity(world, chrome::OPEN_DIALOG) {
+        if let Some(store) = world.get_component_store_mut::<UiWidget>()
+            && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+            && let UiWidgetSpec::Modal { open: current } = &mut widget.spec
+        {
+            *current = open;
+        }
+        if let Some(store) = world.get_component_store_mut::<UiStyle>()
+            && let Some(style) = store.get_mut_store().get_component_mut(entity.index)
+        {
+            style.visible = Some(open);
+        }
+        mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
+    }
+    if open {
+        refresh_open_candidates(state);
+        rebuild_open_list(world, state);
+        set_textbox_value(world, chrome::OPEN_PATH_INPUT, &state.open_path);
+        if let Some(handle) = UiHandle::find(world, &ignit_ui::UiId::from(chrome::OPEN_PATH_INPUT))
+        {
+            handle.focus(world);
+        }
+    }
+}
+
+fn refresh_open_candidates(state: &mut EditorUiState) {
+    let mut candidates = Vec::new();
+    for directory in [
+        "Assets/Scenes",
+        "Assets",
+        "Examples/ui-editor/Assets/Scenes",
+    ] {
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.to_string_lossy();
+            if path.is_file() && name.ends_with(".ui.ron") {
+                candidates.push(name.into_owned());
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates.truncate(64);
+    state.open_candidates = candidates;
+}
+
+fn rebuild_open_list(world: &mut World, state: &EditorUiState) {
+    let Some(list) = ui_entity(world, chrome::OPEN_LIST) else {
+        return;
+    };
+    clear_children(world, list);
+    if state.open_candidates.is_empty() {
+        let row = chrome::list_row("open_empty", "No .ui.ron files found", false);
+        ignit_ui::spawn_subtree(world, &row, list);
+        return;
+    }
+    for (index, candidate) in state.open_candidates.iter().enumerate() {
+        let row = chrome::list_row(
+            format!("open_candidate_{index}"),
+            candidate,
+            candidate == &state.open_path,
+        );
+        ignit_ui::spawn_subtree(world, &row, list);
+    }
+}
+
+fn set_textbox_value(world: &mut World, id: &str, value: &str) {
+    let Some(entity) = ui_entity(world, id) else {
+        return;
+    };
+    let _ = world.attach_component(&entity, UiText::new(value));
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::TextBox { value: current, .. } = &mut widget.spec
+    {
+        *current = value.to_string();
+    }
+    mark_dirty(world, entity, UiDirty::TEXT | UiDirty::LAYOUT);
+}
+
+fn open_from_path(world: &mut World, state: &mut EditorUiState, path: &str) {
+    let path = path.trim();
+    if path.is_empty() {
+        state.status = "Open path is empty".to_string();
+        return;
+    }
+    let dirty = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.active_document().map(|document| document.is_dirty()))
+        .unwrap_or(false);
+    if dirty {
+        state.status = "Save or close the current document before opening another".to_string();
+        return;
+    }
+    match UiEditorDocument::load(path) {
+        Ok(document) => {
+            let mut new_id = None;
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                if let Some(old) = shell.active_id() {
+                    shell.close_document(old);
+                }
+                new_id = Some(shell.open_document(Box::new(document), Some(path.to_string())));
+                shell.sync_project_documents();
+            }
+            state.document = new_id;
+            state.open_path = path.to_string();
+            state.force_preview = true;
+            state.preview_revision = u64::MAX;
+            state.outliner_revision = u64::MAX;
+            state.outliner_selection = None;
+            state.outliner_map.clear();
+            state.inspector_signature.clear();
+            state.diagnostics_signature.clear();
+            state.last_modified = fs::metadata(path)
+                .ok()
+                .and_then(|metadata| metadata.modified().ok());
+            state.status = format!("Opened {path}");
+            set_open_dialog(world, state, false);
+        }
+        Err(error) => {
+            state.status = format!("Open failed: {error}");
+        }
+    }
 }
 
 fn close_document(world: &mut World, state: &mut EditorUiState) {
@@ -1144,6 +1311,14 @@ fn update_toolbar_labels(world: &mut World, state: &EditorUiState) {
         "toolbar_play_label",
         if state.play_mode { "Edit" } else { "Play" },
     );
+}
+
+fn mark_dirty(world: &mut World, entity: Entity, dirty: UiDirty) {
+    if let Some(store) = world.get_component_store_mut::<UiDirty>()
+        && let Some(current) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        *current |= dirty;
+    }
 }
 
 fn set_label(world: &mut World, id: &str, value: &str) {
@@ -1986,6 +2161,42 @@ mod tests {
         assert!(topbar.intersect(outliner).is_none());
         assert!(topbar.intersect(inspector).is_none());
         assert!(viewport.y >= topbar.y + topbar.height - 0.5);
+    }
+
+    #[test]
+    fn open_replaces_the_active_document() {
+        let directory = std::env::temp_dir().join(format!(
+            "ignit-ui-editor-open-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = directory.join("opened.ui.ron");
+        let mut document = starter_document(None);
+        document.save_to(path.to_str().unwrap()).unwrap();
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let root = chrome::build_editor_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut shell = EditorShell::new();
+        let old = shell.open_document(Box::new(starter_document(None)), None);
+        world.insert_resource(shell);
+        let mut state = EditorUiState {
+            document: Some(old),
+            ..Default::default()
+        };
+
+        open_from_path(&mut world, &mut state, path.to_str().unwrap());
+
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let active = shell.active_id().expect("opened document");
+        assert_ne!(active, old);
+        assert_eq!(shell.document_path(active), Some(path.to_str().unwrap()));
+        assert!(state.force_preview);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

@@ -21,6 +21,9 @@ pub const THEMES_LIST: &str = "editor_themes_list";
 pub const DIAGNOSTICS_LIST: &str = "editor_diagnostics_list";
 pub const SELECTION_OUTLINE: &str = "editor_selection_outline";
 pub const STATUS: &str = "editor_status";
+pub const OPEN_DIALOG: &str = "editor_open_dialog";
+pub const OPEN_PATH_INPUT: &str = "editor_open_path";
+pub const OPEN_LIST: &str = "editor_open_list";
 
 /// Label + value row used by the inspector and theme editor.
 pub fn property_row(
@@ -259,6 +262,7 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .style(UiStyle::default().class("panel"))
         .child(button("toolbar_save", "Save"))
+        .child(button("toolbar_open", "Open"))
         .child(button("toolbar_close", "Close"))
         .child(button("toolbar_undo", "Undo"))
         .child(button("toolbar_redo", "Redo"))
@@ -371,6 +375,55 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             ..Default::default()
         });
 
+    let open_dialog = UiDocumentNode::new(OPEN_DIALOG)
+        .layout(
+            UiLayout::column()
+                .absolute()
+                .inset(UiEdges {
+                    left: UiDimension::Length(420.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(220.0),
+                    bottom: UiDimension::Auto,
+                })
+                .size(600.0, 420.0)
+                .padding(16.0)
+                .gap(10.0),
+        )
+        .widget(UiWidgetSpec::Modal { open: false })
+        .style(UiStyle::default().class("panel").visible(false))
+        .child(
+            UiDocumentNode::new("editor_open_title")
+                .text("Open UI document")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 20.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
+        )
+        .child(text_field(
+            OPEN_PATH_INPUT,
+            "Assets/Scenes/editor_demo.ui.ron",
+            false,
+            560.0,
+        ))
+        .child(
+            UiDocumentNode::new(OPEN_LIST)
+                .layout(
+                    UiLayout::column()
+                        .width_full()
+                        .height(230.0)
+                        .gap(0.0)
+                        .shrink(0.0),
+                )
+                .scroll(),
+        )
+        .child(
+            UiDocumentNode::new("editor_open_actions")
+                .layout(UiLayout::row().width_full().height(32.0).gap(8.0))
+                .child(button("open_confirm", "Open"))
+                .child(button("open_cancel", "Cancel")),
+        );
+
     let mut root = UiDocumentNode::new(ROOT)
         .layout(
             UiLayout::row()
@@ -411,7 +464,8 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             diagnostics_body,
             640.0,
             220.0,
-        ));
+        ))
+        .child(open_dialog);
     root.view = Some(ignit_ui::UiView {
         size: ignit_ui::UiSize::new(view_width.max(1.0), view_height.max(1.0)),
         order: 10,
@@ -458,6 +512,7 @@ pub fn list_row(id: impl Into<String>, value: impl Into<String>, selected: bool)
                 .shrink(0.0),
         )
         .text(value)
+        .focusable()
         .style(style.padding_text(UiTextStyle {
             size: 12.0,
             wrap: ignit_ui::UiTextWrap::NoWrap,
