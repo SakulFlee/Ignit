@@ -1,4 +1,5 @@
 mod android;
+mod assets;
 mod config;
 mod desktop;
 mod init;
@@ -111,6 +112,29 @@ enum Commands {
         #[arg(long)]
         no_git: bool,
     },
+    /// Convert authoring assets in Assets/Sources into runtime glTF files
+    Convert {
+        /// Source files or directories (defaults to Assets/Sources)
+        paths: Vec<PathBuf>,
+        /// Re-convert even when outputs are up to date
+        #[arg(long)]
+        all: bool,
+        /// Report stale assets and exit non-zero without converting
+        #[arg(long)]
+        check: bool,
+        /// Print planned conversions without running Blender
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip unsupported files instead of failing
+        #[arg(long)]
+        ignore_unsupported: bool,
+        /// Blender executable to use
+        #[arg(long)]
+        blender: Option<PathBuf>,
+        /// Blender version to use, for example 4.5
+        #[arg(long)]
+        blender_version: Option<String>,
+    },
     /// Initialize Android project for existing Ignit project
     InitAndroid,
     /// Initialize an Xcode project for an existing Ignit project
@@ -133,6 +157,9 @@ enum Commands {
         /// Build in release mode
         #[arg(long)]
         release: bool,
+        /// Skip converting stale assets in Assets/Sources
+        #[arg(long)]
+        skip_assets: bool,
         #[command(flatten)]
         features: CargoFeatures,
     },
@@ -150,6 +177,9 @@ enum Commands {
         /// Run in release mode
         #[arg(long)]
         release: bool,
+        /// Skip converting stale assets in Assets/Sources
+        #[arg(long)]
+        skip_assets: bool,
         /// Skip rebuilding and install the existing APK
         #[arg(long)]
         skip_build: bool,
@@ -199,44 +229,73 @@ fn main() -> Result<()> {
             yes,
             no_git,
         ),
+        Commands::Convert {
+            paths,
+            all,
+            check,
+            dry_run,
+            ignore_unsupported,
+            blender,
+            blender_version,
+        } => assets::run(assets::ConvertOptions {
+            all,
+            check,
+            dry_run,
+            ignore_unsupported,
+            blender,
+            blender_version,
+            paths,
+        }),
         Commands::InitAndroid => android::project::init(),
         Commands::InitIos { package, force } => ios::project::init(package.as_deref(), force),
         Commands::Build {
             platform,
             package,
             release,
+            skip_assets,
             features,
-        } => match platform.unwrap_or(Platform::Desktop) {
-            Platform::Desktop => desktop::build(release, &features),
-            Platform::Android => android::build::build(package.as_deref(), release, &features),
-            Platform::Ios => ios::build::build(package.as_deref(), release, &features),
-        },
+        } => {
+            if !skip_assets {
+                assets::ensure_converted()?;
+            }
+            match platform.unwrap_or(Platform::Desktop) {
+                Platform::Desktop => desktop::build(release, &features),
+                Platform::Android => android::build::build(package.as_deref(), release, &features),
+                Platform::Ios => ios::build::build(package.as_deref(), release, &features),
+            }
+        }
         Commands::Run {
             platform,
             package,
             device,
             release,
+            skip_assets,
             skip_build,
             no_logcat,
             features,
-        } => match platform.unwrap_or(Platform::Desktop) {
-            Platform::Desktop => desktop::run(release, &features),
-            Platform::Android => android::run::run(
-                package.as_deref(),
-                device.as_deref(),
-                skip_build,
-                no_logcat,
-                release,
-                &features,
-            ),
-            Platform::Ios => ios::run::run(
-                package.as_deref(),
-                device.as_deref(),
-                skip_build,
-                release,
-                &features,
-            ),
-        },
+        } => {
+            if !skip_assets {
+                assets::ensure_converted()?;
+            }
+            match platform.unwrap_or(Platform::Desktop) {
+                Platform::Desktop => desktop::run(release, &features),
+                Platform::Android => android::run::run(
+                    package.as_deref(),
+                    device.as_deref(),
+                    skip_build,
+                    no_logcat,
+                    release,
+                    &features,
+                ),
+                Platform::Ios => ios::run::run(
+                    package.as_deref(),
+                    device.as_deref(),
+                    skip_build,
+                    release,
+                    &features,
+                ),
+            }
+        }
     }
 }
 
