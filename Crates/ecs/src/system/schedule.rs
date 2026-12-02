@@ -4,12 +4,42 @@ use crate::system::commands::Commands;
 use crate::system::executor::{Executor, SnapshotExecutor};
 use crate::system::system::{IntoSystem, System, low_priority, with_interval};
 
+/// A named ordering group for systems.
+///
+/// Sets run in a fixed order that is independent of the order systems are
+/// registered in, which is what makes phase-based scheduling (for example
+/// physics register → prepare → step → writeback) reliable. Systems without an
+/// explicit set belong to [`SystemSet::DEFAULT`].
+///
+/// Sets are ordered by declaration, adjusted by [`Schedule::set_after`]
+/// constraints. Batches never span two sets, so set order always wins over
+/// parallel batching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SystemSet(usize);
+
+impl SystemSet {
+    /// The implicit set used by [`Schedule::add_system`] and friends.
+    ///
+    /// It is declared first, so by default it runs before any explicitly
+    /// declared set. Use [`Schedule::set_after`] to move it.
+    pub const DEFAULT: Self = Self(0);
+}
+
+struct SetInfo {
+    #[allow(dead_code)]
+    name: String,
+    /// Sets that must run before this one.
+    after: Vec<usize>,
+}
+
 /// A system plus the schedule-owned scheduling state.
 struct Entry {
     system: Box<dyn System>,
     /// Schedule time (seconds, as passed to `run_with_time`) at which this
     /// system last executed. `None` until it has run at least once.
     last_run: Option<f64>,
+    /// The ordering group this system belongs to.
+    set: SystemSet,
 }
 
 impl Entry {
@@ -33,6 +63,7 @@ impl Entry {
 
 pub struct Schedule {
     entries: Vec<Entry>,
+    sets: Vec<SetInfo>,
     executor: Box<dyn Executor>,
 }
 
@@ -40,6 +71,10 @@ impl Schedule {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            sets: vec![SetInfo {
+                name: "default".to_string(),
+                after: Vec::new(),
+            }],
             executor: Box::new(SnapshotExecutor),
         }
     }
@@ -47,17 +82,104 @@ impl Schedule {
     pub fn with_executor(executor: Box<dyn Executor>) -> Self {
         Self {
             entries: Vec::new(),
+            sets: vec![SetInfo {
+                name: "default".to_string(),
+                after: Vec::new(),
+            }],
             executor,
         }
+    }
+
+    /// Declares a new named set, or returns the existing one with that name.
+    ///
+    /// Sets run in declaration order unless [`set_after`](Self::set_after)
+    /// says otherwise. Declare all sets of a phase pipeline together, then
+    /// register systems into them in any order.
+    pub fn new_set(&mut self, name: impl Into<String>) -> SystemSet {
+        let name = name.into();
+        if let Some(index) = self.sets.iter().position(|info| info.name == name) {
+            return SystemSet(index);
+        }
+
+        self.sets.push(SetInfo {
+            name,
+            after: Vec::new(),
+        });
+        SystemSet(self.sets.len() - 1)
+    }
+
+    /// Requires `set` to run after `after`.
+    ///
+    /// Returns the schedule for chaining. Cycles are rejected when the
+    /// schedule runs.
+    pub fn set_after(&mut self, set: SystemSet, after: SystemSet) -> &mut Self {
+        assert!(
+            set.0 < self.sets.len(),
+            "system set {set:?} was not created by this schedule"
+        );
+        assert!(
+            after.0 < self.sets.len(),
+            "system set {after:?} was not created by this schedule"
+        );
+        assert!(set != after, "a system set cannot be ordered after itself");
+
+        if !self.sets[set.0].after.contains(&after.0) {
+            self.sets[set.0].after.push(after.0);
+        }
+        self
+    }
+
+    /// Requires `set` to run before `before`. Shorthand for the reverse edge.
+    pub fn set_before(&mut self, set: SystemSet, before: SystemSet) -> &mut Self {
+        self.set_after(before, set)
+    }
+
+    /// Returns the resolved set order, for diagnostics and tests.
+    pub fn set_order(&self) -> Vec<SystemSet> {
+        self.resolve_set_order()
+    }
+
+    /// Adds a system to `set`.
+    ///
+    /// Registration order only matters *within* a set; the set order decides
+    /// across sets.
+    pub fn add_system_to_set<M, S>(&mut self, set: SystemSet, system: S)
+    where
+        S: IntoSystem<M, System = Box<dyn System>>,
+    {
+        self.push(Entry {
+            system: system.into_system(),
+            last_run: None,
+            set,
+        });
+    }
+
+    /// Adds a pre-boxed system to `set`.
+    pub fn add_system_boxed_to_set(&mut self, set: SystemSet, system: Box<dyn System>) {
+        self.push(Entry {
+            system,
+            last_run: None,
+            set,
+        });
+    }
+
+    fn push(&mut self, entry: Entry) {
+        assert!(
+            entry.set.0 < self.sets.len(),
+            "system set {:?} was not created by this schedule",
+            entry.set
+        );
+        self.entries.push(entry);
     }
 
     pub fn add_system<M, S>(&mut self, system: S)
     where
         S: IntoSystem<M, System = Box<dyn System>>,
     {
-        self.entries.push(Entry {
+        self.push(Entry {
             system: system.into_system(),
             last_run: None,
+            set: SystemSet::DEFAULT,
         });
     }
 
@@ -73,9 +195,10 @@ impl Schedule {
         S: IntoSystem<M, System = Box<dyn System>>,
     {
         let system = system.into_system();
-        self.entries.push(Entry {
+        self.push(Entry {
             system: with_interval(system, interval),
             last_run: None,
+            set: SystemSet::DEFAULT,
         });
     }
 
@@ -86,9 +209,10 @@ impl Schedule {
         S: IntoSystem<M, System = Box<dyn System>>,
     {
         let system = system.into_system();
-        self.entries.push(Entry {
+        self.push(Entry {
             system: low_priority(system),
             last_run: None,
+            set: SystemSet::DEFAULT,
         });
     }
 
@@ -97,9 +221,10 @@ impl Schedule {
     /// (e.g. via [`crate::system::system::with_interval`]), it is throttled
     /// accordingly when the schedule is driven by [`Schedule::run_with_time`].
     pub fn add_system_boxed(&mut self, system: Box<dyn System>) {
-        self.entries.push(Entry {
+        self.push(Entry {
             system,
             last_run: None,
+            set: SystemSet::DEFAULT,
         });
     }
 
@@ -109,9 +234,10 @@ impl Schedule {
         system: Box<dyn System>,
         interval: std::time::Duration,
     ) {
-        self.entries.push(Entry {
+        self.push(Entry {
             system: with_interval(system, interval),
             last_run: None,
+            set: SystemSet::DEFAULT,
         });
     }
 
@@ -153,7 +279,7 @@ impl Schedule {
             return;
         }
 
-        let batches = build_batches(&self.entries, &due);
+        let batches = build_batches(&self.entries, &due, &self.resolve_set_order());
         let mut commands = Commands::new();
 
         for indices in batches {
@@ -182,19 +308,87 @@ impl Schedule {
     }
 
     /// Greedy conflict batching over every system in this schedule,
-    /// ignoring intervals. See [`build_batches`].
+    /// ignoring intervals.
+    ///
+    /// Batches are grouped per set and never span two sets, so the result is
+    /// in execution order. See [`build_batches`].
     pub fn build_batches(&self) -> Vec<Vec<usize>> {
         let all: Vec<usize> = (0..self.entries.len()).collect();
-        build_batches(&self.entries, &all)
+        build_batches(&self.entries, &all, &self.resolve_set_order())
+    }
+
+    /// Resolves the total order of sets: declaration order, adjusted by the
+    /// `set_after` edges, with a stable tie-break on declaration index.
+    ///
+    /// Panics on a cycle, which can only come from contradictory
+    /// `set_after` calls.
+    fn resolve_set_order(&self) -> Vec<SystemSet> {
+        let count = self.sets.len();
+        let mut indegree = vec![0usize; count];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); count];
+
+        for (index, info) in self.sets.iter().enumerate() {
+            for &dependency in &info.after {
+                dependents[dependency].push(index);
+                indegree[index] += 1;
+            }
+        }
+
+        let mut ready: Vec<usize> = (0..count).filter(|&i| indegree[i] == 0).collect();
+        let mut order = Vec::with_capacity(count);
+
+        while !ready.is_empty() {
+            ready.sort_unstable();
+            let next = ready.remove(0);
+            order.push(SystemSet(next));
+
+            for &dependent in &dependents[next] {
+                indegree[dependent] -= 1;
+                if indegree[dependent] == 0 {
+                    ready.push(dependent);
+                }
+            }
+        }
+
+        assert_eq!(
+            order.len(),
+            count,
+            "cyclic system-set ordering: check set_after/set_before edges"
+        );
+
+        order
     }
 }
 
-/// Greedy conflict batching: place each system in the first batch it doesn't
-/// conflict with, preserving registration order within the selected subset.
+/// Greedy conflict batching, grouped per set and preserving set order.
+///
+/// Within one set, each system is placed in the first batch it doesn't
+/// conflict with, preserving registration order. A batch never contains
+/// systems from different sets, so setting order always beats batching.
 ///
 /// Only systems that are due this cycle should be passed in `subset`, so
 /// skipped systems don't influence batching.
-fn build_batches(entries: &[Entry], subset: &[usize]) -> Vec<Vec<usize>> {
+fn build_batches(entries: &[Entry], subset: &[usize], order: &[SystemSet]) -> Vec<Vec<usize>> {
+    let mut batches = Vec::new();
+
+    for set in order {
+        let members: Vec<usize> = subset
+            .iter()
+            .copied()
+            .filter(|&index| entries[index].set == *set)
+            .collect();
+
+        if members.is_empty() {
+            continue;
+        }
+
+        batches.extend(conflict_batches(entries, &members));
+    }
+
+    batches
+}
+
+fn conflict_batches(entries: &[Entry], subset: &[usize]) -> Vec<Vec<usize>> {
     if subset.len() <= 1 {
         return subset.iter().map(|&i| vec![i]).collect();
     }
@@ -491,5 +685,156 @@ mod tests {
         let store = world.get_component_store::<Pos>().unwrap();
         let pos = store.get_component(0).unwrap();
         assert_eq!(pos.0, 302.0);
+    }
+
+    // -----------------------------------------------------------------------
+    // System sets
+    // -----------------------------------------------------------------------
+
+    /// Records execution order so set ordering can be asserted.
+    fn log_system(
+        log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+        label: &'static str,
+    ) -> impl FnMut(&mut Pos) + Send + 'static {
+        move |_: &mut Pos| {
+            log.lock().unwrap().push(label);
+        }
+    }
+
+    fn take_log(log: &Arc<std::sync::Mutex<Vec<&'static str>>>) -> Vec<&'static str> {
+        log.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn sets_run_in_declaration_order_regardless_of_registration() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut world = world_with_pos();
+        let mut schedule = Schedule::new();
+
+        let prepare = schedule.new_set("prepare");
+        let step = schedule.new_set("step");
+
+        // Register the later phase first on purpose.
+        schedule.add_system_to_set(step, log_system(Arc::clone(&log), "step"));
+        schedule.add_system_to_set(prepare, log_system(Arc::clone(&log), "prepare"));
+
+        schedule.run(&mut world);
+        assert_eq!(take_log(&log), vec!["prepare", "step"]);
+    }
+
+    #[test]
+    fn set_after_overrides_declaration_order() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut world = world_with_pos();
+        let mut schedule = Schedule::new();
+
+        let first = schedule.new_set("first");
+        let second = schedule.new_set("second");
+        schedule.set_after(first, second);
+
+        schedule.add_system_to_set(first, log_system(Arc::clone(&log), "first"));
+        schedule.add_system_to_set(second, log_system(Arc::clone(&log), "second"));
+
+        schedule.run(&mut world);
+        assert_eq!(take_log(&log), vec!["second", "first"]);
+    }
+
+    #[test]
+    fn set_before_orders_the_default_set_last() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut world = world_with_pos();
+        let mut schedule = Schedule::new();
+
+        let physics = schedule.new_set("physics");
+        schedule.set_after(SystemSet::DEFAULT, physics);
+
+        schedule.add_system_to_set(physics, log_system(Arc::clone(&log), "physics"));
+        // Unassigned systems belong to the default set.
+        schedule.add_system(log_system(Arc::clone(&log), "default"));
+
+        schedule.run(&mut world);
+        assert_eq!(take_log(&log), vec!["physics", "default"]);
+    }
+
+    #[test]
+    fn set_order_is_reported() {
+        let mut schedule = Schedule::new();
+        let prepare = schedule.new_set("prepare");
+        let step = schedule.new_set("step");
+        let writeback = schedule.new_set("writeback");
+
+        schedule.set_before(prepare, step);
+        schedule.set_before(step, writeback);
+
+        assert_eq!(
+            schedule.set_order(),
+            vec![SystemSet::DEFAULT, prepare, step, writeback]
+        );
+    }
+
+    #[test]
+    fn new_set_is_idempotent_by_name() {
+        let mut schedule = Schedule::new();
+        let a = schedule.new_set("physics");
+        let b = schedule.new_set("physics");
+        assert_eq!(a, b);
+        assert_eq!(schedule.set_order().len(), 2); // default + physics
+    }
+
+    #[test]
+    fn batches_never_span_sets() {
+        let mut schedule = Schedule::new();
+        let first = schedule.new_set("first");
+        let second = schedule.new_set("second");
+
+        // Two read-only systems would share a batch if sets were ignored.
+        schedule.add_system_to_set(first, |_: &Pos| {});
+        schedule.add_system_to_set(second, |_: &Pos| {});
+
+        let batches = schedule.build_batches();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0], vec![0]);
+        assert_eq!(batches[1], vec![1]);
+    }
+
+    #[test]
+    fn a_shared_set_keeps_registration_order_within_the_set() {
+        let mut world = world_with_pos();
+        let mut schedule = Schedule::new();
+        let set = schedule.new_set("ordered");
+
+        schedule.add_system_to_set(set, |pos: &mut Pos| pos.0 = pos.0 * 10.0 + 1.0);
+        schedule.add_system_to_set(set, |pos: &mut Pos| pos.0 = pos.0 * 10.0 + 2.0);
+
+        schedule.run(&mut world);
+        let store = world.get_component_store::<Pos>().unwrap();
+        assert_eq!(store.get_component(0).unwrap().0, 12.0);
+    }
+
+    #[test]
+    fn boxed_systems_can_join_sets() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut world = world_with_pos();
+        let mut schedule = Schedule::new();
+        let set = schedule.new_set("boxed");
+
+        schedule.add_system_boxed_to_set(set, log_system(Arc::clone(&log), "boxed").into_system());
+
+        schedule.run(&mut world);
+        assert_eq!(take_log(&log), vec!["boxed"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "cyclic system-set ordering")]
+    fn cyclic_set_order_is_rejected() {
+        let mut world = world_with_pos();
+        let mut schedule = Schedule::new();
+        let a = schedule.new_set("a");
+        let b = schedule.new_set("b");
+        schedule.set_after(a, b);
+        schedule.set_after(b, a);
+        schedule.add_system_to_set(a, |pos: &mut Pos| pos.0 += 1.0);
+
+        schedule.run(&mut world);
     }
 }
