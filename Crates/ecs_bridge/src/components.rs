@@ -1,7 +1,7 @@
 use ignit_macros::EditableFields;
 
 use cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation as _, Rotation3, Vector2, Vector3};
-use ignit_2d::{ShapeDescriptor, Vertex2D};
+use ignit_2d::{ShapeCollider, ShapeDescriptor, ShapeGeometry, Vertex2D};
 use ignit_ecs::Entity;
 
 pub use ignit_math::Transform2D;
@@ -561,9 +561,10 @@ impl Default for PrevPosition {
 
 /// A renderable 2D shape attached to an entity with a [`Transform2D`].
 ///
-/// `size` is the shape's local-space extent in world units. `pivot` is
-/// normalized to the shape's bounds: `(0.5, 0.5)` is the center, `(0.0, 0.0)`
-/// is the top-left corner, and `(1.0, 1.0)` is the bottom-right corner.
+/// `size` is the shape's local-space extent in world units. World-2D uses
+/// **+Y up**, so `pivot` is relative to the shape's bounds with `(0.0, 0.0)`
+/// at the bottom-left corner, `(0.5, 0.5)` at the centre, and `(1.0, 1.0)` at
+/// the top-right corner.
 #[derive(Debug, Clone)]
 pub struct Shape2D {
     pub descriptor: ShapeDescriptor,
@@ -619,20 +620,126 @@ impl Shape2D {
         self
     }
 
+    /// The colour-free geometry shared with the collider.
+    pub fn geometry(&self) -> ShapeGeometry {
+        self.descriptor.geometry(self.size)
+    }
+
+    /// Local-space translation that places the pivot at the entity origin.
+    pub fn pivot_offset(&self) -> Vector2<f32> {
+        Vector2::new(
+            (0.5 - self.pivot.x) * self.size.x,
+            (0.5 - self.pivot.y) * self.size.y,
+        )
+    }
+
     /// Generate local-space vertices, offset so the shape's pivot is at the
     /// local origin.
     pub fn vertices(&self) -> Vec<Vertex2D> {
-        let mut vertices =
-            ignit_2d::shape::generate_shape_vertices(&self.descriptor, self.size.x, self.size.y);
-
-        let offset_x = (0.5 - self.pivot.x) * self.size.x;
-        let offset_y = (0.5 - self.pivot.y) * self.size.y;
+        let mut vertices = self.geometry().vertices(self.descriptor.color);
+        let offset = self.pivot_offset();
         for vertex in &mut vertices {
-            vertex.position[0] += offset_x;
-            vertex.position[1] += offset_y;
+            vertex.position[0] += offset.x;
+            vertex.position[1] += offset.y;
         }
 
         vertices
+    }
+
+    /// A backend-agnostic collider that matches the rendered geometry.
+    ///
+    /// The collider includes the pivot offset, so it is expressed in the same
+    /// local space as [`vertices`](Self::vertices) and can be attached at the
+    /// entity's transform without further correction.
+    pub fn to_collider_2d(&self) -> ShapeCollider {
+        self.geometry().collider().translated(self.pivot_offset())
+    }
+}
+
+#[cfg(test)]
+mod shape_2d_tests {
+    use super::*;
+
+    fn colour() -> [f32; 4] {
+        [1.0, 1.0, 1.0, 1.0]
+    }
+
+    fn shapes() -> Vec<Shape2D> {
+        vec![
+            Shape2D::quad(Vector2::new(2.0, 4.0), colour()),
+            Shape2D::triangle(Vector2::new(2.0, 4.0), colour()),
+            Shape2D::circle(1.0, colour()),
+            Shape2D::polygon(6, Vector2::new(2.0, 2.0), colour()),
+        ]
+    }
+
+    fn render_bounds(shape: &Shape2D) -> (Vector2<f32>, Vector2<f32>) {
+        let vertices = shape.vertices();
+        let mut min = Vector2::new(f32::INFINITY, f32::INFINITY);
+        let mut max = Vector2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+
+        for vertex in &vertices {
+            min.x = min.x.min(vertex.position[0]);
+            min.y = min.y.min(vertex.position[1]);
+            max.x = max.x.max(vertex.position[0]);
+            max.y = max.y.max(vertex.position[1]);
+        }
+
+        (min, max)
+    }
+
+    #[test]
+    fn collider_matches_the_rendered_shape() {
+        for shape in shapes() {
+            let (render_min, render_max) = render_bounds(&shape);
+            let (collider_min, collider_max) = shape.to_collider_2d().bounds();
+
+            for (render, collider) in [
+                (render_min.x, collider_min.x),
+                (render_min.y, collider_min.y),
+                (render_max.x, collider_max.x),
+                (render_max.y, collider_max.y),
+            ] {
+                assert!(
+                    (render - collider).abs() < 1e-4,
+                    "{:?}: render bound {render} != collider bound {collider}",
+                    shape.descriptor.kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn quad_and_circle_use_the_cheap_collider_kinds() {
+        assert!(matches!(
+            Shape2D::quad(Vector2::new(2.0, 4.0), colour())
+                .to_collider_2d()
+                .shape,
+            ignit_2d::ColliderShape::Cuboid { .. }
+        ));
+        assert!(matches!(
+            Shape2D::circle(0.5, colour()).to_collider_2d().shape,
+            ignit_2d::ColliderShape::Ball { .. }
+        ));
+    }
+
+    #[test]
+    fn pivot_shifts_render_and_collider_together() {
+        let centred = Shape2D::quad(Vector2::new(2.0, 2.0), colour());
+        let bottom_left = centred.clone().with_pivot(Vector2::new(0.0, 0.0));
+
+        assert_eq!(centred.pivot_offset(), Vector2::new(0.0, 0.0));
+        assert_eq!(bottom_left.pivot_offset(), Vector2::new(1.0, 1.0));
+
+        let (render_min, _) = render_bounds(&bottom_left);
+        assert!((render_min.x - 0.0).abs() < 1e-5);
+        assert!((render_min.y - 0.0).abs() < 1e-5);
+
+        let (collider_min, collider_max) = bottom_left.to_collider_2d().bounds();
+        assert!((collider_min.x - 0.0).abs() < 1e-5);
+        assert!((collider_min.y - 0.0).abs() < 1e-5);
+        assert!((collider_max.x - 2.0).abs() < 1e-5);
+        assert!((collider_max.y - 2.0).abs() < 1e-5);
     }
 }
 
