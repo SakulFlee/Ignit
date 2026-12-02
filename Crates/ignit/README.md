@@ -73,6 +73,7 @@ workspace members and mirror the templates used by `ignit init`:
 - **ui**: ECS-native UI showcase with code- and RON-authored screens, themes, and widgets
 - **ui-editor**: Standalone WYSIWYG editor for `.ui.ron` documents with docking, an outliner, inspector, and theme editor
 - **scene-editor**: Standalone editor for procedural scene RON documents with a docked 3D viewport and inspector
+- **editor**: Unified editor for UI and scene documents in one process, with document tabs and per-document undo
 
 The examples are self-contained and can be run from their own directories:
 
@@ -83,6 +84,7 @@ The examples are self-contained and can be run from their own directories:
 (cd Examples/ui && cargo run)
 (cd Examples/ui-editor && cargo run)
 (cd Examples/scene-editor && cargo run)
+(cd Examples/editor && cargo run)
 ```
 
 They can also be run from the repository root:

@@ -1,0 +1,65 @@
+(
+    entities: [
+        (
+            id: Some("floor"),
+            label: Some("Floor"),
+            shape: Plane(size: (12.0, 12.0), subdivisions: 2),
+            material: "floor",
+            transform: Transform(position: (0.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+        (
+            id: Some("cube"),
+            label: Some("Cube"),
+            shape: Cube(size: (1.2, 1.2, 1.2)),
+            material: "accent",
+            transform: Transform(position: (0.0, 0.6, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+        (
+            id: Some("sphere"),
+            label: Some("Sphere"),
+            shape: UvSphere(radius: 0.7, segments: 20, rings: 12),
+            material: "accent",
+            transform: Transform(position: (2.2, 0.7, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+        (
+            id: Some("torus"),
+            label: Some("Torus"),
+            shape: Torus(major_radius: 0.6, minor_radius: 0.2, major_segments: 20, minor_segments: 10),
+            material: "accent",
+            transform: Transform(position: (-2.2, 0.8, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+    ],
+    materials: {
+        "floor": Color(albedo: (0.24, 0.25, 0.3, 1.0), metallic: 0.0, roughness: 0.9),
+        "accent": Color(albedo: (0.25, 0.62, 0.92, 1.0), metallic: 0.0, roughness: 0.35),
+    },
+    lights: [
+        (
+            id: Some("key"),
+            label: Some("Key light"),
+            kind: Directional,
+            color: (1.0, 0.95, 0.85),
+            intensity: 2.0,
+            position: (0.0, 6.0, 3.0),
+            direction: (-0.4, -1.0, -0.3),
+            range: 30.0,
+            inner_cone_angle: 0.35,
+            outer_cone_angle: 0.6,
+        ),
+    ],
+    camera: Some((
+        id: Some("camera"),
+        label: Some("Main camera"),
+        position: (5.0, 3.0, 6.0),
+        rotation: (1.0, 0.0, 0.0, 0.0),
+        fovy_degrees: 45.0,
+        near: 0.1,
+        far: 500.0,
+    )),
+    environment: Some((
+        sky: None,
+        ambient: (0.3, 0.32, 0.38),
+        intensity: 1.0,
+        exposure: 1.0,
+    )),
+)
