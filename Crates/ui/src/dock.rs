@@ -845,6 +845,7 @@ impl UiViewportRect {
 struct TabDrag {
     path: Vec<usize>,
     from: usize,
+    window: UiId,
     start: UiPoint,
     moved: bool,
 }
@@ -863,6 +864,9 @@ enum DockDrag {
     Window {
         window: UiId,
         start: UiPoint,
+        origin: UiPoint,
+        size: (f32, f32),
+        current: UiPoint,
         moved: bool,
     },
 }
@@ -1022,6 +1026,21 @@ fn host_view_rect(world: &World, state: &UiDockState) -> Option<UiRect> {
                 view.size.height,
             )
         })
+}
+
+/// Dock bounds after reserving the host's top inset.
+fn dock_bounds(world: &World, state: &UiDockState) -> Option<UiRect> {
+    let bounds = host_view_rect(world, state)?;
+    Some(if state.top_inset > 0.0 {
+        UiRect::new(
+            bounds.x,
+            bounds.y + state.top_inset,
+            bounds.width,
+            (bounds.height - state.top_inset).max(1.0),
+        )
+    } else {
+        bounds
+    })
 }
 
 fn window_title(world: &World, id: &UiId) -> String {
@@ -1234,23 +1253,9 @@ pub fn apply(world: &mut World) {
     }
     let Some(bounds) = world
         .get_resource::<UiDockState>()
-        .and_then(|state| host_view_rect(world, &state))
+        .and_then(|state| dock_bounds(world, &state))
     else {
         return;
-    };
-    let bounds = if let Some(state) = world.get_resource::<UiDockState>() {
-        if state.top_inset > 0.0 {
-            UiRect::new(
-                bounds.x,
-                bounds.y + state.top_inset,
-                bounds.width,
-                (bounds.height - state.top_inset).max(1.0),
-            )
-        } else {
-            bounds
-        }
-    } else {
-        bounds
     };
     let Some(host) = world.get_resource::<UiDockState>().and_then(|state| {
         state
@@ -1371,6 +1376,39 @@ pub fn apply(world: &mut World) {
             let _ = index;
             apply_window_layout(world, window, rect, skip_window.as_ref());
         }
+    }
+
+    // A dragged window follows the pointer instead of staying pinned to its
+    // previous dock slot.
+    let dragged = world
+        .get_resource::<UiDockState>()
+        .and_then(|state| match &state.drag {
+            Some(DockDrag::Window {
+                window,
+                start,
+                origin,
+                size,
+                current,
+                moved: true,
+            }) => Some((
+                window.clone(),
+                UiRect::new(
+                    origin.x + (current.x - start.x),
+                    origin.y + (current.y - start.y),
+                    size.0,
+                    size.1,
+                ),
+            )),
+            _ => None,
+        });
+    if let Some((window, rect)) = dragged {
+        if let Some(entity) = world
+            .get_resource::<UiForest>()
+            .and_then(|forest| forest.find(&window))
+        {
+            set_window_visible(world, entity, true);
+        }
+        apply_window_layout(world, &window, rect, None);
     }
 
     let docked: HashSet<UiId> = regions
@@ -1599,13 +1637,11 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
             }
             let tab_width = strip.width / leaf.tabs.len() as f32;
             let index = ((point.x - strip.x) / tab_width).floor().max(0.0) as usize;
-            Some((
-                leaf.path.clone(),
-                index.min(leaf.tabs.len().saturating_sub(1)),
-            ))
+            let index = index.min(leaf.tabs.len().saturating_sub(1));
+            Some((leaf.path.clone(), index, leaf.tabs[index].clone()))
         })
     });
-    if let Some((path, index)) = tab_hit {
+    if let Some((path, index, window)) = tab_hit {
         if input.modifiers.ctrl {
             if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
                 state.layout.close_tab(&path, index);
@@ -1617,6 +1653,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
             state.tab_drag = Some(TabDrag {
                 path,
                 from: index,
+                window,
                 start: point,
                 moved: false,
             });
@@ -1633,6 +1670,9 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
         state.drag = Some(DockDrag::Window {
             window,
             start: point,
+            origin: UiPoint::new(rect.x, rect.y),
+            size: (rect.width, rect.height),
+            current: point,
             moved: false,
         });
     }
@@ -1677,31 +1717,72 @@ fn update_interaction(world: &mut World, input: &UiInputState) {
             }
         }
         Some(DockDrag::Window { start, .. }) => {
-            if input.primary_down
-                && (input.pointer.x - start.x).abs() + (input.pointer.y - start.y).abs() > 4.0
-                && let Some(mut state) = world.get_resource_mut::<UiDockState>()
-                && let Some(DockDrag::Window { moved, .. }) = state.drag.as_mut()
+            let moved = (input.pointer.x - start.x).abs() + (input.pointer.y - start.y).abs() > 4.0;
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>()
+                && let Some(DockDrag::Window {
+                    current,
+                    moved: drag_moved,
+                    ..
+                }) = state.drag.as_mut()
             {
-                *moved = true;
+                *current = input.pointer;
+                *drag_moved |= moved && input.primary_down;
             }
         }
-        None => {
-            let tab_drag = world
-                .get_resource::<UiDockState>()
-                .and_then(|state| state.tab_drag.clone());
-            if let Some(tab) = tab_drag
-                && input.primary_down
-            {
-                let dx = input.pointer.x - tab.start.x;
-                let dy = input.pointer.y - tab.start.y;
-                if dx.abs() + dy.abs() > 6.0
-                    && let Some(mut state) = world.get_resource_mut::<UiDockState>()
-                    && let Some(tab) = state.tab_drag.as_mut()
-                {
-                    tab.moved = true;
-                }
-            }
+        None => update_tab_drag(world, input),
+    }
+}
+
+/// Tracks tab drags and promotes a tab dragged out of its strip to a window
+/// drag, so it can be docked into another leaf or the viewport.
+fn update_tab_drag(world: &mut World, input: &UiInputState) {
+    let Some(mut state) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    let Some(mut tab) = state.tab_drag.clone() else {
+        return;
+    };
+    if !input.primary_down {
+        return;
+    }
+    let dx = input.pointer.x - tab.start.x;
+    let dy = input.pointer.y - tab.start.y;
+    if dx.abs() + dy.abs() > 6.0 {
+        tab.moved = true;
+        if let Some(current) = state.tab_drag.as_mut() {
+            current.moved = true;
         }
+    }
+    if !tab.moved {
+        return;
+    }
+    let Some(leaf) = state
+        .regions
+        .leaves
+        .iter()
+        .find(|leaf| leaf.path == tab.path)
+        .cloned()
+    else {
+        return;
+    };
+    let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
+    if strip.contains(input.pointer) {
+        return;
+    }
+    if state.layout.close_tab(&tab.path, tab.from).is_some() {
+        state.layout_dirty = true;
+        state.tab_drag = None;
+        state.drag = Some(DockDrag::Window {
+            window: tab.window,
+            start: input.pointer,
+            origin: input.pointer,
+            size: (
+                leaf.rect.width,
+                (leaf.rect.height - TAB_STRIP_HEIGHT).max(40.0),
+            ),
+            current: input.pointer,
+            moved: true,
+        });
     }
 }
 
@@ -1724,16 +1805,48 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
                 .find(|leaf| leaf.path == tab_drag.path)
                 .cloned()
         });
-        if let Some(leaf) = leaf {
-            let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
-            let tab_width = strip.width / leaf.tabs.len().max(1) as f32;
-            let to = (((input.pointer.x - strip.x) / tab_width).floor().max(0.0) as usize)
-                .min(leaf.tabs.len().saturating_sub(1));
+        let in_strip = leaf.as_ref().is_some_and(|leaf| {
+            UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT)
+                .contains(input.pointer)
+        });
+        if in_strip {
+            if let Some(leaf) = leaf {
+                let strip =
+                    UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
+                let tab_width = strip.width / leaf.tabs.len().max(1) as f32;
+                let to = (((input.pointer.x - strip.x) / tab_width).floor().max(0.0) as usize)
+                    .min(leaf.tabs.len().saturating_sub(1));
+                if let Some(mut state) = world.get_resource_mut::<UiDockState>()
+                    && state.layout.reorder_tab(&tab_drag.path, tab_drag.from, to)
+                {
+                    state.layout_dirty = true;
+                }
+            }
+        } else {
+            // Released outside the strip before the frame promoted the drag:
+            // remove the tab and dock it at the release point.
             if let Some(mut state) = world.get_resource_mut::<UiDockState>()
-                && state.layout.reorder_tab(&tab_drag.path, tab_drag.from, to)
+                && state
+                    .layout
+                    .close_tab(&tab_drag.path, tab_drag.from)
+                    .is_some()
             {
                 state.layout_dirty = true;
             }
+            let (bounds, regions) = {
+                let Some(state) = world.get_resource::<UiDockState>() else {
+                    return;
+                };
+                (
+                    dock_bounds(world, &state).unwrap_or_default(),
+                    state.regions.clone(),
+                )
+            };
+            apply_drop(
+                world,
+                &tab_drag.window,
+                drop_target(&regions, bounds, input.pointer),
+            );
         }
     }
 
@@ -1746,27 +1859,60 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
     if !moved {
         return;
     }
-    let (bounds, viewport, leaf) = {
+    let (bounds, regions) = {
         let Some(state) = world.get_resource::<UiDockState>() else {
             return;
         };
-        let bounds = host_view_rect(world, &state).unwrap_or_default();
-        let leaf = state
-            .regions
-            .leaves
-            .iter()
-            .find(|leaf| !leaf.is_viewport && leaf.rect.contains(input.pointer))
-            .cloned();
-        (bounds, state.regions.viewport, leaf)
+        (
+            dock_bounds(world, &state).unwrap_or_default(),
+            state.regions.clone(),
+        )
     };
-    let point = input.pointer;
-    if !bounds.contains(point) {
-        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-            state.undock(&window);
+    apply_drop(world, &window, drop_target(&regions, bounds, input.pointer));
+}
+
+fn apply_drop(world: &mut World, window: &UiId, target: DropTarget) {
+    match target {
+        DropTarget::Viewport(side) => {
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+                if let Err(error) = state.layout.dock_into_viewport(window.clone(), side) {
+                    log::warn!("Docking '{window}' failed: {error}");
+                } else {
+                    state.layout_dirty = true;
+                }
+            }
         }
-        return;
+        DropTarget::Leaf(path) => {
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>()
+                && state.layout.add_tab(&path, window.clone()).is_ok()
+            {
+                state.layout_dirty = true;
+            }
+        }
+        DropTarget::Float => {
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+                state.undock(window);
+            }
+        }
     }
-    if let Some(viewport) = viewport
+}
+
+/// Where a released window should go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DropTarget {
+    /// Leave the window floating.
+    Float,
+    /// Split the viewport on this side.
+    Viewport(UiDockSide),
+    /// Add the window as a tab in this leaf.
+    Leaf(Vec<usize>),
+}
+
+fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropTarget {
+    if !bounds.contains(point) {
+        return DropTarget::Float;
+    }
+    if let Some(viewport) = regions.viewport
         && viewport.contains(point)
     {
         let edge_x = (viewport.width * 0.2).max(24.0);
@@ -1782,28 +1928,15 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
         } else {
             None
         };
-        if let Some(side) = side {
-            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-                if let Err(error) = state.layout.dock_into_viewport(window.clone(), side) {
-                    log::warn!("Docking '{window}' failed: {error}");
-                } else {
-                    state.layout_dirty = true;
-                }
-            }
-            return;
-        }
-        // Dropped in the middle of the viewport: undock, leaving it floating.
-        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-            state.undock(&window);
-        }
-        return;
+        return side.map_or(DropTarget::Float, DropTarget::Viewport);
     }
-    if let Some(leaf) = leaf
-        && let Some(mut state) = world.get_resource_mut::<UiDockState>()
-        && state.layout.add_tab(&leaf.path, window.clone()).is_ok()
-    {
-        state.layout_dirty = true;
-    }
+    regions
+        .leaves
+        .iter()
+        .find(|leaf| !leaf.is_viewport && leaf.rect.contains(point))
+        .map_or(DropTarget::Float, |leaf| {
+            DropTarget::Leaf(leaf.path.clone())
+        })
 }
 
 #[cfg(test)]
@@ -1812,6 +1945,81 @@ mod tests {
 
     fn bounds() -> UiRect {
         UiRect::new(0.0, 0.0, 1280.0, 720.0)
+    }
+
+    #[test]
+    fn drop_targets_reach_every_dock_region() {
+        let layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.2,
+            UiDockNode::leaf("left"),
+            UiDockNode::split_with(
+                UiDockAxis::Horizontal,
+                0.78,
+                UiDockNode::split_with(
+                    UiDockAxis::Vertical,
+                    0.75,
+                    UiDockNode::viewport(),
+                    UiDockNode::leaf("bottom"),
+                ),
+                UiDockNode::leaf("right"),
+            ),
+        ));
+        let regions = layout.regions(bounds());
+        let leaf = |name: &str| {
+            regions
+                .leaves
+                .iter()
+                .find(|leaf| leaf.tabs.first().is_some_and(|id| id.as_str() == name))
+                .cloned()
+                .unwrap_or_else(|| panic!("missing leaf {name}"))
+        };
+        let centre =
+            |rect: UiRect| UiPoint::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+
+        let left = leaf("left");
+        let right = leaf("right");
+        let bottom = leaf("bottom");
+        assert_eq!(
+            drop_target(&regions, bounds(), centre(left.rect)),
+            DropTarget::Leaf(left.path.clone())
+        );
+        assert_eq!(
+            drop_target(&regions, bounds(), centre(right.rect)),
+            DropTarget::Leaf(right.path.clone())
+        );
+        assert_eq!(
+            drop_target(&regions, bounds(), centre(bottom.rect)),
+            DropTarget::Leaf(bottom.path.clone())
+        );
+
+        let viewport = regions.viewport.unwrap();
+        assert_eq!(
+            drop_target(
+                &regions,
+                bounds(),
+                UiPoint::new(
+                    viewport.x + viewport.width * 0.5,
+                    viewport.y + viewport.height - 4.0
+                )
+            ),
+            DropTarget::Viewport(UiDockSide::Bottom)
+        );
+        assert_eq!(
+            drop_target(
+                &regions,
+                bounds(),
+                UiPoint::new(
+                    viewport.x + viewport.width - 4.0,
+                    viewport.y + viewport.height * 0.5
+                )
+            ),
+            DropTarget::Viewport(UiDockSide::Right)
+        );
+        assert_eq!(
+            drop_target(&regions, bounds(), UiPoint::new(5000.0, 5000.0)),
+            DropTarget::Float
+        );
     }
 
     #[test]

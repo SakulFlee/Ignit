@@ -448,11 +448,7 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         );
 
     let mut root = UiDocumentNode::new(ROOT)
-        .layout(
-            UiLayout::row()
-                .width(view_width.max(1.0))
-                .height(view_height.max(1.0)),
-        )
+        .layout(UiLayout::row().width_full().height_full())
         .style(UiStyle::default())
         .child(outline)
         .child(topbar)
