@@ -26,6 +26,7 @@ use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
 use crate::scene::RenderScene;
 use crate::smaa::{SmaaQuality, SmaaTarget};
+use crate::taa::TaaTarget;
 use crate::timestamp_readback::{
     GpuTimestampHistory, STAGING_SLOTS, TS_COUNT, TimestampReadbackRing,
 };
@@ -40,6 +41,8 @@ pub enum AntiAliasing {
     Fxaa,
     /// LUT-based SMAA 1x.
     Smaa,
+    /// Temporal anti-aliasing with per-frame camera jitter and history.
+    Taa,
 }
 
 /// Fallback scene color format for the HDR intermediate target.
@@ -90,6 +93,7 @@ enum ScenePass {
     Glare,
     VolumetricInject,
     Tonemap,
+    Taa,
     Fxaa,
     Smaa,
     DebugView,
@@ -144,6 +148,7 @@ const RES_LIGHT_GRID: ResourceId = ResourceId::new(9);
 const RES_VOLUMETRIC: ResourceId = ResourceId::new(10);
 const RES_BLOOM: ResourceId = ResourceId::new(11);
 const RES_GLARE: ResourceId = ResourceId::new(12);
+const RES_TAA: ResourceId = ResourceId::new(13);
 
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
@@ -261,11 +266,28 @@ fn add_scene_passes(
         );
     }
 
+    // TAA resolves scene color + depth into its history texture, which the
+    // tonemap then consumes. Register it before the tonemap so the frame graph
+    // sees it as the writer of the TAA resource.
+    if anti_aliasing == AntiAliasing::Taa {
+        graph.add_pass(
+            ScenePass::Taa,
+            "taa",
+            &[RES_SCENE_COLOR, RES_DEPTH],
+            &[RES_TAA],
+        );
+    }
+
     let tonemap_target = match anti_aliasing {
-        AntiAliasing::Off => RES_SURFACE,
+        AntiAliasing::Off | AntiAliasing::Taa => RES_SURFACE,
         AntiAliasing::Fxaa | AntiAliasing::Smaa => RES_POST_LDR,
     };
-    let mut tonemap_inputs = vec![RES_SCENE_COLOR, RES_DEPTH];
+    let tonemap_color = match anti_aliasing {
+        // TAA resolves into its own history texture before tonemapping.
+        AntiAliasing::Taa => RES_TAA,
+        AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => RES_SCENE_COLOR,
+    };
+    let mut tonemap_inputs = vec![tonemap_color, RES_DEPTH];
     if has_volumetrics {
         tonemap_inputs.push(RES_VOLUMETRIC);
     }
@@ -282,13 +304,41 @@ fn add_scene_passes(
         &[tonemap_target],
     );
     match anti_aliasing {
-        AntiAliasing::Off => {}
+        AntiAliasing::Off | AntiAliasing::Taa => {}
         AntiAliasing::Fxaa => {
             graph.add_pass(ScenePass::Fxaa, "fxaa", &[RES_POST_LDR], &[RES_SURFACE]);
         }
         AntiAliasing::Smaa => {
             graph.add_pass(ScenePass::Smaa, "smaa", &[RES_POST_LDR], &[RES_SURFACE]);
         }
+    }
+}
+
+/// Applies this frame's TAA jitter to the realized camera, or to the renderer's
+/// fallback camera when the scene has none.
+fn apply_camera_jitter(
+    scene: &RenderScene,
+    fallback: &mut Camera,
+    jitter: Vector2<f32>,
+    queue: &Queue,
+) {
+    if let Some(camera) = scene.camera.as_ref() {
+        if let Ok(mut camera) = camera.source().write() {
+            camera.set_view_projection_jitter(jitter, queue);
+        }
+    } else {
+        fallback.set_view_projection_jitter(jitter, queue);
+    }
+}
+
+/// Restores the unjittered view-projection after the scene submission.
+fn clear_camera_jitter(scene: &RenderScene, fallback: &mut Camera, queue: &Queue) {
+    if let Some(camera) = scene.camera.as_ref() {
+        if let Ok(mut camera) = camera.source().write() {
+            camera.clear_view_projection_jitter(queue);
+        }
+    } else {
+        fallback.clear_view_projection_jitter(queue);
     }
 }
 
@@ -538,6 +588,7 @@ pub struct Renderer {
     tonemap: Tonemap,
     fxaa: Fxaa,
     smaa: Option<SmaaTarget>,
+    taa: Option<TaaTarget>,
     deferred_lighting: DeferredLighting,
     light_culling: LightCulling,
     volumetric: VolumetricRenderer,
@@ -643,6 +694,11 @@ impl Renderer {
     }
 
     pub fn set_anti_aliasing(&mut self, anti_aliasing: AntiAliasing) {
+        if self.anti_aliasing != anti_aliasing {
+            // Any mode change invalidates accumulated history; the target is
+            // recreated lazily when TAA is next selected.
+            self.taa = None;
+        }
         self.anti_aliasing = anti_aliasing;
         if anti_aliasing != AntiAliasing::Smaa {
             self.smaa = None;
@@ -651,6 +707,13 @@ impl Renderer {
 
     pub fn anti_aliasing(&self) -> AntiAliasing {
         self.anti_aliasing
+    }
+
+    /// Drops temporal history, for example after a camera cut.
+    pub fn reset_temporal_history(&mut self) {
+        if let Some(taa) = &mut self.taa {
+            taa.reset_history();
+        }
     }
 
     pub fn set_smaa_quality(&mut self, quality: SmaaQuality) {
@@ -867,6 +930,7 @@ impl Renderer {
             tonemap: Tonemap::new(device, surface_texture_format, scene_color_format),
             fxaa: Fxaa::new(device, queue, surface_texture_format, resolution),
             smaa: None,
+            taa: None,
             deferred_lighting,
             light_culling,
             volumetric,
@@ -921,6 +985,7 @@ impl Renderer {
         self.fxaa = Fxaa::new(device, queue, surface_texture_format, self.resolution);
         self.debug_view_renderer = DebugViewRenderer::new(device, surface_texture_format);
         self.smaa = None;
+        self.taa = None;
     }
 
     pub fn change_resolution(&mut self, resolution: Vector2<u32>, device: &Device, queue: &Queue) {
@@ -928,6 +993,9 @@ impl Renderer {
         self.fxaa.set_resolution(queue, resolution);
         if let Some(smaa) = &mut self.smaa {
             smaa.resize(device, resolution.x.max(1), resolution.y.max(1));
+        }
+        if let Some(taa) = &mut self.taa {
+            taa.resize(device, resolution.x.max(1), resolution.y.max(1));
         }
         self.light_culling.ensure(device, queue, resolution);
     }
@@ -1277,7 +1345,7 @@ impl Renderer {
             });
         let tonemap_resolution = match self.anti_aliasing {
             // With AA disabled the tonemap pass writes directly to the surface.
-            AntiAliasing::Off => self.surface_resolution,
+            AntiAliasing::Off | AntiAliasing::Taa => self.surface_resolution,
             AntiAliasing::Fxaa | AntiAliasing::Smaa => self.resolution,
         };
         let has_bloom = self.bloom_enabled && self.bloom_intensity > 0.0;
@@ -1311,6 +1379,35 @@ impl Renderer {
         }
         let smaa = self.smaa.take();
         let smaa_view = smaa.as_ref().map(|smaa| smaa.color_target().clone());
+
+        // TAA reuses the same camera snapshot for reprojection and applies the
+        // frame's subpixel jitter to the realized camera buffer. The fallback
+        // camera supplies a valid matrix before the ECS has produced one.
+        let (taa_view_projection, taa_camera_position) = scene
+            .camera
+            .as_ref()
+            .map(|camera| (camera.perspective_view_projection, camera.position))
+            .unwrap_or_else(|| {
+                (
+                    *self.fallbacks.camera.perspective_view_projection_matrix(),
+                    self.fallbacks.camera.position(),
+                )
+            });
+        if self.anti_aliasing == AntiAliasing::Taa && self.taa.is_none() {
+            self.taa = Some(TaaTarget::new(
+                device,
+                self.resolution.x.max(1),
+                self.resolution.y.max(1),
+                self.scene_color_format,
+            ));
+        }
+        let mut taa = self.taa.take();
+        let taa_output_view = taa.as_ref().map(|taa| taa.output().clone());
+        if let Some(taa) = taa.as_mut() {
+            let jitter = taa.next_jitter(self.resolution);
+            apply_camera_jitter(scene, &mut self.fallbacks.camera, jitter, queue);
+            taa.prepare(queue, taa_view_projection, taa_camera_position);
+        }
 
         let depth_descriptor = wgpu::TextureDescriptor {
             label: Some("Ignit::Depth"),
@@ -1784,18 +1881,26 @@ impl Renderer {
                             context.encoder.write_timestamp(qs, 11);
                         }
                         let tonemap_target = match self.anti_aliasing {
-                            AntiAliasing::Off => target_view,
+                            AntiAliasing::Off | AntiAliasing::Taa => target_view,
                             AntiAliasing::Fxaa => post_ldr
                                 .as_ref()
                                 .map(|post_ldr| &post_ldr.view)
                                 .unwrap_or(target_view),
                             AntiAliasing::Smaa => smaa_view.as_ref().expect("SMAA target view"),
                         };
+                        let tonemap_color = match self.anti_aliasing {
+                            AntiAliasing::Taa => {
+                                taa_output_view.as_ref().unwrap_or(&scene_color.view)
+                            }
+                            AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => {
+                                &scene_color.view
+                            }
+                        };
                         self.tonemap.record(
                             context.device,
                             context.queue,
                             context.encoder,
-                            &scene_color.view,
+                            tonemap_color,
                             &depth.view,
                             tonemap_target,
                             volumetric_integrated.as_ref(),
@@ -1807,9 +1912,22 @@ impl Renderer {
                         );
                         if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
                             context.encoder.write_timestamp(qs, 12);
-                            if self.anti_aliasing == AntiAliasing::Off {
+                            if matches!(self.anti_aliasing, AntiAliasing::Off | AntiAliasing::Taa) {
+                                // TAA runs before tonemap, so its cost is folded
+                                // into the tonemap stage; close the AA slot
+                                // here to keep the query order monotonic.
                                 context.encoder.write_timestamp(qs, 13);
                             }
+                        }
+                    }
+                    ScenePass::Taa => {
+                        if let Some(taa) = taa.as_mut() {
+                            taa.record(
+                                context.device,
+                                context.encoder,
+                                &scene_color.view,
+                                &depth.view,
+                            );
                         }
                     }
                     ScenePass::Fxaa => {
@@ -1926,7 +2044,12 @@ impl Renderer {
                 },
             )
             .expect("render graph must be compiled before execution");
+        let taa_jittered = taa.is_some();
+        if let Some(taa) = taa.as_mut() {
+            taa.complete_frame(taa_view_projection, taa_camera_position);
+        }
         self.smaa = smaa;
+        self.taa = taa;
 
         // Depth is recorded at the internal render resolution, so it can only
         // be attached to the final target when no upscaling is in the way.
@@ -1957,6 +2080,7 @@ impl Renderer {
                 ScenePass::Compute
                 | ScenePass::ClearDepth
                 | ScenePass::Tonemap
+                | ScenePass::Taa
                 | ScenePass::Fxaa
                 | ScenePass::Smaa
                 | ScenePass::DebugView => {}
@@ -1987,6 +2111,12 @@ impl Renderer {
         // Overlay command buffers are recorded after the scene encoder but
         // submitted in the same call, keeping the frame to one `queue.submit`.
         queue.submit(std::iter::once(command_encoder.finish()).chain(overlay_commands));
+        // The jittered view-projection is only meant for this frame's scene
+        // submission. Restore the canonical camera buffer after submitting so
+        // later frames, overlays and debug tools see the unjittered matrix.
+        if taa_jittered {
+            clear_camera_jitter(scene, &mut self.fallbacks.camera, queue);
+        }
         let submit_ms = ms(submit_start.elapsed());
         let timestamp_readback_start = Instant::now();
         self.texture_pool.end_frame();
@@ -2537,6 +2667,23 @@ mod tests {
     }
 
     #[test]
+    fn scene_graph_with_taa_resolves_before_tonemap() {
+        assert_eq!(
+            graph_order(AntiAliasing::Taa, true, false, false, false),
+            [
+                "shadow",
+                "prepare-world",
+                "sky",
+                "gbuffer",
+                "light-culling",
+                "deferred-lighting",
+                "taa",
+                "tonemap"
+            ]
+        );
+    }
+
+    #[test]
     fn scene_graph_with_smaa_and_volumetrics_orders_post_chain() {
         assert_eq!(
             graph_order(AntiAliasing::Smaa, true, false, true, true),
@@ -2956,6 +3103,86 @@ mod tests {
                 None,
             );
         }
+    }
+
+    #[test]
+    fn renderer_renders_with_taa_on_noop_backend() {
+        use cgmath::Quaternion;
+        use ignit_ecs_bridge::{ActiveCamera, CameraStore};
+
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::new(
+            TextureFormat::Bgra8UnormSrgb,
+            Vector2::new(320, 180),
+            &device,
+            &queue,
+        );
+        renderer.set_anti_aliasing(AntiAliasing::Taa);
+
+        let target = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Renderer TAA noop target"),
+                size: wgpu::Extent3d {
+                    width: 320,
+                    height: 180,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: TextureFormat::Bgra8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+
+        let mut world = ignit_ecs::World::new();
+        let camera = Camera::new(
+            Point3::new(0.0, 1.0, 5.0),
+            Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            45.0,
+            16.0 / 9.0,
+            0.1,
+            100.0,
+            2.2,
+            &device,
+            &queue,
+        );
+        let camera_entity = world.spawn_entity();
+        let mut cameras = CameraStore::new();
+        cameras.insert(camera_entity.index, Arc::new(RwLock::new(camera)));
+        world.insert_resource(cameras);
+        world.insert_resource(ActiveCamera(camera_entity));
+
+        let scene = RenderScene::from_world(&world);
+        // Two frames so the second frame consumes the first frame's history.
+        for _ in 0..2 {
+            renderer.render(
+                &target,
+                &scene,
+                &device,
+                &queue,
+                None,
+                &std::collections::HashSet::new(),
+                None,
+            );
+        }
+
+        assert!(renderer.taa.is_some());
+        let names = renderer
+            .render_graph
+            .ordered_passes()
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"taa"));
+        assert!(
+            names.iter().position(|name| *name == "taa")
+                < names.iter().position(|name| *name == "tonemap")
+        );
+
+        // Resizing invalidates history and recreates the targets.
+        renderer.change_resolution(Vector2::new(160, 90), &device, &queue);
+        assert!(renderer.taa.is_some());
     }
 
     #[test]
