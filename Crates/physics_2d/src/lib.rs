@@ -4,12 +4,46 @@
 //!
 //! This crate is the *only* place where `rapier2d` types are allowed to appear.
 //! Everything the engine and gameplay code touches is defined in
-//! [`ignit_physics`] or in the ECS bridge, so swapping or upgrading the backend
-//! cannot leak into user code.
+//! [`ignit_physics`] or in ECS components, so upgrading the backend cannot leak
+//! into user code.
 //!
 //! World-2D uses **+Y up** and metres, matching [`ignit_2d`]. UI space stays
 //! Y-down and in logical pixels; the conversion between the two happens in the
 //! camera and cursor helpers, never here.
+//!
+//! ## Frame contract
+//!
+//! 1. **Register** — every entity with a [`RigidBody2D`] gets a backend body at
+//!    its `Transform2D`, plus a collider from [`Collider2D`] or, failing that,
+//!    from its rendered [`Shape2D`](ignit_ecs_bridge::Shape2D).
+//! 2. **Prepare** — [`TeleportRequest2D`] (consumed), [`KinematicTarget2D`], and
+//!    [`Velocity2D`] are applied.
+//! 3. **Step** — the fixed-step clock decides how many substeps to run.
+//! 4. **Writeback** — confirmed poses go into [`PhysicsPose2DComponent`], and
+//!    the interpolated pose is written to `Transform2D` for rendering.
+//!
+//! Dynamic bodies are never moved by editing `Transform2D`; use
+//! [`TeleportRequest2D`].
+//!
+//! [`RigidBody2D`]: crate::components::RigidBody2D
+//! [`Collider2D`]: crate::components::Collider2D
+//! [`TeleportRequest2D`]: crate::components::TeleportRequest2D
+//! [`KinematicTarget2D`]: crate::components::KinematicTarget2D
+//! [`Velocity2D`]: crate::components::Velocity2D
+//! [`PhysicsPose2DComponent`]: crate::components::PhysicsPose2DComponent
+
+pub mod components;
+pub mod events;
+pub mod module;
+pub mod world;
+
+pub use components::{
+    Collider2D, KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
+    Velocity2D,
+};
+pub use events::CollisionEventCollector;
+pub use module::{PhysicsModule2D, PhysicsSystem2D};
+pub use world::{DEFAULT_PIXELS_PER_METER, PhysicsWorld2D};
 
 pub use rapier2d;
 
@@ -25,7 +59,6 @@ mod tests {
 
     #[test]
     fn rapier_is_pinned_to_an_exact_release() {
-        // Guard against silently switching back to a caret range in Cargo.toml.
         assert_eq!(RAPIER_VERSION.split('.').count(), 3);
         assert!(!RAPIER_VERSION.contains('^'));
         assert!(!RAPIER_VERSION.contains('*'));
@@ -33,8 +66,6 @@ mod tests {
 
     #[test]
     fn rapier_types_are_available_through_the_backend() {
-        // The backend re-exports Rapier so engine-internal code can build
-        // worlds without adding a second dependency edge.
         let world = rapier2d::pipeline::PhysicsPipeline::new();
         drop(world);
     }
