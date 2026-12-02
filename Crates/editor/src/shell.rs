@@ -117,6 +117,7 @@ impl EditorShell {
         if !self.documents.contains_key(&id) {
             return false;
         }
+        self.commit_edit("Edit");
         self.active = Some(id);
         true
     }
@@ -196,6 +197,7 @@ impl EditorShell {
     }
 
     pub fn save_document(&mut self, id: DocumentId) -> Result<(), String> {
+        self.commit_edit("Edit");
         let path = self
             .documents
             .get(&id)
@@ -214,6 +216,7 @@ impl EditorShell {
     }
 
     pub fn save_all(&mut self) -> Result<usize, String> {
+        self.commit_edit("Edit");
         let mut saved = 0;
         for id in self.order.clone() {
             if self
@@ -280,6 +283,7 @@ impl EditorShell {
         label: impl Into<String>,
         edit: impl FnOnce(&mut dyn EditorDocument) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.commit_edit("Edit");
         self.begin_edit();
         let result = match self.active_document_mut() {
             Some(document) => edit(document),
@@ -295,7 +299,7 @@ impl EditorShell {
     }
 
     pub fn undo(&mut self) -> Result<Option<String>, String> {
-        self.pending = None;
+        self.commit_edit("Edit");
         let id = self.active.ok_or("no active document")?;
         let Some(entry) = self.documents.get_mut(&id) else {
             return Err("document not found".to_string());
@@ -307,7 +311,7 @@ impl EditorShell {
     }
 
     pub fn redo(&mut self) -> Result<Option<String>, String> {
-        self.pending = None;
+        self.commit_edit("Edit");
         let id = self.active.ok_or("no active document")?;
         let Some(entry) = self.documents.get_mut(&id) else {
             return Err("document not found".to_string());
@@ -355,6 +359,7 @@ impl EditorShell {
     }
 
     pub fn select(&mut self, selection: Selection) {
+        self.commit_edit("Edit");
         if let Some(document) = self.active_document_mut() {
             document.set_selection(selection);
         }
@@ -608,6 +613,18 @@ mod tests {
         assert!(shell.can_redo());
         shell.redo().unwrap();
         assert_eq!(shell.active_document().unwrap().title(), "Dummy second");
+    }
+
+    #[test]
+    fn undo_commits_a_pending_live_edit_first() {
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(DummyDocument::new("first")), None);
+        shell
+            .set_property_live("value", PropertyValue::Text("second".into()))
+            .unwrap();
+        assert_eq!(shell.active_document().unwrap().title(), "Dummy second");
+        assert!(shell.undo().unwrap().is_some());
+        assert_eq!(shell.active_document().unwrap().title(), "Dummy first");
     }
 
     #[test]

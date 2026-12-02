@@ -259,6 +259,7 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .style(UiStyle::default().class("panel"))
         .child(button("toolbar_save", "Save"))
+        .child(button("toolbar_close", "Close"))
         .child(button("toolbar_undo", "Undo"))
         .child(button("toolbar_redo", "Redo"))
         .child(button("toolbar_add", "+ Child"))

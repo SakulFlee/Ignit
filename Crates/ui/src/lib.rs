@@ -260,6 +260,7 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
     }
 
     widgets::update_widgets(world, &input, measure);
+    dock::sync_active_from_strips(world);
     input.end_frame();
     world.insert_resource(input);
     world.insert_resource(capture);

@@ -1409,6 +1409,54 @@ pub fn apply(world: &mut World) {
     }
 }
 
+/// Copies tab-strip selection back into the dock tree.
+///
+/// The `Tabs` widget owns the live active index while the user interacts with
+/// the strip; the dock tree must learn about it before the next layout or it
+/// will snap the strip back to the previous tab.
+pub fn sync_active_from_strips(world: &mut World) {
+    let changes: Vec<(Vec<usize>, usize)> = {
+        let Some(state) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        let Some(widgets) = world.get_component_store::<UiWidget>() else {
+            return;
+        };
+        state
+            .strips
+            .iter()
+            .filter_map(|(key, entity)| {
+                let widget = widgets.get_component(entity.index)?;
+                match &widget.spec {
+                    UiWidgetSpec::Tabs { active, .. } => Some((parse_path_key(key)?, *active)),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    if changes.is_empty() {
+        return;
+    }
+    if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+        let mut changed = false;
+        for (path, active) in changes {
+            changed |= state.layout.set_active(&path, active);
+        }
+        if changed {
+            state.layout_dirty = true;
+        }
+    }
+}
+
+fn parse_path_key(key: &str) -> Option<Vec<usize>> {
+    if key == "root" {
+        return Some(Vec::new());
+    }
+    key.split('.')
+        .map(|part| part.parse::<usize>().ok())
+        .collect()
+}
+
 fn path_key(path: &[usize]) -> String {
     if path.is_empty() {
         "root".to_string()

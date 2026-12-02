@@ -550,6 +550,7 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
 fn handle_toolbar(world: &mut World, state: &mut EditorUiState, id: &str) {
     match id {
         "toolbar_save" => save_document(world, state),
+        "toolbar_close" => close_document(world, state),
         "toolbar_undo" => undo(world, state),
         "toolbar_redo" => redo(world, state),
         "toolbar_add" => run_command(world, state, EditorCommand::AddItem),
@@ -637,6 +638,40 @@ fn save_document(world: &mut World, state: &mut EditorUiState) {
             .and_then(|metadata| metadata.modified().ok());
     }
     rebuild_diagnostics(world, state);
+}
+
+fn close_document(world: &mut World, state: &mut EditorUiState) {
+    let (id, dirty) = {
+        let Some(shell) = world.get_resource::<EditorShell>() else {
+            return;
+        };
+        let id = shell.active_id();
+        let dirty = shell
+            .active_document()
+            .is_some_and(|document| document.is_dirty());
+        (id, dirty)
+    };
+    let Some(id) = id else {
+        state.status = "No document to close".to_string();
+        return;
+    };
+    if dirty {
+        state.status = "Save or discard local changes before closing".to_string();
+        return;
+    }
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        shell.close_document(id);
+    }
+    state.document = None;
+    state.preview_roots.clear();
+    state.preview_revision = u64::MAX;
+    state.force_preview = true;
+    state.outliner_map.clear();
+    state.outliner_revision = u64::MAX;
+    state.outliner_selection = None;
+    state.inspector_signature.clear();
+    state.diagnostics_signature.clear();
+    state.status = "Closed document".to_string();
 }
 
 fn undo(world: &mut World, state: &mut EditorUiState) {
@@ -885,17 +920,23 @@ fn preview_rect(world: &World, id: &str) -> Option<UiRect> {
 // ---------------------------------------------------------------------------
 
 fn refresh_preview(world: &mut World, state: &mut EditorUiState) {
-    let (document, revision) = {
+    let preview = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return;
         };
-        let Some(document) = shell
+        shell
             .active_document()
             .and_then(|document| document.as_any().downcast_ref::<UiEditorDocument>())
-        else {
-            return;
-        };
-        (document.document().clone(), document.state_revision())
+            .map(|document| (document.document().clone(), document.state_revision()))
+    };
+    let Some((document, revision)) = preview else {
+        if !state.preview_roots.is_empty() || state.force_preview {
+            ignit_ui::despawn_document(world, "editor_preview");
+            state.preview_roots.clear();
+            state.preview_revision = u64::MAX;
+            state.force_preview = false;
+        }
+        return;
     };
     if revision == state.preview_revision && !state.force_preview {
         return;
@@ -1945,6 +1986,54 @@ mod tests {
         assert!(topbar.intersect(outliner).is_none());
         assert!(topbar.intersect(inspector).is_none());
         assert!(viewport.y >= topbar.y + topbar.height - 0.5);
+    }
+
+    #[test]
+    fn close_button_closes_a_clean_document() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(ignit_ecs_bridge::WindowSize(cgmath::Vector2::new(
+            1440, 900,
+        )));
+        world.insert_resource(ignit_ecs_bridge::WindowScaleFactor(1.0));
+        let mut dock = UiDockState::default();
+        install_dock_state(&mut dock, None);
+        world.insert_resource(dock);
+        let root = chrome::build_editor_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        let mut shell = EditorShell::new();
+        let document_id = shell.open_document(Box::new(starter_document(None)), None);
+        world.insert_resource(shell);
+        world.insert_resource(EditorUiState {
+            document: Some(document_id),
+            ..Default::default()
+        });
+
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        EditorUiSystem.run(&mut world);
+        if let Some(mut events) = world.get_resource_mut::<ignit_ecs::Events<UiEvent>>() {
+            events.send(UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: "toolbar_close".into(),
+            });
+        }
+        EditorUiSystem.run(&mut world);
+        assert!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .active_id()
+                .is_none()
+        );
+        assert!(
+            world
+                .get_resource::<EditorUiState>()
+                .unwrap()
+                .preview_roots
+                .is_empty()
+        );
     }
 
     #[test]

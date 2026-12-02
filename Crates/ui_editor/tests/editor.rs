@@ -178,6 +178,60 @@ fn release(world: &mut World, text: &mut UiFallbackTextMeasure, point: ignit_ui:
 }
 
 #[test]
+fn clicking_a_dock_tab_updates_the_layout() {
+    let mut world = World::new();
+    ignit_ui::init(&mut world);
+    let mut dock = UiDockState::default();
+    install_dock_state(&mut dock, None);
+    world.insert_resource(dock);
+    let root = build_editor_chrome(1440.0, 900.0);
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut text = UiFallbackTextMeasure;
+    ignit_ui::update(&mut world, &mut text);
+
+    let strip = {
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let entity = forest.find(&"__dock_tabs:0".into()).unwrap();
+        let computed = world
+            .get_component_store::<ignit_ui::UiComputed>()
+            .unwrap()
+            .get_component(entity.index)
+            .copied()
+            .unwrap()
+            .rect;
+        ignit_ui::UiPoint::new(computed.x + computed.width * 0.75, computed.y + 12.0)
+    };
+    press(&mut world, &mut text, strip);
+    release(&mut world, &mut text, strip);
+    ignit_ui::update(&mut world, &mut text);
+
+    let state = world.get_resource::<UiDockState>().unwrap();
+    let tab_leaf = state
+        .regions
+        .leaves
+        .iter()
+        .find(|leaf| leaf.path == vec![0])
+        .expect("outliner tab leaf");
+    assert_eq!(tab_leaf.active, 1);
+    let forest = world.get_resource::<UiForest>().unwrap();
+    let outliner = forest.find(&"editor_outliner".into()).unwrap();
+    let themes = forest.find(&"editor_themes".into()).unwrap();
+    let styles = world.get_component_store::<ignit_ui::UiStyle>().unwrap();
+    assert_eq!(
+        styles
+            .get_component(outliner.index)
+            .and_then(|style| style.visible),
+        Some(false)
+    );
+    assert_eq!(
+        styles
+            .get_component(themes.index)
+            .and_then(|style| style.visible),
+        Some(true)
+    );
+}
+
+#[test]
 fn editor_panels_are_positioned_by_the_dock_tree() {
     let mut world = World::new();
     ignit_ui::init(&mut world);
