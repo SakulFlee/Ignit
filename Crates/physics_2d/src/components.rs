@@ -1,0 +1,280 @@
+//! ECS components for 2D physics.
+//!
+//! Gameplay describes **intent** with these components. Physics never reads its
+//! own writeback back as intent: a dynamic body's [`Transform2D`] is an output,
+//! and moving one takes an explicit [`TeleportRequest2D`].
+//!
+//! [`Transform2D`]: ignit_math::Transform2D
+
+use cgmath::Vector2;
+use ignit_2d::ColliderShape;
+use ignit_ecs_bridge::Shape2D;
+use ignit_physics::{BodyKind, CollisionLayers, PhysicsPose2D, PoseHistory};
+
+/// A 2D rigid body.
+///
+/// Entities without this component are invisible to physics.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RigidBody2D {
+    /// How the body responds to simulation.
+    pub kind: BodyKind,
+    /// Multiplier for world gravity. `0.0` disables gravity for this body.
+    pub gravity_scale: f32,
+    /// Linear velocity damping per second.
+    pub linear_damping: f32,
+    /// Angular velocity damping per second.
+    pub angular_damping: f32,
+}
+
+impl RigidBody2D {
+    /// A body moved by gravity, forces, and contacts.
+    pub fn dynamic() -> Self {
+        Self {
+            kind: BodyKind::Dynamic,
+            gravity_scale: 1.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        }
+    }
+
+    /// A body moved by gameplay targets that still pushes dynamic bodies.
+    pub fn kinematic() -> Self {
+        Self {
+            kind: BodyKind::Kinematic,
+            ..Self::dynamic()
+        }
+    }
+
+    /// Immovable level geometry.
+    pub fn fixed() -> Self {
+        Self {
+            kind: BodyKind::Static,
+            gravity_scale: 0.0,
+            ..Self::dynamic()
+        }
+    }
+
+    pub fn with_gravity_scale(mut self, scale: f32) -> Self {
+        self.gravity_scale = scale;
+        self
+    }
+
+    pub fn with_damping(mut self, linear: f32, angular: f32) -> Self {
+        self.linear_damping = linear;
+        self.angular_damping = angular;
+        self
+    }
+}
+
+impl Default for RigidBody2D {
+    fn default() -> Self {
+        Self::dynamic()
+    }
+}
+
+/// A 2D collider attached to the entity's rigid body.
+///
+/// `shape` and `offset` come straight from [`ignit_2d::ShapeCollider`], so the
+/// rendered outline and the collider cannot drift apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collider2D {
+    pub shape: ColliderShape,
+    /// Local-space translation from the body origin to the collider centre.
+    pub offset: Vector2<f32>,
+    /// Collision membership and filters.
+    pub layers: CollisionLayers,
+    /// Sensors report overlaps but do not push.
+    pub sensor: bool,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+impl Default for Collider2D {
+    fn default() -> Self {
+        Self {
+            shape: ColliderShape::Ball { radius: 0.5 },
+            offset: Vector2::new(0.0, 0.0),
+            layers: CollisionLayers::ALL,
+            sensor: false,
+            friction: 0.5,
+            restitution: 0.0,
+        }
+    }
+}
+
+impl Collider2D {
+    pub fn new(shape: ColliderShape) -> Self {
+        Self {
+            shape,
+            ..Self::default()
+        }
+    }
+
+    /// Builds a collider from a rendered shape, including its pivot offset.
+    pub fn from_shape(shape: &Shape2D) -> Self {
+        let collider = shape.to_collider_2d();
+        Self {
+            shape: collider.shape,
+            offset: collider.offset,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_layers(mut self, layers: CollisionLayers) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    pub fn as_sensor(mut self) -> Self {
+        self.sensor = true;
+        self
+    }
+
+    pub fn with_friction(mut self, friction: f32) -> Self {
+        self.friction = friction;
+        self
+    }
+
+    pub fn with_restitution(mut self, restitution: f32) -> Self {
+        self.restitution = restitution;
+        self
+    }
+}
+
+/// Linear and angular velocity, in metres per second and radians per second.
+///
+/// Writable every frame for dynamic bodies. Use [`TeleportRequest2D`] to move a
+/// body without preserving velocity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Velocity2D {
+    pub linear: Vector2<f32>,
+    pub angular: f32,
+}
+
+impl Default for Velocity2D {
+    fn default() -> Self {
+        Self {
+            linear: Vector2::new(0.0, 0.0),
+            angular: 0.0,
+        }
+    }
+}
+
+impl Velocity2D {
+    pub fn new(linear: Vector2<f32>, angular: f32) -> Self {
+        Self { linear, angular }
+    }
+}
+
+/// Moves a body to an exact pose on the next physics prepare pass.
+///
+/// The request is **consumed**: the prepare pass removes the component after
+/// applying it, so a teleport can never be re-applied on a later frame. This is
+/// the only supported way to move a dynamic body from gameplay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeleportRequest2D {
+    pub pose: PhysicsPose2D,
+}
+
+impl TeleportRequest2D {
+    pub fn new(pose: PhysicsPose2D) -> Self {
+        Self { pose }
+    }
+
+    pub fn from_position(position: Vector2<f32>) -> Self {
+        Self::new(PhysicsPose2D::from_position(cgmath::Point2::new(
+            position.x, position.y,
+        )))
+    }
+}
+
+/// Drives a kinematic body towards `pose` on the next prepare pass.
+///
+/// Kinematic bodies follow this target exactly; the solver then pushes dynamic
+/// bodies out of the way. The component stays in place while the target is
+/// meant to persist, so an unmoving target keeps the body still.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KinematicTarget2D {
+    pub pose: PhysicsPose2D,
+}
+
+impl KinematicTarget2D {
+    pub fn new(pose: PhysicsPose2D) -> Self {
+        Self { pose }
+    }
+}
+
+/// The confirmed physics pose history of a body.
+///
+/// Written by physics only. Rendering should read
+/// [`PhysicsPose2DComponent::interpolated`] with the fixed-step alpha rather
+/// than the raw transform.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicsPose2DComponent(pub PoseHistory<PhysicsPose2D>);
+
+impl PhysicsPose2DComponent {
+    pub fn new(pose: PhysicsPose2D) -> Self {
+        Self(PoseHistory::new(pose))
+    }
+
+    pub fn interpolated(&self, alpha: f32) -> PhysicsPose2D {
+        self.0.interpolated(alpha)
+    }
+
+    pub fn current(&self) -> PhysicsPose2D {
+        self.0.current()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cgmath::Point2;
+    use ignit_2d::ShapeGeometry;
+
+    #[test]
+    fn rigid_body_presets_use_the_expected_kinds() {
+        assert_eq!(RigidBody2D::dynamic().kind, BodyKind::Dynamic);
+        assert_eq!(RigidBody2D::kinematic().kind, BodyKind::Kinematic);
+        assert_eq!(RigidBody2D::fixed().kind, BodyKind::Static);
+        assert_eq!(RigidBody2D::fixed().gravity_scale, 0.0);
+    }
+
+    #[test]
+    fn collider_from_shape_keeps_the_pivot_offset() {
+        let shape =
+            Shape2D::quad(Vector2::new(2.0, 2.0), [1.0; 4]).with_pivot(Vector2::new(0.0, 0.0));
+        let collider = Collider2D::from_shape(&shape);
+
+        assert_eq!(collider.offset, Vector2::new(1.0, 1.0));
+        assert!(matches!(collider.shape, ColliderShape::Cuboid { .. }));
+    }
+
+    #[test]
+    fn collider_shape_matches_the_rendered_geometry() {
+        let shape = Shape2D::circle(0.75, [1.0; 4]);
+        let collider = Collider2D::from_shape(&shape);
+
+        let expected = ShapeGeometry::circle(0.75).collider();
+        assert_eq!(collider.shape, expected.shape);
+    }
+
+    #[test]
+    fn teleport_requests_are_explicit() {
+        let request = TeleportRequest2D::from_position(Vector2::new(3.0, -2.0));
+        assert_eq!(request.pose.position, Point2::new(3.0, -2.0));
+        assert_eq!(request.pose.rotation, 0.0);
+    }
+
+    #[test]
+    fn pose_component_interpolates_between_steps() {
+        let mut history =
+            PhysicsPose2DComponent::new(PhysicsPose2D::from_position(Point2::new(0.0, 0.0)));
+        history
+            .0
+            .push(PhysicsPose2D::from_position(Point2::new(4.0, 0.0)));
+
+        assert_eq!(history.interpolated(0.5).position, Point2::new(2.0, 0.0));
+        assert_eq!(history.current().position, Point2::new(4.0, 0.0));
+    }
+}

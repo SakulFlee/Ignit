@@ -1,0 +1,258 @@
+//! The 2D physics module and its frame system.
+
+use cgmath::{Point2, Vector2};
+use ignit_app::Module;
+use ignit_ecs::{Commands, ComponentAccess, System, World};
+use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
+use ignit_physics::{FixedStep, PhysicsPose2D};
+use wgpu::{Device, Queue};
+
+use crate::components::{
+    Collider2D, KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
+    Velocity2D,
+};
+use crate::world::PhysicsWorld2D;
+
+/// Installs a [`PhysicsWorld2D`] and the system that advances it.
+///
+/// The module bootstraps nothing until it is registered, so a game that only
+/// needs 3D physics never builds the 2D backend.
+#[derive(Debug, Clone)]
+pub struct PhysicsModule2D {
+    gravity: Vector2<f32>,
+    rate_hz: f32,
+    pixels_per_meter: f32,
+}
+
+impl Default for PhysicsModule2D {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PhysicsModule2D {
+    /// Creates a module with Earth gravity and a 60 Hz step.
+    pub fn new() -> Self {
+        Self {
+            gravity: Vector2::new(0.0, -9.81),
+            rate_hz: 60.0,
+            pixels_per_meter: crate::world::DEFAULT_PIXELS_PER_METER,
+        }
+    }
+
+    /// Overrides gravity, in metres per second².
+    pub fn with_gravity(mut self, gravity: Vector2<f32>) -> Self {
+        self.gravity = gravity;
+        self
+    }
+
+    /// Overrides the fixed simulation rate.
+    pub fn with_rate_hz(mut self, rate_hz: f32) -> Self {
+        self.rate_hz = rate_hz;
+        self
+    }
+
+    /// Overrides the screen pixels per world metre.
+    pub fn with_pixels_per_meter(mut self, pixels_per_meter: f32) -> Self {
+        self.pixels_per_meter = pixels_per_meter;
+        self
+    }
+}
+
+impl Module for PhysicsModule2D {
+    fn setup(&self, ecs: &mut World, _device: &Device, _queue: &Queue) -> Vec<Box<dyn System>> {
+        let mut physics = PhysicsWorld2D::new();
+        physics.set_gravity(self.gravity);
+        physics.set_pixels_per_meter(self.pixels_per_meter);
+        *physics.clock_mut() = FixedStep::new(self.rate_hz);
+
+        ecs.insert_resource(physics);
+
+        vec![Box::new(PhysicsSystem2D::new())]
+    }
+}
+
+/// Drives one frame of 2D physics.
+///
+/// The phases always run in order — register, prepare, step, writeback — inside
+/// a single system, so there are no cross-set ordering hazards to configure.
+#[derive(Default)]
+pub struct PhysicsSystem2D {
+    access: ComponentAccess,
+}
+
+impl PhysicsSystem2D {
+    pub fn new() -> Self {
+        Self {
+            access: ComponentAccess::new()
+                .writes::<PhysicsWorld2D>()
+                .writes::<Transform2D>()
+                .writes::<PhysicsPose2DComponent>(),
+        }
+    }
+}
+
+impl System for PhysicsSystem2D {
+    fn name(&self) -> &str {
+        "sys_physics_2d"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, commands: &mut Commands) {
+        let Some(mut physics) = world.get_resource_mut::<PhysicsWorld2D>() else {
+            return;
+        };
+        let physics = &mut *physics;
+
+        register_bodies(world, physics, commands);
+        prepare_bodies(world, physics, commands);
+
+        let frame_time = world
+            .get_resource::<DeltaTime>()
+            .map_or(0.0, |delta| delta.0 as f32);
+        let steps = physics.clock_mut().advance(frame_time);
+        for _ in 0..steps {
+            physics.step();
+        }
+
+        writeback_poses(world, physics);
+    }
+}
+
+/// Ensures every entity with a [`RigidBody2D`] has a backend body and collider.
+fn register_bodies(world: &World, physics: &mut PhysicsWorld2D, commands: &mut Commands) {
+    // Despawned entities must not leave stale bodies behind.
+    physics.retain_entities(|entity| world.is_valid(entity));
+
+    let entities: Vec<_> = world.entities().collect();
+    let bodies = world.get_component_store::<RigidBody2D>();
+    let transforms = world.get_component_store::<Transform2D>();
+    let colliders = world.get_component_store::<Collider2D>();
+    let shapes = world.get_component_store::<Shape2D>();
+
+    let Some(bodies) = bodies else {
+        return;
+    };
+
+    for entity in entities {
+        if physics.handle_for(entity).is_some() {
+            continue;
+        }
+
+        let Some(body) = bodies.get_component(entity.index) else {
+            continue;
+        };
+
+        let pose = transforms
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .map(|transform| {
+                PhysicsPose2D::new(
+                    Point2::new(transform.position.x, transform.position.y),
+                    transform.rotation,
+                )
+            })
+            .unwrap_or_default();
+
+        if physics.insert_body(entity, body, pose).is_none() {
+            continue;
+        }
+
+        // The pose store is created on the first attach. Queueing it here means
+        // writeback can find the store from the next frame onwards.
+        commands.attach_component(&entity, PhysicsPose2DComponent::new(pose));
+
+        let collider = colliders
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .cloned()
+            .or_else(|| {
+                shapes
+                    .as_ref()
+                    .and_then(|store| store.get_component(entity.index))
+                    .map(Collider2D::from_shape)
+            });
+
+        if let Some(collider) = collider {
+            physics.attach_collider(entity, &collider);
+        }
+    }
+}
+
+/// Applies gameplay intent: teleports, kinematic targets, and velocities.
+fn prepare_bodies(world: &World, physics: &mut PhysicsWorld2D, commands: &mut Commands) {
+    let entities: Vec<_> = world.entities().collect();
+    let teleports = world.get_component_store::<TeleportRequest2D>();
+    let targets = world.get_component_store::<KinematicTarget2D>();
+    let velocities = world.get_component_store::<Velocity2D>();
+
+    for entity in &entities {
+        if let Some(request) = teleports
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+        {
+            physics.teleport(*entity, request.pose);
+            // Consume the request so the next frame cannot replay it.
+            commands.detach_component::<TeleportRequest2D>(entity);
+        }
+
+        if let Some(target) = targets
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+        {
+            physics.set_kinematic_target(*entity, target.pose);
+        }
+    }
+
+    for entity in &entities {
+        if let Some(velocity) = velocities
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+        {
+            physics.set_velocity(*entity, velocity.linear, velocity.angular);
+        }
+    }
+}
+
+/// Pushes confirmed poses into the ECS and writes the interpolated render pose.
+fn writeback_poses(world: &World, physics: &PhysicsWorld2D) {
+    let alpha = physics.clock().alpha();
+    let entities: Vec<_> = world.entities().collect();
+
+    let mut poses = match world.get_component_store_mut::<PhysicsPose2DComponent>() {
+        Some(store) => store,
+        None => return,
+    };
+    let mut transforms = world.get_component_store_mut::<Transform2D>();
+
+    for entity in entities {
+        let Some(pose) = physics.pose(entity) else {
+            continue;
+        };
+
+        if poses.get_component(entity.index).is_none() {
+            poses
+                .get_mut_store()
+                .attach(entity.index, PhysicsPose2DComponent::new(pose));
+        }
+
+        let Some(history) = poses.get_component_mut(entity.index) else {
+            continue;
+        };
+        if history.0.current() != pose {
+            history.0.push(pose);
+        }
+        let render = history.0.interpolated(alpha);
+
+        if let Some(transform) = transforms
+            .as_mut()
+            .and_then(|store| store.get_component_mut(entity.index))
+        {
+            transform.position = Vector2::new(render.position.x, render.position.y);
+            transform.rotation = render.rotation;
+        }
+    }
+}
