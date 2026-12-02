@@ -21,6 +21,17 @@ pub fn generate_project(project_dir: &Path, config: &ProjectConfig) -> Result<()
     fs::write(project_dir.join("Assets").join(".gitkeep"), "")
         .context("Failed to write Assets/.gitkeep")?;
 
+    // Assets/Sources holds authoring files that `ignit convert` turns into
+    // runtime glTF under Assets/Models. Both are created up front so projects
+    // can drop files in without creating the layout by hand.
+    for directory in ["Sources", "Models"] {
+        let path = project_dir.join("Assets").join(directory);
+        fs::create_dir_all(&path)
+            .with_context(|| format!("Failed to create {}", path.display()))?;
+        fs::write(path.join(".gitkeep"), "")
+            .with_context(|| format!("Failed to write {}/.gitkeep", path.display()))?;
+    }
+
     // The all-in-one template ships its own scene and helmet model. Embedding
     // them keeps generated projects runnable when the CLI was installed from a
     // git checkout, where no Examples/ directory exists on disk.
@@ -170,6 +181,15 @@ fn generate_cargo_toml(project_dir: &Path, config: &ProjectConfig) -> Result<()>
 fn generate_ignit_toml(project_dir: &Path, config: &ProjectConfig) -> Result<()> {
     let content = format!(
         r#"[ignit]
+
+[assets]
+# Authoring files in Assets/Sources are converted to runtime glTF in
+# Assets/Models by `ignit convert` (also run by `ignit build`/`ignit run`).
+# Omit blender_version to use the CLI's default LTS build.
+# blender_version = "4.5"
+# blender_path = "/usr/bin/blender"
+# sources_dir = "Assets/Sources"
+# models_dir = "Assets/Models"
 
 [android]
 # SDK versions are filled in on the first `ignit build android`.

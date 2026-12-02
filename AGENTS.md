@@ -194,7 +194,15 @@ Every example owns the assets it needs; there is no repository-wide `Assets/` tr
 |------|----------|
 | `Examples/all-in-one/Assets/` | Scene, PBR helmet, and animated Fox variants used by the all-in-one example. |
 
-Asset export is no longer part of the build. `cargo build` does not require Blender or any generated model files.
+Asset conversion is driven by the CLI, never by `build.rs`.
+
+- `Assets/Sources/` holds authoring inputs: `.blend`, FBX, OBJ, glTF/GLB, DAE, STL, PLY, USD, ABC, and X3D.
+- `Assets/Models/` holds finished runtime glTF assets. Files that need no conversion live here directly.
+- `ignit convert` scans `Assets/Sources/`, exports to `Assets/Models/`, and also accepts an explicit file or directory. It defaults to GLB; a sibling `<name>.<ext>.toml` can select `gltf` or `gltf+bin`, override the output path, or change Blender export options.
+- `ignit build` and `ignit run` convert stale assets before invoking Cargo, Gradle, or `xcodebuild`. `--skip-assets` and `IGNIT_SKIP_ASSET_CONVERSION=1` bypass the check.
+- Blender is resolved from `--blender`, `BLENDER`, `[assets] blender_path`, the managed cache, or `PATH`. The CLI can download a pinned LTS build into `<cache>/Ignit/blender`; non-interactive runs need `IGNIT_BLENDER_AUTO_INSTALL=1` or an existing Blender.
+- `Assets/Sources/` is excluded from Android APKs and iOS app bundles.
+- `cargo build` still does not require Blender or any generated model files.
 
 ### Examples
 
@@ -250,7 +258,12 @@ ignit init my-game --template all-in-one --android --ios
 ignit init-android
 ignit init-ios
 
-# Build and run (desktop is the default)
+# Convert authoring assets in Assets/Sources into glTF under Assets/Models
+ignit convert
+ignit convert Assets/Sources/Props/Crate.fbx
+ignit convert --check
+
+# Build and run (desktop is the default); stale assets are converted first
 ignit build
 ignit build android --release
 ignit build ios
@@ -261,6 +274,7 @@ ignit run ios --device "<simulator-udid>"
 - `init` supports the `minimal-3d`, `all-in-one`, and `minimal-2d` templates and defaults to the published `ignit` crate. The interactive engine-source menu also offers Forgejo `main`, the GitHub mirror `main`, a custom git repository, and a local checkout; `--engine-repo`, `--engine-branch`, and `--engine-path` override the menu. `--android` and `--ios` generate the native projects during `init`; otherwise `ignit build`/`ignit run` for those platforms generates them on demand.
 - The CLI writes `Ignit.toml` for Android and iOS packaging/deployment settings. Missing SDK and deployment-target values are filled in when `build`/`run` generates a platform project (asked for in a terminal, defaults in non-interactive runs) and written back to `Ignit.toml`. The engine source is recorded in the generated `Cargo.toml`; the optional engine fields in `Ignit.toml` are only defaults for `init`.
 - iOS support is simulator-only: `ignit build ios` targets the simulator, `ignit run ios --device` selects a simulator UDID, and physical-device builds and signing are not wired up. Generated iOS app crates need `staticlib` in the `[lib] crate-type`.
+- `ignit convert` is the asset pipeline: it walks `Assets/Sources/`, runs Blender headlessly, validates the result, and atomically writes `Assets/Models/`. Per-file `.toml` files configure format, output, and export options. `build`/`run` call the same conversion step first.
 - Template app sources live in `Examples/`; publishable copies live in `Crates/cli/src/template/app/` and are checked by `test-templates.sh`. The generators live in `Crates/cli/src/init/`. Platform scaffolding lives in `Crates/cli/src/template/`.
 - Generated projects are plain Cargo projects; there is no generated dev shell or direnv setup.
 - When changing CLI behavior or templates, test the generated project end to end, not only the CLI crate.
@@ -348,6 +362,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **There is no `ignit_shaders` crate.** Use the `ignit_shader_*` family.
 - **`ignit_ecs` lives in `Crates/ecs`.**
 - **Examples own their assets.** There is no repository-wide `Assets/` tree; the all-in-one example keeps its scene and models under `Examples/all-in-one/Assets/`.
+- **`Assets/Sources` is authoring-only.** It is excluded from Android and iOS bundles; finished glTF belongs in `Assets/Models`.
 - **The shadow depth shader is embedded.** It lives in `Crates/shadow/src/shadow_depth.wgsl`.
 - **iOS is simulator-only.** `ignit build ios` builds for the iOS Simulator, and `ignit run ios --device` takes a simulator UDID, not a physical device. Device builds and code signing are not wired up; macOS with Xcode is required and engine rendering on iOS is not verified yet. iOS app crates need `staticlib` in `[lib] crate-type`.
 - **`App` state hooks.** `CombinedModule` forwards `setup` and `register_overlays`, but not per-module `save_state`/`restore_state`/`clear_state`.
@@ -367,6 +382,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/cli/src/main.rs` | CLI commands and desktop/Android/iOS dispatch. |
 | `Crates/cli/src/init/mod.rs` | Project scaffolding flow. |
 | `Crates/cli/src/init/template.rs` | Generated project files (Cargo, config, sources). |
+| `Crates/cli/src/assets/` | Blender-backed asset conversion, discovery, validation, and managed Blender installs. |
 | `Crates/cli/src/ios/project.rs` | iOS Xcode project generation from `Crates/cli/src/template/ios/project.pbxproj`. |
 | `Ignit.toml` | Engine, Android, and iOS project configuration for the CLI. |
 | `Crates/app/src/module.rs` | `Module` lifecycle, including the `ui_systems` hook. |

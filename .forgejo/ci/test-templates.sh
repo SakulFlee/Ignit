@@ -56,12 +56,24 @@ for template in minimal-3d all-in-one minimal-2d; do
         --project-path "$project" \
         --engine-path "$ROOT"
 
-    for file in Cargo.toml Ignit.toml src/lib.rs src/main.rs Assets/.gitkeep; do
+    for file in \
+        Cargo.toml \
+        Ignit.toml \
+        src/lib.rs \
+        src/main.rs \
+        Assets/.gitkeep \
+        Assets/Sources/.gitkeep \
+        Assets/Models/.gitkeep; do
         if [[ ! -e "$project/$file" ]]; then
             echo "Missing generated file: $project/$file" >&2
             exit 1
         fi
     done
+
+    if ! grep -q '^\[assets\]' "$project/Ignit.toml"; then
+        echo "Generated Ignit.toml is missing the [assets] section" >&2
+        exit 1
+    fi
 
     if [[ "$template" == "all-in-one" ]]; then
         for file in src/custom_shader.wgsl Assets/Scenes/procgeo_demo.ron Assets/Models/DamagedHelmet.glb; do

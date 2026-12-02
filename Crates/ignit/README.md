@@ -103,6 +103,39 @@ cargo install ignit-cli
 ignit init my-game --template all-in-one
 ```
 
+### Asset conversion
+
+Authoring assets live in `Assets/Sources/`; `ignit convert` exports them to
+glTF under `Assets/Models/`. It accepts Blender projects and common interchange
+formats (FBX, OBJ, glTF/GLB, DAE, STL, PLY, USD, ABC, and X3D) and writes GLB by
+default.
+
+```shell
+ignit convert                              # convert stale inputs
+ignit convert Assets/Sources/Crate.fbx     # convert one file
+ignit convert --check                      # report stale outputs
+```
+
+Each input can have a sibling `<name>.<ext>.toml` for overrides:
+
+```toml
+format = "glb"                 # glb | gltf | gltf+bin
+# output = "Models/Crate.glb"  # relative to Assets/
+
+[blender.export]
+cameras = true
+lights = true
+animations = true
+apply_modifiers = true
+```
+
+`ignit build` and `ignit run` convert stale assets before building; pass
+`--skip-assets` to bypass the check. The CLI uses an existing Blender, or
+downloads a pinned LTS build into the Ignit cache when needed. Set
+`blender_version` or `blender_path` in the `[assets]` section of `Ignit.toml` to
+choose a specific installation. Files in `Assets/Models/` that already are
+finished glTF are shipped directly and never converted.
+
 To use the engine in your own project, add the published facade crate:
 
 ```toml

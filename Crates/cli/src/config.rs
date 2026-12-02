@@ -9,6 +9,7 @@ pub struct IgnitConfig {
     pub ignit: Option<IgnitGeneral>,
     pub android: Option<AndroidConfig>,
     pub ios: Option<IosConfig>,
+    pub assets: Option<AssetsConfig>,
 }
 
 impl IgnitConfig {
@@ -31,6 +32,37 @@ impl IgnitGeneral {
 
     pub fn engine_branch(&self) -> &str {
         self.engine_branch.as_deref().unwrap_or("main")
+    }
+}
+
+/// Optional `[assets]` settings in `Ignit.toml`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct AssetsConfig {
+    /// Blender version to use, for example `4.5`. Omit to use the CLI default.
+    pub blender_version: Option<String>,
+    /// Explicit Blender executable. `--blender` and `BLENDER` take precedence.
+    pub blender_path: Option<String>,
+    /// Directory scanned for conversion inputs. Defaults to `Assets/Sources`.
+    pub sources_dir: Option<String>,
+    /// Directory receiving converted glTF files. Defaults to `Assets/Models`.
+    pub models_dir: Option<String>,
+}
+
+impl AssetsConfig {
+    pub fn blender_version(&self) -> Option<&str> {
+        self.blender_version.as_deref()
+    }
+
+    pub fn blender_path(&self) -> Option<&str> {
+        self.blender_path.as_deref()
+    }
+
+    pub fn sources_dir(&self) -> Option<&str> {
+        self.sources_dir.as_deref()
+    }
+
+    pub fn models_dir(&self) -> Option<&str> {
+        self.models_dir.as_deref()
     }
 }
 
@@ -196,6 +228,11 @@ pub fn load_config() -> Result<IgnitConfig> {
     let config: IgnitConfig = toml::from_str(&content).context("Failed to parse Ignit.toml")?;
 
     Ok(config)
+}
+
+/// Load the optional `[assets]` section with defaults.
+pub fn load_assets_config() -> Result<AssetsConfig> {
+    Ok(load_config()?.assets.unwrap_or_default())
 }
 
 /// Load Android config with defaults

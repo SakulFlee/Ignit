@@ -1676,6 +1676,7 @@ dependencies = [
  "inquire",
  "serde",
  "serde_json",
+ "sha2",
  "tar",
  "toml",
  "ureq",
