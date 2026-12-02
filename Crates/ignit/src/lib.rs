@@ -14,6 +14,11 @@ pub use ignit_ecs as ecs;
 pub use ignit_ecs_bridge as ecs_bridge;
 pub use ignit_file_manager as file_manager;
 pub use ignit_importer_gltf as importer;
+pub use ignit_physics as physics;
+#[cfg(feature = "physics2d")]
+pub use ignit_physics_2d as physics_2d;
+#[cfg(feature = "physics3d")]
+pub use ignit_physics_3d as physics_3d;
 pub use ignit_procgeo as procgeo;
 pub use ignit_renderer as renderer;
 pub use ignit_resources as resources;

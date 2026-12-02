@@ -43,6 +43,11 @@ pollster = "1.0"
 rayon = "1.10"
 wasm-bindgen-rayon = "1.2"
 
+# Physics backends. Rapier has broken between minor versions, so the version is
+# pinned exactly instead of using a caret range.
+rapier2d = { version = "=0.36.1" }
+rapier3d = { version = "=0.36.1" }
+
 # Procedural macros (ignit_macros)
 proc-macro2 = "1.0"
 quote = "1.0"

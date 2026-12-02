@@ -1,0 +1,46 @@
+//! # Ignit Physics
+//!
+//! Backend-agnostic foundation shared by the 2D and 3D physics backends.
+//!
+//! This crate deliberately has **no Rapier dependency**. It defines the stable
+//! public surface that both backends agree on:
+//!
+//! - [`fixed_step`] — a fixed-timestep accumulator with interpolation alpha
+//! - [`handles`] — entity-to-handle registration with stale-handle safety
+//! - [`pose`] — pose ownership, previous/current history, and interpolation
+//! - [`layers`] — collision membership and filter masks
+//! - [`events`] — collision and contact event payloads
+//! - [`queries`] — query filters and hits
+//! - [`debug`] — a runtime-switchable debug line collector
+//!
+//! ## Dependency direction
+//!
+//! ```text
+//! ignit_physics        (this crate: types only, no engine or backend deps)
+//!   ^          ^
+//!   |          |
+//! ignit_physics_2d  ignit_physics_3d      (Rapier 2D / 3D backends)
+//!   ^          ^
+//!   |          |
+//! ignit (facade, behind the physics2d / physics3d features)
+//! ```
+//!
+//! Backends depend on this crate, the facade optionally depends on the
+//! backends, and this crate never depends on either. Rapier types stay inside
+//! the backend crates.
+
+pub mod debug;
+pub mod events;
+pub mod fixed_step;
+pub mod handles;
+pub mod layers;
+pub mod pose;
+pub mod queries;
+
+pub use debug::{DebugLine2D, DebugLine3D, DebugLines};
+pub use events::{CollisionPhase, PhysicsCollisionEvent, PhysicsContactEvent};
+pub use fixed_step::FixedStep;
+pub use handles::{HandleRegistry, PhysicsHandle};
+pub use layers::CollisionLayers;
+pub use pose::{BodyKind, Interpolate, PhysicsPose2D, PhysicsPose3D, PoseHistory, PoseOwnership};
+pub use queries::{QueryFilter, QueryHit};
