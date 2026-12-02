@@ -456,7 +456,6 @@ pub fn list_row(id: impl Into<String>, value: impl Into<String>, selected: bool)
         .focusable()
         .style(style.padding_text(UiTextStyle {
             size: 12.0,
-            ellipsis: true,
             ..Default::default()
         }))
 }

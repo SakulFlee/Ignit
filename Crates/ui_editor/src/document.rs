@@ -602,8 +602,9 @@ impl EditorDocument for UiEditorDocument {
 
     fn outliner(&self) -> Vec<OutlinerItem> {
         let mut items = Vec::new();
-        for root in &self.document.roots {
-            flatten_outliner(root, 0, &mut items);
+        let root_count = self.document.roots.len();
+        for (index, root) in self.document.roots.iter().enumerate() {
+            flatten_outliner(root, 0, &[], index + 1 == root_count, &mut items);
         }
         items
     }
@@ -1273,7 +1274,13 @@ fn length_value(value: UiLengthPercentage) -> f64 {
     }
 }
 
-fn flatten_outliner(node: &UiDocumentNode, depth: usize, out: &mut Vec<OutlinerItem>) {
+fn flatten_outliner(
+    node: &UiDocumentNode,
+    depth: usize,
+    ancestors_last: &[bool],
+    is_last: bool,
+    out: &mut Vec<OutlinerItem>,
+) {
     let label = node
         .text
         .as_ref()
@@ -1283,9 +1290,20 @@ fn flatten_outliner(node: &UiDocumentNode, depth: usize, out: &mut Vec<OutlinerI
         .unwrap_or_else(|| node.id.to_string());
     let mut item = OutlinerItem::new(node.id.to_string(), label, depth);
     item.has_children = !node.children.is_empty();
+    item.is_last = is_last;
+    item.ancestors_last = ancestors_last.to_vec();
     out.push(item);
-    for child in &node.children {
-        flatten_outliner(child, depth + 1, out);
+
+    let mut child_ancestors = ancestors_last.to_vec();
+    child_ancestors.push(is_last);
+    for (index, child) in node.children.iter().enumerate() {
+        flatten_outliner(
+            child,
+            depth + 1,
+            &child_ancestors,
+            index + 1 == node.children.len(),
+            out,
+        );
     }
 }
 

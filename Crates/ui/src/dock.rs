@@ -1047,53 +1047,54 @@ fn ensure_strip(
     active: usize,
 ) -> Entity {
     let strip_id: UiId = format!("__dock_tabs:{key}").into();
-    let entity = world
+    let existing = world
         .get_resource::<UiForest>()
-        .and_then(|forest| forest.find(&strip_id))
-        .unwrap_or_else(|| {
-            let entity = world.spawn_entity();
-            let mut node = UiNode::new(strip_id.clone());
-            node.parent = Some(host);
-            world
-                .attach_component(&entity, node)
-                .expect("dock strip entity");
-            world
-                .attach_component(
-                    &entity,
-                    UiLayout::default().absolute().inset(UiEdges {
-                        left: UiDimension::Length(rect.x),
-                        right: UiDimension::Auto,
-                        top: UiDimension::Length(rect.y),
-                        bottom: UiDimension::Auto,
-                    }),
-                )
-                .expect("dock strip entity");
-            world
-                .attach_component(
-                    &entity,
-                    UiStyle::default().background(UiColor::token("surface")),
-                )
-                .expect("dock strip entity");
-            world
-                .attach_component(&entity, UiDirty::ALL)
-                .expect("dock strip entity");
-            world
-                .attach_component(&entity, UiInteraction::default())
-                .expect("dock strip entity");
-            world
-                .attach_component(&entity, UiWidget::new(UiWidgetSpec::Divider))
-                .expect("dock strip entity");
-            if let Some(mut forest) = world.get_resource_mut::<UiForest>() {
-                forest.insert(strip_id.clone(), entity);
-            }
-            if let Some(store) = world.get_component_store_mut::<UiNode>()
-                && let Some(parent) = store.get_mut_store().get_component_mut(host.index)
-                && !parent.children.contains(&entity)
-            {
-                parent.children.push(entity);
-            }
-            entity
-        });
+        .and_then(|forest| forest.find(&strip_id));
+    let created = existing.is_none();
+    let entity = existing.unwrap_or_else(|| {
+        let entity = world.spawn_entity();
+        let mut node = UiNode::new(strip_id.clone());
+        node.parent = Some(host);
+        world
+            .attach_component(&entity, node)
+            .expect("dock strip entity");
+        world
+            .attach_component(
+                &entity,
+                UiLayout::default().absolute().inset(UiEdges {
+                    left: UiDimension::Length(rect.x),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(rect.y),
+                    bottom: UiDimension::Auto,
+                }),
+            )
+            .expect("dock strip entity");
+        world
+            .attach_component(
+                &entity,
+                UiStyle::default().background(UiColor::token("surface")),
+            )
+            .expect("dock strip entity");
+        world
+            .attach_component(&entity, UiDirty::ALL)
+            .expect("dock strip entity");
+        world
+            .attach_component(&entity, UiInteraction::default())
+            .expect("dock strip entity");
+        world
+            .attach_component(&entity, UiWidget::new(UiWidgetSpec::Divider))
+            .expect("dock strip entity");
+        if let Some(mut forest) = world.get_resource_mut::<UiForest>() {
+            forest.insert(strip_id.clone(), entity);
+        }
+        if let Some(store) = world.get_component_store_mut::<UiNode>()
+            && let Some(parent) = store.get_mut_store().get_component_mut(host.index)
+            && !parent.children.contains(&entity)
+        {
+            parent.children.push(entity);
+        }
+        entity
+    });
 
     let titles: Vec<String> = tabs.iter().map(|id| window_title(world, id)).collect();
     let widget = UiWidgetSpec::Tabs {
@@ -1101,11 +1102,14 @@ fn ensure_strip(
         active: active.min(tabs.len().saturating_sub(1)),
         contents: tabs.to_vec(),
     };
+    let mut changed = created;
     if let Some(store) = world.get_component_store_mut::<UiWidget>()
         && let Some(current) = store.get_mut_store().get_component_mut(entity.index)
+        && (current.spec != widget || current.raise != 10_000)
     {
         current.spec = widget;
         current.raise = 10_000;
+        changed = true;
     }
     let layout = UiLayout::default()
         .absolute()
@@ -1122,8 +1126,25 @@ fn ensure_strip(
             top: crate::layout::UiLengthPercentage::Zero,
             bottom: crate::layout::UiLengthPercentage::Zero,
         });
-    let _ = world.attach_component(&entity, layout);
-    mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
+    let layout_changed = world
+        .get_component_store::<UiLayout>()
+        .and_then(|store| {
+            store.get_component(entity.index).map(|current| {
+                current.inset.left != layout.inset.left
+                    || current.inset.top != layout.inset.top
+                    || current.width != layout.width
+                    || current.height != layout.height
+                    || current.padding != layout.padding
+            })
+        })
+        .unwrap_or(true);
+    if layout_changed {
+        let _ = world.attach_component(&entity, layout);
+        changed = true;
+    }
+    if changed {
+        mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
+    }
     entity
 }
 
@@ -1454,17 +1475,16 @@ pub fn interact(world: &mut World, input: &UiInputState) {
 }
 
 fn start_interaction(world: &mut World, input: &UiInputState) {
-    let Some(state) = world.get_resource::<UiDockState>() else {
-        return;
-    };
     let point = input.pointer;
-    if let Some(splitter) = state
-        .regions
-        .splitters
-        .iter()
-        .find(|splitter| splitter.rect.contains(point))
-        .cloned()
-    {
+    let splitter = world.get_resource::<UiDockState>().and_then(|state| {
+        state
+            .regions
+            .splitters
+            .iter()
+            .find(|splitter| splitter.rect.contains(point))
+            .cloned()
+    });
+    if let Some(splitter) = splitter {
         let horizontal = splitter.axis.is_horizontal();
         let start = if horizontal { point.x } else { point.y };
         if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
@@ -1482,19 +1502,25 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
     }
 
     // Tab strip interactions: ctrl-click closes, drag reorders.
-    for leaf in &state.regions.leaves {
-        if leaf.tabs.len() < 2 || leaf.is_viewport {
-            continue;
-        }
-        let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
-        if !strip.contains(point) {
-            continue;
-        }
-        let tab_width = strip.width / leaf.tabs.len() as f32;
-        let index = ((point.x - strip.x) / tab_width).floor().max(0.0) as usize;
-        let index = index.min(leaf.tabs.len().saturating_sub(1));
+    let tab_hit = world.get_resource::<UiDockState>().and_then(|state| {
+        state.regions.leaves.iter().find_map(|leaf| {
+            if leaf.tabs.len() < 2 || leaf.is_viewport {
+                return None;
+            }
+            let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
+            if !strip.contains(point) {
+                return None;
+            }
+            let tab_width = strip.width / leaf.tabs.len() as f32;
+            let index = ((point.x - strip.x) / tab_width).floor().max(0.0) as usize;
+            Some((
+                leaf.path.clone(),
+                index.min(leaf.tabs.len().saturating_sub(1)),
+            ))
+        })
+    });
+    if let Some((path, index)) = tab_hit {
         if input.modifiers.ctrl {
-            let path = leaf.path.clone();
             if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
                 state.layout.close_tab(&path, index);
                 state.layout_dirty = true;
@@ -1503,7 +1529,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
         }
         if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
             state.tab_drag = Some(TabDrag {
-                path: leaf.path.clone(),
+                path,
                 from: index,
                 start: point,
                 moved: false,
@@ -1512,7 +1538,8 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
         return;
     }
 
-    if let Some((window, rect)) = top_floating_at(world, point)
+    let floating = top_floating_at(world, point);
+    if let Some((window, rect)) = floating
         && point.y <= rect.y + TAB_STRIP_HEIGHT
         && let Some(mut state) = world.get_resource_mut::<UiDockState>()
     {
@@ -1525,10 +1552,10 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
 }
 
 fn update_interaction(world: &mut World, input: &UiInputState) {
-    let Some(state) = world.get_resource::<UiDockState>() else {
-        return;
-    };
-    match &state.drag {
+    let drag = world
+        .get_resource::<UiDockState>()
+        .and_then(|state| state.drag.clone());
+    match drag {
         Some(DockDrag::Splitter {
             path,
             start,
@@ -1538,13 +1565,6 @@ fn update_interaction(world: &mut World, input: &UiInputState) {
             max_ratio,
             horizontal,
         }) => {
-            let path = path.clone();
-            let start = *start;
-            let base_ratio = *base_ratio;
-            let total = *total;
-            let min_ratio = *min_ratio;
-            let max_ratio = *max_ratio;
-            let horizontal = *horizontal;
             let current = if horizontal {
                 input.pointer.x
             } else {
@@ -1567,7 +1587,10 @@ fn update_interaction(world: &mut World, input: &UiInputState) {
             }
         }
         None => {
-            if let Some(tab) = &state.tab_drag
+            let tab_drag = world
+                .get_resource::<UiDockState>()
+                .and_then(|state| state.tab_drag.clone());
+            if let Some(tab) = tab_drag
                 && input.primary_down
             {
                 let dx = input.pointer.x - tab.start.x;
@@ -1593,23 +1616,25 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
 
     if let Some(tab_drag) = tab_drag
         && tab_drag.moved
-        && let Some(leaf) = world.get_resource::<UiDockState>().and_then(|state| {
+    {
+        let leaf = world.get_resource::<UiDockState>().and_then(|state| {
             state
                 .regions
                 .leaves
                 .iter()
                 .find(|leaf| leaf.path == tab_drag.path)
                 .cloned()
-        })
-    {
-        let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
-        let tab_width = strip.width / leaf.tabs.len().max(1) as f32;
-        let to = (((input.pointer.x - strip.x) / tab_width).floor().max(0.0) as usize)
-            .min(leaf.tabs.len().saturating_sub(1));
-        if let Some(mut state) = world.get_resource_mut::<UiDockState>()
-            && state.layout.reorder_tab(&tab_drag.path, tab_drag.from, to)
-        {
-            state.layout_dirty = true;
+        });
+        if let Some(leaf) = leaf {
+            let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
+            let tab_width = strip.width / leaf.tabs.len().max(1) as f32;
+            let to = (((input.pointer.x - strip.x) / tab_width).floor().max(0.0) as usize)
+                .min(leaf.tabs.len().saturating_sub(1));
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>()
+                && state.layout.reorder_tab(&tab_drag.path, tab_drag.from, to)
+            {
+                state.layout_dirty = true;
+            }
         }
     }
 
@@ -1622,10 +1647,19 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
     if !moved {
         return;
     }
-    let Some(state) = world.get_resource::<UiDockState>() else {
-        return;
+    let (bounds, viewport, leaf) = {
+        let Some(state) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        let bounds = host_view_rect(world, &state).unwrap_or_default();
+        let leaf = state
+            .regions
+            .leaves
+            .iter()
+            .find(|leaf| !leaf.is_viewport && leaf.rect.contains(input.pointer))
+            .cloned();
+        (bounds, state.regions.viewport, leaf)
     };
-    let bounds = host_view_rect(world, &state).unwrap_or_default();
     let point = input.pointer;
     if !bounds.contains(point) {
         if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
@@ -1633,7 +1667,7 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
         }
         return;
     }
-    if let Some(viewport) = state.regions.viewport
+    if let Some(viewport) = viewport
         && viewport.contains(point)
     {
         let edge_x = (viewport.width * 0.2).max(24.0);
@@ -1665,12 +1699,7 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
         }
         return;
     }
-    if let Some(leaf) = state
-        .regions
-        .leaves
-        .iter()
-        .find(|leaf| !leaf.is_viewport && leaf.rect.contains(point))
-        .cloned()
+    if let Some(leaf) = leaf
         && let Some(mut state) = world.get_resource_mut::<UiDockState>()
         && state.layout.add_tab(&leaf.path, window.clone()).is_ok()
     {
@@ -1824,5 +1853,81 @@ mod tests {
         let inset = UiViewportRect::from_rect(UiRect::new(200.0, 0.0, 1080.0, 600.0));
         assert!(!inset.is_full(1280.0, 720.0));
         assert_eq!(inset.aspect(), Some(1.8));
+    }
+
+    #[test]
+    fn splitter_press_and_release_do_not_deadlock() {
+        let mut world = World::new();
+        let mut state = UiDockState::default();
+        state.enabled = true;
+        state.regions.splitters.push(UiDockSplitter {
+            path: Vec::new(),
+            axis: UiDockAxis::Horizontal,
+            rect: UiRect::new(97.0, 0.0, 6.0, 600.0),
+            ratio: 0.5,
+            total: 600.0,
+            min_ratio: 0.1,
+            max_ratio: 0.9,
+        });
+        world.insert_resource(state);
+
+        let mut input = UiInputState {
+            pointer: UiPoint::new(100.0, 300.0),
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+        assert!(matches!(
+            world.get_resource::<UiDockState>().unwrap().drag,
+            Some(DockDrag::Splitter { .. })
+        ));
+
+        input.primary_pressed = false;
+        input.primary_down = false;
+        input.primary_released = true;
+        interact(&mut world, &input);
+        assert!(world.get_resource::<UiDockState>().unwrap().drag.is_none());
+    }
+
+    #[test]
+    fn tab_press_and_release_do_not_deadlock() {
+        let mut world = World::new();
+        let mut state = UiDockState::default();
+        state.enabled = true;
+        state.regions.leaves.push(UiDockRegion {
+            path: Vec::new(),
+            rect: UiRect::new(0.0, 0.0, 400.0, 300.0),
+            tabs: vec!["first".into(), "second".into()],
+            active: 0,
+            is_viewport: false,
+        });
+        world.insert_resource(state);
+
+        let mut input = UiInputState {
+            pointer: UiPoint::new(20.0, 10.0),
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+        assert!(
+            world
+                .get_resource::<UiDockState>()
+                .unwrap()
+                .tab_drag
+                .is_some()
+        );
+
+        input.primary_pressed = false;
+        input.primary_released = true;
+        interact(&mut world, &input);
+        assert!(
+            world
+                .get_resource::<UiDockState>()
+                .unwrap()
+                .tab_drag
+                .is_none()
+        );
     }
 }

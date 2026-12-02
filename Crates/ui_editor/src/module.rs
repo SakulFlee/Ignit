@@ -992,19 +992,21 @@ fn update_outline(world: &mut World, state: &EditorUiState) {
     else {
         return;
     };
-    if state.play_mode {
-        handle.set_visible(world, false);
+    let hide = state.play_mode
+        || world
+            .get_resource::<EditorShell>()
+            .and_then(|shell| shell.selection().primary().map(str::to_string))
+            .is_none();
+    if hide {
+        set_outline_visible(world, &handle, false);
         return;
     }
     let selection = world
         .get_resource::<EditorShell>()
-        .and_then(|shell| shell.selection().primary().map(str::to_string));
-    let Some(selection) = selection else {
-        handle.set_visible(world, false);
-        return;
-    };
+        .and_then(|shell| shell.selection().primary().map(str::to_string))
+        .unwrap_or_default();
     let Some(rect) = preview_rect(world, &selection) else {
-        handle.set_visible(world, false);
+        set_outline_visible(world, &handle, false);
         return;
     };
     let zoom = world
@@ -1017,19 +1019,41 @@ fn update_outline(world: &mut World, state: &EditorUiState) {
         rect.width * zoom,
         rect.height * zoom,
     );
-    handle.set_layout(
-        world,
-        UiLayout::default()
-            .absolute()
-            .inset(ignit_ui::UiEdges {
-                left: UiDimension::Length(rect.x),
-                right: UiDimension::Auto,
-                top: UiDimension::Length(rect.y),
-                bottom: UiDimension::Auto,
+    let target = UiLayout::default()
+        .absolute()
+        .inset(ignit_ui::UiEdges {
+            left: UiDimension::Length(rect.x),
+            right: UiDimension::Auto,
+            top: UiDimension::Length(rect.y),
+            bottom: UiDimension::Auto,
+        })
+        .size(rect.width.max(1.0), rect.height.max(1.0));
+    let changed = world
+        .get_component_store::<UiLayout>()
+        .and_then(|store| {
+            store.get_component(handle.entity.index).map(|layout| {
+                layout.inset.left != target.inset.left
+                    || layout.inset.top != target.inset.top
+                    || layout.width != target.width
+                    || layout.height != target.height
             })
-            .size(rect.width.max(1.0), rect.height.max(1.0)),
-    );
-    handle.set_visible(world, true);
+        })
+        .unwrap_or(true);
+    if changed {
+        handle.set_layout(world, target);
+    }
+    set_outline_visible(world, &handle, true);
+}
+
+fn set_outline_visible(world: &mut World, handle: &UiHandle, visible: bool) {
+    let current = world.get_component_store::<UiStyle>().and_then(|store| {
+        store
+            .get_component(handle.entity.index)
+            .and_then(|style| style.visible)
+    });
+    if current != Some(visible) {
+        handle.set_visible(world, visible);
+    }
 }
 
 fn update_toolbar_labels(world: &mut World, state: &EditorUiState) {
@@ -1143,11 +1167,14 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorUiState) {
 
 fn outliner_label(row: &ignit_editor::OutlinerItem) -> String {
     if row.depth == 0 {
-        format!("* {}", row.label)
-    } else {
-        let guides = "|  ".repeat(row.depth - 1);
-        format!("{guides}|- {}", row.label)
+        return format!("* {}", row.label);
     }
+    let mut prefix = String::new();
+    for ancestor_is_last in row.ancestors_last.iter().skip(1) {
+        prefix.push_str(if *ancestor_is_last { "   " } else { "|  " });
+    }
+    prefix.push_str(if row.is_last { "`- " } else { "|- " });
+    format!("{prefix}{}", row.label)
 }
 
 fn rebuild_inspector(world: &mut World, state: &mut EditorUiState) {
@@ -1859,6 +1886,26 @@ mod tests {
                 .len()
                 > before
         );
+    }
+
+    #[test]
+    fn outliner_labels_render_tree_guides() {
+        let mut root = ignit_editor::OutlinerItem::new("root", "root", 0);
+        root.is_last = true;
+        let mut first = ignit_editor::OutlinerItem::new("first", "first", 1);
+        first.is_last = false;
+        first.ancestors_last = vec![true];
+        let mut last = ignit_editor::OutlinerItem::new("last", "last", 1);
+        last.is_last = true;
+        last.ancestors_last = vec![true];
+        let mut nested = ignit_editor::OutlinerItem::new("nested", "nested", 2);
+        nested.is_last = true;
+        nested.ancestors_last = vec![true, false];
+
+        assert_eq!(outliner_label(&root), "* root");
+        assert_eq!(outliner_label(&first), "|- first");
+        assert_eq!(outliner_label(&last), "`- last");
+        assert_eq!(outliner_label(&nested), "|  `- nested");
     }
 
     #[test]

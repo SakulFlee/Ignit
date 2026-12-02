@@ -90,6 +90,94 @@ fn docked_tabs_let_the_tab_strip_control_visibility() {
 }
 
 #[test]
+fn dock_pointer_interactions_complete() {
+    let mut world = World::new();
+    ignit_ui::init(&mut world);
+    let mut dock = UiDockState::default();
+    install_dock_state(&mut dock, None);
+    world.insert_resource(dock);
+    let root = build_editor_chrome(1440.0, 900.0);
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut text = UiFallbackTextMeasure;
+    ignit_ui::update(&mut world, &mut text);
+
+    let splitter = world
+        .get_resource::<UiDockState>()
+        .unwrap()
+        .regions
+        .splitters
+        .first()
+        .cloned()
+        .expect("dock splitter");
+    let point = ignit_ui::UiPoint::new(
+        splitter.rect.x + splitter.rect.width * 0.5,
+        splitter.rect.y + splitter.rect.height * 0.5,
+    );
+    press(&mut world, &mut text, point);
+    release(&mut world, &mut text, point);
+
+    let outliner = {
+        let forest = world.get_resource::<UiForest>().unwrap();
+        forest.find(&"editor_outliner".into()).unwrap()
+    };
+    let title = {
+        let computed = world
+            .get_component_store::<ignit_ui::UiComputed>()
+            .unwrap()
+            .get_component(outliner.index)
+            .copied()
+            .unwrap()
+            .rect;
+        ignit_ui::UiPoint::new(title_center_x(&computed), computed.y + 10.0)
+    };
+    press(&mut world, &mut text, title);
+    let moved = ignit_ui::UiPoint::new(title.x + 24.0, title.y + 24.0);
+    move_pointer(&mut world, &mut text, moved);
+    release(&mut world, &mut text, moved);
+}
+
+fn title_center_x(rect: &ignit_ui::UiRect) -> f32 {
+    rect.x + rect.width * 0.5
+}
+
+fn press(world: &mut World, text: &mut UiFallbackTextMeasure, point: ignit_ui::UiPoint) {
+    let mut input = world
+        .get_resource::<ignit_ui::UiInputState>()
+        .map(|input| (*input).clone())
+        .unwrap_or_default();
+    input.pointer = point;
+    input.primary_pressed = true;
+    input.primary_down = true;
+    world.insert_resource(input);
+    ignit_ui::update(world, text);
+}
+
+fn move_pointer(world: &mut World, text: &mut UiFallbackTextMeasure, point: ignit_ui::UiPoint) {
+    let mut input = world
+        .get_resource::<ignit_ui::UiInputState>()
+        .map(|input| (*input).clone())
+        .unwrap_or_default();
+    input.pointer = point;
+    input.primary_pressed = false;
+    input.primary_down = true;
+    world.insert_resource(input);
+    ignit_ui::update(world, text);
+}
+
+fn release(world: &mut World, text: &mut UiFallbackTextMeasure, point: ignit_ui::UiPoint) {
+    let mut input = world
+        .get_resource::<ignit_ui::UiInputState>()
+        .map(|input| (*input).clone())
+        .unwrap_or_default();
+    input.pointer = point;
+    input.primary_pressed = false;
+    input.primary_down = false;
+    input.primary_released = true;
+    world.insert_resource(input);
+    ignit_ui::update(world, text);
+}
+
+#[test]
 fn editor_panels_are_positioned_by_the_dock_tree() {
     let mut world = World::new();
     ignit_ui::init(&mut world);

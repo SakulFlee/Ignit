@@ -109,6 +109,12 @@ pub struct OutlinerItem {
     /// Zero-based nesting depth.
     pub depth: usize,
     pub has_children: bool,
+    /// Whether this item is the last sibling under its parent.
+    pub is_last: bool,
+    /// For each ancestor, whether that ancestor is the last sibling at its level.
+    ///
+    /// The first entry is the root, which is rendered separately.
+    pub ancestors_last: Vec<bool>,
 }
 
 impl OutlinerItem {
@@ -118,6 +124,8 @@ impl OutlinerItem {
             label: label.into(),
             depth,
             has_children: false,
+            is_last: true,
+            ancestors_last: Vec::new(),
         }
     }
 }
