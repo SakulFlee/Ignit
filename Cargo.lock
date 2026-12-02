@@ -2179,8 +2179,14 @@ dependencies = [
 name = "ignit_physics_3d"
 version = "1.7.0"
 dependencies = [
+ "cgmath",
+ "hashbrown 0.17.2",
+ "ignit_app",
+ "ignit_ecs",
+ "ignit_ecs_bridge",
  "ignit_physics",
  "rapier3d",
+ "wgpu",
 ]
 
 [[package]]
