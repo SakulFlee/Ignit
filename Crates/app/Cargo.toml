@@ -25,7 +25,9 @@ gamepad_input_poll = ["gamepad_gilrs"]
 default = []
 
 [dependencies]
+bytemuck = { workspace = true }
 ignit_core = { path = "../core", version = "1.6.3" }
+ignit_2d = { path = "../2d", version = "1.6.3" }
 ignit_animation = { path = "../animation", version = "1.6.3" }
 ignit_camera = { path = "../camera", version = "1.6.3" }
 ignit_cull = { path = "../cull", version = "1.6.3" }

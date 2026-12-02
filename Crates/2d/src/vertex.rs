@@ -6,7 +6,7 @@
 /// - Texture coordinates (UV)
 /// - Shape parameters (edge count, reserved for future use)
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex2D {
     pub position: [f32; 2],
     pub color: [f32; 4],

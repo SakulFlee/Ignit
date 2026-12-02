@@ -1,9 +1,10 @@
+use bytemuck::{Pod, Zeroable};
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingType, Buffer, BufferDescriptor, BufferUsages, ColorTargetState,
     ColorWrites, Device, FragmentState, MultisampleState, PipelineLayoutDescriptor, PrimitiveState,
-    PrimitiveTopology, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
-    ShaderSource, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    PrimitiveTopology, Queue, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
+    ShaderSource, VertexState,
 };
 
 /// GPU renderer for solid-color 2D shapes.
@@ -13,12 +14,13 @@ use wgpu::{
 pub struct Renderer2D {
     pipeline: RenderPipeline,
     vertex_buffer: Buffer,
+    vertex_capacity: u64,
     bind_group_layout: BindGroupLayout,
 }
 
 /// Uniform buffer data for the 2D camera.
 #[repr(C)]
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct Camera2DUniform {
     /// Orthographic view-projection matrix.
     pub view_proj: [[f32; 4]; 4],
@@ -91,33 +93,7 @@ impl Renderer2D {
             immediate_size: 0,
         });
 
-        // Vertex buffer layout matching ignit_2d::Vertex2D
-        let vertex_buffer_layout = VertexBufferLayout {
-            array_stride: 40, // 2 (pos) + 4 (color) + 2 (uv) + 2 (params) = 10 floats * 4 bytes
-            step_mode: VertexStepMode::Vertex,
-            attributes: &[
-                VertexAttribute {
-                    format: VertexFormat::Float32x2,
-                    offset: 0,
-                    shader_location: 0, // position
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 8,
-                    shader_location: 1, // color
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x2,
-                    offset: 24,
-                    shader_location: 2, // texcoord
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x2,
-                    offset: 32,
-                    shader_location: 3, // shape_params
-                },
-            ],
-        };
+        let vertex_buffer_layout = ignit_2d::Vertex2D::buffer_layout();
 
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("2D Pipeline"),
@@ -164,9 +140,10 @@ impl Renderer2D {
             cache: None,
         });
 
+        let vertex_capacity = 64 * 1024;
         let vertex_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("2D Vertex Buffer"),
-            size: 64 * 1024, // 64KB, enough for ~1600 vertices
+            size: vertex_capacity,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -174,8 +151,35 @@ impl Renderer2D {
         Self {
             pipeline,
             vertex_buffer,
+            vertex_capacity,
             bind_group_layout,
         }
+    }
+
+    /// Grows the vertex buffer if `required_bytes` does not fit.
+    pub fn ensure_capacity(&mut self, device: &Device, required_bytes: u64) {
+        if required_bytes <= self.vertex_capacity {
+            return;
+        }
+
+        self.vertex_capacity = required_bytes.next_power_of_two();
+        self.vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("2D Vertex Buffer"),
+            size: self.vertex_capacity,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+
+    /// Uploads a vertex slice, growing the buffer when necessary.
+    pub fn upload(&mut self, device: &Device, queue: &Queue, vertices: &[ignit_2d::Vertex2D]) {
+        if vertices.is_empty() {
+            return;
+        }
+
+        let bytes = bytemuck::cast_slice(vertices);
+        self.ensure_capacity(device, bytes.len() as u64);
+        queue.write_buffer(&self.vertex_buffer, 0, bytes);
     }
 
     /// Creates a bind group for the camera uniform.
