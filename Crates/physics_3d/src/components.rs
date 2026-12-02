@@ -1,0 +1,280 @@
+//! ECS components for 3D physics.
+//!
+//! Gameplay describes **intent** with these components. Physics never reads its
+//! own writeback back as intent: a dynamic body's `Position`/`Rotation` are
+//! outputs, and moving one takes an explicit [`TeleportRequest3D`].
+
+use cgmath::{Point3, Vector3};
+use ignit_physics::{BodyKind, CollisionLayers, PhysicsPose3D, PoseHistory};
+
+/// A 3D collider shape in metres.
+///
+/// Kept free of Rapier so gameplay code can describe colliders without knowing
+/// the backend. Convert glTF meshes into [`ConvexPolygon`](Self::ConvexPolygon)
+/// hulls at import time.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColliderShape3D {
+    /// Axis-aligned box.
+    Cuboid { half_extents: Vector3<f32> },
+    /// Sphere.
+    Ball { radius: f32 },
+    /// Capsule aligned with +Y.
+    Capsule { half_height: f32, radius: f32 },
+    /// Convex hull of world-local points.
+    ConvexPolygon { points: Vec<Point3<f32>> },
+}
+
+impl ColliderShape3D {
+    pub fn cuboid(half_extents: Vector3<f32>) -> Self {
+        Self::Cuboid { half_extents }
+    }
+
+    pub fn ball(radius: f32) -> Self {
+        Self::Ball { radius }
+    }
+
+    pub fn capsule(half_height: f32, radius: f32) -> Self {
+        Self::Capsule {
+            half_height,
+            radius,
+        }
+    }
+
+    pub fn convex_hull(points: Vec<Point3<f32>>) -> Self {
+        Self::ConvexPolygon { points }
+    }
+}
+
+/// A 3D rigid body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RigidBody3D {
+    pub kind: BodyKind,
+    pub gravity_scale: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+}
+
+impl RigidBody3D {
+    pub fn dynamic() -> Self {
+        Self {
+            kind: BodyKind::Dynamic,
+            gravity_scale: 1.0,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+        }
+    }
+
+    pub fn kinematic() -> Self {
+        Self {
+            kind: BodyKind::Kinematic,
+            ..Self::dynamic()
+        }
+    }
+
+    pub fn fixed() -> Self {
+        Self {
+            kind: BodyKind::Static,
+            gravity_scale: 0.0,
+            ..Self::dynamic()
+        }
+    }
+
+    pub fn with_gravity_scale(mut self, scale: f32) -> Self {
+        self.gravity_scale = scale;
+        self
+    }
+
+    pub fn with_damping(mut self, linear: f32, angular: f32) -> Self {
+        self.linear_damping = linear;
+        self.angular_damping = angular;
+        self
+    }
+}
+
+impl Default for RigidBody3D {
+    fn default() -> Self {
+        Self::dynamic()
+    }
+}
+
+/// A 3D collider attached to the entity's rigid body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collider3D {
+    pub shape: ColliderShape3D,
+    /// Local-space translation from the body origin to the collider centre.
+    pub offset: Vector3<f32>,
+    pub layers: CollisionLayers,
+    pub sensor: bool,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+impl Default for Collider3D {
+    fn default() -> Self {
+        Self {
+            shape: ColliderShape3D::Ball { radius: 0.5 },
+            offset: Vector3::new(0.0, 0.0, 0.0),
+            layers: CollisionLayers::ALL,
+            sensor: false,
+            friction: 0.5,
+            restitution: 0.0,
+        }
+    }
+}
+
+impl Collider3D {
+    pub fn new(shape: ColliderShape3D) -> Self {
+        Self {
+            shape,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_layers(mut self, layers: CollisionLayers) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    pub fn as_sensor(mut self) -> Self {
+        self.sensor = true;
+        self
+    }
+
+    pub fn with_friction(mut self, friction: f32) -> Self {
+        self.friction = friction;
+        self
+    }
+
+    pub fn with_restitution(mut self, restitution: f32) -> Self {
+        self.restitution = restitution;
+        self
+    }
+}
+
+/// Linear and angular velocity in metres per second and radians per second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Velocity3D {
+    pub linear: Vector3<f32>,
+    pub angular: Vector3<f32>,
+}
+
+impl Velocity3D {
+    pub fn new(linear: Vector3<f32>, angular: Vector3<f32>) -> Self {
+        Self { linear, angular }
+    }
+}
+
+impl Default for Velocity3D {
+    fn default() -> Self {
+        Self {
+            linear: Vector3::new(0.0, 0.0, 0.0),
+            angular: Vector3::new(0.0, 0.0, 0.0),
+        }
+    }
+}
+
+/// Moves a body to an exact pose on the next physics prepare pass.
+///
+/// Consumed on use, so a teleport cannot be re-applied later.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeleportRequest3D {
+    pub pose: PhysicsPose3D,
+}
+
+impl TeleportRequest3D {
+    pub fn new(pose: PhysicsPose3D) -> Self {
+        Self { pose }
+    }
+
+    pub fn from_position(position: Vector3<f32>) -> Self {
+        Self::new(PhysicsPose3D::from_position(Point3::new(
+            position.x, position.y, position.z,
+        )))
+    }
+}
+
+/// Drives a kinematic body towards `pose`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KinematicTarget3D {
+    pub pose: PhysicsPose3D,
+}
+
+impl KinematicTarget3D {
+    pub fn new(pose: PhysicsPose3D) -> Self {
+        Self { pose }
+    }
+}
+
+/// The confirmed physics pose history of a 3D body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicsPose3DComponent(pub PoseHistory<PhysicsPose3D>);
+
+impl PhysicsPose3DComponent {
+    pub fn new(pose: PhysicsPose3D) -> Self {
+        Self(PoseHistory::new(pose))
+    }
+
+    pub fn interpolated(&self, alpha: f32) -> PhysicsPose3D {
+        self.0.interpolated(alpha)
+    }
+
+    pub fn current(&self) -> PhysicsPose3D {
+        self.0.current()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_use_the_expected_kinds() {
+        assert_eq!(RigidBody3D::dynamic().kind, BodyKind::Dynamic);
+        assert_eq!(RigidBody3D::kinematic().kind, BodyKind::Kinematic);
+        assert_eq!(RigidBody3D::fixed().kind, BodyKind::Static);
+        assert_eq!(RigidBody3D::fixed().gravity_scale, 0.0);
+    }
+
+    #[test]
+    fn collider_builders_keep_their_shape() {
+        assert!(matches!(
+            Collider3D::new(ColliderShape3D::cuboid(Vector3::new(1.0, 2.0, 3.0)))
+                .with_friction(0.9)
+                .shape,
+            ColliderShape3D::Cuboid { .. }
+        ));
+        assert!(
+            Collider3D::new(ColliderShape3D::ball(0.5))
+                .as_sensor()
+                .sensor
+        );
+        assert!(matches!(
+            ColliderShape3D::capsule(1.0, 0.25),
+            ColliderShape3D::Capsule { .. }
+        ));
+        assert!(matches!(
+            ColliderShape3D::convex_hull(vec![Point3::new(0.0, 0.0, 0.0)]),
+            ColliderShape3D::ConvexPolygon { .. }
+        ));
+    }
+
+    #[test]
+    fn teleport_requests_carry_the_full_pose() {
+        let request = TeleportRequest3D::from_position(Vector3::new(1.0, 2.0, 3.0));
+        assert_eq!(request.pose.position, Point3::new(1.0, 2.0, 3.0));
+    }
+
+    #[test]
+    fn pose_history_interpolates() {
+        let start = PhysicsPose3D::from_position(Point3::new(0.0, 0.0, 0.0));
+        let end = PhysicsPose3D::from_position(Point3::new(0.0, 10.0, 0.0));
+
+        let mut component = PhysicsPose3DComponent::new(start);
+        component.0.push(end);
+
+        assert_eq!(
+            component.interpolated(0.5).position,
+            Point3::new(0.0, 5.0, 0.0)
+        );
+    }
+}

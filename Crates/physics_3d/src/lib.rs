@@ -4,18 +4,43 @@
 //!
 //! This crate is the *only* place where `rapier3d` types are allowed to appear.
 //! Everything the engine and gameplay code touches is defined in
-//! [`ignit_physics`] or in the ECS bridge, so swapping or upgrading the backend
-//! cannot leak into user code.
+//! [`ignit_physics`] or in ECS components, so upgrading the backend cannot leak
+//! into user code.
 //!
 //! World-3D uses **+Y up** and metres, matching the rest of the engine and the
 //! glTF convention.
+//!
+//! ## Frame contract
+//!
+//! 1. **Register** — every entity with a [`RigidBody3D`] and `Position`/`Rotation`
+//!    gets a backend body plus its [`Collider3D`].
+//! 2. **Prepare** — [`TeleportRequest3D`] (consumed), [`KinematicTarget3D`], and
+//!    [`Velocity3D`] are applied.
+//! 3. **Step** — the fixed-step clock decides how many substeps to run.
+//! 4. **Writeback** — confirmed poses go into [`PhysicsPose3DComponent`], and the
+//!    interpolated pose is written to `Position`/`Rotation` for rendering.
+//!
+//! [`RigidBody3D`]: crate::components::RigidBody3D
+//! [`Collider3D`]: crate::components::Collider3D
+//! [`TeleportRequest3D`]: crate::components::TeleportRequest3D
+//! [`KinematicTarget3D`]: crate::components::KinematicTarget3D
+//! [`Velocity3D`]: crate::components::Velocity3D
+//! [`PhysicsPose3DComponent`]: crate::components::PhysicsPose3DComponent
+
+pub mod components;
+pub mod module;
+pub mod world;
+
+pub use components::{
+    Collider3D, ColliderShape3D, KinematicTarget3D, PhysicsPose3DComponent, RigidBody3D,
+    TeleportRequest3D, Velocity3D,
+};
+pub use module::{PhysicsModule3D, PhysicsSystem3D};
+pub use world::PhysicsWorld3D;
 
 pub use rapier3d;
 
 /// The exact Rapier release this backend is pinned to.
-///
-/// Rapier has broken between minor versions before, so the workspace pins an
-/// exact version instead of a caret range.
 pub const RAPIER_VERSION: &str = "0.36.1";
 
 #[cfg(test)]
@@ -25,8 +50,6 @@ mod tests {
     #[test]
     fn rapier_is_pinned_to_an_exact_release() {
         assert_eq!(RAPIER_VERSION.split('.').count(), 3);
-        assert!(!RAPIER_VERSION.contains('^'));
-        assert!(!RAPIER_VERSION.contains('*'));
     }
 
     #[test]

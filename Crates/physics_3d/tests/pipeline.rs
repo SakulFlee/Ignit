@@ -1,0 +1,108 @@
+//! End-to-end tests for the 3D ECS ↔ Rapier bridge.
+
+use cgmath::Point3;
+use cgmath::Vector3;
+use ignit_ecs::{Commands, System, World};
+use ignit_ecs_bridge::{DeltaTime, Position, Rotation};
+use ignit_physics_3d::components::{Collider3D, ColliderShape3D, TeleportRequest3D};
+use ignit_physics_3d::{PhysicsPose3DComponent, PhysicsSystem3D, PhysicsWorld3D, RigidBody3D};
+
+const FRAME: f64 = 1.0 / 60.0;
+
+fn physics_world() -> World {
+    let mut world = World::new();
+    world.insert_resource(PhysicsWorld3D::new());
+    world.insert_resource(DeltaTime(FRAME));
+    world
+}
+
+fn run_frames(world: &mut World, frames: usize) {
+    let mut system = PhysicsSystem3D::new();
+    for _ in 0..frames {
+        let mut commands = Commands::new();
+        system.run(world, &mut commands);
+        commands.flush(world).expect("command flush");
+    }
+}
+
+#[test]
+fn a_dynamic_body_falls_and_writes_back() {
+    let mut world = physics_world();
+    let entity = world.spawn_bundle((
+        Position(Point3::new(0.0, 10.0, 0.0)),
+        Rotation::identity(),
+        RigidBody3D::dynamic(),
+        Collider3D::new(ColliderShape3D::ball(0.5)),
+    ));
+
+    run_frames(&mut world, 90);
+
+    let position = world
+        .get_component_store::<Position>()
+        .and_then(|store| store.get_component(entity.index).copied())
+        .expect("position");
+
+    assert!(position.0.y < 10.0, "body did not fall: {}", position.0.y);
+
+    let poses = world
+        .get_component_store::<PhysicsPose3DComponent>()
+        .expect("pose store");
+    assert!(poses.get_component(entity.index).is_some());
+}
+
+#[test]
+fn despawn_releases_the_backend_body() {
+    let mut world = physics_world();
+    let entity = world.spawn_bundle((
+        Position(Point3::new(0.0, 2.0, 0.0)),
+        Rotation::identity(),
+        RigidBody3D::dynamic(),
+        Collider3D::new(ColliderShape3D::ball(0.5)),
+    ));
+
+    run_frames(&mut world, 2);
+    assert_eq!(
+        world
+            .get_resource::<PhysicsWorld3D>()
+            .map(|physics| physics.body_count())
+            .unwrap(),
+        1
+    );
+
+    world.despawn_entity(&entity);
+    run_frames(&mut world, 1);
+    assert_eq!(
+        world
+            .get_resource::<PhysicsWorld3D>()
+            .map(|physics| physics.body_count())
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn teleport_requests_are_consumed() {
+    let mut world = physics_world();
+    let entity = world.spawn_bundle((
+        Position(Point3::new(0.0, 0.0, 0.0)),
+        Rotation::identity(),
+        RigidBody3D::fixed(),
+        TeleportRequest3D::from_position(Vector3::new(2.0, 3.0, 4.0)),
+    ));
+
+    run_frames(&mut world, 1);
+
+    let still_attached = world
+        .get_component_store::<TeleportRequest3D>()
+        .map(|store| store.get_component(entity.index).is_some())
+        .unwrap_or(false);
+    assert!(!still_attached, "teleport request must be consumed");
+
+    let pose = world
+        .get_resource::<PhysicsWorld3D>()
+        .and_then(|physics| physics.pose(entity))
+        .expect("pose");
+    assert!((pose.position.x - 2.0).abs() < 1e-3);
+    assert!((pose.position.y - 3.0).abs() < 1e-3);
+    assert!((pose.position.z - 4.0).abs() < 1e-3);
+}
