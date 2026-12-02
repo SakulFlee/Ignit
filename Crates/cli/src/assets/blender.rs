@@ -429,7 +429,11 @@ fn verify_checksum(archive: &Path, download: &ResolvedDownload) -> Result<()> {
         }
         hasher.update(&buffer[..read]);
     }
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
 
     if actual != expected {
         bail!(
