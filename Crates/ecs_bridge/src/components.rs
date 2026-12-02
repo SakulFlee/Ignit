@@ -1,7 +1,10 @@
 use ignit_macros::EditableFields;
 
-use cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation as _, Rotation3, Vector3};
+use cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation as _, Rotation3, Vector2, Vector3};
+use ignit_2d::{ShapeDescriptor, Vertex2D};
 use ignit_ecs::Entity;
+
+pub use ignit_math::Transform2D;
 
 /// World-space position of an entity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -551,6 +554,95 @@ impl Default for PrevPosition {
         Self(cgmath::Point3::new(0.0, 0.0, 0.0))
     }
 }
+
+// ---------------------------------------------------------------------------
+// 2D scene types
+// ---------------------------------------------------------------------------
+
+/// A renderable 2D shape attached to an entity with a [`Transform2D`].
+///
+/// `size` is the shape's local-space extent in world units. `pivot` is
+/// normalized to the shape's bounds: `(0.5, 0.5)` is the center, `(0.0, 0.0)`
+/// is the top-left corner, and `(1.0, 1.0)` is the bottom-right corner.
+#[derive(Debug, Clone)]
+pub struct Shape2D {
+    pub descriptor: ShapeDescriptor,
+    pub size: Vector2<f32>,
+    pub pivot: Vector2<f32>,
+    /// Draw order; lower values render first.
+    pub z: f32,
+    pub visible: bool,
+}
+
+impl Shape2D {
+    pub fn new(descriptor: ShapeDescriptor, size: Vector2<f32>) -> Self {
+        Self {
+            descriptor,
+            size,
+            pivot: Vector2::new(0.5, 0.5),
+            z: 0.0,
+            visible: true,
+        }
+    }
+
+    pub fn quad(size: Vector2<f32>, color: [f32; 4]) -> Self {
+        Self::new(ShapeDescriptor::solid_quad(color), size)
+    }
+
+    pub fn triangle(size: Vector2<f32>, color: [f32; 4]) -> Self {
+        Self::new(ShapeDescriptor::solid_triangle(color), size)
+    }
+
+    pub fn circle(radius: f32, color: [f32; 4]) -> Self {
+        Self::new(
+            ShapeDescriptor::solid_circle(color),
+            Vector2::new(radius * 2.0, radius * 2.0),
+        )
+    }
+
+    pub fn polygon(edges: u32, size: Vector2<f32>, color: [f32; 4]) -> Self {
+        Self::new(ShapeDescriptor::solid_polygon(edges, color), size)
+    }
+
+    pub fn with_pivot(mut self, pivot: Vector2<f32>) -> Self {
+        self.pivot = pivot;
+        self
+    }
+
+    pub fn with_z(mut self, z: f32) -> Self {
+        self.z = z;
+        self
+    }
+
+    pub fn hidden(mut self) -> Self {
+        self.visible = false;
+        self
+    }
+
+    /// Generate local-space vertices, offset so the shape's pivot is at the
+    /// local origin.
+    pub fn vertices(&self) -> Vec<Vertex2D> {
+        let mut vertices =
+            ignit_2d::shape::generate_shape_vertices(&self.descriptor, self.size.x, self.size.y);
+
+        let offset_x = (0.5 - self.pivot.x) * self.size.x;
+        let offset_y = (0.5 - self.pivot.y) * self.size.y;
+        for vertex in &mut vertices {
+            vertex.position[0] += offset_x;
+            vertex.position[1] += offset_y;
+        }
+
+        vertices
+    }
+}
+
+/// A 2D camera component.
+#[derive(Debug, Clone)]
+pub struct Camera2DComponent(pub ignit_2d::Camera2D);
+
+/// The ECS resource that selects the active 2D camera entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveCamera2D(pub Entity);
 
 #[cfg(test)]
 mod tests {

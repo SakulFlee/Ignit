@@ -83,12 +83,7 @@ impl Batch2D {
 
     /// Returns a slice of vertices as bytes for GPU upload.
     pub fn as_bytes(&self) -> &[u8] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self.vertices.as_ptr() as *const u8,
-                self.vertices.len() * std::mem::size_of::<Vertex2D>(),
-            )
-        }
+        bytemuck::cast_slice(&self.vertices)
     }
 
     /// Merges another batch into this one.

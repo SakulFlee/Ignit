@@ -27,11 +27,13 @@
 
 pub mod batch;
 pub mod camera;
+pub mod scene;
 pub mod shape;
 pub mod vertex;
 
 pub use batch::Batch2D;
 pub use camera::Camera2D;
+pub use scene::{Scene2DBatch, Scene2DStats};
 pub use shape::{FillMode, ShapeDescriptor};
 pub use vertex::Vertex2D;
 

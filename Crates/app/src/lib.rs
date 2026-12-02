@@ -1,6 +1,9 @@
 mod render_settings;
 pub use render_settings::*;
 
+mod scene_2d;
+pub use scene_2d::Scene2DModule;
+
 mod settings;
 pub use settings::*;
 
