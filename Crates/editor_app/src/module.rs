@@ -367,11 +367,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         });
 
     let mut root = UiDocumentNode::new(ROOT)
-        .layout(
-            UiLayout::row()
-                .width(view_width.max(1.0))
-                .height(view_height.max(1.0)),
-        )
+        .layout(UiLayout::row().width_full().height_full())
         .style(UiStyle::default())
         .child(marker)
         .child(topbar)
@@ -1301,5 +1297,82 @@ mod tests {
         let ui = starter_ui();
         assert_eq!(ui.kind(), "ui");
         assert!(!ui.outliner().is_empty());
+    }
+
+    #[test]
+    fn inspector_events_edit_and_undo_the_active_document() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut shell = EditorShell::new();
+        let ui = shell.open_document(Box::new(starter_ui()), None);
+        let scene = shell.open_document(Box::new(starter_scene()), None);
+        assert!(shell.activate(ui));
+        let root = shell
+            .outliner()
+            .first()
+            .map(|row| row.id.clone())
+            .expect("starter screen has a root");
+        shell.select_one(root);
+        let property = shell
+            .properties()
+            .into_iter()
+            .find(|property| matches!(property.kind, PropertyKind::Number { .. }))
+            .expect("root has a numeric layout property");
+        let property_id = property.id.clone();
+        let property_kind = property.kind.clone();
+        let before = property.value.number().unwrap_or_default();
+        let next = if (before - 321.0).abs() < 0.5 {
+            654.0
+        } else {
+            321.0
+        };
+        let mut state = EditorAppState {
+            scene_document: scene,
+            ui_document: ui,
+            ..Default::default()
+        };
+        state
+            .inspector_kinds
+            .insert(property_id.clone(), property_kind);
+        world.insert_resource(shell);
+
+        let event = UiEvent::Submit {
+            entity: Entity::new(0, 0),
+            id: format!("{INSPECTOR_PREFIX}{property_id}").into(),
+            value: chrome::format_number(next),
+        };
+        handle_events(&mut world, &mut state, &[event]);
+
+        let after = world
+            .get_resource::<EditorShell>()
+            .unwrap()
+            .properties()
+            .into_iter()
+            .find(|candidate| candidate.id == property_id)
+            .and_then(|candidate| candidate.value.number())
+            .unwrap_or_default();
+        assert!(
+            (after - next).abs() < 1.0e-6,
+            "expected {next}, got {after}"
+        );
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .commit_pending("Edit");
+        assert!(world.get_resource::<EditorShell>().unwrap().can_undo());
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .undo()
+            .unwrap();
+        let restored = world
+            .get_resource::<EditorShell>()
+            .unwrap()
+            .properties()
+            .into_iter()
+            .find(|candidate| candidate.id == property_id)
+            .and_then(|candidate| candidate.value.number())
+            .unwrap_or_default();
+        assert!((restored - before).abs() < 1.0e-6);
     }
 }

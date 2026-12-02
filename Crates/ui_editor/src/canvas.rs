@@ -6,8 +6,7 @@
 use ignit_ecs::World;
 use ignit_editor::{PreviewSurface, PropertyValue};
 use ignit_ui::{
-    UiComputed, UiDimension, UiDocument, UiDocumentNode, UiForest, UiPoint, UiPosition, UiRect,
-    UiSize, UiView,
+    UiComputed, UiDimension, UiDocument, UiDocumentNode, UiForest, UiPoint, UiRect, UiSize, UiView,
 };
 
 use crate::document::UiEditorDocument;
@@ -114,9 +113,6 @@ pub fn start_drag(
         .roots
         .iter()
         .find_map(|root| find_document_node(root, id))?;
-    if node.layout.position != UiPosition::Absolute {
-        return None;
-    }
     let logical = UiPoint::new(point.x / zoom, point.y / zoom);
     let rect = preview_rect(world, id);
     let near_grip = rect.is_some_and(|rect| {
@@ -139,19 +135,47 @@ pub fn start_drag(
             base: [width, height],
         });
     }
+    // Relative nodes become absolute on the first layout.x/layout.y update.
+    // Their flow position is converted to parent-local coordinates first.
+    let local = local_origin(world, id);
     let x = match node.layout.inset.left {
         UiDimension::Length(value) => value,
-        _ => rect.map(|rect| rect.x).unwrap_or(0.0),
+        _ => local.map(|point| point.x).unwrap_or(0.0),
     };
     let y = match node.layout.inset.top {
         UiDimension::Length(value) => value,
-        _ => rect.map(|rect| rect.y).unwrap_or(0.0),
+        _ => local.map(|point| point.y).unwrap_or(0.0),
     };
     Some(CanvasDrag::Move {
         id: id.to_string(),
         start: point,
         base: [x, y],
     })
+}
+
+/// Top-left of a node in its parent's coordinate space.
+fn local_origin(world: &World, id: &str) -> Option<UiPoint> {
+    let forest = world.get_resource::<UiForest>()?;
+    let entity = forest.find(&id.into())?;
+    let computed = world.get_component_store::<UiComputed>()?;
+    let rect = computed.get_component(entity.index)?.rect;
+    let nodes = world.get_component_store::<ignit_ui::UiNode>()?;
+    let parent = nodes
+        .get_component(entity.index)
+        .and_then(|node| node.parent);
+    let origin = if let Some(parent) = parent {
+        computed.get_component(parent.index)?.rect
+    } else {
+        let views = world.get_component_store::<ignit_ui::UiView>()?;
+        let view = views.get_component(entity.index)?;
+        UiRect::new(
+            view.offset.x,
+            view.offset.y,
+            view.size.width,
+            view.size.height,
+        )
+    };
+    Some(UiPoint::new(rect.x - origin.x, rect.y - origin.y))
 }
 
 fn find_document_node<'a>(node: &'a UiDocumentNode, id: &str) -> Option<&'a UiDocumentNode> {
