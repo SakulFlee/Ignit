@@ -1,6 +1,6 @@
 use std::mem;
 
-use cgmath::{InnerSpace, Matrix, Matrix4, Point3, Quaternion, SquareMatrix, Vector3};
+use cgmath::{InnerSpace, Matrix, Matrix4, Point3, Quaternion, SquareMatrix, Vector2, Vector3};
 use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device, Queue};
 
 mod change;
@@ -17,9 +17,33 @@ pub use projection::*;
 mod frustum;
 pub use frustum::*;
 
+/// Byte offset of the clip-space view-projection matrix inside the camera
+/// uniform buffer.
+///
+/// The buffer starts with the padded world-space position (`vec4<f32>`), the
+/// view matrix (exposed to WGSL as `view_projection_matrix`), and then the
+/// clip-space view-projection (exposed as `perspective_view_projection_matrix`).
+/// The latter is the one vertex shaders use for `position`, so the TAA jitter
+/// is written here.
+const VIEW_PROJECTION_OFFSET: u64 = 80;
+
+/// Serializes a column-major matrix in the layout `wgpu` expects.
+fn matrix_bytes(matrix: &Matrix4<f32>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(64);
+    for column in [matrix.x, matrix.y, matrix.z, matrix.w] {
+        for value in [column.x, column.y, column.z, column.w] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
 #[derive(Debug)]
 pub struct Camera {
     camera_buffer: Buffer,
+    /// Unjittered projection matrix, kept so temporal anti-aliasing can rebuild
+    /// the view-projection with a per-frame subpixel offset and restore it.
+    projection_matrix: Matrix4<f32>,
     perspective_view_projection_matrix: Matrix4<f32>,
     view_matrix: Matrix4<f32>,
     position: Point3<f32>,
@@ -56,6 +80,7 @@ impl Camera {
 
         let mut camera = Self {
             camera_buffer,
+            projection_matrix: Matrix4::identity(),
             perspective_view_projection_matrix: Matrix4::identity(),
             view_matrix: Matrix4::identity(),
             position: descriptor.position,
@@ -93,6 +118,7 @@ impl Camera {
     ) {
         let view_projection_matrix = projection_matrix * view_matrix;
         self.perspective_view_projection_matrix = view_projection_matrix;
+        self.projection_matrix = projection_matrix;
 
         let view_projection_transposed = view_matrix.transpose();
         let projection_invert = projection_matrix.invert().unwrap_or(Matrix4::identity());
@@ -212,6 +238,31 @@ impl Camera {
         &self.camera_buffer
     }
 
+    /// Applies a subpixel jitter to the view-projection matrix in the GPU
+    /// buffer without changing the camera's stored, unjittered matrices.
+    ///
+    /// `jitter` is expressed in normalized device coordinates. Call
+    /// [`Self::clear_view_projection_jitter`] after the frame is submitted so
+    /// later consumers see the canonical projection again.
+    pub fn set_view_projection_jitter(&mut self, jitter: Vector2<f32>, queue: &Queue) {
+        let offset = Matrix4::from_translation(Vector3::new(jitter.x, jitter.y, 0.0));
+        let view_projection = offset * self.projection_matrix * self.view_matrix;
+        queue.write_buffer(
+            &self.camera_buffer,
+            VIEW_PROJECTION_OFFSET,
+            &matrix_bytes(&view_projection),
+        );
+    }
+
+    /// Restores the unjittered view-projection matrix in the GPU buffer.
+    pub fn clear_view_projection_jitter(&mut self, queue: &Queue) {
+        queue.write_buffer(
+            &self.camera_buffer,
+            VIEW_PROJECTION_OFFSET,
+            &matrix_bytes(&self.perspective_view_projection_matrix),
+        );
+    }
+
     pub fn frustum(&self) -> Frustum {
         Frustum::from_view_projection_matrix(&self.perspective_view_projection_matrix)
     }
@@ -300,6 +351,7 @@ impl Camera {
 
         let mut camera = Self {
             camera_buffer,
+            projection_matrix: Matrix4::identity(),
             perspective_view_projection_matrix: Matrix4::identity(),
             view_matrix: Matrix4::identity(),
             position,

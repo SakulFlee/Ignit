@@ -28,7 +28,12 @@ const RADIO_LABEL_WIDTH: f32 = 112.0;
 const ROW_HEIGHT: f32 = 24.0;
 const RADIO_HEIGHT: f32 = 26.0;
 
-const AA_OPTIONS: [AntiAliasing; 3] = [AntiAliasing::Off, AntiAliasing::Fxaa, AntiAliasing::Smaa];
+const AA_OPTIONS: [AntiAliasing; 4] = [
+    AntiAliasing::Off,
+    AntiAliasing::Fxaa,
+    AntiAliasing::Smaa,
+    AntiAliasing::Taa,
+];
 const SMAA_OPTIONS: [SmaaQuality; 4] = [
     SmaaQuality::Low,
     SmaaQuality::Medium,
@@ -1572,6 +1577,7 @@ fn label_aa(mode: AntiAliasing) -> &'static str {
         AntiAliasing::Off => "Off",
         AntiAliasing::Fxaa => "FXAA",
         AntiAliasing::Smaa => "SMAA",
+        AntiAliasing::Taa => "TAA",
     }
 }
 
