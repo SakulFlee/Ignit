@@ -1,5 +1,6 @@
 //! Static editor chrome builders and panel IDs.
 
+use ignit_editor::{PropertyKind, PropertyValue};
 use ignit_ui::{
     UiDimension, UiDocumentNode, UiEdges, UiLayout, UiLengthPercentage, UiStyle, UiTextStyle,
     UiWidgetSpec,
@@ -678,4 +679,96 @@ impl UiEditorPanels {
             PanelDescriptor::new(DIAGNOSTICS, "Diagnostics", PanelRegion::Bottom).order(10),
         ]
     }
+}
+
+/// Parses a raw inspector string using the property kind's expected format.
+pub fn parse_property(kind: &PropertyKind, raw: &str) -> Result<PropertyValue, String> {
+    match kind {
+        PropertyKind::Text => Ok(PropertyValue::Text(raw.to_string())),
+        PropertyKind::Bool => Ok(PropertyValue::Bool(raw.eq_ignore_ascii_case("true"))),
+        PropertyKind::Number { .. } => raw
+            .trim()
+            .parse::<f64>()
+            .map(PropertyValue::Number)
+            .map_err(|error| error.to_string()),
+        PropertyKind::Integer { .. } => raw
+            .trim()
+            .parse::<i64>()
+            .map(PropertyValue::Integer)
+            .map_err(|error| error.to_string()),
+        PropertyKind::Color => parse_hex(raw)
+            .map(PropertyValue::Color)
+            .ok_or_else(|| format!("invalid colour '{raw}'")),
+        PropertyKind::Choice { options } => {
+            if let Ok(index) = raw.parse::<usize>()
+                && let Some(option) = options.get(index)
+            {
+                return Ok(PropertyValue::Choice(option.clone()));
+            }
+            Ok(PropertyValue::Choice(raw.to_string()))
+        }
+        PropertyKind::Vector2 => {
+            let values: Vec<f32> = raw
+                .split(',')
+                .filter_map(|value| value.trim().parse::<f32>().ok())
+                .collect();
+            if values.len() != 2 {
+                return Err("expected x, y".to_string());
+            }
+            Ok(PropertyValue::Vector2([values[0], values[1]]))
+        }
+    }
+}
+
+/// Formats a number for an inspector text field.
+pub fn format_number(value: f64) -> String {
+    if (value - value.round()).abs() < 1.0e-4 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.3}")
+    }
+}
+
+/// Formats an RGBA colour as `#RRGGBBAA`.
+pub fn format_hex(color: [f32; 4]) -> String {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02X}{:02X}{:02X}{:02X}",
+        channel(color[0]),
+        channel(color[1]),
+        channel(color[2]),
+        channel(color[3])
+    )
+}
+
+/// Parses `#RGB`, `#RRGGBB`, or `#RRGGBBAA`.
+pub fn parse_hex(raw: &str) -> Option<[f32; 4]> {
+    let raw = raw.trim().trim_start_matches('#');
+    let (r, g, b, a) = match raw.len() {
+        3 => (
+            u8::from_str_radix(&raw[0..1], 16).ok()? * 17,
+            u8::from_str_radix(&raw[1..2], 16).ok()? * 17,
+            u8::from_str_radix(&raw[2..3], 16).ok()? * 17,
+            255,
+        ),
+        6 => (
+            u8::from_str_radix(&raw[0..2], 16).ok()?,
+            u8::from_str_radix(&raw[2..4], 16).ok()?,
+            u8::from_str_radix(&raw[4..6], 16).ok()?,
+            255,
+        ),
+        8 => (
+            u8::from_str_radix(&raw[0..2], 16).ok()?,
+            u8::from_str_radix(&raw[2..4], 16).ok()?,
+            u8::from_str_radix(&raw[4..6], 16).ok()?,
+            u8::from_str_radix(&raw[6..8], 16).ok()?,
+        ),
+        _ => return None,
+    };
+    Some([
+        r as f32 / 255.0,
+        g as f32 / 255.0,
+        b as f32 / 255.0,
+        a as f32 / 255.0,
+    ])
 }

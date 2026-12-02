@@ -17,14 +17,14 @@ use ignit_editor::{
     EditorProject, EditorShell, PropertyDescriptor, PropertyKind, PropertyValue, Selection,
 };
 use ignit_ui::{
-    UiBuilder, UiColor, UiComputed, UiDimension, UiDirty, UiDockState, UiDocument, UiDocumentNode,
-    UiEvent, UiForest, UiHandle, UiInputCapture, UiInputState, UiKey, UiLayout, UiNode, UiPoint,
-    UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect, UiWidget,
-    UiWidgetSpec,
+    UiBuilder, UiColor, UiDimension, UiDirty, UiDockState, UiDocument, UiDocumentNode, UiEvent,
+    UiForest, UiHandle, UiInputCapture, UiInputState, UiKey, UiLayout, UiNode, UiPoint, UiRect,
+    UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect, UiWidget, UiWidgetSpec,
 };
 use ignit_world_environment::WorldEnvironmentDescriptor;
 
 use crate::UiEditorPanels;
+use crate::canvas::{CanvasDrag, preview_rect, preview_view};
 use crate::document::UiEditorDocument;
 use crate::install_dock_state;
 use crate::ui as chrome;
@@ -128,20 +128,6 @@ impl Default for EditorUiState {
             last_modified: None,
         }
     }
-}
-
-#[derive(Clone, Debug)]
-pub enum CanvasDrag {
-    Move {
-        id: String,
-        start: UiPoint,
-        base: [f32; 2],
-    },
-    Resize {
-        id: String,
-        start: UiPoint,
-        base: [f32; 2],
-    },
 }
 
 /// Module that hosts the UI document editor.
@@ -973,37 +959,11 @@ fn handle_canvas(world: &mut World, state: &mut EditorUiState, input: &UiInputSt
     if let Some(drag) = state.canvas_drag.clone()
         && input.primary_down
     {
-        let dx = (input.pointer.x - drag.start_point().x) / preview.zoom.max(0.01);
-        let dy = (input.pointer.y - drag.start_point().y) / preview.zoom.max(0.01);
-        let mut updates = Vec::new();
-        match drag {
-            CanvasDrag::Move { base, .. } => {
-                updates.push(("layout.x", PropertyValue::Number((base[0] + dx) as f64)));
-                updates.push(("layout.y", PropertyValue::Number((base[1] + dy) as f64)));
-            }
-            CanvasDrag::Resize { base, .. } => {
-                updates.push((
-                    "layout.width",
-                    PropertyValue::Number((base[0] + dx).max(8.0) as f64),
-                ));
-                updates.push((
-                    "layout.height",
-                    PropertyValue::Number((base[1] + dy).max(8.0) as f64),
-                ));
-            }
-        }
+        let updates = drag.updates(input.pointer, preview.zoom);
         if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
             for (property, value) in updates {
                 let _ = shell.set_property_live(property, value);
             }
-        }
-    }
-}
-
-impl CanvasDrag {
-    fn start_point(&self) -> UiPoint {
-        match self {
-            Self::Move { start, .. } | Self::Resize { start, .. } => *start,
         }
     }
 }
@@ -1014,54 +974,12 @@ fn start_drag(world: &World, id: &str, point: UiPoint, zoom: f32) -> Option<Canv
         .active_document()?
         .as_any()
         .downcast_ref::<UiEditorDocument>()?;
-    let node = document
-        .document()
-        .roots
-        .iter()
-        .find_map(|root| find_document_node(root, id))?;
-    if node.layout.position != ignit_ui::UiPosition::Absolute {
-        return None;
-    }
-    let logical = UiPoint::new(point.x / zoom, point.y / zoom);
-    let rect = preview_rect(world, id);
-    let near_grip = rect.is_some_and(|rect| {
-        let x = rect.x + rect.width;
-        let y = rect.y + rect.height;
-        (logical.x - x).abs() < 12.0 && (logical.y - y).abs() < 12.0
-    });
-    if near_grip {
-        let width = match node.layout.width {
-            UiDimension::Length(width) => width,
-            _ => rect.map(|rect| rect.width).unwrap_or(100.0),
-        };
-        let height = match node.layout.height {
-            UiDimension::Length(height) => height,
-            _ => rect.map(|rect| rect.height).unwrap_or(40.0),
-        };
-        return Some(CanvasDrag::Resize {
-            id: id.to_string(),
-            start: point,
-            base: [width, height],
-        });
-    }
-    let x = match node.layout.inset.left {
-        UiDimension::Length(value) => value,
-        _ => rect.map(|rect| rect.x).unwrap_or(0.0),
-    };
-    let y = match node.layout.inset.top {
-        UiDimension::Length(value) => value,
-        _ => rect.map(|rect| rect.y).unwrap_or(0.0),
-    };
-    Some(CanvasDrag::Move {
-        id: id.to_string(),
-        start: point,
-        base: [x, y],
-    })
+    crate::canvas::start_drag(world, document, id, point, zoom)
 }
 
 fn hit_test_preview(
     world: &World,
-    state: &EditorUiState,
+    _state: &EditorUiState,
     point: UiPoint,
     zoom: f32,
 ) -> Option<String> {
@@ -1071,46 +989,7 @@ fn hit_test_preview(
         .as_any()
         .downcast_ref::<UiEditorDocument>()?;
     let logical = UiPoint::new(point.x / zoom.max(0.01), point.y / zoom.max(0.01));
-    let forest = world.get_resource::<UiForest>()?;
-    let computed = world.get_component_store::<UiComputed>()?;
-    let mut best: Option<(usize, i32, String)> = None;
-    for root in &document.document().roots {
-        collect_hit(root, 0, logical, &forest, &computed, &mut best);
-    }
-    let _ = state;
-    best.map(|(_, _, id)| id)
-}
-
-fn collect_hit(
-    node: &UiDocumentNode,
-    depth: usize,
-    point: UiPoint,
-    forest: &UiForest,
-    computed: &ignit_ecs::ReadStoreHandle<'_, UiComputed>,
-    best: &mut Option<(usize, i32, String)>,
-) {
-    if let Some(entity) = forest.find(&node.id)
-        && let Some(rect) = computed.get_component(entity.index)
-        && rect.is_hit(point)
-        && best.as_ref().is_none_or(|(best_depth, best_z, _)| {
-            depth > *best_depth || (depth == *best_depth && rect.z_index >= *best_z)
-        })
-    {
-        *best = Some((depth, rect.z_index, node.id.to_string()));
-    }
-    for child in &node.children {
-        collect_hit(child, depth + 1, point, forest, computed, best);
-    }
-}
-
-fn preview_rect(world: &World, id: &str) -> Option<UiRect> {
-    let forest = world.get_resource::<UiForest>()?;
-    let entity = forest.find(&id.into())?;
-    world.get_component_store::<UiComputed>().and_then(|store| {
-        store
-            .get_component(entity.index)
-            .map(|computed| computed.rect)
-    })
+    crate::canvas::hit_test_document(world, document.document(), logical)
 }
 
 // ---------------------------------------------------------------------------
@@ -1201,27 +1080,11 @@ fn update_preview_view(world: &mut World, state: &EditorUiState) {
         .rect()
         .unwrap_or(UiRect::new(0.0, 0.0, window.0, window.1));
     let canvas = canvas_rect(viewport);
-    let (device_width, device_height) = preview.size();
-    let zoom = preview.zoom.max(0.05);
-    let scaled_width = device_width * zoom;
-    let scaled_height = device_height * zoom;
-    let origin = UiPoint::new(
-        canvas.x + (canvas.width - scaled_width).max(0.0) * 0.5 + preview.pan[0],
-        canvas.y + (canvas.height - scaled_height).max(0.0) * 0.5 + preview.pan[1],
-    );
-    let offset = UiPoint::new(origin.x / zoom, origin.y / zoom);
+    let next = preview_view(canvas, &preview);
     for root in &state.preview_roots {
         if let Some(store) = world.get_component_store_mut::<UiView>()
             && let Some(view) = store.get_mut_store().get_component_mut(root.index)
         {
-            let next = UiView {
-                size: UiSize::new(device_width, device_height),
-                offset,
-                scale: zoom,
-                order: 0,
-                visible: true,
-                modal: false,
-            };
             *view = next;
         }
     }
@@ -1936,15 +1799,6 @@ fn parse_hex(raw: &str) -> Option<[f32; 4]> {
     ])
 }
 
-fn find_document_node<'a>(node: &'a UiDocumentNode, id: &str) -> Option<&'a UiDocumentNode> {
-    if node.id.as_str() == id {
-        return Some(node);
-    }
-    node.children
-        .iter()
-        .find_map(|child| find_document_node(child, id))
-}
-
 fn check_hot_reload(world: &mut World, state: &mut EditorUiState) {
     let Some(path) = world
         .get_resource::<EditorShell>()
@@ -2037,6 +1891,7 @@ fn load_theme(world: &mut World, path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ignit_ui::UiComputed;
 
     #[test]
     fn hex_round_trips_colors() {

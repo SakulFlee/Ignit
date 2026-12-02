@@ -5,10 +5,12 @@
 //! editor chrome with Ignit UI itself and materializes the preview through the
 //! same [`ignit_ui::spawn_document`] path the game uses.
 
+pub mod canvas;
 mod document;
 mod module;
 mod ui;
 
+pub use canvas::CanvasDrag;
 pub use document::UiEditorDocument;
 pub use module::{EditorUiState, UiEditorModule, UiEditorSettings};
 pub use ui::UiEditorPanels;
@@ -16,8 +18,8 @@ pub use ui::UiEditorPanels;
 /// Shared chrome builders used by document-specific editor panels.
 pub mod chrome {
     pub use crate::ui::{
-        button, checkbox, dropdown, list_row, outliner_row, panel, property_row, section,
-        text_field, widget_safe,
+        button, checkbox, dropdown, format_hex, format_number, list_row, outliner_row, panel,
+        parse_hex, parse_property, property_row, section, text_field, widget_safe,
     };
 }
 

@@ -5,27 +5,22 @@ use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
 
-use cgmath::{InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
 use ignit_app::{Module, UiSystem};
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CameraStore, LightDescriptor, LightDirty, ModelDescriptor,
-    ModelDirty, ModelInstances, Position, Rotation,
-};
 use ignit_editor::{
     DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
-    PropertyDescriptor, PropertyKind, PropertyValue, Selection,
+    PropertyDescriptor, PropertyKind, PropertyValue,
 };
-use ignit_light::LightType;
 use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape};
 use ignit_ui::{
     UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode, UiDockState, UiDocumentNode,
-    UiEdges, UiEvent, UiForest, UiFrameInput, UiHandle, UiInputState, UiKey, UiLayout, UiPoint,
-    UiRect, UiSize, UiStyle, UiTextStyle, UiView, UiViewportRect,
+    UiEdges, UiEvent, UiForest, UiFrameInput, UiInputState, UiKey, UiLayout, UiSize, UiStyle,
+    UiTextStyle, UiView,
 };
 use ignit_ui_editor::chrome;
 
 use crate::document::SceneEditorDocument;
+use crate::viewport::{SceneViewport, ViewportPick};
 
 const ROOT: &str = "scene_editor_root";
 const TOPBAR: &str = "scene_topbar";
@@ -74,58 +69,17 @@ impl SceneEditorSettings {
     }
 }
 
-#[derive(Clone, Debug)]
-struct OrbitCamera {
-    target: Point3<f32>,
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-}
-
-impl Default for OrbitCamera {
-    fn default() -> Self {
-        Self {
-            target: Point3::new(0.0, 1.0, 0.0),
-            yaw: 0.6,
-            pitch: 0.35,
-            distance: 8.0,
-        }
-    }
-}
-
-impl OrbitCamera {
-    fn position(&self) -> Point3<f32> {
-        let horizontal = self.distance * self.pitch.cos();
-        Point3::new(
-            self.target.x + horizontal * self.yaw.sin(),
-            self.target.y + self.distance * self.pitch.sin(),
-            self.target.z + horizontal * self.yaw.cos(),
-        )
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-struct ScenePreview {
-    models: Vec<Entity>,
-    lights: Vec<Entity>,
-    camera: Option<Entity>,
-}
-
 /// Per-frame scene editor state.
 #[derive(Clone, Debug)]
 pub struct SceneEditorState {
     pub document: Option<DocumentId>,
-    preview: ScenePreview,
-    preview_revision: u64,
-    force_preview: bool,
+    pub viewport: SceneViewport,
     outliner_revision: u64,
     outliner_selection: Option<String>,
     outliner_map: Vec<String>,
     inspector_signature: String,
     inspector_kinds: HashMap<String, PropertyKind>,
     diagnostics_signature: String,
-    orbit: OrbitCamera,
-    orbit_drag: Option<UiPoint>,
     status: String,
     last_modified: Option<SystemTime>,
 }
@@ -134,17 +88,13 @@ impl Default for SceneEditorState {
     fn default() -> Self {
         Self {
             document: None,
-            preview: ScenePreview::default(),
-            preview_revision: u64::MAX,
-            force_preview: false,
+            viewport: SceneViewport::default(),
             outliner_revision: u64::MAX,
             outliner_selection: None,
             outliner_map: Vec::new(),
             inspector_signature: String::new(),
             inspector_kinds: HashMap::new(),
             diagnostics_signature: String::new(),
-            orbit: OrbitCamera::default(),
-            orbit_drag: None,
             status: "Ready".to_string(),
             last_modified: None,
         }
@@ -266,13 +216,19 @@ impl UiSystem for SceneEditorSystem {
         handle_shortcuts(world, &mut state, &input);
         handle_events(world, &mut state, &events);
         check_hot_reload(world, &mut state);
-        handle_viewport(world, &mut state, &input);
+        if let Some(pick) = state.viewport.handle_input(world, &input) {
+            state.inspector_signature.clear();
+            state.status = match pick {
+                ViewportPick::Entity(id) => format!("Selected {id}"),
+                ViewportPick::Empty => "Cleared selection".to_string(),
+            };
+        }
         refresh_preview(world, &mut state);
-        update_camera_transform(world, &state);
+        state.viewport.update_camera(world);
         rebuild_outliner(world, &mut state);
         rebuild_inspector(world, &mut state);
         rebuild_diagnostics(world, &mut state);
-        update_selection_marker(world, &state);
+        state.viewport.update_marker(world, SELECTION_MARKER);
         update_toolbar(world, &state);
 
         if input.primary_released {
@@ -615,7 +571,7 @@ fn run_command(world: &mut World, state: &mut SceneEditorState, command: EditorC
         Ok(()) => format!("{command:?}"),
         Err(error) => error,
     };
-    state.force_preview = true;
+    state.viewport.invalidate();
 }
 
 fn save_document(world: &mut World, state: &mut SceneEditorState) {
@@ -640,7 +596,7 @@ fn undo(world: &mut World, state: &mut SceneEditorState) {
         Ok(None) => "Nothing to undo".to_string(),
         Err(error) => error,
     };
-    state.force_preview = true;
+    state.viewport.invalidate();
     state.inspector_signature.clear();
 }
 
@@ -654,227 +610,8 @@ fn redo(world: &mut World, state: &mut SceneEditorState) {
         Ok(None) => "Nothing to redo".to_string(),
         Err(error) => error,
     };
-    state.force_preview = true;
+    state.viewport.invalidate();
     state.inspector_signature.clear();
-}
-
-// ---------------------------------------------------------------------------
-// Viewport
-// ---------------------------------------------------------------------------
-
-fn handle_viewport(world: &mut World, state: &mut SceneEditorState, input: &UiInputState) {
-    let viewport = world
-        .get_resource::<UiViewportRect>()
-        .map(|viewport| *viewport)
-        .unwrap_or_default()
-        .rect()
-        .unwrap_or_default();
-    if !viewport.contains(input.pointer) {
-        return;
-    }
-    if input.wheel.y.abs() > 0.01 {
-        state.orbit.distance =
-            (state.orbit.distance * if input.wheel.y > 0.0 { 0.9 } else { 1.1 }).clamp(0.5, 200.0);
-    }
-    if input.primary_pressed && input.modifiers.alt {
-        state.orbit_drag = Some(input.pointer);
-    }
-    if input.primary_pressed && !input.modifiers.alt {
-        if let Some(id) = pick_entity(world, &viewport, input.pointer) {
-            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                shell.select_one(id.clone());
-            }
-            state.inspector_signature.clear();
-            state.status = format!("Selected {id}");
-        } else if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-            shell.select(Selection::none());
-        }
-    }
-    if let Some(start) = state.orbit_drag
-        && input.primary_down
-    {
-        let dx = input.pointer.x - start.x;
-        let dy = input.pointer.y - start.y;
-        state.orbit.yaw = (state.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
-        state.orbit.pitch = (state.orbit.pitch - dy * 0.01).clamp(-1.4, 1.4);
-        state.orbit_drag = Some(input.pointer);
-    }
-    if input.primary_released {
-        state.orbit_drag = None;
-    }
-}
-
-fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
-    let camera = {
-        let active = world.get_resource::<ActiveCamera>()?;
-        let store = world.get_resource::<CameraStore>()?;
-        store.get(active.0.index)?.clone()
-    };
-    let camera = camera.read().ok()?;
-    let inverse = camera
-        .perspective_view_projection_matrix()
-        .invert()
-        .unwrap_or(Matrix4::from_scale(1.0));
-    let x = ((pointer.x - viewport.x) / viewport.width.max(1.0)) * 2.0 - 1.0;
-    let y = 1.0 - ((pointer.y - viewport.y) / viewport.height.max(1.0)) * 2.0;
-    let near = inverse * Vector4::new(x, y, 0.0, 1.0);
-    let far = inverse * Vector4::new(x, y, 1.0, 1.0);
-    let near = near / near.w;
-    let far = far / far.w;
-    let origin = camera.position();
-    let direction =
-        (Point3::new(far.x, far.y, far.z) - Point3::new(near.x, near.y, near.z)).normalize();
-    let shell = world.get_resource::<EditorShell>()?;
-    let document = shell
-        .active_document()?
-        .as_any()
-        .downcast_ref::<SceneEditorDocument>()?;
-    let mut best = None;
-    for (index, entity) in document.scene().entities.iter().enumerate() {
-        let position = Point3::new(
-            entity.transform.position[0],
-            entity.transform.position[1],
-            entity.transform.position[2],
-        );
-        let offset = position - origin;
-        let along = offset.dot(direction);
-        if along < 0.0 {
-            continue;
-        }
-        let closest = origin + direction * along;
-        let radius = shape_radius(&entity.shape)
-            * entity
-                .transform
-                .scale
-                .iter()
-                .copied()
-                .fold(1.0_f32, f32::max)
-                .max(0.1);
-        if (closest - position).magnitude() <= radius
-            && best
-                .as_ref()
-                .is_none_or(|(best_along, _)| along < *best_along)
-        {
-            best = Some((
-                along,
-                entity
-                    .id
-                    .clone()
-                    .unwrap_or_else(|| format!("entity_{index}")),
-            ));
-        }
-    }
-    best.map(|(_, id)| id)
-}
-
-fn shape_radius(shape: &SceneShape) -> f32 {
-    match shape {
-        SceneShape::Plane { size, .. } => size[0].max(size[1]) * 0.5,
-        SceneShape::Box { size } => Vector3::new(size[0], size[1], size[2]).magnitude() * 0.5,
-        SceneShape::UvSphere { radius, .. }
-        | SceneShape::Icosphere { radius, .. }
-        | SceneShape::Cylinder { radius, .. }
-        | SceneShape::Cone { radius, .. }
-        | SceneShape::Capsule { radius, .. }
-        | SceneShape::Disk { radius, .. } => *radius,
-        SceneShape::Torus {
-            major_radius,
-            minor_radius,
-            ..
-        } => *major_radius + *minor_radius,
-        SceneShape::Grid { width, depth, .. } => (*width).max(*depth) * 0.5,
-    }
-}
-
-fn update_selection_marker(world: &mut World, state: &SceneEditorState) {
-    let Some(handle) = UiHandle::find(world, &ignit_ui::UiId::from(SELECTION_MARKER)) else {
-        return;
-    };
-    let Some((selection, position)) = selected_position(world) else {
-        set_marker_visible(world, &handle, false);
-        return;
-    };
-    let viewport = world
-        .get_resource::<UiViewportRect>()
-        .map(|viewport| *viewport)
-        .unwrap_or_default()
-        .rect()
-        .unwrap_or_default();
-    let Some(camera) = ({
-        world.get_resource::<ActiveCamera>().and_then(|active| {
-            let store = world.get_resource::<CameraStore>()?;
-            store.get(active.0.index).cloned()
-        })
-    }) else {
-        set_marker_visible(world, &handle, false);
-        return;
-    };
-    let camera = camera.read().ok();
-    let Some(camera) = camera else {
-        set_marker_visible(world, &handle, false);
-        return;
-    };
-    let clip = *camera.perspective_view_projection_matrix()
-        * Vector4::new(position.x, position.y, position.z, 1.0);
-    if clip.w <= 0.0 {
-        set_marker_visible(world, &handle, false);
-        return;
-    }
-    let ndc = Vector3::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
-    let x = viewport.x + (ndc.x * 0.5 + 0.5) * viewport.width;
-    let y = viewport.y + (0.5 - ndc.y * 0.5) * viewport.height;
-    let target = UiLayout::default()
-        .absolute()
-        .inset(UiEdges {
-            left: ignit_ui::UiDimension::Length(x - 9.0),
-            right: ignit_ui::UiDimension::Auto,
-            top: ignit_ui::UiDimension::Length(y - 9.0),
-            bottom: ignit_ui::UiDimension::Auto,
-        })
-        .size(18.0, 18.0);
-    handle.set_layout(world, target);
-    set_marker_visible(world, &handle, true);
-    let _ = selection;
-    let _ = state;
-}
-
-fn selected_position(world: &World) -> Option<(String, Point3<f32>)> {
-    let shell = world.get_resource::<EditorShell>()?;
-    let document = shell
-        .active_document()?
-        .as_any()
-        .downcast_ref::<SceneEditorDocument>()?;
-    let id = shell.selection().primary()?.to_string();
-    if let Some(index) = document.selected_entity() {
-        let entity = document.entity(index)?;
-        return Some((
-            id,
-            Point3::new(
-                entity.transform.position[0],
-                entity.transform.position[1],
-                entity.transform.position[2],
-            ),
-        ));
-    }
-    if let Some(index) = document.selected_light() {
-        let light = &document.scene().lights[index];
-        return Some((
-            id,
-            Point3::new(light.position[0], light.position[1], light.position[2]),
-        ));
-    }
-    None
-}
-
-fn set_marker_visible(world: &mut World, handle: &UiHandle, visible: bool) {
-    let current = world.get_component_store::<UiStyle>().and_then(|store| {
-        store
-            .get_component(handle.entity.index)
-            .and_then(|style| style.visible)
-    });
-    if current != Some(visible) {
-        handle.set_visible(world, visible);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -891,120 +628,9 @@ fn refresh_preview(world: &mut World, state: &mut SceneEditorState) {
             .and_then(|document| document.as_any().downcast_ref::<SceneEditorDocument>())
             .map(|document| (document.scene().clone(), document.state_revision()))
     };
-    let Some((scene, revision)) = preview else {
-        despawn_preview(world, state);
-        return;
-    };
-    if revision == state.preview_revision && !state.force_preview {
-        return;
-    }
-    despawn_preview(world, state);
-    state.preview_revision = revision;
-    state.force_preview = false;
-
-    let built = scene.build();
-    for (entity, (mesh, material, transform)) in scene.entities.iter().zip(built) {
-        let world_entity = world.spawn_entity();
-        let label = entity
-            .label
-            .clone()
-            .or_else(|| entity.id.clone())
-            .unwrap_or_else(|| "scene entity".to_string());
-        let _ = world.attach_component(
-            &world_entity,
-            ModelDescriptor {
-                label,
-                mesh: std::sync::Arc::new(mesh),
-                materials: vec![material],
-            },
-        );
-        let mut instances = ModelInstances::new();
-        instances.add_instance(transform);
-        let _ = world.attach_component(&world_entity, instances);
-        let _ = world.attach_component(&world_entity, ModelDirty(true));
-        state.preview.models.push(world_entity);
-    }
-
-    for light in &scene.lights {
-        let entity = world.spawn_entity();
-        let light_type = match light.kind {
-            ignit_procgeo::scene::SceneLightKind::Point => LightType::Point {
-                intensity: light.intensity,
-            },
-            ignit_procgeo::scene::SceneLightKind::Directional => LightType::Directional {
-                intensity: light.intensity,
-            },
-            ignit_procgeo::scene::SceneLightKind::Spot => LightType::Spot {
-                intensity: light.intensity,
-                inner_cone_angle: light.inner_cone_angle,
-                outer_cone_angle: light.outer_cone_angle,
-            },
-        };
-        let _ = world.attach_component(
-            &entity,
-            LightDescriptor {
-                light_type,
-                color: Vector3::new(light.color[0], light.color[1], light.color[2]),
-                direction: Vector3::new(light.direction[0], light.direction[1], light.direction[2])
-                    .normalize(),
-                range: light.range,
-            },
-        );
-        let _ = world.attach_component(
-            &entity,
-            Position(Point3::new(
-                light.position[0],
-                light.position[1],
-                light.position[2],
-            )),
-        );
-        let _ = world.attach_component(&entity, LightDirty(true));
-        state.preview.lights.push(entity);
-    }
-
-    let camera_position = state.orbit.position();
-    let direction = (state.orbit.target - camera_position).normalize();
-    let rotation = cgmath::Quaternion::from_arc(-Vector3::unit_z(), direction, None);
-    let camera = world.spawn_entity();
-    let _ = world.attach_component(
-        &camera,
-        CameraDescriptor {
-            label: "Scene editor camera".into(),
-            aspect: 16.0 / 9.0,
-            fovy: Rad(45_f32.to_radians()),
-            projection_mode: Default::default(),
-            ortho_height: 10.0,
-            near: 0.1,
-            far: 500.0,
-            global_gamma: 2.2,
-        },
-    );
-    let _ = world.attach_component(&camera, Position(camera_position));
-    let _ = world.attach_component(&camera, Rotation(rotation));
-    world.insert_resource(ActiveCamera(camera));
-    state.preview.camera = Some(camera);
-}
-
-fn update_camera_transform(world: &mut World, state: &SceneEditorState) {
-    let Some(entity) = state.preview.camera else {
-        return;
-    };
-    let position = state.orbit.position();
-    let direction = (state.orbit.target - position).normalize();
-    let rotation = cgmath::Quaternion::from_arc(-Vector3::unit_z(), direction, None);
-    let _ = world.attach_component(&entity, Position(position));
-    let _ = world.attach_component(&entity, Rotation(rotation));
-}
-
-fn despawn_preview(world: &mut World, state: &mut SceneEditorState) {
-    for entity in state
-        .preview
-        .models
-        .drain(..)
-        .chain(state.preview.lights.drain(..))
-        .chain(state.preview.camera.take())
-    {
-        world.despawn_entity(&entity);
+    match preview {
+        Some((scene, revision)) => state.viewport.sync(world, &scene, revision),
+        None => state.viewport.clear(world),
     }
 }
 
@@ -1390,7 +1016,7 @@ fn check_hot_reload(world: &mut World, state: &mut SceneEditorState) {
                 && let Some(mut shell) = world.get_resource_mut::<EditorShell>()
                 && shell.replace_document(id, Box::new(document))
             {
-                state.force_preview = true;
+                state.viewport.invalidate();
                 state.status = format!("Hot reloaded {path}");
             }
         }
@@ -1401,6 +1027,7 @@ fn check_hot_reload(world: &mut World, state: &mut SceneEditorState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ignit_ui::UiViewportRect;
 
     #[test]
     fn scene_chrome_has_panels_and_a_centre_viewport() {
