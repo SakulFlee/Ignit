@@ -849,7 +849,8 @@ fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInpu
         .unwrap_or_default();
     let zoom = preview.zoom.max(0.05);
     if input.wheel.y.abs() > 0.01 {
-        let factor = if input.wheel.y > 0.0 { 1.1 } else { 1.0 / 1.1 };
+        // Positive wheel is scroll-down; scrolling down zooms out.
+        let factor = if input.wheel.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
         if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
             shell.preview_mut().set_zoom(preview.zoom * factor);
         }
