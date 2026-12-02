@@ -4,7 +4,9 @@
 //!
 //! Provides:
 //! - [`Camera2D`] — orthographic and perspective cameras for 2D rendering
-//! - [`ShapeDescriptor`] — edge-count based shape generation (triangle, quad, circle, polygon)
+//! - [`ShapeDescriptor`] — shape generation (triangle, quad, circle, polygon)
+//! - [`ShapeGeometry`] — colour-free geometry shared by rendering and colliders
+//! - [`ShapeCollider`] — backend-agnostic collider derived from that geometry
 //! - [`Vertex2D`] — vertex format for 2D rendering
 //! - [`Batch2D`] — batched rendering for efficient draw calls
 //!
@@ -34,7 +36,9 @@ pub mod vertex;
 pub use batch::Batch2D;
 pub use camera::Camera2D;
 pub use scene::{Scene2DBatch, Scene2DStats};
-pub use shape::{FillMode, ShapeDescriptor};
+pub use shape::{
+    ColliderShape, FillMode, ShapeCollider, ShapeDescriptor, ShapeGeometry, ShapeKind,
+};
 pub use vertex::Vertex2D;
 
 #[cfg(test)]
