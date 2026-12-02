@@ -90,7 +90,14 @@ pub fn run(options: ConvertOptions) -> Result<()> {
 
     let request = BlenderRequest {
         explicit: options.blender,
-        configured: assets_config.blender_path().map(PathBuf::from),
+        configured: assets_config.blender_path().map(|path| {
+            let path = PathBuf::from(path);
+            if path.is_absolute() {
+                path
+            } else {
+                project_root.join(path)
+            }
+        }),
         version: options
             .blender_version
             .or_else(|| assets_config.blender_version().map(str::to_string)),
