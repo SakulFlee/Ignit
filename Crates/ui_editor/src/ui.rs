@@ -41,11 +41,13 @@ pub fn property_row(
         .child(
             UiDocumentNode::new(format!("{}_label", label_to_id(&input.id)))
                 .text(label)
-                .layout(UiLayout::default().width(104.0).height(22.0).shrink(0.0))
+                .layout(UiLayout::default().width(104.0).shrink(0.0))
                 .style(
                     UiStyle::default()
                         .padding_text(UiTextStyle {
                             size: 12.0,
+                            wrap: ignit_ui::UiTextWrap::NoWrap,
+                            ellipsis: true,
                             color: ignit_ui::UiColor::token("text_muted"),
                             ..Default::default()
                         })
@@ -100,19 +102,19 @@ pub fn text_field(
 ) -> UiDocumentNode {
     let value = value.into();
     let id: String = id.into();
+    let mut layout = UiLayout::default()
+        .width(width)
+        .height(28.0)
+        .padding_edges(UiEdges {
+            left: UiLengthPercentage::Length(8.0),
+            right: UiLengthPercentage::Length(8.0),
+            top: UiLengthPercentage::Zero,
+            bottom: UiLengthPercentage::Zero,
+        })
+        .shrink(1.0);
+    layout.min_width = UiDimension::Length(64.0);
     UiDocumentNode::new(id)
-        .layout(
-            UiLayout::default()
-                .width(width)
-                .height(28.0)
-                .padding_edges(UiEdges {
-                    left: UiLengthPercentage::Length(8.0),
-                    right: UiLengthPercentage::Length(8.0),
-                    top: UiLengthPercentage::Zero,
-                    bottom: UiLengthPercentage::Zero,
-                })
-                .shrink(0.0),
-        )
+        .layout(layout)
         .text(value.clone())
         .widget(UiWidgetSpec::TextBox {
             value,
@@ -144,8 +146,10 @@ pub fn dropdown(
     width: f32,
 ) -> UiDocumentNode {
     let id: String = id.into();
+    let mut layout = UiLayout::default().width(width).height(28.0).shrink(1.0);
+    layout.min_width = UiDimension::Length(64.0);
     UiDocumentNode::new(id)
-        .layout(UiLayout::default().width(width).height(28.0).shrink(0.0))
+        .layout(layout)
         .widget(UiWidgetSpec::Dropdown {
             options,
             selected,
@@ -300,7 +304,7 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .child(
             UiDocumentNode::new(OUTLINER_LIST)
-                .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
+                .layout(UiLayout::column().width_full().gap(0.0).shrink(0.0)),
         );
 
     let themes_body = UiDocumentNode::new(THEMES_BODY)
@@ -492,7 +496,6 @@ pub fn outliner_row(
         .layout(
             UiLayout::row()
                 .width_full()
-                .height(HEIGHT)
                 .padding_edges(UiEdges {
                     left: UiLengthPercentage::Length(indent),
                     right: UiLengthPercentage::Length(4.0),

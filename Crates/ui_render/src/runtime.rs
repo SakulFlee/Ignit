@@ -106,6 +106,7 @@ impl UiSystem for UiUpdateSystem {
             notifications.advance(delta);
         }
         let mut text = self.text.lock().expect("ui text mutex poisoned");
+        text.set_scale(max_ui_scale(world));
         ignit_ui::update(world, &mut *text);
         let stats = text.stats();
         world.insert_resource(UiTextStats {
@@ -171,6 +172,23 @@ fn publish_scene_viewport(world: &mut World) {
             background,
         ));
     }
+}
+
+/// Largest logical-to-physical scale of any UI root.
+///
+/// Text is rasterized at this scale so window HiDPI scaling and editor canvas
+/// zoom stay sharp instead of magnifying a 1x glyph atlas.
+fn max_ui_scale(world: &World) -> f32 {
+    world
+        .get_component_store::<UiView>()
+        .map(|views| {
+            views
+                .components
+                .iter()
+                .map(|view| view.scale)
+                .fold(1.0, f32::max)
+        })
+        .unwrap_or(1.0)
 }
 
 fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
@@ -421,6 +439,25 @@ mod tests {
         publish_scene_viewport(&mut world);
         let viewport = *world.get_resource::<SceneViewport>().unwrap();
         assert!(viewport.is_full(1600.0, 900.0));
+    }
+
+    #[test]
+    fn max_ui_scale_uses_the_largest_root_scale() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        for scale in [1.0, 2.5, 0.5] {
+            let entity = world.spawn_entity();
+            world
+                .attach_component(
+                    &entity,
+                    UiView {
+                        scale,
+                        ..UiView::new(800.0, 600.0)
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(max_ui_scale(&world), 2.5);
     }
 
     #[test]

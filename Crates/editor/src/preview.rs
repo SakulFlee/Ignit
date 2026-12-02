@@ -62,7 +62,7 @@ impl Default for PreviewSurface {
     fn default() -> Self {
         Self {
             device: DevicePreset::Desktop,
-            zoom: 0.5,
+            zoom: 1.0,
             pan: [0.0, 0.0],
         }
     }
@@ -80,11 +80,11 @@ impl PreviewSurface {
     }
 
     pub fn zoom_in(&mut self) {
-        self.zoom = (self.zoom * 1.25).clamp(0.1, 8.0);
+        self.zoom = (self.zoom * 1.25).clamp(0.1, 4.0);
     }
 
     pub fn zoom_out(&mut self) {
-        self.zoom = (self.zoom / 1.25).clamp(0.1, 8.0);
+        self.zoom = (self.zoom / 1.25).clamp(0.1, 4.0);
     }
 
     pub fn reset_view(&mut self) {
@@ -93,7 +93,7 @@ impl PreviewSurface {
     }
 
     pub fn set_zoom(&mut self, zoom: f32) {
-        self.zoom = zoom.clamp(0.1, 8.0);
+        self.zoom = zoom.clamp(0.1, 4.0);
     }
 
     pub fn pan_by(&mut self, dx: f32, dy: f32) {
@@ -119,7 +119,7 @@ mod tests {
         for _ in 0..100 {
             preview.zoom_in();
         }
-        assert_eq!(preview.zoom, 8.0);
+        assert_eq!(preview.zoom, 4.0);
         for _ in 0..100 {
             preview.zoom_out();
         }
