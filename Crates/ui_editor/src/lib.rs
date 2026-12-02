@@ -13,6 +13,14 @@ pub use document::UiEditorDocument;
 pub use module::{EditorUiState, UiEditorModule, UiEditorSettings};
 pub use ui::UiEditorPanels;
 
+/// Shared chrome builders used by document-specific editor panels.
+pub mod chrome {
+    pub use crate::ui::{
+        button, checkbox, dropdown, list_row, outliner_row, panel, property_row, section,
+        text_field, widget_safe,
+    };
+}
+
 /// Builds the editor chrome without an ECS world or GPU device.
 ///
 /// Useful for editor applications that want to add panels before spawning.

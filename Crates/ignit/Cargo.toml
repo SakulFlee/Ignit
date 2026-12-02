@@ -62,6 +62,7 @@ ignit_camera = { path = "../camera", version = "1.6.3" }
 ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.6.3" }
 ignit_editor = { path = "../editor", version = "1.7.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.6.3" }
+ignit_scene_editor = { path = "../scene_editor", version = "1.7.0" }
 ignit_debug_render = { path = "../debug_render", version = "1.6.3" }
 ignit_debug_ui = { path = "../debug_ui", version = "1.6.3" }
 ignit_touch_ui = { path = "../touch_ui", version = "1.6.3" }

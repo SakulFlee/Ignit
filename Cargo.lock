@@ -1649,6 +1649,7 @@ dependencies = [
  "ignit_procgeo",
  "ignit_renderer",
  "ignit_resources",
+ "ignit_scene_editor",
  "ignit_shader_compute",
  "ignit_shader_preprocessor",
  "ignit_text",
@@ -2145,6 +2146,34 @@ dependencies = [
  "ignit_vertex",
  "ignit_world_environment",
  "naga",
+]
+
+[[package]]
+name = "ignit_scene_editor"
+version = "1.7.0"
+dependencies = [
+ "cgmath",
+ "ignit_app",
+ "ignit_ecs",
+ "ignit_ecs_bridge",
+ "ignit_editor",
+ "ignit_file_manager",
+ "ignit_light",
+ "ignit_model",
+ "ignit_procgeo",
+ "ignit_ui",
+ "ignit_ui_editor",
+ "log",
+ "ron",
+ "serde",
+ "wgpu",
+]
+
+[[package]]
+name = "ignit_scene_editor_demo"
+version = "1.7.0"
+dependencies = [
+ "ignit",
 ]
 
 [[package]]

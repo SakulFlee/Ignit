@@ -198,7 +198,7 @@ pub fn button(id: impl Into<String>, label: impl Into<String>) -> UiDocumentNode
         )
 }
 
-fn panel(
+pub fn panel(
     id: &str,
     title: &str,
     body_id: &str,

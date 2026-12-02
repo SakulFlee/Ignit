@@ -115,6 +115,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/ui_render` | Batched wgpu UI overlay, scissor clipping, textures, glyphs, and the UI update module. |
 | `Crates/editor` | Headless editor shell: document registry, selection/properties, panel registry, project layout, snapshot undo/redo. |
 | `Crates/ui_editor` | WYSIWYG UI document editor, preview materialization, outliner/inspector/canvas/theme panels, docking chrome. |
+| `Crates/scene_editor` | Procedural scene editor: `SceneEditorDocument`, scene chrome, 3D preview spawning, picking, and camera orbit. |
 | `Crates/debug_ui` | ECS-native debug overlay: Performance, ECS, Console, Rendering, Animation, and mobile toggle. |
 | `Crates/touch_ui`, `Crates/debug_render` | Touch controls and debug overlays. |
 | `Crates/importer_gltf` | glTF 2.0 importer with `KHR_lights_punctual`, async rayon tasks. |
@@ -182,6 +183,7 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_ui_render` provides `UiLayerRenderer` (main-submit overlay at `RenderLayer::UI`) and `UiRenderModule`, which installs the UI phase and renderer.
 - Dock layouts live in `ignit_ui::dock` (`UiDockLayout`, `UiDockState`, `UiViewportRect`). Docking is opt-in; disabled state keeps the full-window fast path. The UI phase publishes `UiViewportRect`, `ignit_ui_render` writes the physical `SceneViewport`, and the runtime sets the camera aspect and renderer viewport. The renderer clears the surface outside an inset viewport to the theme background.
 - `ignit_editor` is the headless editor shell; `ignit_ui_editor` implements its `EditorDocument` for `.ui.ron` and renders the editor with the same UI stack. Preview documents use `spawn_document`, not a separate materialization path.
+- `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport rather than an offscreen UI texture.
 - `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, and Animation panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, raw render-stage debug views, and the debug-overlay toggles including skeleton bones. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
@@ -209,12 +211,14 @@ cd Examples/all-in-one && cargo run
 cd Examples/minimal-2d && cargo run
 cd Examples/ui && cargo run
 cd Examples/ui-editor && cargo run
+cd Examples/scene-editor && cargo run
 
 cargo run -p template_minimal_3d
 cargo run -p template_all_in_one
 cargo run -p template_minimal_2d
 cargo run -p template_ui
 cargo run -p ignit_ui_editor_demo
+cargo run -p ignit_scene_editor_demo
 ```
 
 | Directory | Package | Notes |
@@ -224,6 +228,7 @@ cargo run -p ignit_ui_editor_demo
 | `Examples/minimal-2d` | `template_minimal_2d` | 2D shape rendering; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/ui-editor` | `ignit_ui_editor_demo` | Standalone WYSIWYG UI document editor with docking; developer tool, not an `ignit init` template. |
+| `Examples/scene-editor` | `ignit_scene_editor_demo` | Standalone procedural scene editor with docking, picking, and inspector; developer tool. |
 
 The template app sources are canonical in `Examples/`. The publishable
 `ignit-cli` crate carries copies under `Crates/cli/src/template/app/`, and
@@ -389,6 +394,8 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/ui/src/dock.rs` | Dock tree, tab strips, splitters, viewport rect, and persistence. |
 | `Crates/editor/src/lib.rs` | Headless editor shell entry and exports. |
 | `Crates/ui_editor/src/module.rs` | UI editor chrome, preview, canvas, and per-frame editor systems. |
+| `Crates/scene_editor/src/document.rs` | Scene `EditorDocument`: outliner, transforms, shapes, materials, lights, camera, environment. |
+| `Crates/scene_editor/src/module.rs` | Scene editor chrome, model/light/camera preview spawning, picking, and orbit controls. |
 | `Crates/app/src/systems/realize.rs` | GPU realization for cameras, models, lights, environments. |
 | `Crates/app/src/systems/import.rs` | Import queue polling and entity spawning. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |

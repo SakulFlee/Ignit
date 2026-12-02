@@ -1,0 +1,25 @@
+[package]
+name = "ignit_scene_editor_demo"
+description = "Standalone Ignit procedural scene editor"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ignit = { path = "../../Crates/ignit", default-features = false, features = [
+  "auto_request_redraw",
+  "gamepad_input",
+] }
+
+[[bin]]
+name = "ignit_scene_editor_demo"
+path = "src/main.rs"
+
+[lib]
+name = "ignit_scene_editor_demo"
+path = "src/lib.rs"
+crate-type = ["cdylib", "staticlib", "lib"]

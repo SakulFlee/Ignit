@@ -18,10 +18,103 @@ use crate::shapes;
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename = "Entity")]
 pub struct EntityDescriptor {
+    /// Stable editor identity. Assigned on first editor save when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub label: Option<String>,
     pub shape: SceneShape,
     pub material: String,
     pub transform: TransformDef,
+}
+
+/// Light kinds supported by the procedural scene format.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub enum SceneLightKind {
+    #[default]
+    Point,
+    Directional,
+    Spot,
+}
+
+/// First-class light stored next to scene geometry.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SceneLight {
+    pub id: Option<String>,
+    pub label: Option<String>,
+    pub kind: SceneLightKind,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub range: f32,
+    pub inner_cone_angle: f32,
+    pub outer_cone_angle: f32,
+}
+
+impl Default for SceneLight {
+    fn default() -> Self {
+        Self {
+            id: None,
+            label: Some("Light".to_string()),
+            kind: SceneLightKind::Point,
+            color: [1.0, 1.0, 1.0],
+            intensity: 1.0,
+            position: [0.0, 3.0, 0.0],
+            direction: [0.0, -1.0, 0.0],
+            range: 20.0,
+            inner_cone_angle: 0.35,
+            outer_cone_angle: 0.6,
+        }
+    }
+}
+
+/// First-class scene camera.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SceneCamera {
+    pub id: Option<String>,
+    pub label: Option<String>,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub fovy_degrees: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl Default for SceneCamera {
+    fn default() -> Self {
+        Self {
+            id: None,
+            label: Some("Scene camera".to_string()),
+            position: [0.0, 2.0, 6.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            fovy_degrees: 45.0,
+            near: 0.1,
+            far: 500.0,
+        }
+    }
+}
+
+/// Environment settings captured with the scene document.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SceneEnvironment {
+    pub sky: Option<String>,
+    pub ambient: [f32; 3],
+    pub intensity: f32,
+    pub exposure: f32,
+}
+
+impl Default for SceneEnvironment {
+    fn default() -> Self {
+        Self {
+            sky: None,
+            ambient: [0.3, 0.32, 0.38],
+            intensity: 1.0,
+            exposure: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -170,6 +263,12 @@ impl SceneShape {
 pub struct SceneBuilder {
     pub entities: Vec<EntityDescriptor>,
     pub materials: HashMap<String, SceneMaterial>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<SceneLight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<SceneCamera>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<SceneEnvironment>,
 }
 
 impl SceneBuilder {
@@ -177,7 +276,25 @@ impl SceneBuilder {
         Self {
             entities: Vec::new(),
             materials: HashMap::new(),
+            lights: Vec::new(),
+            camera: None,
+            environment: None,
         }
+    }
+
+    pub fn add_light(&mut self, light: SceneLight) -> &mut Self {
+        self.lights.push(light);
+        self
+    }
+
+    pub fn set_camera(&mut self, camera: Option<SceneCamera>) -> &mut Self {
+        self.camera = camera;
+        self
+    }
+
+    pub fn set_environment(&mut self, environment: Option<SceneEnvironment>) -> &mut Self {
+        self.environment = environment;
+        self
     }
 
     pub fn add_entity(&mut self, entity: EntityDescriptor) -> &mut Self {
