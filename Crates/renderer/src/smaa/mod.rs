@@ -557,7 +557,12 @@ impl SmaaTarget {
     }
 
     /// Record the edge, weight, and neighborhood-blending passes.
-    pub fn record(&self, encoder: &mut wgpu::CommandEncoder, output_view: &TextureView) {
+    pub fn record(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        output_view: &TextureView,
+        composite: crate::renderer::SurfaceComposite,
+    ) {
         let inner = &self.inner;
 
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -608,7 +613,7 @@ impl SmaaTarget {
                 view: output_view,
                 resolve_target: None,
                 ops: Operations {
-                    load: LoadOp::Clear(wgpu::Color::BLACK),
+                    load: LoadOp::Clear(composite.clear()),
                     store: StoreOp::Store,
                 },
                 depth_slice: None,
@@ -620,6 +625,7 @@ impl SmaaTarget {
         });
         pass.set_pipeline(&inner.pipelines.blend);
         pass.set_bind_group(0, &inner.bind_groups.blend, &[]);
+        composite.apply(&mut pass);
         pass.draw(0..3, 0..1);
     }
 }
@@ -682,7 +688,11 @@ mod tests {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Smaa test encoder"),
             });
-            target.record(&mut encoder, &output);
+            target.record(
+                &mut encoder,
+                &output,
+                crate::renderer::SurfaceComposite::full(),
+            );
             queue.submit([encoder.finish()]);
         }
     }

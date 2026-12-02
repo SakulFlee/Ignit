@@ -787,7 +787,12 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
             }
             UiWidgetSpec::FloatingWindow { open, .. } => {
-                set_entity_visible(world, entity, *open);
+                let docked = world
+                    .get_component_store::<crate::dock::UiDocked>()
+                    .is_some_and(|store| store.get_component(entity.index).is_some());
+                if !docked {
+                    set_entity_visible(world, entity, *open);
+                }
                 let title_bar = 32.0;
                 let grip = 18.0;
                 let on_grip = input.pointer.x >= rect.rect.x + rect.rect.width - grip

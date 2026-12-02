@@ -12,6 +12,7 @@ pub use ignit_debug_render as debug_render;
 pub use ignit_debug_ui as debug_ui;
 pub use ignit_ecs as ecs;
 pub use ignit_ecs_bridge as ecs_bridge;
+pub use ignit_editor as editor;
 pub use ignit_file_manager as file_manager;
 pub use ignit_importer_gltf as importer;
 pub use ignit_procgeo as procgeo;
@@ -22,6 +23,7 @@ pub use ignit_shader_preprocessor as shader_preprocessor;
 pub use ignit_text as text;
 pub use ignit_touch_ui as touch_ui;
 pub use ignit_ui as ui;
+pub use ignit_ui_editor as ui_editor;
 pub use ignit_ui_render as ui_render;
 pub use ignit_ui_text as ui_text;
 

@@ -312,6 +312,41 @@ fn spawn_node(world: &mut World, spec: &UiDocumentNode, parent: Option<Entity>) 
     entity
 }
 
+/// Spawns a document node subtree under an existing parent node.
+///
+/// Used by editor previews and dynamic panels. The subtree takes part in the
+/// normal layout, style, input, and paint phases; it is not a UI root.
+pub fn spawn_subtree(world: &mut World, spec: &UiDocumentNode, parent: Entity) -> Entity {
+    let entity = spawn_node(world, spec, Some(parent));
+    if let Some(store) = world.get_component_store_mut::<UiNode>()
+        && let Some(parent_node) = store.get_mut_store().get_component_mut(parent.index)
+        && !parent_node.children.contains(&entity)
+    {
+        parent_node.children.push(entity);
+    }
+    if let Some(mut forest) = world.get_resource_mut::<UiForest>() {
+        forest.bump();
+    }
+    entity
+}
+
+/// Removes a node and all descendants from the forest and the ECS world.
+pub fn despawn_subtree(world: &mut World, entity: Entity) {
+    despawn_tree(world, entity);
+}
+
+/// Removes every root belonging to a registered document name.
+pub fn despawn_document(world: &mut World, name: &str) -> Vec<Entity> {
+    let roots = world
+        .get_resource_mut::<UiForest>()
+        .map(|mut forest| forest.clear_document(name))
+        .unwrap_or_default();
+    for root in &roots {
+        despawn_tree(world, *root);
+    }
+    roots
+}
+
 #[derive(Clone, Debug, Default)]
 struct NodeState {
     scroll: Option<UiScroll>,

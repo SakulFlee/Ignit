@@ -1,0 +1,1864 @@
+//! Editor module: builds the chrome, preview, and per-frame editor systems.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::SystemTime;
+
+use cgmath::{Point3, Rad};
+use ignit_app::{Module, UiSystem};
+use ignit_ecs::{Entity, System, World};
+use ignit_ecs_bridge::{
+    ActiveCamera, CameraDescriptor, EnvironmentDescriptorResource, Position, Rotation,
+    WindowScaleFactor, WindowSize,
+};
+use ignit_editor::{
+    DevicePreset, Diagnostic, DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument,
+    EditorProject, EditorShell, PropertyDescriptor, PropertyKind, PropertyValue, Selection,
+};
+use ignit_ui::{
+    UiBuilder, UiColor, UiComputed, UiDimension, UiDirty, UiDockState, UiDocument, UiDocumentNode,
+    UiEvent, UiForest, UiHandle, UiInputCapture, UiInputState, UiKey, UiLayout, UiNode, UiPoint,
+    UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect, UiWidget,
+    UiWidgetSpec,
+};
+use ignit_world_environment::WorldEnvironmentDescriptor;
+
+use crate::UiEditorPanels;
+use crate::document::UiEditorDocument;
+use crate::install_dock_state;
+use crate::ui as chrome;
+
+/// Configuration for the standalone UI editor.
+#[derive(Clone, Debug)]
+pub struct UiEditorSettings {
+    pub title: String,
+    /// UI document to open. `None` starts from a built-in screen.
+    pub document_path: Option<String>,
+    /// RON file used to persist the dock layout.
+    pub layout_path: Option<String>,
+    /// RON file used to persist the active theme.
+    pub theme_path: Option<String>,
+    /// RON file used to persist the project layout.
+    pub project_path: Option<String>,
+    /// Built-in starter document RON, used when `document_path` is absent or
+    /// cannot be read.
+    pub starter: Option<String>,
+    pub view_width: f32,
+    pub view_height: f32,
+}
+
+impl Default for UiEditorSettings {
+    fn default() -> Self {
+        Self {
+            title: "Ignit UI Editor".to_string(),
+            document_path: Some("editor_document.ui.ron".to_string()),
+            layout_path: Some("editor_layout.ron".to_string()),
+            theme_path: Some("editor_theme.ron".to_string()),
+            project_path: Some("editor_project.ron".to_string()),
+            starter: None,
+            view_width: 1440.0,
+            view_height: 900.0,
+        }
+    }
+}
+
+impl UiEditorSettings {
+    pub fn with_document(path: impl Into<String>) -> Self {
+        Self {
+            document_path: Some(path.into()),
+            ..Default::default()
+        }
+    }
+}
+
+/// Per-frame editor UI state, stored as an ECS resource.
+#[derive(Clone, Debug)]
+pub struct EditorUiState {
+    pub document: Option<DocumentId>,
+    pub preview_roots: Vec<Entity>,
+    pub preview_revision: u64,
+    pub force_preview: bool,
+    pub last_selection: Option<String>,
+    pub inspector_signature: String,
+    pub inspector_kinds: HashMap<String, PropertyKind>,
+    pub outliner_revision: u64,
+    pub outliner_selection: Option<String>,
+    pub outliner_map: Vec<String>,
+    pub diagnostics_signature: String,
+    pub theme_signature: String,
+    pub theme_names: Vec<String>,
+    pub theme_path: Option<String>,
+    pub project_path: Option<String>,
+    pub canvas_drag: Option<CanvasDrag>,
+    pub pan_drag: Option<UiPoint>,
+    pub play_mode: bool,
+    pub status: String,
+    pub last_modified: Option<SystemTime>,
+}
+
+impl Default for EditorUiState {
+    fn default() -> Self {
+        Self {
+            document: None,
+            preview_roots: Vec::new(),
+            preview_revision: u64::MAX,
+            force_preview: false,
+            last_selection: None,
+            inspector_signature: String::new(),
+            inspector_kinds: HashMap::new(),
+            outliner_revision: u64::MAX,
+            outliner_selection: None,
+            outliner_map: Vec::new(),
+            diagnostics_signature: String::new(),
+            theme_signature: String::new(),
+            theme_names: Vec::new(),
+            theme_path: None,
+            project_path: None,
+            canvas_drag: None,
+            pan_drag: None,
+            play_mode: false,
+            status: "Ready".to_string(),
+            last_modified: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum CanvasDrag {
+    Move {
+        id: String,
+        start: UiPoint,
+        base: [f32; 2],
+    },
+    Resize {
+        id: String,
+        start: UiPoint,
+        base: [f32; 2],
+    },
+}
+
+/// Module that hosts the UI document editor.
+pub struct UiEditorModule {
+    settings: UiEditorSettings,
+}
+
+impl UiEditorModule {
+    pub fn new(settings: UiEditorSettings) -> Self {
+        Self { settings }
+    }
+}
+
+impl Module for UiEditorModule {
+    fn setup(
+        &self,
+        ecs: &mut World,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+    ) -> Vec<Box<dyn System>> {
+        ignit_ui::init(ecs);
+
+        let (mut document, mut status) = match self.settings.document_path.as_deref() {
+            Some(path) if path_exists(path) => match UiEditorDocument::load(path) {
+                Ok(document) => (document, format!("Opened {path}")),
+                Err(error) => (
+                    starter_document(self.settings.starter.as_deref()),
+                    format!("Could not open {path}: {error}. Using starter screen."),
+                ),
+            },
+            Some(path) => (
+                starter_document(self.settings.starter.as_deref()),
+                format!("New document at {path}"),
+            ),
+            None => (
+                starter_document(self.settings.starter.as_deref()),
+                "Starter screen".to_string(),
+            ),
+        };
+        if self.settings.document_path.is_some() && document.path().is_none() {
+            document.set_path(self.settings.document_path.clone().unwrap_or_default());
+        }
+
+        let mut shell = EditorShell::new();
+        let document_id =
+            shell.open_document(Box::new(document), self.settings.document_path.clone());
+        shell.set_project(EditorProject::new(self.settings.title.clone(), "."));
+        for panel in UiEditorPanels::descriptors() {
+            shell.register_panel(panel);
+        }
+        shell.sync_project_documents();
+        shell.push_diagnostic(Diagnostic::info(status.clone()));
+        if let Some(path) = &self.settings.project_path
+            && let Ok(project) = EditorProject::load(path)
+        {
+            shell.set_project(project);
+        }
+        ecs.insert_resource(shell);
+
+        if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
+            install_dock_state(&mut dock, self.settings.layout_path.clone());
+            if let Some(path) = &self.settings.layout_path {
+                dock.restore(path);
+            }
+        }
+
+        if let Some(path) = &self.settings.theme_path {
+            load_theme(ecs, path);
+        }
+
+        let root = chrome::build_editor_root(
+            self.settings.view_width.max(1.0),
+            self.settings.view_height.max(1.0),
+        );
+        UiBuilder::new()
+            .root(root)
+            .build(ecs)
+            .expect("editor chrome should build");
+
+        let last_modified = self
+            .settings
+            .document_path
+            .as_deref()
+            .and_then(|path| fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok());
+
+        let mut state = EditorUiState {
+            document: Some(document_id),
+            theme_path: self.settings.theme_path.clone(),
+            project_path: self.settings.project_path.clone(),
+            last_modified,
+            status: status.clone(),
+            ..Default::default()
+        };
+        refresh_theme_names(ecs, &mut state);
+        ecs.insert_resource(state);
+
+        install_camera(ecs);
+
+        if status.is_empty() {
+            status = "Ready".to_string();
+        }
+        let _ = status;
+        Vec::new()
+    }
+
+    fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
+        vec![Box::new(EditorUiSystem)]
+    }
+}
+
+struct EditorUiSystem;
+
+impl UiSystem for EditorUiSystem {
+    fn name(&self) -> &str {
+        "ignit-ui-editor"
+    }
+
+    fn run(&mut self, world: &mut World) {
+        let input = world
+            .get_resource::<UiInputState>()
+            .map(|input| (*input).clone())
+            .unwrap_or_default();
+        let events: Vec<UiEvent> = world
+            .get_resource::<ignit_ecs::Events<UiEvent>>()
+            .map(|events| events.read().cloned().collect())
+            .unwrap_or_default();
+        let mut state = world
+            .get_resource::<EditorUiState>()
+            .map(|state| (*state).clone())
+            .unwrap_or_default();
+
+        handle_shortcuts(world, &mut state, &input);
+        handle_events(world, &mut state, &events);
+        check_hot_reload(world, &mut state);
+        handle_canvas(world, &mut state, &input);
+
+        update_preview_view(world, &state);
+        refresh_preview(world, &mut state);
+        rebuild_outliner(world, &mut state);
+        rebuild_inspector(world, &mut state);
+        rebuild_themes(world, &mut state);
+        rebuild_diagnostics(world, &mut state);
+        update_outline(world, &state);
+        update_toolbar_labels(world, &state);
+        if input.primary_released {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.commit_pending("Edit");
+            }
+            if state.canvas_drag.take().is_some() || state.pan_drag.take().is_some() {
+                state.inspector_signature.clear();
+            }
+            rebuild_inspector(world, &mut state);
+        }
+        world.insert_resource(state);
+    }
+}
+
+fn install_camera(ecs: &mut World) {
+    if ecs.get_resource::<ActiveCamera>().is_some() {
+        return;
+    }
+    let camera = ecs.spawn_entity();
+    let _ = ecs.attach_component(
+        &camera,
+        CameraDescriptor {
+            label: "UI editor camera".into(),
+            aspect: 16.0 / 9.0,
+            fovy: Rad(std::f32::consts::FRAC_PI_4),
+            projection_mode: Default::default(),
+            ortho_height: 10.0,
+            near: 0.1,
+            far: 100.0,
+            global_gamma: 2.2,
+        },
+    );
+    let _ = ecs.attach_component(&camera, Position(Point3::new(0.0, 1.0, 5.0)));
+    let _ = ecs.attach_component(&camera, Rotation::identity());
+    ecs.insert_resource(ActiveCamera(camera));
+    if ecs
+        .get_resource::<EnvironmentDescriptorResource>()
+        .is_none()
+    {
+        ecs.insert_resource(EnvironmentDescriptorResource(Some(
+            WorldEnvironmentDescriptor::None,
+        )));
+    }
+}
+
+fn starter_document(source: Option<&str>) -> UiEditorDocument {
+    if let Some(source) = source
+        && let Ok(document) = UiEditorDocument::from_ron(source)
+    {
+        return document;
+    }
+    let mut root = UiDocumentNode::new("screen")
+        .layout(
+            UiLayout::column()
+                .width_full()
+                .height_full()
+                .padding(32.0)
+                .gap(14.0),
+        )
+        .style(
+            UiStyle::default()
+                .background(UiColor::token("bg"))
+                .class("panel"),
+        )
+        .child(
+            UiDocumentNode::new("headline")
+                .text("Ignit UI Editor")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 30.0,
+                    weight: 700,
+                    color: UiColor::token("text"),
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new("subtitle")
+                .text("Edit this screen in the outliner, inspector, and canvas.")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 15.0,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new("actions")
+                .layout(UiLayout::row().height(44.0).gap(10.0))
+                .child(
+                    UiDocumentNode::new("primary_button")
+                        .layout(
+                            UiLayout::row()
+                                .size(160.0, 40.0)
+                                .justify(ignit_ui::UiJustify::Center)
+                                .align_items(ignit_ui::UiAlign::Center),
+                        )
+                        .widget(UiWidgetSpec::Button {
+                            label: "Primary action".into(),
+                        })
+                        .focusable()
+                        .style(UiStyle::default().class("panel"))
+                        .child(
+                            UiDocumentNode::new("primary_label")
+                                .text("Primary action")
+                                .style(UiStyle::default().padding_text(UiTextStyle {
+                                    size: 14.0,
+                                    ..Default::default()
+                                })),
+                        ),
+                )
+                .child(
+                    UiDocumentNode::new("basic_toggle")
+                        .layout(UiLayout::default().size(48.0, 28.0))
+                        .widget(UiWidgetSpec::Toggle { on: true })
+                        .focusable()
+                        .style(UiStyle::default().class("panel")),
+                ),
+        )
+        .child(
+            UiDocumentNode::new("card")
+                .layout(
+                    UiLayout::column()
+                        .width(420.0)
+                        .height(180.0)
+                        .padding(18.0)
+                        .gap(8.0),
+                )
+                .style(UiStyle::default().class("panel"))
+                .child(UiDocumentNode::new("card_title").text("Card").style(
+                    UiStyle::default().padding_text(UiTextStyle {
+                        size: 20.0,
+                        weight: 600,
+                        ..Default::default()
+                    }),
+                ))
+                .child(
+                    UiDocumentNode::new("card_body")
+                        .text(
+                            "Select any node to edit its layout, style, text, action, and widget.",
+                        )
+                        .style(UiStyle::default().padding_text(UiTextStyle {
+                            size: 14.0,
+                            color: UiColor::token("text_muted"),
+                            ..Default::default()
+                        })),
+                ),
+        );
+    root.view = Some(UiView::new(1440.0, 900.0));
+    UiEditorDocument::new(UiDocument {
+        version: ignit_ui::UI_DOCUMENT_VERSION,
+        roots: vec![root],
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Event handling
+// ---------------------------------------------------------------------------
+
+fn handle_shortcuts(world: &mut World, state: &mut EditorUiState, input: &UiInputState) {
+    let ctrl = input.modifiers.ctrl;
+    if ctrl
+        && (input.key_pressed(UiKey::Character('s')) || input.key_pressed(UiKey::Character('S')))
+    {
+        save_document(world, state);
+    }
+    if ctrl
+        && (input.key_pressed(UiKey::Character('z')) || input.key_pressed(UiKey::Character('Z')))
+    {
+        if input.modifiers.shift {
+            redo(world, state);
+        } else {
+            undo(world, state);
+        }
+    }
+    if ctrl
+        && (input.key_pressed(UiKey::Character('y')) || input.key_pressed(UiKey::Character('Y')))
+    {
+        redo(world, state);
+    }
+    if input.key_pressed(UiKey::Escape) && state.play_mode {
+        set_play_mode(world, state, false);
+    }
+    if (input.key_pressed(UiKey::Delete) || input.key_pressed(UiKey::Backspace))
+        && !world
+            .get_resource::<UiInputCapture>()
+            .is_some_and(|capture| capture.text)
+        && !state.play_mode
+    {
+        run_command(world, state, EditorCommand::RemoveSelection);
+    }
+}
+
+fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent]) {
+    let mut selection: Option<String> = None;
+    let mut toolbar: Vec<String> = Vec::new();
+    let mut properties: Vec<(String, String)> = Vec::new();
+    let mut theme_events: Vec<(String, String)> = Vec::new();
+
+    for event in events {
+        match event {
+            UiEvent::Click { id, .. } => {
+                let id = id.as_str();
+                if let Some(index) = id.strip_prefix("outliner_row_") {
+                    if let Ok(index) = index.parse::<usize>()
+                        && let Some(node) = state.outliner_map.get(index)
+                    {
+                        selection = Some(node.clone());
+                    }
+                } else if id.starts_with("toolbar_") {
+                    toolbar.push(id.to_string());
+                }
+            }
+            UiEvent::ValueChanged { id, value, .. } | UiEvent::Submit { id, value, .. } => {
+                let id = id.as_str();
+                if let Some(property) = id.strip_prefix("inspector_input_") {
+                    properties.push((property.to_string(), value.clone()));
+                } else if id == "theme_active" {
+                    theme_events.push(("theme_active".to_string(), value.clone()));
+                } else if id.starts_with("theme_color_")
+                    || id.starts_with("theme_spacing_")
+                    || id.starts_with("theme_radius_")
+                {
+                    theme_events.push((id.to_string(), value.clone()));
+                }
+            }
+            UiEvent::Action { id, .. } if id.as_str().starts_with("toolbar_") => {
+                toolbar.push(id.to_string());
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(node) = selection {
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            shell.commit_pending("Select");
+            shell.select_one(node.clone());
+            state.status = format!("Selected {node}");
+        }
+        state.inspector_signature.clear();
+        state.force_preview = false;
+    }
+
+    for (property, raw) in properties {
+        let Some(kind) = state.inspector_kinds.get(&property).cloned() else {
+            continue;
+        };
+        match parse_property(&kind, &raw) {
+            Ok(value) => {
+                let result = world
+                    .get_resource_mut::<EditorShell>()
+                    .map(|mut shell| shell.set_property_live(&property, value))
+                    .unwrap_or_else(|| Err("editor shell missing".to_string()));
+                if let Err(error) = result {
+                    state.status = error;
+                }
+            }
+            Err(error) => state.status = format!("{property}: {error}"),
+        }
+    }
+
+    for (id, raw) in theme_events {
+        apply_theme_event(world, state, &id, &raw);
+    }
+
+    for id in toolbar {
+        handle_toolbar(world, state, &id);
+    }
+}
+
+fn handle_toolbar(world: &mut World, state: &mut EditorUiState, id: &str) {
+    match id {
+        "toolbar_save" => save_document(world, state),
+        "toolbar_undo" => undo(world, state),
+        "toolbar_redo" => redo(world, state),
+        "toolbar_add" => run_command(world, state, EditorCommand::AddItem),
+        "toolbar_add_sibling" => run_command(world, state, EditorCommand::AddSibling),
+        "toolbar_delete" => run_command(world, state, EditorCommand::RemoveSelection),
+        "toolbar_up" => run_command(world, state, EditorCommand::MoveUp),
+        "toolbar_down" => run_command(world, state, EditorCommand::MoveDown),
+        "toolbar_reparent" => run_command(world, state, EditorCommand::ReparentOut),
+        "toolbar_duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
+        "toolbar_play" => {
+            set_play_mode(world, state, !state.play_mode);
+        }
+        "toolbar_device" => {
+            let next = world
+                .get_resource::<EditorShell>()
+                .map(|shell| shell.preview().device.next())
+                .unwrap_or(DevicePreset::Desktop);
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.preview_mut().set_device(next);
+            }
+            state.status = format!("Preview: {}", next.label());
+        }
+        "toolbar_zoom_in" => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.preview_mut().zoom_in();
+            }
+        }
+        "toolbar_zoom_out" => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.preview_mut().zoom_out();
+            }
+        }
+        "toolbar_reset_view" => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.preview_mut().reset_view();
+            }
+        }
+        "toolbar_save_theme" => save_theme(world, state),
+        _ => {}
+    }
+}
+
+fn run_command(world: &mut World, state: &mut EditorUiState, command: EditorCommand) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| shell.run_command(command))
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(()) => format!("{command:?}"),
+        Err(error) => error,
+    };
+    state.force_preview = true;
+}
+
+fn save_document(world: &mut World, state: &mut EditorUiState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            let saved = shell.save_active();
+            if saved.is_ok() {
+                shell.sync_project_documents();
+                let project = shell.project().clone();
+                let path = state.project_path.clone();
+                if let Some(path) = path {
+                    let _ = project.save(&path);
+                }
+            }
+            saved
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    let ok = result.is_ok();
+    state.status = match result {
+        Ok(_) => "Saved".to_string(),
+        Err(error) => error,
+    };
+    if ok {
+        state.last_modified = world
+            .get_resource::<EditorShell>()
+            .and_then(|shell| {
+                shell
+                    .active_id()
+                    .and_then(|id| shell.document_path(id).map(str::to_string))
+            })
+            .and_then(|path| fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok());
+    }
+    rebuild_diagnostics(world, state);
+}
+
+fn undo(world: &mut World, state: &mut EditorUiState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| shell.undo())
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(Some(label)) => format!("Undo: {label}"),
+        Ok(None) => "Nothing to undo".to_string(),
+        Err(error) => error,
+    };
+    state.force_preview = true;
+    state.inspector_signature.clear();
+}
+
+fn redo(world: &mut World, state: &mut EditorUiState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| shell.redo())
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(Some(label)) => format!("Redo: {label}"),
+        Ok(None) => "Nothing to redo".to_string(),
+        Err(error) => error,
+    };
+    state.force_preview = true;
+    state.inspector_signature.clear();
+}
+
+fn set_play_mode(world: &mut World, state: &mut EditorUiState, play: bool) {
+    state.play_mode = play;
+    if let Some(handle) = UiHandle::find(world, &ignit_ui::UiId::from(chrome::ROOT)) {
+        handle.set_visible(world, !play);
+    }
+    state.status = if play {
+        "Play mode: press Escape to return".to_string()
+    } else {
+        "Edit mode".to_string()
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Canvas
+// ---------------------------------------------------------------------------
+
+fn handle_canvas(world: &mut World, state: &mut EditorUiState, input: &UiInputState) {
+    if state.play_mode {
+        return;
+    }
+    let preview = world
+        .get_resource::<EditorShell>()
+        .map(|shell| *shell.preview())
+        .unwrap_or_default();
+    let viewport = world
+        .get_resource::<UiViewportRect>()
+        .map(|viewport| *viewport)
+        .unwrap_or_default();
+    let window = window_logical_size(world);
+    let viewport = viewport
+        .rect()
+        .unwrap_or(UiRect::new(0.0, 0.0, window.0, window.1));
+    let canvas = canvas_rect(viewport);
+
+    if input.wheel.y.abs() > 0.01 && canvas.contains(input.pointer) {
+        let factor = if input.wheel.y > 0.0 { 1.1 } else { 1.0 / 1.1 };
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            shell.preview_mut().set_zoom(preview.zoom * factor);
+        }
+        return;
+    }
+
+    if input.primary_pressed && canvas.contains(input.pointer) {
+        if input.modifiers.alt {
+            state.pan_drag = Some(input.pointer);
+            return;
+        }
+        let hit = hit_test_preview(world, state, input.pointer, preview.zoom);
+        if let Some(id) = hit {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.select_one(id.clone());
+            }
+            state.canvas_drag = start_drag(world, &id, input.pointer, preview.zoom);
+            state.status = format!("Selected {id}");
+        } else if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            shell.select(Selection::none());
+        }
+    }
+
+    if let Some(origin) = state.pan_drag
+        && input.primary_down
+    {
+        let delta = UiPoint::new(input.pointer.x - origin.x, input.pointer.y - origin.y);
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            let preview = shell.preview_mut();
+            preview.pan_by(delta.x, delta.y);
+        }
+        state.pan_drag = Some(input.pointer);
+    }
+
+    if let Some(drag) = state.canvas_drag.clone()
+        && input.primary_down
+    {
+        let dx = (input.pointer.x - drag.start_point().x) / preview.zoom.max(0.01);
+        let dy = (input.pointer.y - drag.start_point().y) / preview.zoom.max(0.01);
+        let mut updates = Vec::new();
+        match drag {
+            CanvasDrag::Move { base, .. } => {
+                updates.push(("layout.x", PropertyValue::Number((base[0] + dx) as f64)));
+                updates.push(("layout.y", PropertyValue::Number((base[1] + dy) as f64)));
+            }
+            CanvasDrag::Resize { base, .. } => {
+                updates.push((
+                    "layout.width",
+                    PropertyValue::Number((base[0] + dx).max(8.0) as f64),
+                ));
+                updates.push((
+                    "layout.height",
+                    PropertyValue::Number((base[1] + dy).max(8.0) as f64),
+                ));
+            }
+        }
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            for (property, value) in updates {
+                let _ = shell.set_property_live(property, value);
+            }
+        }
+    }
+}
+
+impl CanvasDrag {
+    fn start_point(&self) -> UiPoint {
+        match self {
+            Self::Move { start, .. } | Self::Resize { start, .. } => *start,
+        }
+    }
+}
+
+fn start_drag(world: &World, id: &str, point: UiPoint, zoom: f32) -> Option<CanvasDrag> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<UiEditorDocument>()?;
+    let node = document
+        .document()
+        .roots
+        .iter()
+        .find_map(|root| find_document_node(root, id))?;
+    if node.layout.position != ignit_ui::UiPosition::Absolute {
+        return None;
+    }
+    let logical = UiPoint::new(point.x / zoom, point.y / zoom);
+    let rect = preview_rect(world, id);
+    let near_grip = rect.is_some_and(|rect| {
+        let x = rect.x + rect.width;
+        let y = rect.y + rect.height;
+        (logical.x - x).abs() < 12.0 && (logical.y - y).abs() < 12.0
+    });
+    if near_grip {
+        let width = match node.layout.width {
+            UiDimension::Length(width) => width,
+            _ => rect.map(|rect| rect.width).unwrap_or(100.0),
+        };
+        let height = match node.layout.height {
+            UiDimension::Length(height) => height,
+            _ => rect.map(|rect| rect.height).unwrap_or(40.0),
+        };
+        return Some(CanvasDrag::Resize {
+            id: id.to_string(),
+            start: point,
+            base: [width, height],
+        });
+    }
+    let x = match node.layout.inset.left {
+        UiDimension::Length(value) => value,
+        _ => rect.map(|rect| rect.x).unwrap_or(0.0),
+    };
+    let y = match node.layout.inset.top {
+        UiDimension::Length(value) => value,
+        _ => rect.map(|rect| rect.y).unwrap_or(0.0),
+    };
+    Some(CanvasDrag::Move {
+        id: id.to_string(),
+        start: point,
+        base: [x, y],
+    })
+}
+
+fn hit_test_preview(
+    world: &World,
+    state: &EditorUiState,
+    point: UiPoint,
+    zoom: f32,
+) -> Option<String> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<UiEditorDocument>()?;
+    let logical = UiPoint::new(point.x / zoom.max(0.01), point.y / zoom.max(0.01));
+    let forest = world.get_resource::<UiForest>()?;
+    let computed = world.get_component_store::<UiComputed>()?;
+    let mut best: Option<(usize, i32, String)> = None;
+    for root in &document.document().roots {
+        collect_hit(root, 0, logical, &forest, &computed, &mut best);
+    }
+    let _ = state;
+    best.map(|(_, _, id)| id)
+}
+
+fn collect_hit(
+    node: &UiDocumentNode,
+    depth: usize,
+    point: UiPoint,
+    forest: &UiForest,
+    computed: &ignit_ecs::ReadStoreHandle<'_, UiComputed>,
+    best: &mut Option<(usize, i32, String)>,
+) {
+    if let Some(entity) = forest.find(&node.id)
+        && let Some(rect) = computed.get_component(entity.index)
+        && rect.is_hit(point)
+        && best.as_ref().is_none_or(|(best_depth, best_z, _)| {
+            depth > *best_depth || (depth == *best_depth && rect.z_index >= *best_z)
+        })
+    {
+        *best = Some((depth, rect.z_index, node.id.to_string()));
+    }
+    for child in &node.children {
+        collect_hit(child, depth + 1, point, forest, computed, best);
+    }
+}
+
+fn preview_rect(world: &World, id: &str) -> Option<UiRect> {
+    let forest = world.get_resource::<UiForest>()?;
+    let entity = forest.find(&id.into())?;
+    world.get_component_store::<UiComputed>().and_then(|store| {
+        store
+            .get_component(entity.index)
+            .map(|computed| computed.rect)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Preview materialization
+// ---------------------------------------------------------------------------
+
+fn refresh_preview(world: &mut World, state: &mut EditorUiState) {
+    let (document, revision) = {
+        let Some(shell) = world.get_resource::<EditorShell>() else {
+            return;
+        };
+        let Some(document) = shell
+            .active_document()
+            .and_then(|document| document.as_any().downcast_ref::<UiEditorDocument>())
+        else {
+            return;
+        };
+        (document.document().clone(), document.state_revision())
+    };
+    if revision == state.preview_revision && !state.force_preview {
+        return;
+    }
+    ignit_ui::despawn_document(world, "editor_preview");
+    match ignit_ui::spawn_document(world, &document, Some("editor_preview")) {
+        Ok(roots) => {
+            state.preview_roots = roots;
+            state.preview_revision = revision;
+            state.force_preview = false;
+            update_preview_view(world, state);
+            for root in &state.preview_roots {
+                if let Some(store) = world.get_component_store_mut::<UiView>()
+                    && let Some(view) = store.get_mut_store().get_component_mut(root.index)
+                {
+                    view.order = 0;
+                }
+            }
+            if let Err(error) = document.validate() {
+                state.status = error;
+            }
+        }
+        Err(error) => {
+            state.status = format!("Preview failed: {error}");
+            state.preview_roots.clear();
+        }
+    }
+}
+
+fn update_preview_view(world: &mut World, state: &EditorUiState) {
+    let preview = world
+        .get_resource::<EditorShell>()
+        .map(|shell| *shell.preview())
+        .unwrap_or_default();
+    let viewport = world
+        .get_resource::<UiViewportRect>()
+        .map(|viewport| *viewport)
+        .unwrap_or_default();
+    let window = window_logical_size(world);
+    let viewport = viewport
+        .rect()
+        .unwrap_or(UiRect::new(0.0, 0.0, window.0, window.1));
+    let canvas = canvas_rect(viewport);
+    let (device_width, device_height) = preview.size();
+    let zoom = preview.zoom.max(0.05);
+    let scaled_width = device_width * zoom;
+    let scaled_height = device_height * zoom;
+    let origin = UiPoint::new(
+        canvas.x + (canvas.width - scaled_width).max(0.0) * 0.5 + preview.pan[0],
+        canvas.y + (canvas.height - scaled_height).max(0.0) * 0.5 + preview.pan[1],
+    );
+    let offset = UiPoint::new(origin.x / zoom, origin.y / zoom);
+    for root in &state.preview_roots {
+        if let Some(store) = world.get_component_store_mut::<UiView>()
+            && let Some(view) = store.get_mut_store().get_component_mut(root.index)
+        {
+            let next = UiView {
+                size: UiSize::new(device_width, device_height),
+                offset,
+                scale: zoom,
+                order: 0,
+                visible: true,
+                modal: false,
+            };
+            *view = next;
+        }
+    }
+}
+
+fn path_exists(path: &str) -> bool {
+    Path::new(path).exists()
+        || ignit_file_manager::FileManager::global().is_ok_and(|manager| manager.asset_exists(path))
+}
+
+fn window_logical_size(world: &World) -> (f32, f32) {
+    let scale = world
+        .get_resource::<WindowScaleFactor>()
+        .map(|scale| scale.0 as f32)
+        .unwrap_or(1.0)
+        .max(0.01);
+    world
+        .get_resource::<WindowSize>()
+        .map(|size| (size.0.x as f32 / scale, size.0.y as f32 / scale))
+        .filter(|(width, height)| *width > 0.0 && *height > 0.0)
+        .unwrap_or((1440.0, 900.0))
+}
+
+fn canvas_rect(viewport: UiRect) -> UiRect {
+    let top = 44.0;
+    UiRect::new(
+        viewport.x,
+        viewport.y + top,
+        viewport.width.max(1.0),
+        (viewport.height - top).max(1.0),
+    )
+}
+
+fn update_outline(world: &mut World, state: &EditorUiState) {
+    let Some(handle) = UiHandle::find(world, &ignit_ui::UiId::from(chrome::SELECTION_OUTLINE))
+    else {
+        return;
+    };
+    if state.play_mode {
+        handle.set_visible(world, false);
+        return;
+    }
+    let selection = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.selection().primary().map(str::to_string));
+    let Some(selection) = selection else {
+        handle.set_visible(world, false);
+        return;
+    };
+    let Some(rect) = preview_rect(world, &selection) else {
+        handle.set_visible(world, false);
+        return;
+    };
+    let zoom = world
+        .get_resource::<EditorShell>()
+        .map(|shell| shell.preview().zoom)
+        .unwrap_or(1.0);
+    let rect = UiRect::new(
+        rect.x * zoom,
+        rect.y * zoom,
+        rect.width * zoom,
+        rect.height * zoom,
+    );
+    handle.set_layout(
+        world,
+        UiLayout::default()
+            .absolute()
+            .inset(ignit_ui::UiEdges {
+                left: UiDimension::Length(rect.x),
+                right: UiDimension::Auto,
+                top: UiDimension::Length(rect.y),
+                bottom: UiDimension::Auto,
+            })
+            .size(rect.width.max(1.0), rect.height.max(1.0)),
+    );
+    handle.set_visible(world, true);
+}
+
+fn update_toolbar_labels(world: &mut World, state: &EditorUiState) {
+    let (title, device, dirty, undo, redo) = world
+        .get_resource::<EditorShell>()
+        .map(|shell| {
+            let dirty = shell
+                .active_document()
+                .is_some_and(|document| document.is_dirty());
+            (
+                shell
+                    .active_document()
+                    .map(|document| document.title())
+                    .unwrap_or_else(|| "No document".to_string()),
+                shell.preview().device.label(),
+                dirty,
+                shell.undo_label().unwrap_or("nothing").to_string(),
+                shell.redo_label().unwrap_or("nothing").to_string(),
+            )
+        })
+        .unwrap_or_else(|| {
+            (
+                "No document".into(),
+                "Desktop".into(),
+                false,
+                "nothing".into(),
+                "nothing".into(),
+            )
+        });
+    let status = format!(
+        "{} {} · {} · undo: {} · redo: {} · {}",
+        title,
+        if dirty { "●" } else { "" },
+        device,
+        undo,
+        redo,
+        state.status
+    );
+    set_label(world, chrome::STATUS, &status);
+    set_label(
+        world,
+        "toolbar_device_label",
+        device.split('·').next().unwrap_or("Device").trim(),
+    );
+    set_label(
+        world,
+        "toolbar_play_label",
+        if state.play_mode { "Edit" } else { "Play" },
+    );
+}
+
+fn set_label(world: &mut World, id: &str, value: &str) {
+    let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(&id.into()))
+    else {
+        return;
+    };
+    let current = world
+        .get_component_store::<UiText>()
+        .and_then(|store| {
+            store
+                .get_component(entity.index)
+                .map(|text| text.value.clone())
+        })
+        .unwrap_or_default();
+    if current == value {
+        return;
+    }
+    let _ = world.attach_component(&entity, UiText::new(value));
+    if let Some(store) = world.get_component_store_mut::<UiDirty>()
+        && let Some(current) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        *current = *current | UiDirty::TEXT | UiDirty::LAYOUT;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic panels
+// ---------------------------------------------------------------------------
+
+fn rebuild_outliner(world: &mut World, state: &mut EditorUiState) {
+    let (revision, selection, rows) = {
+        let Some(shell) = world.get_resource::<EditorShell>() else {
+            return;
+        };
+        let revision = shell
+            .active_document()
+            .map(|document| document.state_revision())
+            .unwrap_or(0);
+        let selection = shell.selection().primary().map(str::to_string);
+        (revision, selection, shell.outliner())
+    };
+    if revision == state.outliner_revision && selection == state.outliner_selection {
+        return;
+    }
+    state.outliner_revision = revision;
+    state.outliner_selection = selection.clone();
+    state.outliner_map = rows.iter().map(|row| row.id.clone()).collect();
+    let Some(list) = ui_entity(world, chrome::OUTLINER_LIST) else {
+        return;
+    };
+    clear_children(world, list);
+    for (index, row) in rows.iter().enumerate() {
+        let selected = selection.as_deref() == Some(row.id.as_str());
+        let node = chrome::list_row(
+            format!("outliner_row_{index}"),
+            &row.label,
+            row.depth,
+            selected,
+        );
+        ignit_ui::spawn_subtree(world, &node, list);
+    }
+}
+
+fn rebuild_inspector(world: &mut World, state: &mut EditorUiState) {
+    let (selection, properties) = {
+        let Some(shell) = world.get_resource::<EditorShell>() else {
+            return;
+        };
+        (shell.selection(), shell.properties())
+    };
+    let signature = format!(
+        "{}|{}",
+        selection.primary().unwrap_or(""),
+        properties
+            .iter()
+            .map(|property| property.id.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if signature == state.inspector_signature {
+        return;
+    }
+    state.inspector_signature = signature;
+    state.inspector_kinds.clear();
+    let Some(list) = ui_entity(world, chrome::INSPECTOR_LIST) else {
+        return;
+    };
+    clear_children(world, list);
+    let mut group = String::new();
+    for property in properties {
+        if property.group != group {
+            group = property.group.clone();
+            let header = chrome::section(
+                group.clone(),
+                format!("inspector_group_{}", chrome::widget_safe(&group)),
+            );
+            ignit_ui::spawn_subtree(world, &header, list);
+        }
+        state
+            .inspector_kinds
+            .insert(property.id.clone(), property.kind.clone());
+        let input = inspector_input(&property);
+        let row = chrome::property_row(
+            format!("inspector_row_{}", chrome::widget_safe(&property.id)),
+            property.label.clone(),
+            input,
+        );
+        ignit_ui::spawn_subtree(world, &row, list);
+    }
+}
+
+fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
+    let id = format!("inspector_input_{}", property.id);
+    match &property.kind {
+        PropertyKind::Text => {
+            chrome::text_field(id, property.value.text().unwrap_or_default(), false, 190.0)
+        }
+        PropertyKind::Bool => chrome::checkbox(id, property.value.bool().unwrap_or(false), 24.0),
+        PropertyKind::Number { .. } => chrome::text_field(
+            id,
+            format_number(property.value.number().unwrap_or(0.0)),
+            true,
+            190.0,
+        ),
+        PropertyKind::Integer { .. } => chrome::text_field(
+            id,
+            property.value.integer().unwrap_or(0).to_string(),
+            true,
+            190.0,
+        ),
+        PropertyKind::Color => {
+            let color = property.value.color().unwrap_or([1.0, 1.0, 1.0, 1.0]);
+            chrome::text_field(id, format_hex(color), false, 130.0)
+        }
+        PropertyKind::Choice { options } => {
+            let selected = property
+                .value
+                .text()
+                .and_then(|value| options.iter().position(|option| option == value))
+                .unwrap_or(0);
+            chrome::dropdown(id, options.clone(), selected, 190.0)
+        }
+        PropertyKind::Vector2 => chrome::text_field(
+            id,
+            property
+                .value
+                .vector2()
+                .map(|value| format!("{}, {}", value[0], value[1]))
+                .unwrap_or_default(),
+            false,
+            190.0,
+        ),
+    }
+}
+
+fn rebuild_themes(world: &mut World, state: &mut EditorUiState) {
+    refresh_theme_names(world, state);
+    let (name, colors, spacing, radii) = {
+        let Some(themes) = world.get_resource::<UiThemes>() else {
+            return;
+        };
+        let mut colors: Vec<(String, [f32; 4])> = themes
+            .active
+            .colors
+            .iter()
+            .map(|(name, color)| (name.clone(), *color))
+            .collect();
+        colors.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut spacing: Vec<(String, f32)> = themes
+            .active
+            .spacing
+            .iter()
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        spacing.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut radii: Vec<(String, f32)> = themes
+            .active
+            .radii
+            .iter()
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        radii.sort_by(|a, b| a.0.cmp(&b.0));
+        (themes.active.name.clone(), colors, spacing, radii)
+    };
+    let signature = format!(
+        "{name}|{}|{}|{}",
+        colors
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        spacing
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        radii
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    if signature == state.theme_signature {
+        return;
+    }
+    state.theme_signature = signature;
+    let Some(list) = ui_entity(world, chrome::THEMES_LIST) else {
+        return;
+    };
+    clear_children(world, list);
+    for (name, color) in colors {
+        let row = chrome::property_row(
+            format!("theme_color_row_{}", chrome::widget_safe(&name)),
+            name.clone(),
+            chrome::text_field(
+                format!("theme_color_{name}"),
+                format_hex(color),
+                false,
+                115.0,
+            ),
+        );
+        ignit_ui::spawn_subtree(world, &row, list);
+    }
+    let spacing_header = chrome::section("Spacing", "themes_spacing_header");
+    ignit_ui::spawn_subtree(world, &spacing_header, list);
+    for (name, value) in spacing {
+        let row = chrome::property_row(
+            format!("theme_spacing_row_{}", chrome::widget_safe(&name)),
+            name.clone(),
+            chrome::text_field(
+                format!("theme_spacing_{name}"),
+                format_number(value as f64),
+                true,
+                115.0,
+            ),
+        );
+        ignit_ui::spawn_subtree(world, &row, list);
+    }
+    let radii_header = chrome::section("Radii", "themes_radii_header");
+    ignit_ui::spawn_subtree(world, &radii_header, list);
+    for (name, value) in radii {
+        let row = chrome::property_row(
+            format!("theme_radius_row_{}", chrome::widget_safe(&name)),
+            name.clone(),
+            chrome::text_field(
+                format!("theme_radius_{name}"),
+                format_number(value as f64),
+                true,
+                115.0,
+            ),
+        );
+        ignit_ui::spawn_subtree(world, &row, list);
+    }
+    update_theme_dropdown(world, state);
+}
+
+fn refresh_theme_names(world: &World, state: &mut EditorUiState) {
+    let mut names: Vec<String> = world
+        .get_resource::<UiThemes>()
+        .map(|themes| themes.named.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    if names.is_empty() {
+        names = vec!["dark".into(), "light".into()];
+    }
+    state.theme_names = names;
+}
+
+fn update_theme_dropdown(world: &mut World, state: &EditorUiState) {
+    let Some(entity) = ui_entity(world, "theme_active") else {
+        return;
+    };
+    let active = world
+        .get_resource::<UiThemes>()
+        .map(|themes| themes.active.name.clone())
+        .unwrap_or_else(|| "dark".to_string());
+    let selected = state
+        .theme_names
+        .iter()
+        .position(|name| name == &active)
+        .unwrap_or(0);
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        widget.spec = UiWidgetSpec::Dropdown {
+            options: state.theme_names.clone(),
+            selected,
+            open: false,
+        };
+    }
+}
+
+fn apply_theme_event(world: &mut World, state: &mut EditorUiState, id: &str, raw: &str) {
+    if id == "theme_active" {
+        let Some(index) = raw.parse::<usize>().ok() else {
+            return;
+        };
+        let Some(name) = state.theme_names.get(index).cloned() else {
+            return;
+        };
+        if let Some(mut themes) = world.get_resource_mut::<UiThemes>()
+            && let Some(theme) = themes.named.get(&name).cloned()
+        {
+            themes.active = theme;
+            state.theme_signature.clear();
+            state.status = format!("Theme: {name}");
+        }
+        return;
+    }
+    if let Some(name) = id.strip_prefix("theme_color_") {
+        let Some(color) = parse_hex(raw) else {
+            state.status = format!("Invalid colour '{raw}'");
+            return;
+        };
+        if let Some(mut themes) = world.get_resource_mut::<UiThemes>() {
+            themes.active.set_color(name, color);
+            let active_name = themes.active.name.clone();
+            if let Some(named) = themes.named.get_mut(&active_name) {
+                named.set_color(name, color);
+            }
+        }
+        return;
+    }
+    if let Some(name) = id.strip_prefix("theme_spacing_") {
+        if let Ok(value) = raw.parse::<f32>()
+            && let Some(mut themes) = world.get_resource_mut::<UiThemes>()
+        {
+            themes.active.set_spacing(name, value.max(0.0));
+            let active_name = themes.active.name.clone();
+            if let Some(named) = themes.named.get_mut(&active_name) {
+                named.set_spacing(name, value.max(0.0));
+            }
+        }
+        return;
+    }
+    if let Some(name) = id.strip_prefix("theme_radius_")
+        && let Ok(value) = raw.parse::<f32>()
+        && let Some(mut themes) = world.get_resource_mut::<UiThemes>()
+    {
+        themes.active.set_radius(name, value.max(0.0));
+        let active_name = themes.active.name.clone();
+        if let Some(named) = themes.named.get_mut(&active_name) {
+            named.set_radius(name, value.max(0.0));
+        }
+    }
+}
+
+fn rebuild_diagnostics(world: &mut World, state: &mut EditorUiState) {
+    let diagnostics = world
+        .get_resource::<EditorShell>()
+        .map(|shell| shell.diagnostics())
+        .unwrap_or_default();
+    let signature = format!(
+        "{}|{}",
+        state.status,
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    if signature == state.diagnostics_signature {
+        return;
+    }
+    state.diagnostics_signature = signature;
+    let Some(list) = ui_entity(world, chrome::DIAGNOSTICS_LIST) else {
+        return;
+    };
+    clear_children(world, list);
+    if diagnostics.is_empty() {
+        let row = chrome::list_row("diagnostics_ok", "No diagnostics", 0, false);
+        ignit_ui::spawn_subtree(world, &row, list);
+        return;
+    }
+    for (index, diagnostic) in diagnostics.iter().enumerate() {
+        let color = match diagnostic.severity {
+            DiagnosticSeverity::Error => "danger",
+            DiagnosticSeverity::Warning => "warning",
+            DiagnosticSeverity::Info => "text_muted",
+        };
+        let node = UiDocumentNode::new(format!("diagnostics_line_{index}"))
+            .layout(
+                UiLayout::row()
+                    .width_full()
+                    .height(22.0)
+                    .padding(4.0)
+                    .shrink(0.0),
+            )
+            .text(diagnostic.message.clone())
+            .style(UiStyle::default().padding_text(UiTextStyle {
+                size: 12.0,
+                color: UiColor::token(color),
+                ..Default::default()
+            }));
+        ignit_ui::spawn_subtree(world, &node, list);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn ui_entity(world: &World, id: &str) -> Option<Entity> {
+    world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(&id.into()))
+}
+
+fn clear_children(world: &mut World, parent: Entity) {
+    let children = world
+        .get_component_store::<UiNode>()
+        .and_then(|store| {
+            store
+                .get_component(parent.index)
+                .map(|node| node.children.clone())
+        })
+        .unwrap_or_default();
+    if let Some(store) = world.get_component_store_mut::<UiNode>()
+        && let Some(node) = store.get_mut_store().get_component_mut(parent.index)
+    {
+        node.children.clear();
+    }
+    for child in children {
+        ignit_ui::despawn_subtree(world, child);
+    }
+}
+
+fn parse_property(kind: &PropertyKind, raw: &str) -> Result<PropertyValue, String> {
+    match kind {
+        PropertyKind::Text => Ok(PropertyValue::Text(raw.to_string())),
+        PropertyKind::Bool => Ok(PropertyValue::Bool(raw.eq_ignore_ascii_case("true"))),
+        PropertyKind::Number { .. } => raw
+            .trim()
+            .parse::<f64>()
+            .map(PropertyValue::Number)
+            .map_err(|error| error.to_string()),
+        PropertyKind::Integer { .. } => raw
+            .trim()
+            .parse::<i64>()
+            .map(PropertyValue::Integer)
+            .map_err(|error| error.to_string()),
+        PropertyKind::Color => parse_hex(raw)
+            .map(PropertyValue::Color)
+            .ok_or_else(|| format!("invalid colour '{raw}'")),
+        PropertyKind::Choice { options } => {
+            if let Ok(index) = raw.parse::<usize>()
+                && let Some(option) = options.get(index)
+            {
+                return Ok(PropertyValue::Choice(option.clone()));
+            }
+            Ok(PropertyValue::Choice(raw.to_string()))
+        }
+        PropertyKind::Vector2 => {
+            let values: Vec<f32> = raw
+                .split(',')
+                .filter_map(|value| value.trim().parse::<f32>().ok())
+                .collect();
+            if values.len() != 2 {
+                return Err("expected x, y".to_string());
+            }
+            Ok(PropertyValue::Vector2([values[0], values[1]]))
+        }
+    }
+}
+
+fn format_number(value: f64) -> String {
+    if (value - value.round()).abs() < 1.0e-4 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.3}")
+    }
+}
+
+fn format_hex(color: [f32; 4]) -> String {
+    let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!(
+        "#{:02X}{:02X}{:02X}{:02X}",
+        channel(color[0]),
+        channel(color[1]),
+        channel(color[2]),
+        channel(color[3])
+    )
+}
+
+fn parse_hex(raw: &str) -> Option<[f32; 4]> {
+    let raw = raw.trim().trim_start_matches('#');
+    let (r, g, b, a) = match raw.len() {
+        3 => (
+            u8::from_str_radix(&raw[0..1], 16).ok()? * 17,
+            u8::from_str_radix(&raw[1..2], 16).ok()? * 17,
+            u8::from_str_radix(&raw[2..3], 16).ok()? * 17,
+            255,
+        ),
+        6 => (
+            u8::from_str_radix(&raw[0..2], 16).ok()?,
+            u8::from_str_radix(&raw[2..4], 16).ok()?,
+            u8::from_str_radix(&raw[4..6], 16).ok()?,
+            255,
+        ),
+        8 => (
+            u8::from_str_radix(&raw[0..2], 16).ok()?,
+            u8::from_str_radix(&raw[2..4], 16).ok()?,
+            u8::from_str_radix(&raw[4..6], 16).ok()?,
+            u8::from_str_radix(&raw[6..8], 16).ok()?,
+        ),
+        _ => return None,
+    };
+    Some([
+        r as f32 / 255.0,
+        g as f32 / 255.0,
+        b as f32 / 255.0,
+        a as f32 / 255.0,
+    ])
+}
+
+fn find_document_node<'a>(node: &'a UiDocumentNode, id: &str) -> Option<&'a UiDocumentNode> {
+    if node.id.as_str() == id {
+        return Some(node);
+    }
+    node.children
+        .iter()
+        .find_map(|child| find_document_node(child, id))
+}
+
+fn check_hot_reload(world: &mut World, state: &mut EditorUiState) {
+    let Some(path) = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.active_id())
+        .and_then(|id| {
+            world
+                .get_resource::<EditorShell>()
+                .and_then(|shell| shell.document_path(id).map(str::to_string))
+        })
+    else {
+        return;
+    };
+    let modified = fs::metadata(&path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok());
+    if modified == state.last_modified {
+        return;
+    }
+    state.last_modified = modified;
+    let dirty = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.active_document().map(|document| document.is_dirty()))
+        .unwrap_or(false);
+    if dirty {
+        state.status = "Source changed on disk; save or discard local edits".to_string();
+        return;
+    }
+    match UiEditorDocument::load(&path) {
+        Ok(document) => {
+            let id = world
+                .get_resource::<EditorShell>()
+                .and_then(|shell| shell.active_id());
+            if let Some(id) = id
+                && let Some(mut shell) = world.get_resource_mut::<EditorShell>()
+                && shell.replace_document(id, Box::new(document))
+            {
+                state.force_preview = true;
+                state.status = format!("Hot reloaded {path}");
+            }
+        }
+        Err(error) => state.status = format!("Hot reload failed: {error}"),
+    }
+}
+
+fn save_theme(world: &mut World, state: &mut EditorUiState) {
+    let Some(path) = state.theme_path.clone() else {
+        state.status = "No theme path configured".to_string();
+        return;
+    };
+    let source = world
+        .get_resource::<UiThemes>()
+        .map(|themes| themes.active.clone())
+        .and_then(|theme| {
+            ron::ser::to_string_pretty(&theme, ron::ser::PrettyConfig::default()).ok()
+        });
+    let Some(source) = source else {
+        state.status = "Could not serialize theme".to_string();
+        return;
+    };
+    state.status = match ignit_editor::atomic_write(Path::new(&path), &source) {
+        Ok(()) => format!("Theme saved to {path}"),
+        Err(error) => format!("Theme save failed: {error}"),
+    };
+}
+
+fn load_theme(world: &mut World, path: &str) {
+    let Ok(source) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(theme) = ron::from_str::<ignit_ui::UiTheme>(&source) else {
+        return;
+    };
+    if let Some(mut themes) = world.get_resource_mut::<UiThemes>() {
+        themes.named.insert(theme.name.clone(), theme.clone());
+        themes.active = theme;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_round_trips_colors() {
+        let color = [0.2, 0.4, 0.6, 1.0];
+        let hex = format_hex(color);
+        let parsed = parse_hex(&hex).unwrap();
+        for index in 0..4 {
+            assert!((parsed[index] - color[index]).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn property_parsing_uses_the_property_kind() {
+        assert_eq!(
+            parse_property(&PropertyKind::Bool, "true").unwrap(),
+            PropertyValue::Bool(true)
+        );
+        assert_eq!(
+            parse_property(
+                &PropertyKind::Number {
+                    min: None,
+                    max: None,
+                    step: 1.0
+                },
+                "1.5"
+            )
+            .unwrap(),
+            PropertyValue::Number(1.5)
+        );
+        assert_eq!(
+            parse_property(&PropertyKind::choice(["A", "B"]), "1").unwrap(),
+            PropertyValue::Choice("B".into())
+        );
+    }
+
+    #[test]
+    fn starter_document_has_a_root_and_content() {
+        let document = starter_document(None);
+        assert!(!document.document().roots.is_empty());
+        assert!(!document.document().roots[0].children.is_empty());
+    }
+
+    #[test]
+    fn preview_materializes_and_hit_tests_use_layout_coordinates() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let root = chrome::build_editor_root(1200.0, 800.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        let mut shell = EditorShell::new();
+        let document = starter_document(None);
+        let document_id = shell.open_document(Box::new(document), None);
+        world.insert_resource(shell);
+
+        let preview = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<UiEditorDocument>()
+                .unwrap()
+                .document()
+                .clone()
+        };
+        let roots = ignit_ui::spawn_document(&mut world, &preview, Some("editor_preview")).unwrap();
+        let state = EditorUiState {
+            document: Some(document_id),
+            preview_roots: roots,
+            ..Default::default()
+        };
+        update_preview_view(&mut world, &state);
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        ignit_ui::update(&mut world, &mut text);
+
+        let zoom = world.get_resource::<EditorShell>().unwrap().preview().zoom;
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let headline = forest.find(&"headline".into()).unwrap();
+        let computed = world
+            .get_component_store::<UiComputed>()
+            .unwrap()
+            .get_component(headline.index)
+            .copied()
+            .unwrap()
+            .rect;
+        let point = UiPoint::new(
+            (computed.x + computed.width * 0.5) * zoom,
+            (computed.y + computed.height * 0.5) * zoom,
+        );
+        assert_eq!(
+            hit_test_preview(&world, &state, point, zoom).as_deref(),
+            Some("headline")
+        );
+    }
+
+    #[test]
+    fn editor_system_selects_and_adds_nodes_headlessly() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(ignit_ecs_bridge::WindowSize(cgmath::Vector2::new(
+            1440, 900,
+        )));
+        world.insert_resource(ignit_ecs_bridge::WindowScaleFactor(1.0));
+        let mut dock = UiDockState::default();
+        install_dock_state(&mut dock, None);
+        world.insert_resource(dock);
+        let root = chrome::build_editor_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        let mut shell = EditorShell::new();
+        let document_id = shell.open_document(Box::new(starter_document(None)), None);
+        world.insert_resource(shell);
+        world.insert_resource(EditorUiState {
+            document: Some(document_id),
+            ..Default::default()
+        });
+
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        EditorUiSystem.run(&mut world);
+        let state = world.get_resource::<EditorUiState>().unwrap().clone();
+        assert!(!state.preview_roots.is_empty());
+        assert!(state.outliner_map.len() > 1);
+        {
+            let forest = world.get_resource::<UiForest>().unwrap();
+            assert!(forest.find(&"outliner_row_0".into()).is_some());
+        }
+
+        let target = state.outliner_map[1].clone();
+        if let Some(mut events) = world.get_resource_mut::<ignit_ecs::Events<UiEvent>>() {
+            events.send(UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: "outliner_row_1".into(),
+            });
+        }
+        EditorUiSystem.run(&mut world);
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary()
+                .map(str::to_string),
+            Some(target)
+        );
+
+        let before = world
+            .get_resource::<EditorShell>()
+            .unwrap()
+            .outliner()
+            .len();
+        if let Some(mut events) = world.get_resource_mut::<ignit_ecs::Events<UiEvent>>() {
+            events.send(UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: "toolbar_add".into(),
+            });
+        }
+        EditorUiSystem.run(&mut world);
+        assert!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .outliner()
+                .len()
+                > before
+        );
+    }
+}

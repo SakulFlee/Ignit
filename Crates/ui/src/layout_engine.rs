@@ -9,7 +9,7 @@ use taffy::prelude::*;
 
 use crate::floating::clamp_floating_window;
 use crate::forest::UiForest;
-use crate::geometry::{UiRect, UiSize};
+use crate::geometry::{UiPoint, UiRect, UiSize};
 use crate::layout::{UiDimension, UiLayout};
 use crate::node::{UiComputed, UiDirty, UiNode, UiScroll, UiView};
 use crate::style::{UiResolvedStyle, UiStyle, UiText, UiTextStyle, UiThemes};
@@ -172,7 +172,7 @@ pub struct UiLayoutEngine {
     roots: Vec<(Entity, NodeId, i32)>,
     last_forest_revision: u64,
     last_layout_revision: u64,
-    last_viewports: Vec<(Entity, UiSize)>,
+    last_viewports: Vec<(Entity, UiSize, UiPoint)>,
     frames: u64,
     periodic_interval: u64,
 }
@@ -224,14 +224,14 @@ impl UiLayoutEngine {
             return false;
         };
         let views = world.get_component_store::<UiView>();
-        let current: Vec<(Entity, UiSize)> = forest
+        let current: Vec<(Entity, UiSize, UiPoint)> = forest
             .roots()
             .iter()
             .filter_map(|entity| {
                 views
                     .as_ref()
                     .and_then(|store| store.get_component(entity.index))
-                    .map(|view| (*entity, view.size))
+                    .map(|view| (*entity, view.size, view.offset))
             })
             .collect();
         current != self.last_viewports
@@ -356,7 +356,7 @@ impl UiLayoutEngine {
                     .as_ref()
                     .and_then(|store| store.get_component(root_entity.index))
                 {
-                    last_views.push((*root_entity, view.size));
+                    last_views.push((*root_entity, view.size, view.offset));
                 }
             }
         }

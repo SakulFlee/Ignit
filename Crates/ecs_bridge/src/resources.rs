@@ -764,6 +764,62 @@ pub struct CursorPosition(pub Vector2<f64>);
 #[derive(Debug, Clone, Copy)]
 pub struct WindowSize(pub Vector2<u32>);
 
+/// Rect of the window surface reserved for the 3D scene.
+///
+/// Written by the UI layer when docked panels reserve space, and read by the
+/// runtime before camera realization and rendering. Coordinates are physical
+/// surface pixels relative to the top-left of the surface. When `valid` is
+/// false, or the rect covers the whole window, renderers take the fast path and
+/// draw the scene into the full surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneViewport {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub valid: bool,
+    /// Linear RGBA colour used for the surface outside the viewport.
+    pub background: [f32; 4],
+}
+
+impl Default for SceneViewport {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            valid: false,
+            background: [0.045, 0.052, 0.075, 1.0],
+        }
+    }
+}
+
+impl SceneViewport {
+    pub fn full(width: f32, height: f32, background: [f32; 4]) -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+            valid: true,
+            background,
+        }
+    }
+
+    pub fn is_full(&self, width: f32, height: f32) -> bool {
+        self.valid
+            && self.x.abs() <= 0.5
+            && self.y.abs() <= 0.5
+            && (self.width - width).abs() <= 0.5
+            && (self.height - height).abs() <= 0.5
+    }
+
+    pub fn aspect(&self) -> Option<f32> {
+        (self.valid && self.height > 0.0).then_some(self.width / self.height)
+    }
+}
+
 /// Controls whether the mouse cursor is grabbed and hidden on startup.
 ///
 /// Set this resource during `Module::setup()` to have the engine

@@ -1,0 +1,13 @@
+[package]
+name = "ignit_editor"
+description = "Editor shell for Ignit: panels, selection, properties, and snapshot undo/redo"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ron = { workspace = true }
+serde = { workspace = true }

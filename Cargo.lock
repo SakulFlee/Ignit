@@ -1641,6 +1641,7 @@ dependencies = [
  "ignit_debug_ui",
  "ignit_ecs",
  "ignit_ecs_bridge",
+ "ignit_editor",
  "ignit_file_manager",
  "ignit_importer_gltf",
  "ignit_input",
@@ -1653,6 +1654,7 @@ dependencies = [
  "ignit_text",
  "ignit_touch_ui",
  "ignit_ui",
+ "ignit_ui_editor",
  "ignit_ui_render",
  "ignit_ui_text",
  "image",
@@ -1923,6 +1925,14 @@ dependencies = [
  "ignit_world_environment",
  "ulid",
  "wgpu",
+]
+
+[[package]]
+name = "ignit_editor"
+version = "1.7.0"
+dependencies = [
+ "ron",
+ "serde",
 ]
 
 [[package]]
@@ -2282,10 +2292,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignit_ui_editor"
+version = "1.7.0"
+dependencies = [
+ "cgmath",
+ "ignit_app",
+ "ignit_ecs",
+ "ignit_ecs_bridge",
+ "ignit_editor",
+ "ignit_file_manager",
+ "ignit_ui",
+ "ignit_world_environment",
+ "ron",
+ "wgpu",
+]
+
+[[package]]
+name = "ignit_ui_editor_demo"
+version = "1.7.0"
+dependencies = [
+ "ignit",
+]
+
+[[package]]
 name = "ignit_ui_render"
 version = "1.7.0"
 dependencies = [
  "bytemuck",
+ "cgmath",
  "ignit-winit",
  "ignit_app",
  "ignit_ecs",

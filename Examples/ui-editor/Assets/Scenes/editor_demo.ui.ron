@@ -1,0 +1,115 @@
+(
+    version: 1,
+    roots: [
+        (
+            id: "screen",
+            view: Some((
+                size: (width: 1440.0, height: 900.0),
+                offset: (x: 0.0, y: 0.0),
+                scale: 1.0,
+                order: 0,
+                visible: true,
+                modal: false,
+            )),
+            layout: (
+                display: Flex,
+                direction: Column,
+                width: Percent(100.0),
+                height: Percent(100.0),
+                padding: (
+                    left: Length(32.0),
+                    right: Length(32.0),
+                    top: Length(32.0),
+                    bottom: Length(32.0),
+                ),
+                gap: (width: Length(14.0), height: Length(14.0)),
+            ),
+            style: (
+                background: Some(Token("bg")),
+                classes: ["panel"],
+            ),
+            children: [
+                (
+                    id: "headline",
+                    layout: (display: Flex, direction: Column),
+                    text: Some((value: "Ignit UI Editor")),
+                ),
+                (
+                    id: "subtitle",
+                    layout: (display: Flex, direction: Column),
+                    text: Some((value: "Edit this screen in the outliner, inspector, and canvas.")),
+                    style: (classes: ["muted"]),
+                ),
+                (
+                    id: "actions",
+                    layout: (
+                        display: Flex,
+                        direction: Row,
+                        height: Length(44.0),
+                        gap: (width: Length(10.0), height: Length(10.0)),
+                    ),
+                    children: [
+                        (
+                            id: "primary_button",
+                            layout: (
+                                display: Flex,
+                                direction: Row,
+                                width: Length(170.0),
+                                height: Length(40.0),
+                                justify_content: Center,
+                                align_items: Center,
+                            ),
+                            widget: Some(Button(label: "Primary action")),
+                            focusable: Some((tab_index: 0, focus_ring: true, disabled: false)),
+                            style: (classes: ["panel"]),
+                            children: [
+                                (
+                                    id: "primary_label",
+                                    layout: (display: Flex, direction: Column),
+                                    text: Some((value: "Primary action")),
+                                ),
+                            ],
+                        ),
+                        (
+                            id: "basic_toggle",
+                            layout: (display: Flex, direction: Column, width: Length(48.0), height: Length(28.0)),
+                            widget: Some(Toggle(on: true)),
+                            focusable: Some((tab_index: 0, focus_ring: true, disabled: false)),
+                            style: (classes: ["panel"]),
+                        ),
+                    ],
+                ),
+                (
+                    id: "card",
+                    layout: (
+                        display: Flex,
+                        direction: Column,
+                        width: Length(440.0),
+                        height: Length(190.0),
+                        padding: (
+                            left: Length(18.0),
+                            right: Length(18.0),
+                            top: Length(18.0),
+                            bottom: Length(18.0),
+                        ),
+                        gap: (width: Length(8.0), height: Length(8.0)),
+                    ),
+                    style: (classes: ["panel"]),
+                    children: [
+                        (
+                            id: "card_title",
+                            layout: (display: Flex, direction: Column),
+                            text: Some((value: "Card")),
+                        ),
+                        (
+                            id: "card_body",
+                            layout: (display: Flex, direction: Column),
+                            text: Some((value: "Select any node to edit its layout, style, text, action, and widget.")),
+                            style: (classes: ["muted"]),
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ],
+)

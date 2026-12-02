@@ -11,6 +11,7 @@
 pub mod builder;
 pub mod clipboard;
 pub mod debug;
+pub mod dock;
 pub mod document;
 pub mod draw;
 pub mod events;
@@ -31,10 +32,14 @@ pub mod widgets;
 pub use builder::{UiBuilder, UiHandle};
 pub use clipboard::{UiClipboard, UiClipboardResource, UiMemoryClipboard};
 pub use debug::{UiDebugSettings, UiTextStats};
+pub use dock::{
+    UiDockAxis, UiDockLayout, UiDockNode, UiDockRegion, UiDockRegions, UiDockSide, UiDockSplitter,
+    UiDockState, UiDocked, UiViewportRect,
+};
 pub use document::{
     UI_DOCUMENT_VERSION, UiDocument, UiDocumentEntry, UiDocumentNode, UiDocumentRegistry,
-    load_document, reload_changed_documents, reload_document, reload_document_from_source,
-    spawn_document,
+    despawn_document, despawn_subtree, load_document, reload_changed_documents, reload_document,
+    reload_document_from_source, spawn_document, spawn_subtree,
 };
 pub use draw::{UiDrawCommand, UiDrawList, UiStats, build_draw_list};
 pub use events::UiEvent;
@@ -130,6 +135,7 @@ pub fn init(world: &mut World) {
     if world.get_resource::<UiDocumentRegistry>().is_none() {
         world.insert_resource(UiDocumentRegistry::default());
     }
+    dock::init(world);
 }
 
 /// Runs one UI frame: resolve styles, layout if needed, route input, update
@@ -146,6 +152,13 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
     }
     let start = Instant::now();
 
+    let mut input = world
+        .get_resource::<UiInputState>()
+        .map(|input| (*input).clone())
+        .unwrap_or_default();
+    dock::interact(world, &input);
+    dock::apply(world);
+
     let style_start = Instant::now();
     let style_nodes = style_pass::resolve_styles(world);
     let style_ms = style_start.elapsed().as_secs_f32() * 1000.0;
@@ -159,10 +172,6 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
         .unwrap_or(false);
     let layout_ms = layout_start.elapsed().as_secs_f32() * 1000.0;
 
-    let mut input = world
-        .get_resource::<UiInputState>()
-        .map(|input| (*input).clone())
-        .unwrap_or_default();
     let mut capture = UiInputCapture::default();
     let hit = process_pointer(world, &mut input, &mut capture);
 

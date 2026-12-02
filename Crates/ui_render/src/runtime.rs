@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 use ignit_app::{Module, UiSystem};
 use ignit_ecs::{System, World};
 use ignit_ecs_bridge::{
-    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, SurfaceFormatResource,
-    WindowEvent, WindowEventQueue, WindowScaleFactor,
+    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, SceneViewport,
+    SurfaceFormatResource, WindowEvent, WindowEventQueue, WindowScaleFactor, WindowSize,
 };
 use ignit_ui::{
-    UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint, UiTextStats, UiView,
+    UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint, UiTextStats,
+    UiView, UiViewportRect,
 };
 use ignit_ui_text::TextEngine;
 use wgpu::{Device, Queue, TextureFormat};
@@ -115,7 +116,60 @@ impl UiSystem for UiUpdateSystem {
             atlas_pages: stats.atlas_pages,
             evictions: stats.evictions,
         });
+        publish_scene_viewport(world);
         publish_capture(world, self.touch);
+    }
+}
+
+/// Forwards the dock viewport and active theme background to the engine.
+///
+/// The UI works in logical units; the renderer and camera aspect use physical
+/// surface pixels.
+fn publish_scene_viewport(world: &mut World) {
+    let scale = world
+        .get_resource::<WindowScaleFactor>()
+        .map(|scale| scale.0 as f32)
+        .unwrap_or(1.0)
+        .max(0.01);
+    let (physical_width, physical_height) = world
+        .get_resource::<WindowSize>()
+        .map(|size| (size.0.x as f32, size.0.y as f32))
+        .unwrap_or((0.0, 0.0));
+    let logical_width = physical_width / scale;
+    let logical_height = physical_height / scale;
+
+    let viewport = world
+        .get_resource::<UiViewportRect>()
+        .map(|viewport| *viewport)
+        .unwrap_or_default();
+    let background = world
+        .get_resource::<ignit_ui::UiThemes>()
+        .and_then(|themes| themes.active.color("bg"))
+        .unwrap_or([0.045, 0.052, 0.075, 1.0]);
+
+    if physical_width <= 0.0 || physical_height <= 0.0 {
+        return;
+    }
+
+    if viewport.valid && !viewport.is_full(logical_width, logical_height) {
+        let x = (viewport.x * scale).clamp(0.0, physical_width);
+        let y = (viewport.y * scale).clamp(0.0, physical_height);
+        let width = (viewport.width * scale).clamp(0.0, physical_width - x);
+        let height = (viewport.height * scale).clamp(0.0, physical_height - y);
+        world.insert_resource(SceneViewport {
+            x,
+            y,
+            width,
+            height,
+            valid: width > 0.0 && height > 0.0,
+            background,
+        });
+    } else {
+        world.insert_resource(SceneViewport::full(
+            physical_width,
+            physical_height,
+            background,
+        ));
     }
 }
 
@@ -327,6 +381,46 @@ mod tests {
         assert!(input.primary_down);
         assert!(input.primary_pressed);
         assert_eq!(input.wheel.y, -40.0);
+    }
+
+    #[test]
+    fn dock_viewport_publishes_physical_scene_bounds() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1600, 900)));
+        world.insert_resource(WindowScaleFactor(2.0));
+        world.insert_resource(ignit_ui::UiViewportRect {
+            x: 100.0,
+            y: 50.0,
+            width: 600.0,
+            height: 300.0,
+            valid: true,
+        });
+        publish_scene_viewport(&mut world);
+        let viewport = *world.get_resource::<SceneViewport>().unwrap();
+        assert!(viewport.valid);
+        assert_eq!(viewport.x, 200.0);
+        assert_eq!(viewport.y, 100.0);
+        assert_eq!(viewport.width, 1200.0);
+        assert_eq!(viewport.height, 600.0);
+    }
+
+    #[test]
+    fn a_full_viewport_uses_the_fast_path() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1600, 900)));
+        world.insert_resource(WindowScaleFactor(2.0));
+        world.insert_resource(ignit_ui::UiViewportRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 450.0,
+            valid: true,
+        });
+        publish_scene_viewport(&mut world);
+        let viewport = *world.get_resource::<SceneViewport>().unwrap();
+        assert!(viewport.is_full(1600.0, 900.0));
     }
 
     #[test]

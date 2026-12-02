@@ -1,0 +1,479 @@
+//! Static editor chrome builders and panel IDs.
+
+use ignit_ui::{
+    UiDimension, UiDocumentNode, UiEdges, UiLayout, UiLengthPercentage, UiStyle, UiTextStyle,
+    UiWidgetSpec,
+};
+
+pub const ROOT: &str = "editor_root";
+pub const TOPBAR: &str = "editor_topbar";
+pub const OUTLINER: &str = "editor_outliner";
+pub const THEMES: &str = "editor_themes";
+pub const INSPECTOR: &str = "editor_inspector";
+pub const DIAGNOSTICS: &str = "editor_diagnostics";
+pub const OUTLINER_BODY: &str = "editor_outliner_body";
+pub const INSPECTOR_BODY: &str = "editor_inspector_body";
+pub const THEMES_BODY: &str = "editor_themes_body";
+pub const DIAGNOSTICS_BODY: &str = "editor_diagnostics_body";
+pub const OUTLINER_LIST: &str = "editor_outliner_list";
+pub const INSPECTOR_LIST: &str = "editor_inspector_list";
+pub const THEMES_LIST: &str = "editor_themes_list";
+pub const DIAGNOSTICS_LIST: &str = "editor_diagnostics_list";
+pub const SELECTION_OUTLINE: &str = "editor_selection_outline";
+pub const STATUS: &str = "editor_status";
+
+/// Label + value row used by the inspector and theme editor.
+pub fn property_row(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    input: UiDocumentNode,
+) -> UiDocumentNode {
+    let id: String = id.into();
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(34.0)
+                .gap(8.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .child(
+            UiDocumentNode::new(format!("{}_label", label_to_id(&input.id)))
+                .text(label)
+                .layout(UiLayout::default().width(104.0).height(22.0).shrink(0.0))
+                .style(
+                    UiStyle::default()
+                        .padding_text(UiTextStyle {
+                            size: 12.0,
+                            color: ignit_ui::UiColor::token("text_muted"),
+                            ..Default::default()
+                        })
+                        .class("muted"),
+                ),
+        )
+        .child(input)
+}
+
+fn label_to_id(id: &ignit_ui::UiId) -> String {
+    id.as_str()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn section(title: impl Into<String>, id: impl Into<String>) -> UiDocumentNode {
+    let id: String = id.into();
+    UiDocumentNode::new(id)
+        .text(title)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(28.0)
+                .padding_edges(UiEdges {
+                    left: UiLengthPercentage::Length(4.0),
+                    right: UiLengthPercentage::Length(4.0),
+                    top: UiLengthPercentage::Length(8.0),
+                    bottom: UiLengthPercentage::Length(0.0),
+                })
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().padding_text(UiTextStyle {
+            size: 13.0,
+            weight: 600,
+            color: ignit_ui::UiColor::token("text"),
+            ..Default::default()
+        }))
+}
+
+pub fn text_field(
+    id: impl Into<String>,
+    value: impl Into<String>,
+    numeric: bool,
+    width: f32,
+) -> UiDocumentNode {
+    let value = value.into();
+    let id: String = id.into();
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::default()
+                .width(width)
+                .height(28.0)
+                .padding_edges(UiEdges {
+                    left: UiLengthPercentage::Length(8.0),
+                    right: UiLengthPercentage::Length(8.0),
+                    top: UiLengthPercentage::Zero,
+                    bottom: UiLengthPercentage::Zero,
+                })
+                .shrink(0.0),
+        )
+        .text(value.clone())
+        .widget(UiWidgetSpec::TextBox {
+            value,
+            placeholder: String::new(),
+            multiline: false,
+            numeric,
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
+            size: 13.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ..Default::default()
+        }))
+}
+
+pub fn checkbox(id: impl Into<String>, value: bool, width: f32) -> UiDocumentNode {
+    let id: String = id.into();
+    UiDocumentNode::new(id)
+        .layout(UiLayout::default().width(width).height(24.0).shrink(0.0))
+        .widget(UiWidgetSpec::Checkbox { checked: value })
+        .focusable()
+        .style(UiStyle::default().class("panel"))
+}
+
+pub fn dropdown(
+    id: impl Into<String>,
+    options: Vec<String>,
+    selected: usize,
+    width: f32,
+) -> UiDocumentNode {
+    let id: String = id.into();
+    UiDocumentNode::new(id)
+        .layout(UiLayout::default().width(width).height(28.0).shrink(0.0))
+        .widget(UiWidgetSpec::Dropdown {
+            options,
+            selected,
+            open: false,
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
+            size: 13.0,
+            ..Default::default()
+        }))
+}
+
+pub fn button(id: impl Into<String>, label: impl Into<String>) -> UiDocumentNode {
+    let id = id.into();
+    let label = label.into();
+    UiDocumentNode::new(id.clone())
+        .layout(
+            UiLayout::default()
+                .height(28.0)
+                .padding_edges(UiEdges {
+                    left: UiLengthPercentage::Length(10.0),
+                    right: UiLengthPercentage::Length(10.0),
+                    top: UiLengthPercentage::Zero,
+                    bottom: UiLengthPercentage::Zero,
+                })
+                .justify(ignit_ui::UiJustify::Center)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .widget(UiWidgetSpec::Button {
+            label: label.clone(),
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel"))
+        .child(
+            UiDocumentNode::new(format!("{id}_label"))
+                .text(label)
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 13.0,
+                    ..Default::default()
+                })),
+        )
+}
+
+fn panel(
+    id: &str,
+    title: &str,
+    body_id: &str,
+    body: UiDocumentNode,
+    width: f32,
+    height: f32,
+) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::default()
+                .width(width)
+                .height(height)
+                .absolute()
+                .inset(UiEdges {
+                    left: UiDimension::Length(0.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(0.0),
+                    bottom: UiDimension::Auto,
+                }),
+        )
+        .widget(UiWidgetSpec::FloatingWindow {
+            title: title.to_string(),
+            open: true,
+        })
+        .style(UiStyle::default().class("panel"))
+        .child(
+            UiDocumentNode::new(format!("{body_id}_frame"))
+                .layout(
+                    UiLayout::column()
+                        .width_full()
+                        .height_full()
+                        .padding_edges(UiEdges {
+                            left: UiLengthPercentage::Length(8.0),
+                            right: UiLengthPercentage::Length(8.0),
+                            top: UiLengthPercentage::Length(36.0),
+                            bottom: UiLengthPercentage::Length(8.0),
+                        })
+                        .gap(4.0),
+                )
+                .scroll()
+                .child(body),
+        )
+}
+
+/// Builds the whole editor shell UI.
+pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
+    let topbar = UiDocumentNode::new(TOPBAR)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(44.0)
+                .padding(6.0)
+                .gap(6.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .absolute()
+                .inset(UiEdges {
+                    left: UiDimension::Length(0.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(0.0),
+                    bottom: UiDimension::Auto,
+                }),
+        )
+        .style(UiStyle::default().class("panel"))
+        .child(button("toolbar_save", "Save"))
+        .child(button("toolbar_undo", "Undo"))
+        .child(button("toolbar_redo", "Redo"))
+        .child(button("toolbar_add", "+ Child"))
+        .child(button("toolbar_add_sibling", "+ Sibling"))
+        .child(button("toolbar_delete", "Delete"))
+        .child(button("toolbar_up", "Up"))
+        .child(button("toolbar_down", "Down"))
+        .child(button("toolbar_reparent", "Out"))
+        .child(button("toolbar_duplicate", "Duplicate"))
+        .child(button("toolbar_play", "Play"))
+        .child(button("toolbar_device", "Desktop"))
+        .child(button("toolbar_zoom_out", "−"))
+        .child(button("toolbar_zoom_in", "+"))
+        .child(button("toolbar_reset_view", "Center"))
+        .child(button("toolbar_save_theme", "Save theme"))
+        .child(
+            UiDocumentNode::new(STATUS)
+                .text("Ready")
+                .layout(
+                    UiLayout::row()
+                        .grow()
+                        .height(24.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Center),
+                )
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    color: ignit_ui::UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        );
+
+    let outliner_body = UiDocumentNode::new(OUTLINER_BODY)
+        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+        .child(
+            UiDocumentNode::new("outliner_hint")
+                .text("Select a node. Children are indented.")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    color: ignit_ui::UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new(OUTLINER_LIST)
+                .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
+        );
+
+    let themes_body = UiDocumentNode::new(THEMES_BODY)
+        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+        .child(section("Appearance", "themes_appearance_header"))
+        .child(property_row(
+            "themes_active_row",
+            "Theme",
+            dropdown(
+                "theme_active",
+                vec!["dark".into(), "light".into()],
+                0,
+                170.0,
+            ),
+        ))
+        .child(section("Colors", "themes_colors_header"))
+        .child(
+            UiDocumentNode::new(THEMES_LIST)
+                .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
+        );
+
+    let inspector_body = UiDocumentNode::new(INSPECTOR_BODY)
+        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+        .child(
+            UiDocumentNode::new("inspector_hint")
+                .text("Select a node to edit its properties.")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    color: ignit_ui::UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new(INSPECTOR_LIST)
+                .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
+        );
+
+    let diagnostics_body = UiDocumentNode::new(DIAGNOSTICS_BODY)
+        .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0))
+        .child(
+            UiDocumentNode::new(DIAGNOSTICS_LIST)
+                .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
+        );
+
+    let outline = UiDocumentNode::new(SELECTION_OUTLINE)
+        .layout(
+            UiLayout::default()
+                .absolute()
+                .inset(UiEdges {
+                    left: UiDimension::Length(0.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(0.0),
+                    bottom: UiDimension::Auto,
+                })
+                .size(0.0, 0.0),
+        )
+        .style(UiStyle {
+            visible: Some(false),
+            border: Some(ignit_ui::UiBorder {
+                width: 2.0,
+                color: ignit_ui::UiColor::token("accent"),
+            }),
+            ..Default::default()
+        });
+
+    let mut root = UiDocumentNode::new(ROOT)
+        .layout(
+            UiLayout::row()
+                .width(view_width.max(1.0))
+                .height(view_height.max(1.0)),
+        )
+        .style(UiStyle::default())
+        .child(outline)
+        .child(topbar)
+        .child(panel(
+            OUTLINER,
+            "Outliner",
+            OUTLINER_BODY,
+            outliner_body,
+            320.0,
+            420.0,
+        ))
+        .child(panel(
+            THEMES,
+            "Themes",
+            THEMES_BODY,
+            themes_body,
+            320.0,
+            420.0,
+        ))
+        .child(panel(
+            INSPECTOR,
+            "Inspector",
+            INSPECTOR_BODY,
+            inspector_body,
+            340.0,
+            520.0,
+        ))
+        .child(panel(
+            DIAGNOSTICS,
+            "Diagnostics",
+            DIAGNOSTICS_BODY,
+            diagnostics_body,
+            640.0,
+            220.0,
+        ));
+    root.view = Some(ignit_ui::UiView {
+        size: ignit_ui::UiSize::new(view_width.max(1.0), view_height.max(1.0)),
+        order: 10,
+        ..Default::default()
+    });
+    root
+}
+
+/// Sanitizes a property ID for use in a widget ID.
+pub fn widget_safe(id: &str) -> String {
+    id.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// A text-only row for the outliner/diagnostics lists.
+pub fn list_row(
+    id: impl Into<String>,
+    value: impl Into<String>,
+    depth: usize,
+    selected: bool,
+) -> UiDocumentNode {
+    let id: String = id.into();
+    let background = if selected {
+        Some(ignit_ui::UiColor::token("surface_alt"))
+    } else {
+        None
+    };
+    let mut style = UiStyle::default().radius(4.0);
+    style.background = background;
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(24.0)
+                .padding_edges(UiEdges {
+                    left: UiLengthPercentage::Length(6.0 + depth as f32 * 14.0),
+                    right: UiLengthPercentage::Length(4.0),
+                    top: UiLengthPercentage::Zero,
+                    bottom: UiLengthPercentage::Zero,
+                })
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .text(value)
+        .style(style.padding_text(UiTextStyle {
+            size: 12.0,
+            ..Default::default()
+        }))
+}
+
+/// Editor panels advertised to the shell.
+pub struct UiEditorPanels;
+impl UiEditorPanels {
+    pub fn descriptors() -> Vec<ignit_editor::PanelDescriptor> {
+        use ignit_editor::{PanelDescriptor, PanelRegion};
+        vec![
+            PanelDescriptor::new(OUTLINER, "Outliner", PanelRegion::Left).order(10),
+            PanelDescriptor::new(THEMES, "Themes", PanelRegion::Left).order(20),
+            PanelDescriptor::new(INSPECTOR, "Inspector", PanelRegion::Right).order(10),
+            PanelDescriptor::new(DIAGNOSTICS, "Diagnostics", PanelRegion::Bottom).order(10),
+        ]
+    }
+}

@@ -571,6 +571,13 @@ impl UiTheme {
         self.paint_revision += 1;
     }
 
+    pub fn set_radius(&mut self, name: impl Into<String>, value: f32) {
+        self.radii.insert(name.into(), value);
+        self.revision += 1;
+        self.layout_revision += 1;
+        self.paint_revision += 1;
+    }
+
     pub fn set_typography(&mut self, name: impl Into<String>, style: UiTextStyle) {
         self.typography.insert(name.into(), style);
         self.revision += 1;
