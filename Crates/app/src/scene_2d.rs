@@ -1,10 +1,11 @@
 //! Retained 2D scene extraction and the world-2D layer renderer.
 
-use cgmath::Vector2;
+use cgmath::{Point2, Vector2};
 use ignit_2d::{Camera2D, Scene2DBatch};
 use ignit_ecs::{Commands, ComponentAccess, System, World};
 use ignit_ecs_bridge::{
-    ActiveCamera2D, Camera2DComponent, DeviceResource, Shape2D, SurfaceFormatResource, Transform2D,
+    ActiveCamera2D, Camera2DComponent, CursorPosition, CursorWorld2D, DeviceResource, Shape2D,
+    SurfaceFormatResource, Transform2D, WindowSize,
 };
 use ignit_renderer::{Camera2DUniform, Renderer2D};
 use wgpu::{BindGroup, Buffer, BufferDescriptor, BufferUsages};
@@ -38,8 +39,14 @@ impl Module for Scene2DModule {
         if ecs.get_resource::<Scene2DBatch>().is_none() {
             ecs.insert_resource(Scene2DBatch::default());
         }
+        if ecs.get_resource::<CursorWorld2D>().is_none() {
+            ecs.insert_resource(CursorWorld2D::default());
+        }
 
-        vec![Box::new(Extract2DSystem::new())]
+        vec![
+            Box::new(Extract2DSystem::new()),
+            Box::new(UpdateCursorWorld2DSystem::new()),
+        ]
     }
 
     fn register_overlays(
@@ -160,6 +167,64 @@ impl System for Extract2DSystem {
 
         output.stats.vertices = output.batch.vertex_count();
         output.stats.draw_calls = output.batch.draw_call_count();
+    }
+}
+
+/// Converts the window cursor position into world-2D space once per frame.
+///
+/// Screen-space input is Y-down while world-2D is Y-up, and the result depends
+/// on the camera's zoom, centre, and the current window size. Doing the
+/// conversion here keeps physics queries and gameplay systems from repeating
+/// that logic.
+pub struct UpdateCursorWorld2DSystem {
+    access: ComponentAccess,
+}
+
+impl UpdateCursorWorld2DSystem {
+    pub fn new() -> Self {
+        Self {
+            access: ComponentAccess::new().writes::<CursorWorld2D>(),
+        }
+    }
+}
+
+impl Default for UpdateCursorWorld2DSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl System for UpdateCursorWorld2DSystem {
+    fn name(&self) -> &str {
+        "sys_update_cursor_world_2d"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, _commands: &mut Commands) {
+        let Some(cursor) = world.get_resource::<CursorPosition>() else {
+            return;
+        };
+        let Some(window) = world.get_resource::<WindowSize>() else {
+            return;
+        };
+
+        let (width, height) = (window.0.x as f32, window.0.y as f32);
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+
+        let world_position = active_camera(world).screen_to_world(
+            Point2::new(cursor.0.x as f32, cursor.0.y as f32),
+            width,
+            height,
+        );
+
+        if let Some(mut output) = world.get_resource_mut::<CursorWorld2D>() {
+            output.0 = Some(world_position);
+        }
     }
 }
 
@@ -326,6 +391,63 @@ mod tests {
         assert!((min_y - 0.0).abs() < 1e-5);
         assert!((max_x - 2.0).abs() < 1e-5);
         assert!((max_y - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn cursor_is_converted_to_world_space() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(CursorWorld2D::default());
+
+        let camera = world.spawn_entity();
+        world
+            .attach_component(&camera, Camera2DComponent(Camera2D::orthographic(100.0)))
+            .unwrap();
+        world.insert_resource(ActiveCamera2D(camera));
+        world.insert_resource(WindowSize(cgmath::Vector2::new(800, 600)));
+
+        let mut system = UpdateCursorWorld2DSystem::new();
+        let mut commands = Commands::new();
+
+        // The screen centre is the camera eye.
+        world.insert_resource(CursorPosition(cgmath::Vector2::new(400.0, 300.0)));
+        system.run(&world, &mut commands);
+        let centre = world.get_resource::<CursorWorld2D>().unwrap().0.unwrap();
+        assert!(centre.x.abs() < 1e-4, "x was {}", centre.x);
+        assert!(centre.y.abs() < 1e-4, "y was {}", centre.y);
+
+        // The top-left pixel is half a viewport away, with Y flipped.
+        world.insert_resource(CursorPosition(cgmath::Vector2::new(0.0, 0.0)));
+        system.run(&world, &mut commands);
+        let top_left = world.get_resource::<CursorWorld2D>().unwrap().0.unwrap();
+        assert!((top_left.x + 4.0).abs() < 1e-4, "x was {}", top_left.x);
+        assert!((top_left.y - 3.0).abs() < 1e-4, "y was {}", top_left.y);
+    }
+
+    #[test]
+    fn cursor_conversion_follows_the_active_camera() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(CursorWorld2D::default());
+        world.insert_resource(WindowSize(cgmath::Vector2::new(800, 600)));
+        world.insert_resource(CursorPosition(cgmath::Vector2::new(400.0, 300.0)));
+
+        let camera = world.spawn_entity();
+        world
+            .attach_component(
+                &camera,
+                Camera2DComponent(Camera2D::orthographic_at(Point2::new(12.0, -5.0), 50.0)),
+            )
+            .unwrap();
+        world.insert_resource(ActiveCamera2D(camera));
+
+        let mut system = UpdateCursorWorld2DSystem::new();
+        let mut commands = Commands::new();
+        system.run(&world, &mut commands);
+
+        let cursor = world.get_resource::<CursorWorld2D>().unwrap().0.unwrap();
+        assert!((cursor.x - 12.0).abs() < 1e-4, "x was {}", cursor.x);
+        assert!((cursor.y + 5.0).abs() < 1e-4, "y was {}", cursor.y);
     }
 
     #[test]

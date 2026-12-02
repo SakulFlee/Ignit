@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use cgmath::Vector2;
+use cgmath::{Point2, Vector2};
 use hashbrown::HashMap;
 use ignit_core::logging::info;
 
@@ -763,6 +763,17 @@ pub struct CursorPosition(pub Vector2<f64>);
 /// relative to the frame loop.
 #[derive(Debug, Clone, Copy)]
 pub struct WindowSize(pub Vector2<u32>);
+
+/// The latest cursor position converted into world-2D space.
+///
+/// Written once per frame by the 2D scene's cursor system, using
+/// [`CursorPosition`], [`WindowSize`], and the active 2D camera. Physics
+/// queries and gameplay systems read this instead of converting screen
+/// coordinates themselves, so zoom and resize handling stay in one place.
+///
+/// `None` until a 2D camera exists and a cursor position has been reported.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CursorWorld2D(pub Option<Point2<f32>>);
 
 /// Controls whether the mouse cursor is grabbed and hidden on startup.
 ///
