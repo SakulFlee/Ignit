@@ -137,6 +137,10 @@ pub fn run(options: ConvertOptions) -> Result<()> {
 /// This is intentionally a no-op when `Assets/Sources` does not exist or every
 /// output is current, so projects without conversion inputs never need Blender.
 pub fn ensure_converted() -> Result<()> {
+    if std::env::var("IGNIT_SKIP_ASSET_CONVERSION").as_deref() == Ok("1") {
+        return Ok(());
+    }
+
     let project_root = crate::config::find_project_root()?;
     let assets_config = crate::config::load_assets_config()?;
     let sources_dir = resolve_dir(

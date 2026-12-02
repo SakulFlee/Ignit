@@ -234,7 +234,19 @@ fn job_for_source(
 
     let output = match file_config.output {
         Some(output) if output.is_absolute() => output,
-        Some(output) => project_root.join("Assets").join(output),
+        Some(output) => {
+            if output
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+            {
+                bail!(
+                    "Output path for {} escapes Assets/: {}",
+                    source.display(),
+                    output.display()
+                );
+            }
+            project_root.join("Assets").join(output)
+        }
         None => {
             let stem = source
                 .file_stem()
@@ -519,6 +531,25 @@ mod tests {
         let job = job_for_path(&project, &source, &models).unwrap();
         assert_eq!(job.format, OutputFormat::Glb);
         assert_eq!(job.output, models.join("Crate.glb"));
+
+        fs::remove_dir_all(&project).ok();
+    }
+
+    #[test]
+    fn output_override_cannot_escape_assets() {
+        let project = temp_dir("escape");
+        let sources = project.join("Assets/Sources");
+        let models = project.join("Assets/Models");
+        fs::create_dir_all(&sources).unwrap();
+        let source = sources.join("Crate.obj");
+        fs::write(&source, b"obj").unwrap();
+        fs::write(
+            sources.join("Crate.obj.toml"),
+            "output = \"../../outside.glb\"\n",
+        )
+        .unwrap();
+
+        assert!(job_for_path(&project, &source, &models).is_err());
 
         fs::remove_dir_all(&project).ok();
     }
