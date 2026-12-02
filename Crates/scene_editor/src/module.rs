@@ -344,11 +344,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         });
 
     let mut root = UiDocumentNode::new(ROOT)
-        .layout(
-            UiLayout::row()
-                .width(view_width.max(1.0))
-                .height(view_height.max(1.0)),
-        )
+        .layout(UiLayout::row().width_full().height_full())
         .style(UiStyle::default())
         .child(marker)
         .child(topbar)
@@ -571,7 +567,6 @@ fn run_command(world: &mut World, state: &mut SceneEditorState, command: EditorC
         Ok(()) => format!("{command:?}"),
         Err(error) => error,
     };
-    state.viewport.invalidate();
 }
 
 fn save_document(world: &mut World, state: &mut SceneEditorState) {
@@ -596,7 +591,6 @@ fn undo(world: &mut World, state: &mut SceneEditorState) {
         Ok(None) => "Nothing to undo".to_string(),
         Err(error) => error,
     };
-    state.viewport.invalidate();
     state.inspector_signature.clear();
 }
 
@@ -610,7 +604,6 @@ fn redo(world: &mut World, state: &mut SceneEditorState) {
         Ok(None) => "Nothing to redo".to_string(),
         Err(error) => error,
     };
-    state.viewport.invalidate();
     state.inspector_signature.clear();
 }
 

@@ -7,8 +7,8 @@
 use cgmath::{InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CameraStore, LightDescriptor, LightDirty, ModelDescriptor,
-    ModelDirty, ModelInstances, Position, Rotation,
+    ActiveCamera, CameraDescriptor, CameraDirty, CameraStore, LightDescriptor, LightDirty,
+    ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation,
 };
 use ignit_editor::EditorShell;
 use ignit_light::LightType;
@@ -73,6 +73,7 @@ pub struct SceneViewport {
     preview: PreviewEntities,
     revision: u64,
     pub orbit: OrbitCamera,
+    press_start: Option<UiPoint>,
     orbit_drag: Option<UiPoint>,
 }
 
@@ -82,6 +83,7 @@ impl Default for SceneViewport {
             preview: PreviewEntities::default(),
             revision: u64::MAX,
             orbit: OrbitCamera::default(),
+            press_start: None,
             orbit_drag: None,
         }
     }
@@ -107,7 +109,9 @@ impl SceneViewport {
         if revision == self.revision {
             return;
         }
-        self.clear(world);
+        // Keep the editor camera alive across edits: recreating it on every
+        // undo or duplicate disturbs camera realization and lighting.
+        self.hide_content(world);
         self.revision = revision;
 
         let built = scene.build();
@@ -174,9 +178,13 @@ impl SceneViewport {
             self.preview.lights.push(entity);
         }
 
+        if self.preview.camera.is_some() {
+            self.update_camera(world);
+            return;
+        }
         let camera_position = self.orbit.position();
         let direction = (self.orbit.target - camera_position).normalize();
-        let rotation = cgmath::Quaternion::from_arc(-Vector3::unit_z(), direction, None);
+        let rotation = look_rotation(direction);
         let camera = world.spawn_entity();
         let _ = world.attach_component(
             &camera,
@@ -193,6 +201,7 @@ impl SceneViewport {
         );
         let _ = world.attach_component(&camera, Position(camera_position));
         let _ = world.attach_component(&camera, Rotation(rotation));
+        let _ = world.attach_component(&camera, CameraDirty(true));
         world.insert_resource(ActiveCamera(camera));
         self.preview.camera = Some(camera);
     }
@@ -204,9 +213,21 @@ impl SceneViewport {
         };
         let position = self.orbit.position();
         let direction = (self.orbit.target - position).normalize();
-        let rotation = cgmath::Quaternion::from_arc(-Vector3::unit_z(), direction, None);
+        let rotation = look_rotation(direction);
+        let current = (
+            world
+                .get_component_store::<Position>()
+                .and_then(|store| store.get_component(entity.index).copied()),
+            world
+                .get_component_store::<Rotation>()
+                .and_then(|store| store.get_component(entity.index).copied()),
+        );
+        if current == (Some(Position(position)), Some(Rotation(rotation))) {
+            return;
+        }
         let _ = world.attach_component(&entity, Position(position));
         let _ = world.attach_component(&entity, Rotation(rotation));
+        let _ = world.attach_component(&entity, CameraDirty(true));
     }
 
     /// Removes scene geometry while keeping the editor camera alive.
@@ -239,6 +260,10 @@ impl SceneViewport {
     }
 
     /// Handles zoom, orbit, and picking for the active viewport rectangle.
+    ///
+    /// A click selects; a left-button drag orbits. This avoids relying on Alt,
+    /// which many window managers reserve for moving the window. Alt-drag also
+    /// still works when the platform delivers it.
     pub fn handle_input(
         &mut self,
         world: &mut World,
@@ -250,45 +275,41 @@ impl SceneViewport {
             .unwrap_or_default()
             .rect()
             .unwrap_or_default();
-        if !viewport.contains(input.pointer) {
-            return None;
-        }
-        if input.wheel.y.abs() > 0.01 {
+        if input.wheel.y.abs() > 0.01 && viewport.contains(input.pointer) {
             self.orbit.distance = (self.orbit.distance
                 * if input.wheel.y > 0.0 { 0.9 } else { 1.1 })
             .clamp(0.5, 200.0);
         }
-        if input.primary_pressed && input.modifiers.alt {
-            self.orbit_drag = Some(input.pointer);
+        if input.primary_pressed {
+            if input.modifiers.alt {
+                self.orbit_drag = Some(input.pointer);
+            } else {
+                self.press_start = Some(input.pointer);
+            }
         }
-        if input.primary_pressed && !input.modifiers.alt {
-            let pick = match pick_entity(world, &viewport, input.pointer) {
-                Some(id) => {
-                    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                        shell.select_one(id.clone());
-                    }
-                    ViewportPick::Entity(id)
+        if input.primary_down {
+            if let Some(start) = self.press_start {
+                let dx = input.pointer.x - start.x;
+                let dy = input.pointer.y - start.y;
+                if dx * dx + dy * dy > 9.0 {
+                    self.press_start = None;
+                    self.orbit_drag = Some(start);
                 }
-                None => {
-                    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                        shell.select(ignit_editor::Selection::none());
-                    }
-                    ViewportPick::Empty
-                }
-            };
-            return Some(pick);
-        }
-        if let Some(start) = self.orbit_drag
-            && input.primary_down
-        {
-            let dx = input.pointer.x - start.x;
-            let dy = input.pointer.y - start.y;
-            self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
-            self.orbit.pitch = (self.orbit.pitch - dy * 0.01).clamp(-1.4, 1.4);
-            self.orbit_drag = Some(input.pointer);
+            }
+            if let Some(last) = self.orbit_drag {
+                let dx = input.pointer.x - last.x;
+                let dy = input.pointer.y - last.y;
+                self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
+                self.orbit.pitch = (self.orbit.pitch - dy * 0.01).clamp(-1.4, 1.4);
+                self.orbit_drag = Some(input.pointer);
+            }
         }
         if input.primary_released {
+            let click = self.press_start.take();
             self.orbit_drag = None;
+            if let Some(point) = click {
+                return Some(select_at(world, &viewport, point));
+            }
         }
         None
     }
@@ -343,6 +364,40 @@ impl SceneViewport {
         handle.set_layout(world, target);
         set_marker_visible(world, &handle, true);
     }
+}
+
+fn select_at(world: &mut World, viewport: &UiRect, point: UiPoint) -> ViewportPick {
+    match pick_entity(world, viewport, point) {
+        Some(id) => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.select_one(id.clone());
+            }
+            ViewportPick::Entity(id)
+        }
+        None => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.select(ignit_editor::Selection::none());
+            }
+            ViewportPick::Empty
+        }
+    }
+}
+
+/// Builds a roll-free camera rotation for `direction`.
+///
+/// The engine camera uses local `+X` as forward, `+Y` as up, and `+Z` as right
+/// (`compute_view_projection_matrix_from_rotation`). Building the basis from a
+/// world-up vector keeps the horizon level, unlike a shortest-arc rotation.
+fn look_rotation(direction: Vector3<f32>) -> cgmath::Quaternion<f32> {
+    let forward = direction.normalize();
+    let mut right = forward.cross(Vector3::unit_y());
+    if right.magnitude2() < 1.0e-6 {
+        right = Vector3::unit_z();
+    } else {
+        right = right.normalize();
+    }
+    let up = right.cross(forward).normalize();
+    cgmath::Quaternion::from(cgmath::Matrix3::from_cols(forward, up, right))
 }
 
 fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
@@ -461,5 +516,32 @@ fn set_marker_visible(world: &mut World, handle: &UiHandle, visible: bool) {
     });
     if current != Some(visible) {
         handle.set_visible(world, visible);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn look_rotation_keeps_the_horizon_level() {
+        let direction = Vector3::new(1.0, -0.4, 0.6).normalize();
+        let rotation = look_rotation(direction);
+        let forward = rotation * Vector3::unit_x();
+        let up = rotation * Vector3::unit_y();
+        let right = rotation * Vector3::unit_z();
+        assert!((forward - direction).magnitude() < 1.0e-4);
+        assert!(up.y > 0.8);
+        assert!(right.y.abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn orbit_default_faces_the_target() {
+        let orbit = OrbitCamera::default();
+        let position = orbit.position();
+        let direction = (orbit.target - position).normalize();
+        let rotation = look_rotation(direction);
+        let forward = rotation * Vector3::unit_x();
+        assert!((forward - direction).magnitude() < 1.0e-4);
     }
 }

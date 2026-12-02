@@ -2202,12 +2202,12 @@ impl ApplicationHandler for ModuleRuntime {
                 let eid = active_camera.0.index;
                 if let Some(desc_store) =
                     self.ecs_world.get_component_store_mut::<CameraDescriptor>()
-                    && let Some(idx) = desc_store.sparse[eid]
+                    && let Some(idx) = desc_store.sparse.get(eid).copied().flatten()
                 {
                     desc_store.get_mut_store().components[idx].aspect = new_aspect;
                 }
                 if let Some(dirty_store) = self.ecs_world.get_component_store_mut::<CameraDirty>()
-                    && let Some(idx) = dirty_store.sparse[eid]
+                    && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
                 {
                     dirty_store.get_mut_store().components[idx].0 = true;
                 }
@@ -2527,13 +2527,13 @@ impl ApplicationHandler for ModuleRuntime {
                     let eid = active_camera.0.index;
                     if let Some(desc_store) =
                         self.ecs_world.get_component_store_mut::<CameraDescriptor>()
-                        && let Some(idx) = desc_store.sparse[eid]
+                        && let Some(idx) = desc_store.sparse.get(eid).copied().flatten()
                     {
                         desc_store.get_mut_store().components[idx].aspect = new_aspect;
                     }
                     if let Some(dirty_store) =
                         self.ecs_world.get_component_store_mut::<CameraDirty>()
-                        && let Some(idx) = dirty_store.sparse[eid]
+                        && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
                     {
                         dirty_store.get_mut_store().components[idx].0 = true;
                     }

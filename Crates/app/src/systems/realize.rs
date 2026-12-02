@@ -80,22 +80,22 @@ pub fn realize_cameras(ecs: &mut World) {
 
         let mut result = Vec::new();
         for &eid in descs.dense.as_slice() {
-            let desc_idx = match descs.sparse[eid] {
+            let desc_idx = match descs.sparse.get(eid).copied().flatten() {
                 Some(i) => i,
                 None => continue,
             };
-            let pos_idx = match positions.sparse[eid] {
+            let pos_idx = match positions.sparse.get(eid).copied().flatten() {
                 Some(i) => i,
                 None => continue,
             };
-            let rot_idx = match rotations.sparse[eid] {
+            let rot_idx = match rotations.sparse.get(eid).copied().flatten() {
                 Some(i) => i,
                 None => continue,
             };
 
             let is_dirty = active_camera == Some(eid)
                 || match ecs.get_component_store::<CameraDirty>() {
-                    Some(store) => match store.sparse[eid] {
+                    Some(store) => match store.sparse.get(eid).copied().flatten() {
                         Some(idx) => store.components[idx].0,
                         None => true,
                     },
@@ -104,7 +104,7 @@ pub fn realize_cameras(ecs: &mut World) {
 
             let has_realization = ecs
                 .get_component_store::<CameraRealization>()
-                .map(|store| store.sparse[eid].is_some())
+                .map(|store| store.sparse.get(eid).copied().flatten().is_some())
                 .unwrap_or(false);
 
             if !is_dirty && has_realization {
@@ -172,7 +172,7 @@ pub fn realize_cameras(ecs: &mut World) {
 
         // Clear dirty flag
         if let Some(dirty_store) = ecs.get_component_store_mut::<CameraDirty>()
-            && let Some(idx) = dirty_store.sparse[eid]
+            && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
         {
             dirty_store.get_mut_store().components[idx].0 = false;
         }
@@ -232,11 +232,11 @@ pub fn realize_models(ecs: &mut World) {
 
         let mut result = Vec::new();
         for &eid in descs.dense.as_slice() {
-            let desc_idx = match descs.sparse[eid] {
+            let desc_idx = match descs.sparse.get(eid).copied().flatten() {
                 Some(i) => i,
                 None => continue,
             };
-            let inst_idx = match instances.sparse[eid] {
+            let inst_idx = match instances.sparse.get(eid).copied().flatten() {
                 Some(i) => i,
                 None => continue,
             };
@@ -361,7 +361,7 @@ pub fn realize_models(ecs: &mut World) {
 
         // Clear dirty flag
         if let Some(dirty_store) = ecs.get_component_store_mut::<ModelDirty>()
-            && let Some(idx) = dirty_store.sparse[eid]
+            && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
         {
             dirty_store.get_mut_store().components[idx].0 = false;
         }
