@@ -25,6 +25,13 @@
 //! Dynamic bodies are never moved by editing `Transform2D`; use
 //! [`TeleportRequest2D`].
 //!
+//! Scene queries ([`PhysicsWorld2D::cast_ray`],
+//! [`PhysicsWorld2D::cast_shape`], [`PhysicsWorld2D::project_point`],
+//! [`PhysicsWorld2D::intersections_with_shape`], and
+//! [`PhysicsWorld2D::intersections_with_point`]) return ECS entities and read
+//! the world as of the last completed step, because Rapier rebuilds its broad
+//! phase while stepping.
+//!
 //! [`RigidBody2D`]: crate::components::RigidBody2D
 //! [`Collider2D`]: crate::components::Collider2D
 //! [`TeleportRequest2D`]: crate::components::TeleportRequest2D
@@ -35,6 +42,7 @@
 pub mod components;
 pub mod events;
 pub mod module;
+pub mod queries;
 pub mod world;
 
 pub use components::{
@@ -43,6 +51,7 @@ pub use components::{
 };
 pub use events::CollisionEventCollector;
 pub use module::{PhysicsModule2D, PhysicsSystem2D};
+pub use queries::{Hit2D, Intersection2D, PointProjection2D};
 pub use world::{DEFAULT_PIXELS_PER_METER, PhysicsWorld2D};
 
 pub use rapier2d;
