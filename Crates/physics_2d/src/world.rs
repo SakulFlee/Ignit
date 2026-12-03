@@ -3,16 +3,22 @@
 //! All Rapier types stay inside this module. Callers work with
 //! [`PhysicsHandle`], [`PhysicsPose2D`], and [`Collider2D`].
 
-use cgmath::{Point2, Vector2};
+use cgmath::{InnerSpace, Point2, Vector2};
 use hashbrown::HashMap;
+use ignit_2d::ColliderShape;
 use ignit_ecs::Entity;
-use ignit_physics::{BodyKind, FixedStep, HandleRegistry, PhysicsHandle, PhysicsPose2D};
+use ignit_physics::{
+    BodyKind, FixedStep, HandleRegistry, PhysicsHandle, PhysicsPose2D, QueryFilter,
+};
+use rapier2d::parry::query::ShapeCastOptions;
 use rapier2d::prelude::{
     ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, PhysicsWorld,
-    Pose, RigidBodyBuilder, RigidBodyHandle, Rotation, Vector,
+    Pose, QueryFilter as RapierQueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, Rotation,
+    SharedShape, Vector,
 };
 
 use crate::components::{Collider2D, RigidBody2D};
+use crate::queries::{Hit2D, Intersection2D, PointProjection2D};
 
 /// Per-body bookkeeping: the Rapier handles behind a [`PhysicsHandle`].
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +36,10 @@ pub struct PhysicsWorld2D {
     clock: FixedStep,
     entities: HandleRegistry<Entity>,
     records: HashMap<PhysicsHandle, BodyRecord>,
+    /// Reverse lookup from Rapier colliders to the engine handle that owns them.
+    ///
+    /// Queries and events speak in collider handles; gameplay speaks in entities.
+    collider_owners: HashMap<ColliderHandle, PhysicsHandle>,
     pixels_per_meter: f32,
 }
 
@@ -50,6 +60,7 @@ impl PhysicsWorld2D {
             clock: FixedStep::new(60.0),
             entities: HandleRegistry::new(),
             records: HashMap::new(),
+            collider_owners: HashMap::new(),
             pixels_per_meter: DEFAULT_PIXELS_PER_METER,
         }
     }
@@ -111,6 +122,14 @@ impl PhysicsWorld2D {
         self.entities.element(handle)
     }
 
+    /// The engine handle that owns `collider`, if the collider is registered.
+    ///
+    /// Queries and collision events arrive as collider handles; this maps them
+    /// back into the [`PhysicsHandle`] space used by the rest of the engine.
+    pub fn owner_of(&self, collider: ColliderHandle) -> Option<PhysicsHandle> {
+        self.collider_owners.get(&collider).copied()
+    }
+
     pub fn body_count(&self) -> usize {
         self.entities.len()
     }
@@ -164,6 +183,7 @@ impl PhysicsWorld2D {
         };
 
         if let Some(existing) = record.collider {
+            self.collider_owners.remove(&existing);
             self.world.colliders.remove(
                 existing,
                 &mut self.world.islands,
@@ -183,6 +203,7 @@ impl PhysicsWorld2D {
                 .colliders
                 .insert_with_parent(builder, record.body, &mut self.world.bodies);
 
+        self.collider_owners.insert(handle, physics_handle);
         if let Some(record) = self.records.get_mut(&physics_handle) {
             record.collider = Some(handle);
         }
@@ -216,6 +237,7 @@ impl PhysicsWorld2D {
         };
 
         if let Some(collider) = record.collider {
+            self.collider_owners.remove(&collider);
             self.world.colliders.remove(
                 collider,
                 &mut self.world.islands,
@@ -233,6 +255,34 @@ impl PhysicsWorld2D {
             &mut self.world.soft_bodies,
             true,
         );
+    }
+
+    /// Resolves a Rapier collider to the entity and handle that own it.
+    fn owner_entity(&self, collider: ColliderHandle) -> Option<(Entity, PhysicsHandle)> {
+        let handle = self.owner_of(collider)?;
+        Some((self.entities.element(handle)?, handle))
+    }
+
+    /// Translates the shared query filter into Rapier's.
+    ///
+    /// Layer matching keeps the engine's symmetric semantics: both sides must
+    /// accept the other, which is `InteractionTestMode::And` in Rapier.
+    fn rapier_query_filter<'a>(&'a self, filter: &QueryFilter) -> RapierQueryFilter<'a> {
+        let mut query = RapierQueryFilter::default();
+        if !filter.include_sensors {
+            query = query.exclude_sensors();
+        }
+        query.groups = Some(InteractionGroups::new(
+            Group::from_bits_truncate(filter.layers.memberships()),
+            Group::from_bits_truncate(filter.layers.filters()),
+            InteractionTestMode::And,
+        ));
+        if let Some(handle) = filter.exclude
+            && let Some(record) = self.records.get(&handle)
+        {
+            query = query.exclude_rigid_body(record.body);
+        }
+        query
     }
 
     /// The confirmed pose of `entity`, if it has a body.
@@ -317,6 +367,167 @@ impl PhysicsWorld2D {
         true
     }
 
+    /// Casts a ray from `origin` along `direction` and returns the first hit.
+    ///
+    /// `direction` does not need to be normalized; `max_distance` is always in
+    /// metres. Hits on colliders that are not registered to an entity are
+    /// skipped, so every result names an entity.
+    pub fn cast_ray(
+        &self,
+        origin: Point2<f32>,
+        direction: Vector2<f32>,
+        max_distance: f32,
+        filter: &QueryFilter,
+    ) -> Option<Hit2D> {
+        let direction = normalized(direction)?;
+        if !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+
+        let ray = Ray::new(
+            Vector::new(origin.x, origin.y),
+            Vector::new(direction.x, direction.y),
+        );
+        let (collider, hit) = self.world.cast_ray_and_get_normal(
+            &ray,
+            max_distance,
+            true,
+            self.rapier_query_filter(filter),
+        )?;
+
+        let (entity, handle) = self.owner_entity(collider)?;
+        let hit_point = ray.point_at(hit.time_of_impact);
+
+        Some(Hit2D {
+            entity,
+            handle,
+            distance: hit.time_of_impact,
+            point: Point2::new(hit_point.x, hit_point.y),
+            normal: Vector2::new(hit.normal.x, hit.normal.y),
+        })
+    }
+
+    /// Sweeps `shape` from `origin` by `displacement` and returns the first hit.
+    ///
+    /// `rotation` is the shape's angle in radians. `displacement` is the whole
+    /// motion of the sweep, not a velocity, so the reported distance is measured
+    /// along it in metres.
+    pub fn cast_shape(
+        &self,
+        origin: Point2<f32>,
+        rotation: f32,
+        shape: &ColliderShape,
+        displacement: Vector2<f32>,
+        filter: &QueryFilter,
+    ) -> Option<Hit2D> {
+        let length = displacement.magnitude();
+        if !length.is_finite() || length <= f32::EPSILON {
+            return None;
+        }
+
+        let shape = shared_shape(shape)?;
+        let pose = Pose::new(Vector::new(origin.x, origin.y), rotation);
+        let options = ShapeCastOptions {
+            max_time_of_impact: 1.0,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+
+        let (collider, hit) = self.world.cast_shape(
+            &pose,
+            Vector::new(displacement.x, displacement.y),
+            shape.as_ref(),
+            options,
+            self.rapier_query_filter(filter),
+        )?;
+
+        let (entity, handle) = self.owner_entity(collider)?;
+        Some(Hit2D {
+            entity,
+            handle,
+            distance: hit.time_of_impact * length,
+            point: Point2::new(hit.witness1.x, hit.witness1.y),
+            normal: Vector2::new(hit.normal1.x, hit.normal1.y),
+        })
+    }
+
+    /// Projects `point` onto the closest collider within `max_distance`.
+    ///
+    /// `is_inside` is set when the point is within a collider rather than
+    /// outside it; the returned point is then on that collider's boundary.
+    pub fn project_point(
+        &self,
+        point: Point2<f32>,
+        max_distance: f32,
+        filter: &QueryFilter,
+    ) -> Option<PointProjection2D> {
+        if !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+
+        let (collider, projection) = self.world.project_point(
+            Vector::new(point.x, point.y),
+            max_distance,
+            false,
+            self.rapier_query_filter(filter),
+        )?;
+
+        let (entity, handle) = self.owner_entity(collider)?;
+        let projected = Point2::new(projection.point.x, projection.point.y);
+
+        Some(PointProjection2D {
+            entity,
+            handle,
+            point: projected,
+            distance: (projected - point).magnitude(),
+            is_inside: projection.is_inside,
+        })
+    }
+
+    /// Every collider overlapping `shape` at `origin` with `rotation`.
+    ///
+    /// Useful for overlap tests, e.g. a trigger volume that checks the player.
+    pub fn intersections_with_shape(
+        &self,
+        origin: Point2<f32>,
+        rotation: f32,
+        shape: &ColliderShape,
+        filter: &QueryFilter,
+    ) -> Vec<Intersection2D> {
+        let Some(shape) = shared_shape(shape) else {
+            return Vec::new();
+        };
+        let pose = Pose::new(Vector::new(origin.x, origin.y), rotation);
+
+        self.world
+            .query_pipeline_with_filter(self.rapier_query_filter(filter))
+            .intersect_shape(pose, shape.as_ref())
+            .filter_map(|(collider, _)| {
+                let (entity, handle) = self.owner_entity(collider)?;
+                Some(Intersection2D { entity, handle })
+            })
+            .collect()
+    }
+
+    /// Every collider that contains `point`.
+    pub fn intersections_with_point(
+        &self,
+        point: Point2<f32>,
+        filter: &QueryFilter,
+    ) -> Vec<Intersection2D> {
+        self.world
+            .intersect_point(
+                Vector::new(point.x, point.y),
+                self.rapier_query_filter(filter),
+            )
+            .filter_map(|(collider, _)| {
+                let (entity, handle) = self.owner_entity(collider)?;
+                Some(Intersection2D { entity, handle })
+            })
+            .collect()
+    }
+
     /// Advances the simulation by exactly one fixed step.
     pub fn step(&mut self) {
         self.world.step();
@@ -334,6 +545,34 @@ impl PhysicsWorld2D {
 
     pub fn is_empty(&self) -> bool {
         self.world.bodies.is_empty()
+    }
+}
+
+/// Returns `direction` as a unit vector, or `None` when it has no length.
+fn normalized(direction: Vector2<f32>) -> Option<Vector2<f32>> {
+    let length = direction.magnitude();
+    if !length.is_finite() || length <= f32::EPSILON {
+        None
+    } else {
+        Some(direction / length)
+    }
+}
+
+/// Builds the Rapier shape used by shape casts and overlap tests.
+fn shared_shape(shape: &ColliderShape) -> Option<SharedShape> {
+    match shape {
+        ColliderShape::Cuboid { half_extents } => Some(SharedShape::cuboid(
+            half_extents.x.max(0.0),
+            half_extents.y.max(0.0),
+        )),
+        ColliderShape::Ball { radius } => Some(SharedShape::ball(radius.max(0.0))),
+        ColliderShape::ConvexPolygon { points } => {
+            let points: Vec<Vector> = points
+                .iter()
+                .map(|point| Vector::new(point.x, point.y))
+                .collect();
+            SharedShape::convex_hull(&points)
+        }
     }
 }
 
@@ -373,6 +612,7 @@ fn collider_builder(collider: &Collider2D) -> Option<ColliderBuilder> {
 mod tests {
     use super::*;
     use ignit_2d::ColliderShape;
+    use ignit_physics::CollisionLayers;
 
     fn ball_world() -> PhysicsWorld2D {
         let mut world = PhysicsWorld2D::new();
@@ -565,5 +805,230 @@ mod tests {
     fn gravity_is_configurable() {
         let world = PhysicsWorld2D::with_gravity(Vector2::new(0.0, 3.0));
         assert_eq!(world.gravity(), Vector2::new(0.0, 3.0));
+    }
+
+    fn spawn_box(
+        world: &mut PhysicsWorld2D,
+        entity: Entity,
+        position: Point2<f32>,
+        collider: Collider2D,
+    ) -> PhysicsHandle {
+        world
+            .insert_body(
+                entity,
+                &RigidBody2D::fixed(),
+                PhysicsPose2D::from_position(position),
+            )
+            .expect("body registration");
+        assert!(world.attach_collider(entity, &collider));
+        // Queries read the broad phase, which is rebuilt at the start of a step.
+        world.step();
+        world.handle_for(entity).expect("handle")
+    }
+
+    fn centred_box(half_extents: Vector2<f32>) -> Collider2D {
+        Collider2D::new(ColliderShape::Cuboid { half_extents })
+    }
+
+    #[test]
+    fn raycasts_return_the_hit_entity_and_point() {
+        let mut world = ball_world();
+        let entity = Entity::new(0, 0);
+        let handle = spawn_box(
+            &mut world,
+            entity,
+            Point2::new(0.0, 0.0),
+            centred_box(Vector2::new(1.0, 1.0)),
+        );
+
+        let hit = world
+            .cast_ray(
+                Point2::new(-5.0, 0.0),
+                Vector2::new(2.0, 0.0),
+                10.0,
+                &QueryFilter::new(),
+            )
+            .expect("ray hit");
+
+        assert_eq!(hit.entity, entity);
+        assert_eq!(hit.handle, handle);
+        assert!((hit.distance - 4.0).abs() < 1e-4, "{}", hit.distance);
+        assert!((hit.point.x + 1.0).abs() < 1e-4);
+        assert!(hit.normal.x < 0.0);
+
+        // A miss reports nothing rather than a default hit.
+        assert!(
+            world
+                .cast_ray(
+                    Point2::new(-5.0, 5.0),
+                    Vector2::new(1.0, 0.0),
+                    10.0,
+                    &QueryFilter::new(),
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn raycasts_respect_filters() {
+        let mut world = ball_world();
+        let entity = Entity::new(0, 0);
+        let player_layers = CollisionLayers::new(CollisionLayers::bit(0), CollisionLayers::bit(0));
+        let handle = spawn_box(
+            &mut world,
+            entity,
+            Point2::new(0.0, 0.0),
+            centred_box(Vector2::new(1.0, 1.0)).with_layers(player_layers),
+        );
+
+        let origin = Point2::new(-5.0, 0.0);
+        let direction = Vector2::new(1.0, 0.0);
+        assert!(
+            world
+                .cast_ray(
+                    origin,
+                    direction,
+                    10.0,
+                    &QueryFilter::new().excluding(handle)
+                )
+                .is_none()
+        );
+
+        // A layer the box does not belong to must not observe it.
+        let walls = CollisionLayers::new(CollisionLayers::bit(2), CollisionLayers::bit(2));
+        assert!(
+            world
+                .cast_ray(
+                    origin,
+                    direction,
+                    10.0,
+                    &QueryFilter::new().with_layers(walls)
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shape_casts_report_the_hit_entity_and_distance() {
+        let mut world = ball_world();
+        let entity = Entity::new(0, 0);
+        let handle = spawn_box(
+            &mut world,
+            entity,
+            Point2::new(0.0, 0.0),
+            centred_box(Vector2::new(1.0, 1.0)),
+        );
+
+        let hit = world
+            .cast_shape(
+                Point2::new(-5.0, 0.0),
+                0.0,
+                &ColliderShape::Ball { radius: 0.5 },
+                Vector2::new(10.0, 0.0),
+                &QueryFilter::new(),
+            )
+            .expect("shape hit");
+
+        assert_eq!(hit.entity, entity);
+        assert_eq!(hit.handle, handle);
+        assert!((hit.distance - 3.5).abs() < 1e-3, "{}", hit.distance);
+        assert!(hit.point.x < 0.0);
+        assert!(hit.normal.x < 0.0);
+    }
+
+    #[test]
+    fn point_projection_reports_inside_and_outside() {
+        let mut world = ball_world();
+        let entity = Entity::new(0, 0);
+        spawn_box(
+            &mut world,
+            entity,
+            Point2::new(0.0, 0.0),
+            centred_box(Vector2::new(1.0, 1.0)),
+        );
+
+        let outside = world
+            .project_point(Point2::new(2.0, 0.0), 10.0, &QueryFilter::new())
+            .expect("projection");
+        assert_eq!(outside.entity, entity);
+        assert!(!outside.is_inside);
+        assert!((outside.point.x - 1.0).abs() < 1e-4);
+        assert!((outside.distance - 1.0).abs() < 1e-4);
+
+        let inside = world
+            .project_point(Point2::new(0.5, 0.0), 10.0, &QueryFilter::new())
+            .expect("projection");
+        assert!(inside.is_inside);
+        assert!((inside.distance - 0.5).abs() < 1e-4);
+
+        // Too far away is a miss.
+        assert!(
+            world
+                .project_point(Point2::new(20.0, 0.0), 1.0, &QueryFilter::new())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shape_and_point_overlaps_report_entities() {
+        let mut world = ball_world();
+        let box_entity = Entity::new(0, 0);
+        spawn_box(
+            &mut world,
+            box_entity,
+            Point2::new(0.0, 0.0),
+            centred_box(Vector2::new(1.0, 1.0)),
+        );
+
+        let overlapping = world.intersections_with_shape(
+            Point2::new(1.2, 0.0),
+            0.0,
+            &ColliderShape::Ball { radius: 0.5 },
+            &QueryFilter::new(),
+        );
+        assert_eq!(overlapping.len(), 1);
+        assert_eq!(overlapping[0].entity, box_entity);
+
+        let separated = world.intersections_with_shape(
+            Point2::new(5.0, 0.0),
+            0.0,
+            &ColliderShape::Ball { radius: 0.5 },
+            &QueryFilter::new(),
+        );
+        assert!(separated.is_empty());
+
+        let inside = world.intersections_with_point(Point2::new(0.0, 0.0), &QueryFilter::new());
+        assert_eq!(inside.len(), 1);
+        assert_eq!(inside[0].entity, box_entity);
+
+        let outside = world.intersections_with_point(Point2::new(5.0, 0.0), &QueryFilter::new());
+        assert!(outside.is_empty());
+    }
+
+    #[test]
+    fn queries_can_ignore_sensors() {
+        let mut world = ball_world();
+        let entity = Entity::new(0, 0);
+        spawn_box(
+            &mut world,
+            entity,
+            Point2::new(0.0, 0.0),
+            centred_box(Vector2::new(1.0, 1.0)).as_sensor(),
+        );
+
+        assert_eq!(
+            world
+                .intersections_with_point(Point2::new(0.0, 0.0), &QueryFilter::new())
+                .len(),
+            1
+        );
+        assert!(
+            world
+                .intersections_with_point(
+                    Point2::new(0.0, 0.0),
+                    &QueryFilter::new().with_sensors(false)
+                )
+                .is_empty()
+        );
     }
 }

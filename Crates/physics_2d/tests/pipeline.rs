@@ -3,9 +3,10 @@
 //! These cover the frame contract rather than Rapier itself: registration,
 //! intent handling, stepping, writeback, and cleanup.
 
-use cgmath::Vector2;
+use cgmath::{Point2, Vector2};
 use ignit_ecs::{Commands, System, World};
 use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
+use ignit_physics::QueryFilter;
 use ignit_physics_2d::components::{PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D};
 use ignit_physics_2d::{PhysicsSystem2D, PhysicsWorld2D};
 
@@ -133,4 +134,33 @@ fn a_merged_2d_and_3d_scene_does_not_need_a_3d_backend() {
     run_frames(&mut world, 10);
     let physics = world.get_resource::<PhysicsWorld2D>().unwrap();
     assert_eq!(physics.body_count(), 1);
+}
+
+#[test]
+fn a_user_system_queries_entities_without_seeing_rapier() {
+    let mut world = physics_world();
+    let floor = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, -1.0)),
+        RigidBody2D::fixed(),
+        Shape2D::quad(Vector2::new(10.0, 1.0), [1.0; 4]),
+    ));
+
+    run_frames(&mut world, 1);
+
+    // This is the whole gameplay-facing API: engine geometry in, entity out.
+    let physics = world
+        .get_resource::<PhysicsWorld2D>()
+        .expect("physics world");
+    let hit = physics
+        .cast_ray(
+            Point2::new(0.0, 5.0),
+            Vector2::new(0.0, -1.0),
+            20.0,
+            &QueryFilter::new(),
+        )
+        .expect("ray hit");
+
+    assert_eq!(hit.entity, floor);
+    assert!(hit.point.y > -1.0 && hit.point.y <= 0.0, "{:?}", hit.point);
+    assert!(hit.normal.y > 0.0, "the floor normal points up");
 }
