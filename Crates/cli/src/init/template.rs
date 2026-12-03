@@ -138,13 +138,30 @@ fn write_all_in_one_assets(project_dir: &Path) -> Result<()> {
 fn cargo_toml(config: &ProjectConfig) -> String {
     let lib_name = config.project_name.replace('-', "_").to_lowercase();
 
+    // The all-in-one template runs the Rapier 3D exhibit in its physics room,
+    // so its generated project needs the opt-in backend feature.
+    let features = if config.template == "all-in-one" {
+        r#", features = ["physics3d"]"#
+    } else {
+        ""
+    };
+
     let ignit_dep = match &config.engine_source {
-        EngineSource::CratesIo => format!(r#"ignit = "{}""#, env!("CARGO_PKG_VERSION")),
+        EngineSource::CratesIo => {
+            if features.is_empty() {
+                format!(r#"ignit = "{}""#, env!("CARGO_PKG_VERSION"))
+            } else {
+                format!(
+                    r#"ignit = {{ version = "{}"{features} }}"#,
+                    env!("CARGO_PKG_VERSION")
+                )
+            }
+        }
         EngineSource::Git { repo, branch } => {
-            format!(r#"ignit = {{ git = "{repo}", branch = "{branch}" }}"#)
+            format!(r#"ignit = {{ git = "{repo}", branch = "{branch}"{features} }}"#)
         }
         EngineSource::Path(path) => {
-            format!(r#"ignit = {{ path = "{path}/Crates/ignit" }}"#)
+            format!(r#"ignit = {{ path = "{path}/Crates/ignit"{features} }}"#)
         }
     };
 
@@ -300,6 +317,19 @@ mod tests {
 
         assert!(content.contains(&format!("ignit = \"{}\"", env!("CARGO_PKG_VERSION"))));
         assert!(!content.contains("[patch.crates-io]"));
+    }
+
+    #[test]
+    fn only_all_in_one_enables_the_physics_backend() {
+        let mut all_in_one = project_config(EngineSource::Path("/tmp/Ignit".to_string()));
+        all_in_one.template = "all-in-one".to_string();
+        let content = cargo_toml(&all_in_one);
+        assert!(content.contains(r#"features = ["physics3d"]"#));
+
+        let minimal = cargo_toml(&project_config(EngineSource::Path(
+            "/tmp/Ignit".to_string(),
+        )));
+        assert!(!minimal.contains("physics3d"));
     }
 
     #[test]
