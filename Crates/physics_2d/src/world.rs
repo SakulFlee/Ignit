@@ -12,12 +12,13 @@ use ignit_physics::{
 };
 use rapier2d::parry::query::ShapeCastOptions;
 use rapier2d::prelude::{
-    ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, PhysicsWorld,
-    Pose, QueryFilter as RapierQueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, Rotation,
-    SharedShape, Vector,
+    ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode,
+    PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle,
+    Rotation, SharedShape, Vector,
 };
 
 use crate::components::{Collider2D, RigidBody2D};
+use crate::events::{CollisionEvent2D, CollisionEventCollector, ContactEvent2D};
 use crate::queries::{Hit2D, Intersection2D, PointProjection2D};
 
 /// Per-body bookkeeping: the Rapier handles behind a [`PhysicsHandle`].
@@ -40,6 +41,8 @@ pub struct PhysicsWorld2D {
     ///
     /// Queries and events speak in collider handles; gameplay speaks in entities.
     collider_owners: HashMap<ColliderHandle, PhysicsHandle>,
+    /// Raw Rapier events collected while stepping, resolved on drain.
+    events: CollisionEventCollector,
     pixels_per_meter: f32,
 }
 
@@ -61,6 +64,7 @@ impl PhysicsWorld2D {
             entities: HandleRegistry::new(),
             records: HashMap::new(),
             collider_owners: HashMap::new(),
+            events: CollisionEventCollector::new(),
             pixels_per_meter: DEFAULT_PIXELS_PER_METER,
         }
     }
@@ -529,13 +533,46 @@ impl PhysicsWorld2D {
     }
 
     /// Advances the simulation by exactly one fixed step.
+    ///
+    /// Collision and contact events are buffered internally; call
+    /// [`drain_collision_events`](Self::drain_collision_events) or
+    /// [`drain_contact_events`](Self::drain_contact_events) to read them once
+    /// the step is done.
     pub fn step(&mut self) {
-        self.world.step();
+        self.world.step_with_events(&(), &self.events);
     }
 
-    /// Advances the simulation, reporting collision and contact events.
-    pub fn step_with_events(&mut self, events: &dyn rapier2d::prelude::EventHandler) {
-        self.world.step_with_events(&(), events);
+    /// Drains the collision events of the steps run since the last drain.
+    ///
+    /// Events whose colliders are no longer registered are dropped, so every
+    /// reported event names two live entities.
+    pub fn drain_collision_events(&self) -> Vec<CollisionEvent2D> {
+        self.events
+            .drain_collisions()
+            .into_iter()
+            .filter_map(|pending| {
+                let (a, _) = self.owner_entity(pending.a)?;
+                let (b, _) = self.owner_entity(pending.b)?;
+                Some(CollisionEvent2D::new(a, b, pending.phase, pending.sensor))
+            })
+            .collect()
+    }
+
+    /// Drains the contact-force events of the steps run since the last drain.
+    ///
+    /// Only colliders built with
+    /// [`Collider2D::with_contact_force_events`](crate::Collider2D::with_contact_force_events)
+    /// produce them.
+    pub fn drain_contact_events(&self) -> Vec<ContactEvent2D> {
+        self.events
+            .drain_contacts()
+            .into_iter()
+            .filter_map(|pending| {
+                let (a, _) = self.owner_entity(pending.a)?;
+                let (b, _) = self.owner_entity(pending.b)?;
+                Some(ContactEvent2D::new(a, b, pending.total_force_magnitude))
+            })
+            .collect()
     }
 
     /// Number of bodies currently simulated.
@@ -598,13 +635,21 @@ fn collider_builder(collider: &Collider2D) -> Option<ColliderBuilder> {
         InteractionTestMode::And,
     );
 
+    let mut active_events = ActiveEvents::COLLISION_EVENTS;
+    let contact_force_threshold = collider.contact_force_threshold.unwrap_or(0.0);
+    if collider.contact_force_threshold.is_some() {
+        active_events |= ActiveEvents::CONTACT_FORCE_EVENTS;
+    }
+
     Some(
         builder
             .translation(Vector::new(collider.offset.x, collider.offset.y))
             .collision_groups(groups)
             .sensor(collider.sensor)
             .friction(collider.friction.max(0.0))
-            .restitution(collider.restitution.clamp(0.0, 1.0)),
+            .restitution(collider.restitution.clamp(0.0, 1.0))
+            .active_events(active_events)
+            .contact_force_event_threshold(contact_force_threshold),
     )
 }
 
