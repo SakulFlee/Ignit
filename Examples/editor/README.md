@@ -11,11 +11,9 @@ cargo run
 
 - The document tabs at the top switch the active document.
 - The outliner, inspector, and diagnostics are shared across both types.
-- Scene documents render in the central 3D viewport: click to pick, alt-drag to
-  orbit, and use the wheel to zoom.
+- Scene documents render in the central 3D viewport: click to pick, left-drag
+  to orbit, shift-drag to pan, press `F` to focus the selected object, and use
+  the wheel to zoom.
 - UI documents render in the same viewport: click to select, drag to move or
   resize, alt-drag to pan, and use the wheel to zoom the canvas.
 - Undo/redo history is per document, so switching tabs never mixes histories.
-
-The standalone `Examples/ui-editor` and `Examples/scene-editor` applications
-remain available for editor-specific layouts.

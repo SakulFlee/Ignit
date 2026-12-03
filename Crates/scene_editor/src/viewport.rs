@@ -83,6 +83,7 @@ pub struct SceneViewport {
     pub orbit: OrbitCamera,
     press_start: Option<UiPoint>,
     orbit_drag: Option<UiPoint>,
+    pan_drag: Option<UiPoint>,
 }
 
 impl Default for SceneViewport {
@@ -93,6 +94,7 @@ impl Default for SceneViewport {
             orbit: OrbitCamera::default(),
             press_start: None,
             orbit_drag: None,
+            pan_drag: None,
         }
     }
 }
@@ -270,6 +272,33 @@ impl SceneViewport {
         let _ = world.attach_component(&entity, CameraDirty(true));
     }
 
+    /// Moves the orbit target to the current outliner selection and frames it.
+    ///
+    /// Returns `false` when nothing frameable is selected.
+    pub fn focus_selection(&mut self, world: &World) -> bool {
+        let Some((position, radius)) = selected_focus(world) else {
+            return false;
+        };
+        self.orbit.target = position;
+        self.orbit.distance = (radius * 3.0).clamp(1.0, 100.0);
+        true
+    }
+
+    /// Pans the orbit target in the camera plane.
+    fn pan(&mut self, dx: f32, dy: f32) {
+        let position = self.orbit.position();
+        let forward = (self.orbit.target - position).normalize();
+        let mut right = forward.cross(Vector3::unit_y());
+        if right.magnitude2() < 1.0e-6 {
+            right = Vector3::unit_z();
+        } else {
+            right = right.normalize();
+        }
+        let up = right.cross(forward).normalize();
+        let scale = self.orbit.distance * 0.0015;
+        self.orbit.target += (-right * dx + up * dy) * scale;
+    }
+
     /// Removes scene geometry while keeping the editor camera alive.
     ///
     /// Used by hosts that show a non-scene document in the same viewport.
@@ -324,32 +353,40 @@ impl SceneViewport {
             .clamp(0.5, 200.0);
         }
         if input.primary_pressed && !over_window && viewport.contains(input.pointer) {
-            if input.modifiers.alt {
+            if input.modifiers.shift {
+                self.pan_drag = Some(input.pointer);
+            } else if input.modifiers.alt {
                 self.orbit_drag = Some(input.pointer);
             } else {
                 self.press_start = Some(input.pointer);
             }
         }
         if input.primary_down {
-            if let Some(start) = self.press_start {
-                let dx = input.pointer.x - start.x;
-                let dy = input.pointer.y - start.y;
-                if dx * dx + dy * dy > 9.0 {
-                    self.press_start = None;
-                    self.orbit_drag = Some(start);
+            if let Some(last) = self.pan_drag {
+                self.pan(input.pointer.x - last.x, input.pointer.y - last.y);
+                self.pan_drag = Some(input.pointer);
+            } else {
+                if let Some(start) = self.press_start {
+                    let dx = input.pointer.x - start.x;
+                    let dy = input.pointer.y - start.y;
+                    if dx * dx + dy * dy > 9.0 {
+                        self.press_start = None;
+                        self.orbit_drag = Some(start);
+                    }
                 }
-            }
-            if let Some(last) = self.orbit_drag {
-                let dx = input.pointer.x - last.x;
-                let dy = input.pointer.y - last.y;
-                self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
-                self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
-                self.orbit_drag = Some(input.pointer);
+                if let Some(last) = self.orbit_drag {
+                    let dx = input.pointer.x - last.x;
+                    let dy = input.pointer.y - last.y;
+                    self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
+                    self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
+                    self.orbit_drag = Some(input.pointer);
+                }
             }
         }
         if input.primary_released {
             let click = self.press_start.take();
             self.orbit_drag = None;
+            self.pan_drag = None;
             if let Some(point) = click {
                 return Some(select_at(world, &viewport, point));
             }
@@ -523,6 +560,41 @@ fn shape_radius(shape: &SceneShape) -> f32 {
         } => *major_radius + *minor_radius,
         SceneShape::Grid { width, depth, .. } => (*width).max(*depth) * 0.5,
     }
+}
+
+fn selected_focus(world: &World) -> Option<(Point3<f32>, f32)> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<SceneEditorDocument>()?;
+    shell.selection().primary()?;
+    if let Some(index) = document.selected_entity() {
+        let entity = document.entity(index)?;
+        let radius = shape_radius(&entity.shape)
+            * entity
+                .transform
+                .scale
+                .iter()
+                .copied()
+                .fold(1.0_f32, f32::max);
+        return Some((
+            Point3::new(
+                entity.transform.position[0],
+                entity.transform.position[1],
+                entity.transform.position[2],
+            ),
+            radius.max(0.25),
+        ));
+    }
+    if let Some(index) = document.selected_light() {
+        let light = &document.scene().lights[index];
+        return Some((
+            Point3::new(light.position[0], light.position[1], light.position[2]),
+            1.0,
+        ));
+    }
+    None
 }
 
 fn selected_position(world: &World) -> Option<Point3<f32>> {

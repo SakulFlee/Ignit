@@ -2193,13 +2193,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ignit_scene_editor_demo"
-version = "1.7.0"
-dependencies = [
- "ignit",
-]
-
-[[package]]
 name = "ignit_shader_2d"
 version = "1.7.0"
 dependencies = [
@@ -2357,13 +2350,6 @@ dependencies = [
  "ignit_world_environment",
  "ron",
  "wgpu",
-]
-
-[[package]]
-name = "ignit_ui_editor_demo"
-version = "1.7.0"
-dependencies = [
- "ignit",
 ]
 
 [[package]]

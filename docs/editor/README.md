@@ -6,8 +6,8 @@ plugins.
 | Crate/app | Responsibility |
 |---|---|
 | `ignit_editor` | Documents, selection, property descriptors, panel registry, project layout, snapshot undo/redo |
-| `ignit_ui_editor` / `Examples/ui-editor` | WYSIWYG `.ui.ron` editing: outliner, canvas, inspector, themes, docking |
-| `ignit_scene_editor` / `Examples/scene-editor` | Procedural scene editing: outliner, 3D viewport picking, transforms, shapes, materials, lights, camera, environment |
+| `ignit_ui_editor` | WYSIWYG `.ui.ron` editing: outliner, canvas, inspector, themes, docking |
+| `ignit_scene_editor` | Procedural scene editing: outliner, 3D viewport picking, transforms, shapes, materials, lights, camera, environment |
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 
@@ -16,8 +16,8 @@ an offscreen render texture. The active camera aspect and renderer viewport are
 updated by the engine runtime; this keeps AA, bloom, glare, volumetrics, and
 resize behaviour on the normal render path.
 
-`ignit_editor_app` composes the document-specific crates without merging their
-standalone modules. It opens both document types in one `EditorShell`, keeps a
+`ignit_editor_app` composes the document-specific crates into one application.
+It opens both document types in one `EditorShell`, keeps a
 shared outliner, inspector, and diagnostics panel set, and switches the centre
 view between the 3D scene and the UI preview canvas. Undo/redo is scoped to the
 active document by the shell.
@@ -36,4 +36,6 @@ valid because these fields are serde-defaulted.
   handle.
 - The unified editor does not yet implement file open dialogs; it opens the
   scene and UI paths supplied in `EditorAppSettings`.
+- The scene camera is orbit + shift-drag pan + `F` focus-selection. A
+  continuous WASD freecam is not implemented.
 

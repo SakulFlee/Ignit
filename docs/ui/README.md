@@ -154,8 +154,8 @@ descriptors, panel registry, project layout, and snapshot-based undo/redo.
 `ignit_ui_editor` implements that trait for `UiDocument` and is built with the
 same UI stack as the game. The preview uses `spawn_document`, so the editor and
 the running game materialize documents through the same path. Register
-`UiRenderModule` before `UiEditorModule`; the standalone app lives in
-`Examples/ui-editor`.
+`UiRenderModule` before `UiEditorModule`; the unified app lives in
+`Examples/editor`.
 
 Dock layouts are a `UiDockLayout` tree of `Split`, `Tabs`, and `Leaf` nodes.
 `Leaf { window: None }` is the scene viewport. Docking is opt-in: insert or

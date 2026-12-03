@@ -532,6 +532,15 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
     {
         run_command(world, state, EditorCommand::RemoveSelection);
     }
+    let text_input = world
+        .get_resource::<UiInputCapture>()
+        .is_some_and(|capture| capture.text);
+    if !text_input
+        && (input.key_pressed(UiKey::Character('f')) || input.key_pressed(UiKey::Character('F')))
+        && state.scene_view.focus_selection(world)
+    {
+        state.status = "Focused selection".to_string();
+    }
 }
 
 fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEvent]) {

@@ -68,8 +68,6 @@ workspace members and mirror the templates used by `ignit init`:
 - **all-in-one**: Procedural scene, glTF import, lighting, shadows, UI, and overlays
 - **minimal-2d**: A minimal 2D shape rendering example
 - **ui**: ECS-native UI showcase with code- and RON-authored screens, themes, and widgets
-- **ui-editor**: Standalone WYSIWYG editor for `.ui.ron` documents with docking, an outliner, inspector, and theme editor
-- **scene-editor**: Standalone editor for procedural scene RON documents with a docked 3D viewport and inspector
 - **editor**: Unified editor for UI and scene documents in one process, with document tabs and per-document undo
 
 The examples are self-contained and can be run from their own directories:
@@ -79,8 +77,6 @@ The examples are self-contained and can be run from their own directories:
 (cd Examples/all-in-one && cargo run)
 (cd Examples/minimal-2d && cargo run)
 (cd Examples/ui && cargo run)
-(cd Examples/ui-editor && cargo run)
-(cd Examples/scene-editor && cargo run)
 (cd Examples/editor && cargo run)
 ```
 
@@ -97,8 +93,8 @@ cargo run -p template_ui
 helmet, and the animated Fox gallery it uses in `Examples/all-in-one/Assets/`.
 `ui` documents the new ECS-native stack: see
 [`docs/ui/README.md`](docs/ui/README.md) for authoring, themes, RON documents,
-hot reload, and the iced migration note. `ui-editor` is a developer tool rather
-than an `ignit init` template; it opens `Examples/ui-editor/Assets/Scenes/editor_demo.ui.ron`.
+hot reload, and the iced migration note. `editor` is a developer tool rather
+than an `ignit init` template; it opens `Examples/editor/Assets/Scenes/`.
 
 Install the CLI from crates.io and create a standalone project:
 

@@ -723,11 +723,7 @@ fn set_open_dialog(world: &mut World, state: &mut EditorUiState, open: bool) {
 
 fn refresh_open_candidates(state: &mut EditorUiState) {
     let mut candidates = Vec::new();
-    for directory in [
-        "Assets/Scenes",
-        "Assets",
-        "Examples/ui-editor/Assets/Scenes",
-    ] {
+    for directory in ["Assets/Scenes", "Assets", "Examples/editor/Assets/Scenes"] {
         let Ok(entries) = fs::read_dir(directory) else {
             continue;
         };

@@ -1479,7 +1479,7 @@ mod tests {
 
     #[test]
     fn example_scene_asset_parses() {
-        let source = include_str!("../../../Examples/scene-editor/Assets/Scenes/scene_demo.ron");
+        let source = include_str!("../../../Examples/editor/Assets/Scenes/scene_demo.ron");
         let document = SceneEditorDocument::from_ron(source).unwrap();
         assert!(!document.scene().entities.is_empty());
         assert!(!document.scene().lights.is_empty());

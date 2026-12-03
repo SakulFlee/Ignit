@@ -212,16 +212,12 @@ cd Examples/minimal-3d && cargo run
 cd Examples/all-in-one && cargo run
 cd Examples/minimal-2d && cargo run
 cd Examples/ui && cargo run
-cd Examples/ui-editor && cargo run
-cd Examples/scene-editor && cargo run
 cd Examples/editor && cargo run
 
 cargo run -p template_minimal_3d
 cargo run -p template_all_in_one
 cargo run -p template_minimal_2d
 cargo run -p template_ui
-cargo run -p ignit_ui_editor_demo
-cargo run -p ignit_scene_editor_demo
 cargo run -p ignit_editor_demo
 ```
 
@@ -231,8 +227,6 @@ cargo run -p ignit_editor_demo
 | `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, and overlays. Ships its own minimal `Assets/`. |
 | `Examples/minimal-2d` | `template_minimal_2d` | 2D shape rendering; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
-| `Examples/ui-editor` | `ignit_ui_editor_demo` | Standalone WYSIWYG UI document editor with docking; developer tool, not an `ignit init` template. |
-| `Examples/scene-editor` | `ignit_scene_editor_demo` | Standalone procedural scene editor with docking, picking, and inspector; developer tool. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
 
 The template app sources are canonical in `Examples/`. The publishable

@@ -6,7 +6,7 @@ use ignit_ui_editor::{build_editor_chrome, install_dock_state};
 
 #[test]
 fn example_editor_document_parses() {
-    let source = include_str!("../../../Examples/ui-editor/Assets/Scenes/editor_demo.ui.ron");
+    let source = include_str!("../../../Examples/editor/Assets/Scenes/editor_demo.ui.ron");
     let document = ignit_ui::UiDocument::from_ron(source).unwrap();
     document.validate().unwrap();
     assert!(!document.roots.is_empty());

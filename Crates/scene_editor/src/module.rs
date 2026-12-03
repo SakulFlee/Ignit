@@ -484,6 +484,15 @@ fn handle_shortcuts(world: &mut World, state: &mut SceneEditorState, input: &UiI
     {
         run_command(world, state, EditorCommand::RemoveSelection);
     }
+    let text_input = world
+        .get_resource::<ignit_ui::UiInputCapture>()
+        .is_some_and(|capture| capture.text);
+    if !text_input
+        && (input.key_pressed(UiKey::Character('f')) || input.key_pressed(UiKey::Character('F')))
+        && state.viewport.focus_selection(world)
+    {
+        state.status = "Focused selection".to_string();
+    }
 }
 
 fn handle_events(world: &mut World, state: &mut SceneEditorState, events: &[UiEvent]) {
