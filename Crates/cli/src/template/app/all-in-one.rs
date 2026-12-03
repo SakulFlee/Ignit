@@ -11,9 +11,9 @@ use ignit::billboard::{
 };
 use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector3};
 use ignit::debug_render::DebugModule;
-use ignit::ecs::{Commands, ComponentAccess, System, World};
+use ignit::ecs::{Commands, ComponentAccess, Entity, System, World};
 use ignit::ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CursorGrabConfig, CursorGrabState,
+    ActiveCamera, CameraDescriptor, CursorGrabConfig, CursorGrabState, DeltaTime,
     EnvironmentDescriptorResource, ImportQueueResource, LightDescriptor, LightDirty,
     ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation, SkyClock, VolumetricQuality,
     VolumetricSettings,
@@ -22,8 +22,12 @@ use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use ignit::logging;
 use ignit::logging::{error, info};
+use ignit::physics::PhysicsPose3D;
+use ignit::physics_3d::{
+    Collider3D, ColliderShape3D, KinematicTarget3D, PhysicsModule3D, RigidBody3D, TeleportRequest3D,
+};
 use ignit::procgeo::scene::SceneBuilder;
-use ignit::procgeo::shapes::box_;
+use ignit::procgeo::shapes::{box_, uv_sphere};
 use ignit::renderer::{AntiAliasing, Camera2DUniform, Renderer2D};
 use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::resources::{
@@ -38,6 +42,7 @@ pub const NAME: &str = env!("CARGO_PKG_NAME");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ignit::physics_3d::PhysicsSystem3D;
 
     #[test]
     fn procgeo_scene_parses() {
@@ -119,6 +124,10 @@ mod tests {
         assert!(!is_room_shell("R6 Pane Red"));
         assert!(!is_room_shell("Stair 01"));
         assert!(!is_room_shell("Pedestal"));
+        // The physics room is authored directly in the second row, so the
+        // mirroring pass must leave it alone.
+        assert!(!is_room_shell("Physics Floor"));
+        assert!(!is_room_shell("Physics Back"));
 
         assert_eq!(second_row_room_name(-20.0), "R6");
         assert_eq!(second_row_room_name(-10.0), "R7");
@@ -151,6 +160,172 @@ mod tests {
         assert_eq!(position.x, 0.0);
         assert_eq!(position.z, HALLWAY_MIRROR_Z);
         assert_eq!(mode, BillboardMode::Full);
+    }
+
+    #[test]
+    fn physics_room_is_labelled() {
+        assert!(room_labels().iter().any(|(text, position, _)| {
+            *text == "Physics" && position.x == 30.0 && position.z == 14.75
+        }));
+    }
+
+    #[test]
+    fn bundled_scene_includes_the_physics_room_shells() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        for label in ["Physics Floor", "Physics Back", "Physics Right"] {
+            assert!(
+                scene
+                    .entities
+                    .iter()
+                    .any(|entity| entity.label.as_deref() == Some(label)),
+                "scene is missing {label}"
+            );
+        }
+    }
+
+    fn model_instance_position(world: &World, entity: Entity) -> Vector3<f32> {
+        let store = world
+            .get_component_store::<ModelInstances>()
+            .expect("model instances store");
+        store
+            .get_component(entity.index)
+            .expect("model instances")
+            .0
+            .values()
+            .next()
+            .expect("model instance")
+            .position
+    }
+
+    fn physics_gallery_world() -> (World, PhysicsGallery) {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+        let mut world = World::new();
+        world.insert_resource(ignit::physics_3d::PhysicsWorld3D::new());
+        world.insert_resource(DeltaTime(1.0 / 60.0));
+        let gallery = spawn_physics_gallery(&mut world, &scene);
+        (world, gallery)
+    }
+
+    #[test]
+    fn physics_gallery_bodies_collapse_and_stay_in_the_room() {
+        let (mut world, gallery) = physics_gallery_world();
+        let top_crate = gallery.reset_bodies[5].0;
+        let top_start = gallery.reset_bodies[5].1.position.y;
+
+        let mut system = PhysicsSystem3D::new();
+        for _ in 0..240 {
+            let mut commands = Commands::new();
+            system.run(&world, &mut commands);
+            commands.flush(&mut world).expect("command flush");
+        }
+
+        let store = world
+            .get_component_store::<Position>()
+            .expect("position store");
+        for (entity, _) in &gallery.reset_bodies {
+            let y = store
+                .get_component(entity.index)
+                .expect("physics body position")
+                .0
+                .y;
+            assert!(y > -1.0, "body fell through the room floor: {y}");
+        }
+
+        let top_end = store
+            .get_component(top_crate.index)
+            .expect("top crate position")
+            .0
+            .y;
+        assert!(
+            top_end < top_start - 1.0,
+            "the leaning tower did not collapse: {top_start} -> {top_end}"
+        );
+    }
+
+    #[test]
+    fn physics_gallery_driver_updates_model_instances() {
+        let (mut world, gallery) = physics_gallery_world();
+        let top_crate = gallery.reset_bodies[5].0;
+        let start = model_instance_position(&world, top_crate).y;
+
+        let mut physics = PhysicsSystem3D::new();
+        let mut driver = PhysicsGalleryDriver::new(gallery);
+        for _ in 0..180 {
+            let mut commands = Commands::new();
+            physics.run(&world, &mut commands);
+            commands.flush(&mut world).expect("physics flush");
+
+            let mut commands = Commands::new();
+            driver.run(&world, &mut commands);
+            commands.flush(&mut world).expect("driver flush");
+        }
+
+        let end = model_instance_position(&world, top_crate).y;
+        assert!(
+            end < start - 1.0,
+            "the driver did not move the rendered crate: {start} -> {end}"
+        );
+    }
+
+    #[test]
+    fn physics_gallery_resets_and_carries_the_rider() {
+        let (mut world, gallery) = physics_gallery_world();
+        let platform = gallery.platform;
+        let rider = gallery.reset_bodies.last().expect("rider").0;
+        let top_crate = gallery.reset_bodies[5].0;
+
+        let mut physics = PhysicsSystem3D::new();
+        let mut driver = PhysicsGalleryDriver::new(gallery);
+
+        let mut frame = |world: &mut World| {
+            let mut commands = Commands::new();
+            physics.run(world, &mut commands);
+            commands.flush(world).expect("physics flush");
+
+            let mut commands = Commands::new();
+            driver.run(world, &mut commands);
+            commands.flush(world).expect("driver flush");
+        };
+
+        for _ in 0..414 {
+            frame(&mut world);
+        }
+
+        {
+            let positions = world.get_component_store::<Position>().expect("positions");
+            let platform_pos = positions.get_component(platform.index).expect("platform").0;
+            let rider_pos = positions.get_component(rider.index).expect("rider").0;
+            assert!(
+                (platform_pos.x - PHYSICS_ROOM_X).abs() > 0.5,
+                "the kinematic platform did not move: {}",
+                platform_pos.x
+            );
+            assert!(
+                (rider_pos.x - platform_pos.x).abs() < 0.8,
+                "the rider fell off the platform: rider {} platform {}",
+                rider_pos.x,
+                platform_pos.x
+            );
+            assert!(rider_pos.y > 1.0, "the rider sank: {}", rider_pos.y);
+        }
+
+        for _ in 0..16 {
+            frame(&mut world);
+        }
+
+        let positions = world.get_component_store::<Position>().expect("positions");
+        let top = positions
+            .get_component(top_crate.index)
+            .expect("top crate")
+            .0;
+        assert!(
+            top.y > 2.5,
+            "the reset did not rebuild the tower: {}",
+            top.y
+        );
     }
 
     #[test]
@@ -231,7 +406,7 @@ fn room_shell_kind(label: &str) -> &'static str {
 }
 
 /// Floating room labels, as authored positions and orientations.
-fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 10] {
+fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 11] {
     [
         (
             "Metallic Materials",
@@ -276,6 +451,11 @@ fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 10] {
         (
             "Animation Gallery",
             Point3::new(10.0, 6.4, 14.75),
+            BillboardMode::YAxis,
+        ),
+        (
+            "Physics",
+            Point3::new(30.0, 6.4, 14.75),
             BillboardMode::YAxis,
         ),
         // The level name sits on the hallway centreline, midway between the
@@ -368,6 +548,331 @@ fn spawn_scene_model(
     ecs.attach_component(&entity, ModelDirty(true)).unwrap();
 }
 
+// ── Physics gallery (new second-row room) ──────────────────────────
+
+const PHYSICS_ROOM_X: f32 = 30.0;
+const PHYSICS_ROOM_Z: f32 = 20.0;
+const PHYSICS_RESET_SECONDS: f32 = 7.0;
+
+/// Bodies the driver returns to their starting poses, plus the platform it
+/// sweeps back and forth.
+struct PhysicsGallery {
+    reset_bodies: Vec<(Entity, PhysicsPose3D)>,
+    platform: Entity,
+}
+
+/// Spawns the physics exhibit: a static floor, a leaning crate tower, three
+/// bouncy balls, and a sweeping kinematic platform with a rider.
+fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGallery {
+    let material = |name: &str| {
+        scene
+            .materials
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| panic!("scene is missing the {name} material"))
+            .into_material_shader()
+    };
+
+    // The exhibit is a vitrine: colliders match the visible floor, back and
+    // side walls, and an invisible curb across the open entrance keeps
+    // bouncing props on the room floor instead of falling through the hallway.
+    spawn_static_collider(
+        ecs,
+        Point3::new(PHYSICS_ROOM_X, -0.5, PHYSICS_ROOM_Z),
+        Vector3::new(5.0, 0.5, 5.0),
+        0.9,
+    );
+    spawn_static_collider(
+        ecs,
+        Point3::new(25.0, 5.0, 20.0),
+        Vector3::new(0.05, 5.0, 5.0),
+        0.6,
+    );
+    spawn_static_collider(
+        ecs,
+        Point3::new(35.0, 5.0, 20.0),
+        Vector3::new(0.05, 5.0, 5.0),
+        0.6,
+    );
+    spawn_static_collider(
+        ecs,
+        Point3::new(30.0, 5.0, 25.0),
+        Vector3::new(5.0, 5.0, 0.05),
+        0.6,
+    );
+    spawn_static_collider(
+        ecs,
+        Point3::new(30.0, 0.6, 15.0),
+        Vector3::new(5.0, 0.6, 0.05),
+        0.6,
+    );
+
+    let mut reset_bodies = Vec::new();
+
+    // A leaning tower: every crate sits a little further along +X than the one
+    // below it, so the centre of mass eventually leaves the base and it falls.
+    let crate_material = material("r3_orange");
+    for level in 0..6 {
+        let x = 28.0 + level as f32 * 0.16;
+        let y = 0.35 + level as f32 * 0.72;
+        let pose = PhysicsPose3D::from_position(Point3::new(x, y, 20.8));
+        let entity = spawn_physics_body(
+            ecs,
+            &format!("Physics Crate {level}"),
+            box_(Vector3::new(0.7, 0.7, 0.7)),
+            crate_material.clone(),
+            transform_from_pose(pose),
+            RigidBody3D::dynamic().with_damping(0.05, 0.2),
+            Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.35, 0.35, 0.35)))
+                .with_friction(0.85),
+        );
+        reset_bodies.push((entity, pose));
+    }
+
+    // Balls with high restitution, dropped from different heights so the
+    // bounces stay out of phase.
+    let ball_material = material("r3_cyan");
+    for (index, (x, z, y)) in [(31.8, 18.9, 3.6), (30.4, 21.9, 4.4), (32.3, 21.2, 5.2)]
+        .into_iter()
+        .enumerate()
+    {
+        let pose = PhysicsPose3D::from_position(Point3::new(x, y, z));
+        let entity = spawn_physics_body(
+            ecs,
+            &format!("Physics Ball {index}"),
+            uv_sphere(0.35, 24, 12),
+            ball_material.clone(),
+            transform_from_pose(pose),
+            RigidBody3D::dynamic().with_damping(0.05, 0.15),
+            Collider3D::new(ColliderShape3D::ball(0.35))
+                .with_friction(0.4)
+                .with_restitution(0.72),
+        );
+        reset_bodies.push((entity, pose));
+    }
+
+    // A kinematic platform the driver sweeps sideways, carrying a crate.
+    let platform_pose = PhysicsPose3D::new(
+        Point3::new(PHYSICS_ROOM_X, 1.0, 23.0),
+        Quaternion::new(1.0, 0.0, 0.0, 0.0),
+    );
+    let platform = spawn_physics_body(
+        ecs,
+        "Physics Platform",
+        box_(Vector3::new(3.2, 0.2, 1.4)),
+        material("gunmetal"),
+        transform_from_pose(platform_pose),
+        RigidBody3D::kinematic(),
+        Collider3D::new(ColliderShape3D::cuboid(Vector3::new(1.6, 0.1, 0.7))).with_friction(0.9),
+    );
+
+    let rider_pose = PhysicsPose3D::from_position(Point3::new(PHYSICS_ROOM_X, 1.45, 23.0));
+    let rider = spawn_physics_body(
+        ecs,
+        "Physics Rider",
+        box_(Vector3::new(0.6, 0.6, 0.6)),
+        material("r3_purple"),
+        transform_from_pose(rider_pose),
+        RigidBody3D::dynamic(),
+        Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.3, 0.3, 0.3))).with_friction(0.95),
+    );
+    reset_bodies.push((rider, rider_pose));
+
+    PhysicsGallery {
+        reset_bodies,
+        platform,
+    }
+}
+
+fn transform_from_pose(pose: PhysicsPose3D) -> Transform {
+    Transform::new(
+        Vector3::new(pose.position.x, pose.position.y, pose.position.z),
+        pose.rotation,
+        Vector3::new(1.0, 1.0, 1.0),
+    )
+}
+
+/// Spawns a static collider without a rendered mesh.
+fn spawn_static_collider(
+    ecs: &mut World,
+    center: Point3<f32>,
+    half_extents: Vector3<f32>,
+    friction: f32,
+) {
+    let entity = ecs.spawn_entity();
+    ecs.attach_component(&entity, RigidBody3D::fixed()).unwrap();
+    ecs.attach_component(
+        &entity,
+        Collider3D::new(ColliderShape3D::cuboid(half_extents)).with_friction(friction),
+    )
+    .unwrap();
+    ecs.attach_component(&entity, Position(center)).unwrap();
+    ecs.attach_component(&entity, Rotation::identity()).unwrap();
+}
+
+/// Spawns one rendered model that is also a physics body.
+fn spawn_physics_body(
+    ecs: &mut World,
+    label: &str,
+    mesh: ignit::resources::MeshDescriptor,
+    material: Arc<ignit::resources::MaterialShaderDescriptor>,
+    transform: Transform,
+    body: RigidBody3D,
+    collider: Collider3D,
+) -> Entity {
+    let entity = ecs.spawn_entity();
+    ecs.attach_component(
+        &entity,
+        ModelDescriptor {
+            label: label.to_string(),
+            mesh: Arc::new(mesh),
+            materials: vec![material],
+        },
+    )
+    .unwrap();
+
+    let mut instances = ModelInstances::new();
+    instances.add_instance(transform);
+    ecs.attach_component(&entity, instances).unwrap();
+    ecs.attach_component(&entity, ModelDirty(true)).unwrap();
+
+    ecs.attach_component(
+        &entity,
+        Position(Point3::new(
+            transform.position.x,
+            transform.position.y,
+            transform.position.z,
+        )),
+    )
+    .unwrap();
+    ecs.attach_component(&entity, Rotation(transform.rotation))
+        .unwrap();
+    ecs.attach_component(&entity, body).unwrap();
+    ecs.attach_component(&entity, collider).unwrap();
+
+    entity
+}
+
+/// Drives the physics gallery: sweeps the platform, resets the props every few
+/// seconds, and copies simulated poses into the rendered model instances.
+struct PhysicsGalleryDriver {
+    gallery: PhysicsGallery,
+    elapsed: f32,
+    sweep_phase: f32,
+    next_reset: f32,
+    access: ComponentAccess,
+}
+
+impl PhysicsGalleryDriver {
+    fn new(gallery: PhysicsGallery) -> Self {
+        Self {
+            gallery,
+            elapsed: 0.0,
+            sweep_phase: 0.0,
+            next_reset: PHYSICS_RESET_SECONDS,
+            access: ComponentAccess::new()
+                .reads::<Position>()
+                .reads::<Rotation>()
+                .reads::<RigidBody3D>()
+                .writes::<ModelInstances>()
+                .writes::<ModelDirty>()
+                .writes::<KinematicTarget3D>()
+                .writes::<TeleportRequest3D>(),
+        }
+    }
+}
+
+impl System for PhysicsGalleryDriver {
+    fn name(&self) -> &str {
+        "physics_gallery_driver"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, commands: &mut Commands) {
+        let dt = world
+            .get_resource::<DeltaTime>()
+            .map_or(0.0, |delta| delta.0 as f32);
+        self.elapsed += dt;
+
+        let x = PHYSICS_ROOM_X + (self.sweep_phase * 0.7).sin() * 1.4;
+        commands.attach_component(
+            &self.gallery.platform,
+            KinematicTarget3D::new(platform_pose(x)),
+        );
+
+        if self.elapsed >= self.next_reset {
+            for (entity, pose) in &self.gallery.reset_bodies {
+                commands.attach_component(entity, TeleportRequest3D::new(*pose));
+            }
+            // Restart the sweep from the centre too, so the rider's reset pose
+            // is directly above the platform it is meant to land on.
+            self.sweep_phase = 0.0;
+            commands.attach_component(
+                &self.gallery.platform,
+                KinematicTarget3D::new(platform_pose(PHYSICS_ROOM_X)),
+            );
+            self.next_reset += PHYSICS_RESET_SECONDS;
+        }
+
+        self.sweep_phase += dt;
+        sync_physics_models(world, commands);
+    }
+}
+
+fn platform_pose(x: f32) -> PhysicsPose3D {
+    PhysicsPose3D::new(
+        Point3::new(x, 1.0, 23.0),
+        Quaternion::new(1.0, 0.0, 0.0, 0.0),
+    )
+}
+
+/// Copies the interpolated physics pose of every body into its rendered model
+/// instance. Models use `ModelInstances` as their transform source, so physics
+/// cannot move them through `Position`/`Rotation` alone.
+fn sync_physics_models(world: &World, commands: &mut Commands) {
+    let Some(bodies) = world.get_component_store::<RigidBody3D>() else {
+        return;
+    };
+    let Some(positions) = world.get_component_store::<Position>() else {
+        return;
+    };
+    let Some(rotations) = world.get_component_store::<Rotation>() else {
+        return;
+    };
+    let Some(instances) = world.get_component_store::<ModelInstances>() else {
+        return;
+    };
+
+    let entities: Vec<Entity> = world.entities().collect();
+    for entity in entities {
+        if bodies.get_component(entity.index).is_none() {
+            continue;
+        }
+        let (Some(position), Some(rotation)) = (
+            positions.get_component(entity.index),
+            rotations.get_component(entity.index),
+        ) else {
+            continue;
+        };
+        let Some(source) = instances.get_component(entity.index) else {
+            continue;
+        };
+
+        let mut updated = source.clone();
+        let Some(transform) = updated.0.values_mut().next() else {
+            continue;
+        };
+        transform.position = Vector3::new(position.0.x, position.0.y, position.0.z);
+        transform.rotation = rotation.0;
+
+        commands.attach_component(&entity, updated);
+        commands.attach_component(&entity, ModelDirty(true));
+    }
+}
+
 #[ignit::main]
 pub fn entrypoint(
     event_loop_result: Result<
@@ -416,6 +921,9 @@ pub fn entrypoint(
         // UI rendering has to be registered before the debug UI and before the
         // game modules so its resources and pre-game update phase exist.
         .add_module(ignit::ui_render::UiRenderModule::new(ui_text))
+        // Installs the Rapier 3D world and its frame system. Registering it
+        // before the scene module puts physics ahead of the exhibit driver.
+        .add_module(PhysicsModule3D::new())
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
@@ -920,10 +1428,9 @@ impl Module for ProcgeoSceneModule {
             }
         };
 
-        // Build and spawn the authored first row (R1-R5) and the two populated
-        // second-row rooms (R6-R7). Only the empty shells are mirrored, so the
-        // second row does not duplicate R1-R5's contents. R8-R10 end up as
-        // empty shells, ready for future exhibits.
+        // Build and spawn the authored first row (R1-R5) and the second-row
+        // exhibits. Only the room shells are mirrored; the physics room is
+        // authored directly in the second row, so it is not duplicated.
         let built = scene.build();
         for (descriptor, (mesh, material, transform)) in scene.entities.iter().zip(built) {
             let label = descriptor.label.as_deref().unwrap_or("procgeo");
@@ -972,6 +1479,11 @@ impl Module for ProcgeoSceneModule {
         );
 
         info!("Scene loaded with {} entities", scene.entities.len());
+
+        // The physics room is a new second-row room beyond R10. The bodies
+        // render through `ModelInstances`, so the driver below keeps those in
+        // sync with the simulated poses.
+        let physics_gallery = spawn_physics_gallery(ecs, &scene);
 
         // Floating SDF labels for both room rows.
         //
@@ -1192,6 +1704,28 @@ impl Module for ProcgeoSceneModule {
             .unwrap();
         }
 
+        // ── Physics gallery — shadow-casting key light ──────────────
+        // The falling crates and bouncing balls only read as 3D when their
+        // contact shadows are visible on the floor.
+        let physics_light = ecs.spawn_entity();
+        ecs.attach_component(
+            &physics_light,
+            LightDescriptor::new_point(Vector3::new(1.0, 0.97, 0.9), 55.0),
+        )
+        .unwrap();
+        ecs.attach_component(&physics_light, Position(Point3::new(30.0, 5.5, 20.0)))
+            .unwrap();
+        ecs.attach_component(&physics_light, LightDirty(true))
+            .unwrap();
+        ecs.attach_component(
+            &physics_light,
+            ShadowCaster {
+                bias: 0.0002,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
         // ── R7 — shadow-casting spot across the AA staircase ────────
         let r7_spot = ecs.spawn_entity();
         let r7_pos = Point3::new(-10.0, 8.0, 16.0);
@@ -1245,6 +1779,7 @@ impl Module for ProcgeoSceneModule {
             Box::new(CursorToggle::new(true)),
             Box::new(HelmetAdjuster::new()),
             Box::new(moving_spot),
+            Box::new(PhysicsGalleryDriver::new(physics_gallery)),
         ];
         if let Some(async_room_labels) = async_room_labels {
             systems.push(async_room_labels);
