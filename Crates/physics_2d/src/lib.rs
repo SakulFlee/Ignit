@@ -21,6 +21,10 @@
 //! 3. **Step** — the fixed-step clock decides how many substeps to run.
 //! 4. **Writeback** — confirmed poses go into [`PhysicsPose2DComponent`], and
 //!    the interpolated pose is written to `Transform2D` for rendering.
+//! 5. **Publish** — collision and contact events are drained once per frame into
+//!    [`Events<CollisionEvent2D>`](ignit_ecs::Events) and
+//!    [`Events<ContactEvent2D>`](ignit_ecs::Events), with collider handles
+//!    already resolved to entities.
 //!
 //! Dynamic bodies are never moved by editing `Transform2D`; use
 //! [`TeleportRequest2D`].
@@ -49,7 +53,7 @@ pub use components::{
     Collider2D, KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
     Velocity2D,
 };
-pub use events::CollisionEventCollector;
+pub use events::{CollisionEvent2D, ContactEvent2D};
 pub use module::{PhysicsModule2D, PhysicsSystem2D};
 pub use queries::{Hit2D, Intersection2D, PointProjection2D};
 pub use world::{DEFAULT_PIXELS_PER_METER, PhysicsWorld2D};

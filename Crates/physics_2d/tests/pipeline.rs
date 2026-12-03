@@ -4,11 +4,13 @@
 //! intent handling, stepping, writeback, and cleanup.
 
 use cgmath::{Point2, Vector2};
-use ignit_ecs::{Commands, System, World};
+use ignit_ecs::{Commands, Events, System, World};
 use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
-use ignit_physics::QueryFilter;
-use ignit_physics_2d::components::{PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D};
-use ignit_physics_2d::{PhysicsSystem2D, PhysicsWorld2D};
+use ignit_physics::{CollisionPhase, QueryFilter};
+use ignit_physics_2d::components::{
+    Collider2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
+};
+use ignit_physics_2d::{CollisionEvent2D, ContactEvent2D, PhysicsSystem2D, PhysicsWorld2D};
 
 const FRAME: f64 = 1.0 / 60.0;
 
@@ -16,6 +18,8 @@ fn physics_world() -> World {
     let mut world = World::new();
     world.insert_resource(PhysicsWorld2D::new());
     world.insert_resource(DeltaTime(FRAME));
+    world.insert_resource(Events::<CollisionEvent2D>::new());
+    world.insert_resource(Events::<ContactEvent2D>::new());
     world
 }
 
@@ -163,4 +167,177 @@ fn a_user_system_queries_entities_without_seeing_rapier() {
     assert_eq!(hit.entity, floor);
     assert!(hit.point.y > -1.0 && hit.point.y <= 0.0, "{:?}", hit.point);
     assert!(hit.normal.y > 0.0, "the floor normal points up");
+}
+
+fn spawn_falling_ball_over_floor(world: &mut World) -> (ignit_ecs::Entity, ignit_ecs::Entity) {
+    let floor = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, -1.0)),
+        RigidBody2D::fixed(),
+        Shape2D::quad(Vector2::new(8.0, 1.0), [1.0; 4]),
+    ));
+    let ball = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 2.0)),
+        RigidBody2D::dynamic(),
+        Shape2D::circle(0.5, [1.0; 4]),
+    ));
+    (floor, ball)
+}
+
+#[test]
+fn collisions_are_published_once_and_resolved_to_entities() {
+    let mut world = physics_world();
+    let (floor, ball) = spawn_falling_ball_over_floor(&mut world);
+
+    let mut started = None;
+    let mut frames_with_started = 0;
+    for _ in 0..180 {
+        run_frames(&mut world, 1);
+        let events = world
+            .get_resource::<Events<CollisionEvent2D>>()
+            .expect("collision events");
+        for event in events.read() {
+            if event.phase == CollisionPhase::Started
+                && event.involves(ball)
+                && event.other(ball) == Some(floor)
+            {
+                frames_with_started += 1;
+                started = Some(*event);
+            }
+        }
+    }
+
+    assert_eq!(
+        frames_with_started, 1,
+        "the pair must start touching exactly once"
+    );
+    let event = started.expect("the ball never hit the floor");
+    assert!(!event.sensor);
+}
+
+#[test]
+fn a_separated_pair_reports_stopped() {
+    let mut world = physics_world();
+    let (floor, ball) = spawn_falling_ball_over_floor(&mut world);
+
+    let mut started = false;
+    for _ in 0..180 {
+        run_frames(&mut world, 1);
+        let events = world
+            .get_resource::<Events<CollisionEvent2D>>()
+            .expect("collision events");
+        if events.read().any(|event| {
+            event.phase == CollisionPhase::Started
+                && event.involves(ball)
+                && event.other(ball) == Some(floor)
+        }) {
+            started = true;
+            break;
+        }
+    }
+    assert!(started, "the ball never reached the floor");
+
+    world
+        .attach_component(
+            &ball,
+            TeleportRequest2D::from_position(Vector2::new(0.0, 20.0)),
+        )
+        .expect("teleport request");
+
+    let mut stopped = None;
+    for _ in 0..30 {
+        run_frames(&mut world, 1);
+        let events = world
+            .get_resource::<Events<CollisionEvent2D>>()
+            .expect("collision events");
+        if let Some(event) = events.read().find(|event| {
+            event.phase == CollisionPhase::Stopped
+                && event.involves(ball)
+                && event.other(ball) == Some(floor)
+        }) {
+            stopped = Some(*event);
+            break;
+        }
+    }
+
+    assert!(stopped.is_some(), "no stopped event after the teleport");
+}
+
+#[test]
+fn sensor_collisions_are_flagged() {
+    let mut world = physics_world();
+    let sensor = world.spawn_bundle((
+        Transform2D::identity(),
+        RigidBody2D::fixed(),
+        Collider2D::from_shape(&Shape2D::quad(Vector2::new(4.0, 4.0), [1.0; 4])).as_sensor(),
+    ));
+    let ball = world.spawn_bundle((
+        Transform2D::identity(),
+        RigidBody2D::dynamic(),
+        Collider2D::from_shape(&Shape2D::circle(0.5, [1.0; 4])),
+    ));
+
+    let mut found = false;
+    for _ in 0..10 {
+        run_frames(&mut world, 1);
+        let events = world
+            .get_resource::<Events<CollisionEvent2D>>()
+            .expect("collision events");
+        if events.read().any(|event| {
+            event.phase == CollisionPhase::Started
+                && event.sensor
+                && event.involves(ball)
+                && event.other(ball) == Some(sensor)
+        }) {
+            found = true;
+            break;
+        }
+    }
+
+    assert!(found, "the sensor overlap was not reported as a sensor");
+}
+
+#[test]
+fn contact_force_events_are_opt_in() {
+    // Without the opt-in the ball rests on the floor but reports no contacts.
+    let mut world = physics_world();
+    spawn_falling_ball_over_floor(&mut world);
+    for _ in 0..180 {
+        run_frames(&mut world, 1);
+    }
+    assert!(
+        world
+            .get_resource::<Events<ContactEvent2D>>()
+            .expect("contact events")
+            .is_empty()
+    );
+
+    let mut world = physics_world();
+    let floor = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, -1.0)),
+        RigidBody2D::fixed(),
+        Collider2D::from_shape(&Shape2D::quad(Vector2::new(8.0, 1.0), [1.0; 4])),
+    ));
+    let ball = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 2.0)),
+        RigidBody2D::dynamic(),
+        Collider2D::from_shape(&Shape2D::circle(0.5, [1.0; 4])).with_contact_force_events(0.0),
+    ));
+
+    let mut contact = None;
+    for _ in 0..180 {
+        run_frames(&mut world, 1);
+        let events = world
+            .get_resource::<Events<ContactEvent2D>>()
+            .expect("contact events");
+        if let Some(event) = events
+            .read()
+            .find(|event| event.involves(ball) && (event.a == floor || event.b == floor))
+        {
+            contact = Some(*event);
+            break;
+        }
+    }
+
+    let event = contact.expect("no contact force event after landing");
+    assert!(event.total_force_magnitude > 0.0);
 }

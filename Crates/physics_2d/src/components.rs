@@ -87,6 +87,10 @@ pub struct Collider2D {
     pub sensor: bool,
     pub friction: f32,
     pub restitution: f32,
+    /// Opts into contact-force events above this threshold, in newtons.
+    ///
+    /// `None` disables them. Collision start/stop events are always reported.
+    pub contact_force_threshold: Option<f32>,
 }
 
 impl Default for Collider2D {
@@ -98,6 +102,7 @@ impl Default for Collider2D {
             sensor: false,
             friction: 0.5,
             restitution: 0.0,
+            contact_force_threshold: None,
         }
     }
 }
@@ -137,6 +142,15 @@ impl Collider2D {
 
     pub fn with_restitution(mut self, restitution: f32) -> Self {
         self.restitution = restitution;
+        self
+    }
+
+    /// Reports [`ContactEvent2D`](crate::ContactEvent2D) when the contact force
+    /// exceeds `threshold` newtons.
+    ///
+    /// Start/stop collision events are always reported and do not need this.
+    pub fn with_contact_force_events(mut self, threshold: f32) -> Self {
+        self.contact_force_threshold = Some(threshold.max(0.0));
         self
     }
 }

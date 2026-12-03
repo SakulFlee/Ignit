@@ -2,7 +2,7 @@
 
 use cgmath::{Point2, Vector2};
 use ignit_app::Module;
-use ignit_ecs::{Commands, ComponentAccess, System, World};
+use ignit_ecs::{Commands, ComponentAccess, Events, System, World};
 use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
 use ignit_physics::{FixedStep, PhysicsPose2D};
 use wgpu::{Device, Queue};
@@ -11,6 +11,7 @@ use crate::components::{
     Collider2D, KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
     Velocity2D,
 };
+use crate::events::{CollisionEvent2D, ContactEvent2D};
 use crate::world::PhysicsWorld2D;
 
 /// Installs a [`PhysicsWorld2D`] and the system that advances it.
@@ -67,6 +68,8 @@ impl Module for PhysicsModule2D {
         *physics.clock_mut() = FixedStep::new(self.rate_hz);
 
         ecs.insert_resource(physics);
+        ecs.insert_resource(Events::<CollisionEvent2D>::new());
+        ecs.insert_resource(Events::<ContactEvent2D>::new());
 
         vec![Box::new(PhysicsSystem2D::new())]
     }
@@ -87,7 +90,9 @@ impl PhysicsSystem2D {
             access: ComponentAccess::new()
                 .writes::<PhysicsWorld2D>()
                 .writes::<Transform2D>()
-                .writes::<PhysicsPose2DComponent>(),
+                .writes::<PhysicsPose2DComponent>()
+                .writes::<Events<CollisionEvent2D>>()
+                .writes::<Events<ContactEvent2D>>(),
         }
     }
 }
@@ -118,7 +123,33 @@ impl System for PhysicsSystem2D {
             physics.step();
         }
 
+        publish_events(world, physics);
+
         writeback_poses(world, physics);
+    }
+}
+
+/// Publishes the frame's collision and contact events into the ECS queues.
+///
+/// The queues are cleared first, so consumers see exactly the events emitted by
+/// the physics work of the current frame. Draining the backend here also means
+/// a substep-heavy frame reports all of its steps at once.
+fn publish_events(world: &World, physics: &PhysicsWorld2D) {
+    let collisions = physics.drain_collision_events();
+    let contacts = physics.drain_contact_events();
+
+    if let Some(mut events) = world.get_resource_mut::<Events<CollisionEvent2D>>() {
+        events.clear();
+        for event in collisions {
+            events.send(event);
+        }
+    }
+
+    if let Some(mut events) = world.get_resource_mut::<Events<ContactEvent2D>>() {
+        events.clear();
+        for event in contacts {
+            events.send(event);
+        }
     }
 }
 
