@@ -218,6 +218,166 @@ impl KinematicTarget2D {
     }
 }
 
+/// Automatic step-over tuning for [`CharacterController2D`].
+///
+/// All distances are absolute metres. Rapier's own defaults are relative to the
+/// character's size; the engine uses metres so a setting reads the same for
+/// every character.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoStep2D {
+    /// Tallest obstacle the character can step onto.
+    pub max_height: f32,
+    /// Free width that must remain beyond a step for it to be taken.
+    pub min_width: f32,
+    /// Whether the character can also step onto dynamic bodies.
+    pub include_dynamic_bodies: bool,
+}
+
+impl Default for AutoStep2D {
+    fn default() -> Self {
+        Self {
+            max_height: 0.25,
+            min_width: 0.5,
+            include_dynamic_bodies: true,
+        }
+    }
+}
+
+/// Moves a kinematic body as a platformer or top-down character.
+///
+/// The entity needs a [`RigidBody2D::kinematic`] body and a [`Collider2D`]; the
+/// controller is ignored for any other body kind. It resolves slopes, steps,
+/// and gravity against solid geometry before the normal simulation step, so it
+/// pushes dynamic bodies without being pushed around by them.
+///
+/// [`CharacterController2D::desired_velocity`] is the movement intent. Gravity
+/// and jumps add a separate vertical velocity on top of its `y` component, so
+/// a gravity-driven game leaves `y` at zero. [`Velocity2D`] is not applied to
+/// characters.
+///
+/// Jump with [`JumpRequest2D`]; the result of the last step is published as
+/// [`CharacterState2D`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharacterController2D {
+    /// Velocity intent for this frame, in metres per second.
+    pub desired_velocity: Vector2<f32>,
+    /// Gap kept between the character and obstacles, in metres.
+    pub offset: f32,
+    /// Whether the character slides along obstacles instead of stopping.
+    pub slide: bool,
+    /// Automatic step-over. `None` disables stepping.
+    pub autostep: Option<AutoStep2D>,
+    /// Ground snap distance in metres. `None` disables snapping.
+    pub snap_to_ground: Option<f32>,
+    /// Steepest climbable slope in degrees.
+    pub max_slope_climb_angle: f32,
+    /// Slope angle in degrees above which the character slides back down.
+    pub min_slope_slide_angle: f32,
+    /// Multiplier for world gravity. `0.0` floats and enables top-down games.
+    pub gravity_scale: f32,
+    /// Take-off speed of a jump, in metres per second.
+    pub jump_speed: f32,
+}
+
+impl Default for CharacterController2D {
+    fn default() -> Self {
+        Self {
+            desired_velocity: Vector2::new(0.0, 0.0),
+            offset: 0.01,
+            slide: true,
+            autostep: Some(AutoStep2D::default()),
+            snap_to_ground: Some(0.2),
+            max_slope_climb_angle: 45.0,
+            min_slope_slide_angle: 30.0,
+            gravity_scale: 1.0,
+            jump_speed: 5.0,
+        }
+    }
+}
+
+impl CharacterController2D {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_desired_velocity(mut self, velocity: Vector2<f32>) -> Self {
+        self.desired_velocity = velocity;
+        self
+    }
+
+    pub fn with_offset(mut self, offset: f32) -> Self {
+        self.offset = offset.max(0.0);
+        self
+    }
+
+    pub fn with_autostep(mut self, autostep: AutoStep2D) -> Self {
+        self.autostep = Some(autostep);
+        self
+    }
+
+    pub fn without_autostep(mut self) -> Self {
+        self.autostep = None;
+        self
+    }
+
+    pub fn with_snap_to_ground(mut self, distance: f32) -> Self {
+        self.snap_to_ground = Some(distance.max(0.0));
+        self
+    }
+
+    pub fn without_snap_to_ground(mut self) -> Self {
+        self.snap_to_ground = None;
+        self
+    }
+
+    /// Sets the climbable and slide-down slope limits, in degrees.
+    pub fn with_slopes(mut self, climb_angle: f32, slide_angle: f32) -> Self {
+        self.max_slope_climb_angle = climb_angle;
+        self.min_slope_slide_angle = slide_angle;
+        self
+    }
+
+    pub fn with_gravity_scale(mut self, scale: f32) -> Self {
+        self.gravity_scale = scale;
+        self
+    }
+
+    pub fn with_jump_speed(mut self, speed: f32) -> Self {
+        self.jump_speed = speed.max(0.0);
+        self
+    }
+}
+
+/// Asks a [`CharacterController2D`] to jump on the next simulation step.
+///
+/// The request is consumed by that step even if the character is airborne, so
+/// a late jump cannot fire when the character lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JumpRequest2D;
+
+/// The result of a [`CharacterController2D`]'s last completed step.
+///
+/// Written by physics only.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CharacterState2D {
+    /// The character is standing on a floor.
+    pub grounded: bool,
+    /// Vertical velocity in metres per second, positive up.
+    pub vertical_velocity: f32,
+    /// The character slides down a slope steeper than its slide angle.
+    pub is_sliding_down_slope: bool,
+}
+
+impl CharacterState2D {
+    pub fn new(grounded: bool, vertical_velocity: f32, is_sliding_down_slope: bool) -> Self {
+        Self {
+            grounded,
+            vertical_velocity,
+            is_sliding_down_slope,
+        }
+    }
+}
+
 /// The confirmed physics pose history of a body.
 ///
 /// Written by physics only. Rendering should read
@@ -278,6 +438,37 @@ mod tests {
         let request = TeleportRequest2D::from_position(Vector2::new(3.0, -2.0));
         assert_eq!(request.pose.position, Point2::new(3.0, -2.0));
         assert_eq!(request.pose.rotation, 0.0);
+    }
+
+    #[test]
+    fn character_controller_defaults_are_platformer_friendly() {
+        let controller = CharacterController2D::new();
+
+        assert_eq!(controller.desired_velocity, Vector2::new(0.0, 0.0));
+        assert!(controller.offset > 0.0);
+        assert!(controller.slide);
+        assert!(controller.autostep.is_some());
+        assert!(controller.gravity_scale > 0.0);
+        assert!(controller.jump_speed > 0.0);
+    }
+
+    #[test]
+    fn character_controller_builders_configure_traversal() {
+        let controller = CharacterController2D::new()
+            .without_autostep()
+            .without_snap_to_ground()
+            .with_slopes(50.0, 35.0)
+            .with_gravity_scale(0.0)
+            .with_jump_speed(-2.0)
+            .with_offset(-1.0);
+
+        assert!(controller.autostep.is_none());
+        assert!(controller.snap_to_ground.is_none());
+        assert_eq!(controller.max_slope_climb_angle, 50.0);
+        assert_eq!(controller.min_slope_slide_angle, 35.0);
+        assert_eq!(controller.gravity_scale, 0.0);
+        assert_eq!(controller.jump_speed, 0.0);
+        assert_eq!(controller.offset, 0.0);
     }
 
     #[test]

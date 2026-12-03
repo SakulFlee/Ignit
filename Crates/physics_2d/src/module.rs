@@ -2,14 +2,14 @@
 
 use cgmath::{Point2, Vector2};
 use ignit_app::Module;
-use ignit_ecs::{Commands, ComponentAccess, Events, System, World};
+use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
 use ignit_physics::{FixedStep, PhysicsPose2D};
 use wgpu::{Device, Queue};
 
 use crate::components::{
-    Collider2D, KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
-    Velocity2D,
+    CharacterController2D, CharacterState2D, Collider2D, JumpRequest2D, KinematicTarget2D,
+    PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D, Velocity2D,
 };
 use crate::events::{CollisionEvent2D, ContactEvent2D};
 use crate::world::PhysicsWorld2D;
@@ -91,6 +91,7 @@ impl PhysicsSystem2D {
                 .writes::<PhysicsWorld2D>()
                 .writes::<Transform2D>()
                 .writes::<PhysicsPose2DComponent>()
+                .writes::<CharacterState2D>()
                 .writes::<Events<CollisionEvent2D>>()
                 .writes::<Events<ContactEvent2D>>(),
         }
@@ -113,12 +114,13 @@ impl System for PhysicsSystem2D {
         let physics = &mut *physics;
 
         register_bodies(world, physics, commands);
-        prepare_bodies(world, physics, commands);
 
         let frame_time = world
             .get_resource::<DeltaTime>()
             .map_or(0.0, |delta| delta.0 as f32);
         let steps = physics.clock_mut().advance(frame_time);
+
+        prepare_bodies(world, physics, commands, steps);
         for _ in 0..steps {
             physics.step();
         }
@@ -126,6 +128,7 @@ impl System for PhysicsSystem2D {
         publish_events(world, physics);
 
         writeback_poses(world, physics);
+        writeback_characters(world, physics);
     }
 }
 
@@ -213,12 +216,20 @@ fn register_bodies(world: &World, physics: &mut PhysicsWorld2D, commands: &mut C
     }
 }
 
-/// Applies gameplay intent: teleports, kinematic targets, and velocities.
-fn prepare_bodies(world: &World, physics: &mut PhysicsWorld2D, commands: &mut Commands) {
+/// Applies gameplay intent: characters, teleports, kinematic targets, and
+/// velocities.
+fn prepare_bodies(
+    world: &World,
+    physics: &mut PhysicsWorld2D,
+    commands: &mut Commands,
+    steps: u32,
+) {
     let entities: Vec<_> = world.entities().collect();
     let teleports = world.get_component_store::<TeleportRequest2D>();
     let targets = world.get_component_store::<KinematicTarget2D>();
     let velocities = world.get_component_store::<Velocity2D>();
+
+    prepare_characters(world, physics, commands, &entities, steps);
 
     for entity in &entities {
         if let Some(request) = teleports
@@ -239,11 +250,99 @@ fn prepare_bodies(world: &World, physics: &mut PhysicsWorld2D, commands: &mut Co
     }
 
     for entity in &entities {
+        // Characters own their own motion; setting a linear velocity on a
+        // kinematic body would be ignored and is misleading.
+        if physics.is_character(*entity) {
+            continue;
+        }
+
         if let Some(velocity) = velocities
             .as_ref()
             .and_then(|store| store.get_component(entity.index))
         {
             physics.set_velocity(*entity, velocity.linear, velocity.angular);
+        }
+    }
+}
+
+/// Registers character controllers and their per-frame intent.
+fn prepare_characters(
+    world: &World,
+    physics: &mut PhysicsWorld2D,
+    commands: &mut Commands,
+    entities: &[Entity],
+    steps: u32,
+) {
+    let controllers = world.get_component_store::<CharacterController2D>();
+    let states = world.get_component_store::<CharacterState2D>();
+    let jumps = world.get_component_store::<JumpRequest2D>();
+
+    let mut active = Vec::new();
+    for entity in entities {
+        let Some(config) = controllers
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+        else {
+            continue;
+        };
+
+        if !physics.set_character_controller(*entity, *config) {
+            continue;
+        }
+        active.push(*entity);
+
+        if states
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .is_none()
+        {
+            commands.attach_component(entity, CharacterState2D::default());
+        }
+    }
+
+    // A removed controller stops moving and drops its published state.
+    for entity in physics.character_entities().collect::<Vec<_>>() {
+        if active.contains(&entity) {
+            continue;
+        }
+        physics.clear_character_controller(entity);
+        commands.detach_component::<CharacterState2D>(&entity);
+    }
+
+    // A jump request only makes sense if a step consumes it this frame;
+    // otherwise it stays attached for the next one.
+    if steps == 0 {
+        return;
+    }
+
+    for entity in entities {
+        if jumps
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .is_some()
+        {
+            physics.request_jump(*entity);
+            commands.detach_component::<JumpRequest2D>(entity);
+        }
+    }
+}
+
+/// Publishes the result of the last character step.
+fn writeback_characters(world: &World, physics: &PhysicsWorld2D) {
+    let entities: Vec<_> = world.entities().collect();
+    let Some(mut states) = world.get_component_store_mut::<CharacterState2D>() else {
+        return;
+    };
+
+    for entity in entities {
+        let Some(state) = physics.character_state(entity) else {
+            continue;
+        };
+
+        if let Some(current) = states.get_component_mut(entity.index) {
+            *current = state;
+        } else {
+            states.get_mut_store().attach(entity.index, state);
         }
     }
 }

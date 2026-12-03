@@ -16,11 +16,14 @@
 //! 1. **Register** — every entity with a [`RigidBody2D`] gets a backend body at
 //!    its `Transform2D`, plus a collider from [`Collider2D`] or, failing that,
 //!    from its rendered [`Shape2D`](ignit_ecs_bridge::Shape2D).
-//! 2. **Prepare** — [`TeleportRequest2D`] (consumed), [`KinematicTarget2D`], and
-//!    [`Velocity2D`] are applied.
+//! 2. **Prepare** — [`CharacterController2D`] settings, [`JumpRequest2D`]
+//!    (consumed by a step), [`TeleportRequest2D`] (consumed),
+//!    [`KinematicTarget2D`], and [`Velocity2D`] are applied.
 //! 3. **Step** — the fixed-step clock decides how many substeps to run.
-//! 4. **Writeback** — confirmed poses go into [`PhysicsPose2DComponent`], and
-//!    the interpolated pose is written to `Transform2D` for rendering.
+//!    Characters resolve their movement before each solver step.
+//! 4. **Writeback** — confirmed poses go into [`PhysicsPose2DComponent`], the
+//!    interpolated pose is written to `Transform2D` for rendering, and
+//!    [`CharacterState2D`] carries the controller's grounded state.
 //! 5. **Publish** — collision and contact events are drained once per frame into
 //!    [`Events<CollisionEvent2D>`](ignit_ecs::Events) and
 //!    [`Events<ContactEvent2D>`](ignit_ecs::Events), with collider handles
@@ -41,6 +44,9 @@
 //! [`TeleportRequest2D`]: crate::components::TeleportRequest2D
 //! [`KinematicTarget2D`]: crate::components::KinematicTarget2D
 //! [`Velocity2D`]: crate::components::Velocity2D
+//! [`CharacterController2D`]: crate::components::CharacterController2D
+//! [`CharacterState2D`]: crate::components::CharacterState2D
+//! [`JumpRequest2D`]: crate::components::JumpRequest2D
 //! [`PhysicsPose2DComponent`]: crate::components::PhysicsPose2DComponent
 
 pub mod components;
@@ -50,8 +56,8 @@ pub mod queries;
 pub mod world;
 
 pub use components::{
-    Collider2D, KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
-    Velocity2D,
+    AutoStep2D, CharacterController2D, CharacterState2D, Collider2D, JumpRequest2D,
+    KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D, Velocity2D,
 };
 pub use events::{CollisionEvent2D, ContactEvent2D};
 pub use module::{PhysicsModule2D, PhysicsSystem2D};
