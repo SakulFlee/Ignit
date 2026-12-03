@@ -151,6 +151,11 @@ impl System for CameraControllerSystem {
             return;
         }
 
+        let camera_entities = camera_entities(world);
+        if camera_entities.is_empty() {
+            return;
+        }
+
         let Some(mut positions) = world.get_component_store_mut::<Position>() else {
             return;
         };
@@ -158,13 +163,7 @@ impl System for CameraControllerSystem {
             return;
         };
 
-        let pivot = if positions.dense.len() <= rotations.dense.len() {
-            positions.dense.clone()
-        } else {
-            rotations.dense.clone()
-        };
-
-        for eid in pivot {
+        for eid in camera_entities {
             let Some(pos_idx) = positions.sparse.get(eid).copied().flatten() else {
                 continue;
             };
@@ -189,6 +188,17 @@ impl System for CameraControllerSystem {
             }
         }
     }
+}
+
+/// Entities the controller may move: those with a [`CameraDescriptor`].
+///
+/// Physics bodies also own `Position`/`Rotation`, so pivoting on the raw
+/// transform stores would drag and rotate them with WASD and mouse look.
+fn camera_entities(world: &World) -> Vec<usize> {
+    world
+        .get_component_store::<CameraDescriptor>()
+        .map(|cameras| cameras.dense.as_slice().to_vec())
+        .unwrap_or_default()
 }
 
 fn smooth(current: f32, target: f32, dt: f32, smoothing: f32) -> f32 {
@@ -645,5 +655,31 @@ mod tests {
                 forward.y,
             );
         }
+    }
+
+    #[test]
+    fn the_controller_only_targets_camera_entities() {
+        let mut world = World::new();
+        let camera = world.spawn_bundle((
+            CameraDescriptor {
+                label: "camera".into(),
+                aspect: 16.0 / 9.0,
+                fovy: Rad(std::f32::consts::FRAC_PI_4),
+                projection_mode: Default::default(),
+                ortho_height: 10.0,
+                near: 0.1,
+                far: 100.0,
+                global_gamma: 2.2,
+            },
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation::identity(),
+        ));
+        // Physics bodies carry transforms but are not cameras; the controller
+        // must leave them alone.
+        let body = world.spawn_bundle((Position(Point3::new(1.0, 2.0, 3.0)), Rotation::identity()));
+
+        let targets = camera_entities(&world);
+        assert_eq!(targets, vec![camera.index]);
+        assert!(!targets.contains(&body.index));
     }
 }
