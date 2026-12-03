@@ -204,6 +204,7 @@ impl UiSystem for EditorAppSystem {
 
         handle_shortcuts(world, &mut state, &input);
         handle_events(world, &mut state, &events);
+        let interacting = state.ui_drag.is_some() || state.ui_pan.is_some();
         handle_viewport(world, &mut state, &input);
         sync_center(world, &mut state);
         rebuild_outliner(world, &mut state);
@@ -216,8 +217,10 @@ impl UiSystem for EditorAppSystem {
             if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
                 shell.commit_pending("Edit");
             }
-            state.inspector_signature.clear();
-            rebuild_inspector(world, &mut state);
+            if interacting {
+                state.inspector_signature.clear();
+                rebuild_inspector(world, &mut state);
+            }
         }
         world.insert_resource(state);
     }
@@ -837,6 +840,13 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
 fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
     let viewport = viewport_rect(world);
     if !viewport.contains(input.pointer) {
+        if input.primary_released {
+            state.ui_pan = None;
+            state.ui_drag = None;
+        }
+        return;
+    }
+    if ignit_ui::window_at(world, input.pointer).is_some() {
         if input.primary_released {
             state.ui_pan = None;
             state.ui_drag = None;

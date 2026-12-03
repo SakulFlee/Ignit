@@ -34,7 +34,7 @@ pub use clipboard::{UiClipboard, UiClipboardResource, UiMemoryClipboard};
 pub use debug::{UiDebugSettings, UiTextStats};
 pub use dock::{
     UiDockAxis, UiDockLayout, UiDockNode, UiDockRegion, UiDockRegions, UiDockSide, UiDockSplitter,
-    UiDockState, UiDockTabbed, UiDocked, UiViewportRect,
+    UiDockState, UiDockTabbed, UiDocked, UiViewportRect, window_at,
 };
 pub use document::{
     UI_DOCUMENT_VERSION, UiDocument, UiDocumentEntry, UiDocumentNode, UiDocumentRegistry,

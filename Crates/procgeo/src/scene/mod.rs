@@ -15,7 +15,7 @@ use ignit_mesh::MeshDescriptor;
 
 use crate::shapes;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename = "Entity")]
 pub struct EntityDescriptor {
     /// Stable editor identity. Assigned on first editor save when absent.
@@ -28,7 +28,7 @@ pub struct EntityDescriptor {
 }
 
 /// Light kinds supported by the procedural scene format.
-#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SceneLightKind {
     #[default]
     Point,
@@ -37,7 +37,7 @@ pub enum SceneLightKind {
 }
 
 /// First-class light stored next to scene geometry.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SceneLight {
     pub id: Option<String>,
@@ -117,7 +117,7 @@ impl Default for SceneEnvironment {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename = "Transform")]
 pub struct TransformDef {
     pub position: [f32; 3],
@@ -155,7 +155,7 @@ impl From<Transform> for TransformDef {
     }
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SceneShape {
     Plane {
         size: [f32; 2],

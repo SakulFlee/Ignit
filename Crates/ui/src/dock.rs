@@ -712,6 +712,32 @@ impl UiDockLayout {
             .ok_or_else(|| "dock layout has no viewport".to_string())?;
         self.dock_window(window, &path, side)
     }
+
+    /// Splits the whole dock tree on `side`, so the window spans the full
+    /// height or width instead of being sandwiched inside the viewport split.
+    pub fn dock_root(&mut self, window: UiId, side: UiDockSide) -> Result<(), String> {
+        let horizontal = matches!(side, UiDockSide::Left | UiDockSide::Right);
+        let first_is_window = matches!(side, UiDockSide::Left | UiDockSide::Top);
+        if matches!(side, UiDockSide::Center) {
+            return Err("cannot dock at the centre of the root".to_string());
+        }
+        if self.root.contains_window(&window) {
+            self.remove_window(&window);
+        }
+        let existing = std::mem::take(&mut self.root);
+        let docked = UiDockNode::leaf(window);
+        let axis = if horizontal {
+            UiDockAxis::Horizontal
+        } else {
+            UiDockAxis::Vertical
+        };
+        self.root = if first_is_window {
+            UiDockNode::split_with(axis, 0.24, docked, existing)
+        } else {
+            UiDockNode::split_with(axis, 0.76, existing, docked)
+        };
+        Ok(())
+    }
 }
 
 impl UiDockNode {
@@ -1318,7 +1344,7 @@ pub fn apply(world: &mut World) {
             }) => Some(*current),
             _ => None,
         })
-        .and_then(|point| drop_rect(&drop_target(&regions, bounds, point), &regions));
+        .and_then(|point| drop_rect(&drop_target(&regions, bounds, point), &regions, bounds));
     update_drop_overlay(world, host, overlay_rect);
 
     // Remove tab strips that no longer exist.
@@ -1556,6 +1582,14 @@ fn path_key(path: &[usize]) -> String {
             .collect::<Vec<_>>()
             .join(".")
     }
+}
+
+/// Topmost floating or docked window under `point`.
+///
+/// Editors use this to keep canvas/scene input from acting through a window
+/// that happens to overlap the viewport.
+pub fn window_at(world: &World, point: UiPoint) -> Option<UiId> {
+    top_floating_at(world, point).map(|(id, _)| id)
 }
 
 fn top_floating_at(world: &World, point: UiPoint) -> Option<(UiId, UiRect)> {
@@ -1902,6 +1936,15 @@ fn apply_drop(world: &mut World, window: &UiId, target: DropTarget, bounds: UiRe
                 }
             }
         }
+        DropTarget::Root(side) => {
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+                if let Err(error) = state.layout.dock_root(window.clone(), side) {
+                    log::warn!("Docking '{window}' failed: {error}");
+                } else {
+                    state.layout_dirty = true;
+                }
+            }
+        }
         DropTarget::Leaf(path) => {
             if let Some(mut state) = world.get_resource_mut::<UiDockState>()
                 && state.layout.add_tab(&path, window.clone()).is_ok()
@@ -1925,6 +1968,8 @@ enum DropTarget {
     Float,
     /// Split the viewport on this side.
     Viewport(UiDockSide),
+    /// Split the whole dock tree on this side.
+    Root(UiDockSide),
     /// Add the window as a tab in this leaf.
     Leaf(Vec<usize>),
 }
@@ -1933,11 +1978,34 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
     if !bounds.contains(point) {
         return DropTarget::Float;
     }
+    // Dropping on an existing panel tabs into it, even near the outer edge.
+    if let Some(leaf) = regions
+        .leaves
+        .iter()
+        .find(|leaf| !leaf.is_viewport && leaf.rect.contains(point))
+    {
+        return DropTarget::Leaf(leaf.path.clone());
+    }
     if let Some(viewport) = regions.viewport
         && viewport.contains(point)
     {
-        let edge_x = (viewport.width * 0.2).max(24.0);
-        let edge_y = (viewport.height * 0.2).max(24.0);
+        // A thin band at the host edge expands to the full height/width;
+        // further in splits only the viewport.
+        let outer = 24.0;
+        if point.x <= bounds.x + outer {
+            return DropTarget::Root(UiDockSide::Left);
+        }
+        if point.x >= bounds.x + bounds.width - outer {
+            return DropTarget::Root(UiDockSide::Right);
+        }
+        if point.y <= bounds.y + outer {
+            return DropTarget::Root(UiDockSide::Top);
+        }
+        if point.y >= bounds.y + bounds.height - outer {
+            return DropTarget::Root(UiDockSide::Bottom);
+        }
+        let edge_x = (viewport.width * 0.15).max(24.0);
+        let edge_y = (viewport.height * 0.15).max(24.0);
         let side = if point.x < viewport.x + edge_x {
             Some(UiDockSide::Left)
         } else if point.x > viewport.x + viewport.width - edge_x {
@@ -1951,16 +2019,10 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
         };
         return side.map_or(DropTarget::Float, DropTarget::Viewport);
     }
-    regions
-        .leaves
-        .iter()
-        .find(|leaf| !leaf.is_viewport && leaf.rect.contains(point))
-        .map_or(DropTarget::Float, |leaf| {
-            DropTarget::Leaf(leaf.path.clone())
-        })
+    DropTarget::Float
 }
 
-fn drop_rect(target: &DropTarget, regions: &UiDockRegions) -> Option<UiRect> {
+fn drop_rect(target: &DropTarget, regions: &UiDockRegions, bounds: UiRect) -> Option<UiRect> {
     match target {
         DropTarget::Float => None,
         DropTarget::Leaf(path) => regions
@@ -1968,29 +2030,20 @@ fn drop_rect(target: &DropTarget, regions: &UiDockRegions) -> Option<UiRect> {
             .iter()
             .find(|leaf| &leaf.path == path)
             .map(|leaf| leaf.rect),
-        DropTarget::Viewport(side) => regions.viewport.map(|viewport| {
-            let half_width = viewport.width * 0.5;
-            let half_height = viewport.height * 0.5;
-            match side {
-                UiDockSide::Left => {
-                    UiRect::new(viewport.x, viewport.y, half_width, viewport.height)
-                }
-                UiDockSide::Right => UiRect::new(
-                    viewport.x + half_width,
-                    viewport.y,
-                    half_width,
-                    viewport.height,
-                ),
-                UiDockSide::Top => UiRect::new(viewport.x, viewport.y, viewport.width, half_height),
-                UiDockSide::Bottom => UiRect::new(
-                    viewport.x,
-                    viewport.y + half_height,
-                    viewport.width,
-                    half_height,
-                ),
-                UiDockSide::Center => viewport,
-            }
-        }),
+        DropTarget::Root(side) => Some(half_rect(bounds, *side)),
+        DropTarget::Viewport(side) => regions.viewport.map(|viewport| half_rect(viewport, *side)),
+    }
+}
+
+fn half_rect(rect: UiRect, side: UiDockSide) -> UiRect {
+    let half_width = rect.width * 0.5;
+    let half_height = rect.height * 0.5;
+    match side {
+        UiDockSide::Left => UiRect::new(rect.x, rect.y, half_width, rect.height),
+        UiDockSide::Right => UiRect::new(rect.x + half_width, rect.y, half_width, rect.height),
+        UiDockSide::Top => UiRect::new(rect.x, rect.y, rect.width, half_height),
+        UiDockSide::Bottom => UiRect::new(rect.x, rect.y + half_height, rect.width, half_height),
+        UiDockSide::Center => rect,
     }
 }
 
@@ -2107,6 +2160,51 @@ mod tests {
 
     fn bounds() -> UiRect {
         UiRect::new(0.0, 0.0, 1280.0, 720.0)
+    }
+
+    #[test]
+    fn root_edge_expands_while_viewport_edge_sandwiches() {
+        let layout = UiDockLayout::default();
+        let regions = layout.regions(bounds());
+        let viewport = regions.viewport.unwrap();
+        let y = viewport.y + viewport.height * 0.5;
+        assert_eq!(
+            drop_target(
+                &regions,
+                bounds(),
+                UiPoint::new(bounds().x + bounds().width - 4.0, y)
+            ),
+            DropTarget::Root(UiDockSide::Right)
+        );
+        assert_eq!(
+            drop_target(
+                &regions,
+                bounds(),
+                UiPoint::new(bounds().x + bounds().width - 40.0, y)
+            ),
+            DropTarget::Viewport(UiDockSide::Right)
+        );
+    }
+
+    #[test]
+    fn root_docking_spans_the_full_height() {
+        let mut layout = UiDockLayout::default();
+        layout
+            .dock_root("inspector".into(), UiDockSide::Right)
+            .unwrap();
+        let regions = layout.regions(bounds());
+        let inspector = regions
+            .leaves
+            .iter()
+            .find(|leaf| {
+                leaf.tabs
+                    .first()
+                    .is_some_and(|id| id.as_str() == "inspector")
+            })
+            .unwrap();
+        assert_eq!(inspector.rect.height, bounds().height);
+        assert!(inspector.rect.x > bounds().x + bounds().width * 0.5);
+        assert!(regions.viewport.is_some());
     }
 
     #[test]

@@ -552,7 +552,7 @@ impl UiLayoutEngine {
                 store.get_mut_store().attach(entity.index, *scroll);
             }
         }
-        let scroll_clip = scroll.map(|_| clip_to_parent(abs, parent_clip));
+        let scroll_clip = scroll.map(|_| clip_to_parent(content, parent_clip));
         // Open dropdowns paint their option list outside their own bounds, so
         // they ignore floating-window clipping and keep the clip they had
         // before entering the window. Scroll containers still win because

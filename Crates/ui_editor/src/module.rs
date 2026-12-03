@@ -919,9 +919,17 @@ fn handle_canvas(world: &mut World, state: &mut EditorUiState, input: &UiInputSt
         .rect()
         .unwrap_or(UiRect::new(0.0, 0.0, window.0, window.1));
     let canvas = canvas_rect(viewport);
+    if ignit_ui::window_at(world, input.pointer).is_some() {
+        if input.primary_released {
+            state.pan_drag = None;
+            state.canvas_drag = None;
+        }
+        return;
+    }
 
     if input.wheel.y.abs() > 0.01 && canvas.contains(input.pointer) {
-        let factor = if input.wheel.y > 0.0 { 1.1 } else { 1.0 / 1.1 };
+        // Positive wheel is scroll-down; scrolling down zooms out.
+        let factor = if input.wheel.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
         if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
             shell.preview_mut().set_zoom(preview.zoom * factor);
         }

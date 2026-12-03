@@ -60,10 +60,18 @@ pub enum ViewportPick {
     Empty,
 }
 
+#[derive(Clone, Debug)]
+struct PreviewModel {
+    id: Option<String>,
+    descriptor: ignit_procgeo::scene::EntityDescriptor,
+    material: Option<ignit_procgeo::scene::SceneMaterial>,
+    entity: Entity,
+}
+
 #[derive(Clone, Debug, Default)]
 struct PreviewEntities {
-    models: Vec<Entity>,
-    lights: Vec<Entity>,
+    models: Vec<PreviewModel>,
+    lights: Vec<(ignit_procgeo::scene::SceneLight, Entity)>,
     camera: Option<Entity>,
 }
 
@@ -111,11 +119,24 @@ impl SceneViewport {
         }
         // Keep the editor camera alive across edits: recreating it on every
         // undo or duplicate disturbs camera realization and lighting.
-        self.hide_content(world);
         self.revision = revision;
 
         let built = scene.build();
+        let mut previous = std::mem::take(&mut self.preview.models);
+        let mut next = Vec::with_capacity(scene.entities.len());
         for (entity, (mesh, material, transform)) in scene.entities.iter().zip(built) {
+            let material_spec = scene.materials.get(&entity.material).cloned();
+            if let Some(index) = previous.iter().position(|model| {
+                model.id == entity.id
+                    && model.descriptor == *entity
+                    && model.material == material_spec
+            }) {
+                next.push(previous.remove(index));
+                continue;
+            }
+            if let Some(index) = previous.iter().position(|model| model.id == entity.id) {
+                world.despawn_entity(&previous.remove(index).entity);
+            }
             let world_entity = world.spawn_entity();
             let label = entity
                 .label
@@ -134,48 +155,67 @@ impl SceneViewport {
             instances.add_instance(transform);
             let _ = world.attach_component(&world_entity, instances);
             let _ = world.attach_component(&world_entity, ModelDirty(true));
-            self.preview.models.push(world_entity);
+            next.push(PreviewModel {
+                id: entity.id.clone(),
+                descriptor: entity.clone(),
+                material: material_spec,
+                entity: world_entity,
+            });
         }
+        for model in previous {
+            world.despawn_entity(&model.entity);
+        }
+        self.preview.models = next;
 
-        for light in &scene.lights {
-            let entity = world.spawn_entity();
-            let light_type = match light.kind {
-                ignit_procgeo::scene::SceneLightKind::Point => LightType::Point {
-                    intensity: light.intensity,
-                },
-                ignit_procgeo::scene::SceneLightKind::Directional => LightType::Directional {
-                    intensity: light.intensity,
-                },
-                ignit_procgeo::scene::SceneLightKind::Spot => LightType::Spot {
-                    intensity: light.intensity,
-                    inner_cone_angle: light.inner_cone_angle,
-                    outer_cone_angle: light.outer_cone_angle,
-                },
-            };
-            let _ = world.attach_component(
-                &entity,
-                LightDescriptor {
-                    light_type,
-                    color: Vector3::new(light.color[0], light.color[1], light.color[2]),
-                    direction: Vector3::new(
-                        light.direction[0],
-                        light.direction[1],
-                        light.direction[2],
-                    )
-                    .normalize(),
-                    range: light.range,
-                },
-            );
-            let _ = world.attach_component(
-                &entity,
-                Position(Point3::new(
-                    light.position[0],
-                    light.position[1],
-                    light.position[2],
-                )),
-            );
-            let _ = world.attach_component(&entity, LightDirty(true));
-            self.preview.lights.push(entity);
+        let lights_match = self.preview.lights.len() == scene.lights.len()
+            && self
+                .preview
+                .lights
+                .iter()
+                .zip(&scene.lights)
+                .all(|((old, _), new)| old == new);
+        if !lights_match {
+            self.despawn_lights(world);
+            for light in &scene.lights {
+                let entity = world.spawn_entity();
+                let light_type = match light.kind {
+                    ignit_procgeo::scene::SceneLightKind::Point => LightType::Point {
+                        intensity: light.intensity,
+                    },
+                    ignit_procgeo::scene::SceneLightKind::Directional => LightType::Directional {
+                        intensity: light.intensity,
+                    },
+                    ignit_procgeo::scene::SceneLightKind::Spot => LightType::Spot {
+                        intensity: light.intensity,
+                        inner_cone_angle: light.inner_cone_angle,
+                        outer_cone_angle: light.outer_cone_angle,
+                    },
+                };
+                let _ = world.attach_component(
+                    &entity,
+                    LightDescriptor {
+                        light_type,
+                        color: Vector3::new(light.color[0], light.color[1], light.color[2]),
+                        direction: Vector3::new(
+                            light.direction[0],
+                            light.direction[1],
+                            light.direction[2],
+                        )
+                        .normalize(),
+                        range: light.range,
+                    },
+                );
+                let _ = world.attach_component(
+                    &entity,
+                    Position(Point3::new(
+                        light.position[0],
+                        light.position[1],
+                        light.position[2],
+                    )),
+                );
+                let _ = world.attach_component(&entity, LightDirty(true));
+                self.preview.lights.push((light.clone(), entity));
+            }
         }
 
         if self.preview.camera.is_some() {
@@ -234,29 +274,29 @@ impl SceneViewport {
     ///
     /// Used by hosts that show a non-scene document in the same viewport.
     pub fn hide_content(&mut self, world: &mut World) {
-        for entity in self
-            .preview
-            .models
-            .drain(..)
-            .chain(self.preview.lights.drain(..))
-        {
-            world.despawn_entity(&entity);
-        }
+        self.despawn_models(world);
+        self.despawn_lights(world);
         self.revision = u64::MAX;
     }
 
     /// Removes every preview entity, including the camera.
     pub fn clear(&mut self, world: &mut World) {
-        for entity in self
-            .preview
-            .models
-            .drain(..)
-            .chain(self.preview.lights.drain(..))
-            .chain(self.preview.camera.take())
-        {
+        self.hide_content(world);
+        if let Some(camera) = self.preview.camera.take() {
+            world.despawn_entity(&camera);
+        }
+    }
+
+    fn despawn_models(&mut self, world: &mut World) {
+        for model in self.preview.models.drain(..) {
+            world.despawn_entity(&model.entity);
+        }
+    }
+
+    fn despawn_lights(&mut self, world: &mut World) {
+        for (_, entity) in self.preview.lights.drain(..) {
             world.despawn_entity(&entity);
         }
-        self.revision = u64::MAX;
     }
 
     /// Handles zoom, orbit, and picking for the active viewport rectangle.
@@ -275,14 +315,15 @@ impl SceneViewport {
             .unwrap_or_default()
             .rect()
             .unwrap_or_default();
-        if input.wheel.y.abs() > 0.01 && viewport.contains(input.pointer) {
+        let over_window = ignit_ui::window_at(world, input.pointer).is_some();
+        if input.wheel.y.abs() > 0.01 && !over_window && viewport.contains(input.pointer) {
             // Positive wheel is scroll-down on the platforms winit reports,
             // so scrolling down zooms out.
             self.orbit.distance = (self.orbit.distance
                 * if input.wheel.y > 0.0 { 1.1 } else { 0.9 })
             .clamp(0.5, 200.0);
         }
-        if input.primary_pressed && viewport.contains(input.pointer) {
+        if input.primary_pressed && !over_window && viewport.contains(input.pointer) {
             if input.modifiers.alt {
                 self.orbit_drag = Some(input.pointer);
             } else {
@@ -524,6 +565,7 @@ fn set_marker_visible(world: &mut World, handle: &UiHandle, visible: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape, TransformDef};
 
     #[test]
     fn look_rotation_keeps_the_horizon_level() {
@@ -545,5 +587,95 @@ mod tests {
         let rotation = look_rotation(direction);
         let forward = rotation * Vector3::unit_x();
         assert!((forward - direction).magnitude() < 1.0e-4);
+    }
+
+    fn test_scene(id: &str) -> SceneBuilder {
+        let mut scene = SceneBuilder::new();
+        scene.add_material(
+            "m",
+            ignit_procgeo::scene::SceneMaterial::Color {
+                albedo: [0.5, 0.5, 0.5, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        scene.add_entity(EntityDescriptor {
+            id: Some(id.to_string()),
+            label: None,
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "m".to_string(),
+            transform: TransformDef::default(),
+        });
+        scene.lights.push(ignit_procgeo::scene::SceneLight {
+            id: Some("light".to_string()),
+            ..Default::default()
+        });
+        scene
+    }
+
+    #[test]
+    fn sync_reuses_unchanged_models_lights_and_camera() {
+        let mut world = World::new();
+        let mut viewport = SceneViewport::default();
+        let scene = test_scene("a");
+        viewport.sync(&mut world, &scene, 1);
+        let models = world
+            .get_component_store::<ModelDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+        let lights = world
+            .get_component_store::<LightDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+        let camera = world.get_resource::<ActiveCamera>().unwrap().0;
+
+        viewport.sync(&mut world, &scene, 2);
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense,
+            models.as_slice()
+        );
+        assert_eq!(
+            world
+                .get_component_store::<LightDescriptor>()
+                .unwrap()
+                .dense,
+            lights.as_slice()
+        );
+        assert_eq!(world.get_resource::<ActiveCamera>().unwrap().0, camera);
+
+        let mut extended = scene.clone();
+        extended.add_entity(EntityDescriptor {
+            id: Some("b".to_string()),
+            label: None,
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "m".to_string(),
+            transform: TransformDef::default(),
+        });
+        viewport.sync(&mut world, &extended, 3);
+        let next_models = world
+            .get_component_store::<ModelDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+        assert_eq!(next_models.len(), models.len() + 1);
+        for entity in &models {
+            assert!(next_models.contains(entity));
+        }
+        assert_eq!(
+            world
+                .get_component_store::<LightDescriptor>()
+                .unwrap()
+                .dense,
+            lights.as_slice()
+        );
     }
 }

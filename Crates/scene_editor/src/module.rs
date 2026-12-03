@@ -231,12 +231,10 @@ impl UiSystem for SceneEditorSystem {
         state.viewport.update_marker(world, SELECTION_MARKER);
         update_toolbar(world, &state);
 
-        if input.primary_released {
-            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                shell.commit_pending("Edit");
-            }
-            state.inspector_signature.clear();
-            rebuild_inspector(world, &mut state);
+        if input.primary_released
+            && let Some(mut shell) = world.get_resource_mut::<EditorShell>()
+        {
+            shell.commit_pending("Edit");
         }
         world.insert_resource(state);
     }
