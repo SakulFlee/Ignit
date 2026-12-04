@@ -33,6 +33,7 @@ The goal of this project is to bridge well established industry-standard techniq
 | **PBR Rendering** | Physically Based Rendering with realistic material properties and lighting |
 | **Image-Based Lighting** | Advanced lighting using HDR environment maps for realistic reflections |
 | **GLTF 2.0 Support** | Full import capabilities for complex 3D scenes, materials, and animations |
+| **2D & 3D Physics** | Opt-in Rapier backends with ECS components, queries, events, characters, and debug overlays |
 | **Cross-Platform** | Unified rendering across desktop platforms via WGPU abstraction |
 | **Modular Architecture** | Flexible element system with message-based communication |
 | **Modern Shaders** | WGSL-based shaders for cross-platform compatibility |
@@ -68,8 +69,8 @@ The official project templates live in the `Examples/` directory. They are
 workspace members and mirror the templates used by `ignit init`:
 
 - **minimal-3d**: A small procedural 3D scene with a camera and a spotlight
-- **all-in-one**: Procedural scene, glTF import, lighting, shadows, UI, and overlays
-- **minimal-2d**: A minimal 2D shape rendering example
+- **all-in-one**: Procedural scene, glTF import, lighting, shadows, UI, overlays, and a 3D physics room
+- **minimal-2d**: A 2D physics showcase with falling props, stacking, a character, a sensor, and a debug overlay
 - **ui**: ECS-native UI showcase with code- and RON-authored screens, themes, and widgets
 - **editor**: Unified editor for UI and scene documents in one process, with document tabs and per-document undo
 
@@ -91,6 +92,29 @@ cargo run -p template_all_in_one
 cargo run -p template_minimal_2d
 cargo run -p template_ui
 ```
+
+### Physics
+
+Physics is opt-in per backend; neither Rapier backend is built unless the game
+enables it:
+
+```toml
+[dependencies]
+ignit = { version = "…", features = ["physics2d"] } # or "physics3d", or both
+```
+
+- **2D** uses metres and **+Y up**; the UI stays +Y down. `minimal-2d` is the
+  runnable reference, including a kinematic character and a sensor. Press F8 for
+  collider and contact debug drawing.
+- **3D** uses metres and +Y up. `all-in-one` has a physics room with a
+  collapsing tower, bouncing balls, a moving platform, a character, and a
+  trigger. Press F9 for collider, axis, and contact debug drawing.
+- Gameplay writes intent (`TeleportRequest2D/3D`, `KinematicTarget2D/3D`,
+  `Velocity2D/3D`); physics owns the confirmed pose and writes the interpolated
+  render pose. Rapier types stay inside the backend crates.
+
+See [`docs/physics/2d.md`](docs/physics/2d.md) and
+[`docs/physics/3d.md`](docs/physics/3d.md).
 
 `minimal-3d` and `minimal-2d` need no asset files. `all-in-one` ships the scene, the PBR
 helmet, and the animated Fox gallery it uses in `Examples/all-in-one/Assets/`.

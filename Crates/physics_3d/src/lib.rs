@@ -37,8 +37,8 @@ pub mod world;
 
 pub use components::{
     AutoStep3D, CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D,
-    JumpRequest3D, KinematicTarget3D, PhysicsPose3DComponent, RigidBody3D, TeleportRequest3D,
-    Velocity3D,
+    CombineRule3D, JumpRequest3D, KinematicTarget3D, PhysicsMaterial3D, PhysicsPose3DComponent,
+    RigidBody3D, TeleportRequest3D, Velocity3D,
 };
 pub use debug::{PhysicsDebug3D, PhysicsDebugSettings3D, PhysicsDebugToggle3D};
 pub use events::{CollisionEvent3D, ContactEvent3D};

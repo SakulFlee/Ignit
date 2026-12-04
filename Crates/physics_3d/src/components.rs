@@ -97,6 +97,67 @@ impl Default for RigidBody3D {
     }
 }
 
+/// How two friction or restitution values are combined.
+///
+/// Mirrors the rules used by glTF physics and Rapier so an imported material
+/// can be mapped without losing information.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CombineRule3D {
+    #[default]
+    Average,
+    Min,
+    Multiply,
+    Max,
+}
+
+/// Physical surface properties for a 3D collider.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicsMaterial3D {
+    pub friction: f32,
+    pub restitution: f32,
+    /// Mass density in kilograms per cubic metre.
+    pub density: f32,
+    pub friction_combine: CombineRule3D,
+    pub restitution_combine: CombineRule3D,
+}
+
+impl Default for PhysicsMaterial3D {
+    fn default() -> Self {
+        Self {
+            friction: 0.5,
+            restitution: 0.0,
+            density: 1.0,
+            friction_combine: CombineRule3D::Average,
+            restitution_combine: CombineRule3D::Average,
+        }
+    }
+}
+
+impl PhysicsMaterial3D {
+    pub fn new(friction: f32, restitution: f32) -> Self {
+        Self {
+            friction,
+            restitution,
+            ..Self::default()
+        }
+    }
+
+    pub fn with_density(mut self, density: f32) -> Self {
+        self.density = density.max(0.0);
+        self
+    }
+
+    pub fn with_combine_rules(
+        mut self,
+        friction: CombineRule3D,
+        restitution: CombineRule3D,
+    ) -> Self {
+        self.friction_combine = friction;
+        self.restitution_combine = restitution;
+        self
+    }
+}
+
 /// A 3D collider attached to the entity's rigid body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Collider3D {
@@ -107,6 +168,10 @@ pub struct Collider3D {
     pub sensor: bool,
     pub friction: f32,
     pub restitution: f32,
+    /// Mass density in kilograms per cubic metre.
+    pub density: f32,
+    pub friction_combine: CombineRule3D,
+    pub restitution_combine: CombineRule3D,
     /// Opts into contact-force events above this threshold, in newtons.
     pub contact_force_threshold: Option<f32>,
 }
@@ -120,6 +185,9 @@ impl Default for Collider3D {
             sensor: false,
             friction: 0.5,
             restitution: 0.0,
+            density: 1.0,
+            friction_combine: CombineRule3D::Average,
+            restitution_combine: CombineRule3D::Average,
             contact_force_threshold: None,
         }
     }
@@ -159,6 +227,31 @@ impl Collider3D {
     /// Start/stop collision events are always reported and do not need this.
     pub fn with_contact_force_events(mut self, threshold: f32) -> Self {
         self.contact_force_threshold = Some(threshold.max(0.0));
+        self
+    }
+
+    pub fn with_density(mut self, density: f32) -> Self {
+        self.density = density.max(0.0);
+        self
+    }
+
+    pub fn with_combine_rules(
+        mut self,
+        friction: CombineRule3D,
+        restitution: CombineRule3D,
+    ) -> Self {
+        self.friction_combine = friction;
+        self.restitution_combine = restitution;
+        self
+    }
+
+    /// Applies a glTF/VRM material description in one call.
+    pub fn with_material(mut self, material: PhysicsMaterial3D) -> Self {
+        self.friction = material.friction;
+        self.restitution = material.restitution;
+        self.density = material.density;
+        self.friction_combine = material.friction_combine;
+        self.restitution_combine = material.restitution_combine;
         self
     }
 }
@@ -403,6 +496,20 @@ mod tests {
             ColliderShape3D::convex_hull(vec![Point3::new(0.0, 0.0, 0.0)]),
             ColliderShape3D::ConvexPolygon { .. }
         ));
+    }
+
+    #[test]
+    fn gltf_materials_map_onto_collider_fields() {
+        let material = PhysicsMaterial3D::new(0.7, 0.3)
+            .with_density(1200.0)
+            .with_combine_rules(CombineRule3D::Max, CombineRule3D::Min);
+        let collider = Collider3D::new(ColliderShape3D::ball(0.25)).with_material(material);
+
+        assert_eq!(collider.friction, 0.7);
+        assert_eq!(collider.restitution, 0.3);
+        assert_eq!(collider.density, 1200.0);
+        assert_eq!(collider.friction_combine, CombineRule3D::Max);
+        assert_eq!(collider.restitution_combine, CombineRule3D::Min);
     }
 
     #[test]
