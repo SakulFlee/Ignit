@@ -17,3 +17,6 @@ ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.6.3" }
 ignit_physics = { path = "../physics", version = "1.6.3" }
 rapier3d = { workspace = true }
 wgpu = { workspace = true }
+
+[dev-dependencies]
+ignit_math = { path = "../math", version = "1.6.3" }

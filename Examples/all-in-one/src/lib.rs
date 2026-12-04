@@ -812,11 +812,6 @@ impl PhysicsGalleryDriver {
             sweep_phase: 0.0,
             next_reset: PHYSICS_RESET_SECONDS,
             access: ComponentAccess::new()
-                .reads::<Position>()
-                .reads::<Rotation>()
-                .reads::<RigidBody3D>()
-                .writes::<ModelInstances>()
-                .writes::<ModelDirty>()
                 .writes::<KinematicTarget3D>()
                 .writes::<TeleportRequest3D>(),
         }
@@ -859,7 +854,6 @@ impl System for PhysicsGalleryDriver {
         }
 
         self.sweep_phase += dt;
-        sync_physics_models(world, commands);
     }
 }
 
@@ -868,50 +862,6 @@ fn platform_pose(x: f32) -> PhysicsPose3D {
         Point3::new(x, 1.0, 23.0),
         Quaternion::new(1.0, 0.0, 0.0, 0.0),
     )
-}
-
-/// Copies the interpolated physics pose of every body into its rendered model
-/// instance. Models use `ModelInstances` as their transform source, so physics
-/// cannot move them through `Position`/`Rotation` alone.
-fn sync_physics_models(world: &World, commands: &mut Commands) {
-    let Some(bodies) = world.get_component_store::<RigidBody3D>() else {
-        return;
-    };
-    let Some(positions) = world.get_component_store::<Position>() else {
-        return;
-    };
-    let Some(rotations) = world.get_component_store::<Rotation>() else {
-        return;
-    };
-    let Some(instances) = world.get_component_store::<ModelInstances>() else {
-        return;
-    };
-
-    let entities: Vec<Entity> = world.entities().collect();
-    for entity in entities {
-        if bodies.get_component(entity.index).is_none() {
-            continue;
-        }
-        let (Some(position), Some(rotation)) = (
-            positions.get_component(entity.index),
-            rotations.get_component(entity.index),
-        ) else {
-            continue;
-        };
-        let Some(source) = instances.get_component(entity.index) else {
-            continue;
-        };
-
-        let mut updated = source.clone();
-        let Some(transform) = updated.0.values_mut().next() else {
-            continue;
-        };
-        transform.position = Vector3::new(position.0.x, position.0.y, position.0.z);
-        transform.rotation = rotation.0;
-
-        commands.attach_component(&entity, updated);
-        commands.attach_component(&entity, ModelDirty(true));
-    }
 }
 
 #[ignit::main]

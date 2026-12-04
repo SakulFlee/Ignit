@@ -172,6 +172,8 @@ pub struct Collider3D {
     pub density: f32,
     pub friction_combine: CombineRule3D,
     pub restitution_combine: CombineRule3D,
+    /// Opts into contact-force events above this threshold, in newtons.
+    pub contact_force_threshold: Option<f32>,
 }
 
 impl Default for Collider3D {
@@ -186,6 +188,7 @@ impl Default for Collider3D {
             density: 1.0,
             friction_combine: CombineRule3D::Average,
             restitution_combine: CombineRule3D::Average,
+            contact_force_threshold: None,
         }
     }
 }
@@ -215,6 +218,15 @@ impl Collider3D {
 
     pub fn with_restitution(mut self, restitution: f32) -> Self {
         self.restitution = restitution;
+        self
+    }
+
+    /// Reports [`ContactEvent3D`](crate::ContactEvent3D) when the contact force
+    /// exceeds `threshold` newtons.
+    ///
+    /// Start/stop collision events are always reported and do not need this.
+    pub fn with_contact_force_events(mut self, threshold: f32) -> Self {
+        self.contact_force_threshold = Some(threshold.max(0.0));
         self
     }
 
@@ -295,6 +307,141 @@ pub struct KinematicTarget3D {
 impl KinematicTarget3D {
     pub fn new(pose: PhysicsPose3D) -> Self {
         Self { pose }
+    }
+}
+
+/// Automatic step-over tuning for [`CharacterController3D`].
+///
+/// All distances are absolute metres. Rapier's own defaults are relative to the
+/// character's size; the engine uses metres so a setting reads the same for
+/// every character.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoStep3D {
+    /// Tallest obstacle the character can step onto.
+    pub max_height: f32,
+    /// Free width that must remain beyond a step for it to be taken.
+    pub min_width: f32,
+    /// Whether the character can also step onto dynamic bodies.
+    pub include_dynamic_bodies: bool,
+}
+
+impl Default for AutoStep3D {
+    fn default() -> Self {
+        Self {
+            max_height: 0.35,
+            min_width: 0.5,
+            include_dynamic_bodies: true,
+        }
+    }
+}
+
+/// Moves a kinematic body as a first- or third-person character.
+///
+/// The entity needs a [`RigidBody3D::kinematic`] body and a [`Collider3D`]; the
+/// controller is ignored for any other body kind. It resolves slopes, steps,
+/// and gravity against solid geometry before the normal simulation step, so it
+/// pushes dynamic bodies without being pushed around by them.
+///
+/// [`CharacterController3D::desired_velocity`] is the horizontal movement
+/// intent. Gravity and jumps add a separate vertical velocity on top of its `y`
+/// component. [`Velocity3D`] is not applied to characters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CharacterController3D {
+    /// Horizontal velocity intent for this frame, in metres per second.
+    pub desired_velocity: Vector3<f32>,
+    /// Gap kept between the character and obstacles, in metres.
+    pub offset: f32,
+    /// Whether the character slides along obstacles instead of stopping.
+    pub slide: bool,
+    /// Automatic step-over. `None` disables stepping.
+    pub autostep: Option<AutoStep3D>,
+    /// Ground snap distance in metres. `None` disables snapping.
+    pub snap_to_ground: Option<f32>,
+    /// Steepest climbable slope in degrees.
+    pub max_slope_climb_angle: f32,
+    /// Slope angle in degrees above which the character slides back down.
+    pub min_slope_slide_angle: f32,
+    /// Multiplier for world gravity. `0.0` floats.
+    pub gravity_scale: f32,
+    /// Take-off speed of a jump, in metres per second.
+    pub jump_speed: f32,
+}
+
+impl Default for CharacterController3D {
+    fn default() -> Self {
+        Self {
+            desired_velocity: Vector3::new(0.0, 0.0, 0.0),
+            offset: 0.01,
+            slide: true,
+            autostep: Some(AutoStep3D::default()),
+            snap_to_ground: Some(0.3),
+            max_slope_climb_angle: 45.0,
+            min_slope_slide_angle: 40.0,
+            gravity_scale: 1.0,
+            jump_speed: 5.0,
+        }
+    }
+}
+
+impl CharacterController3D {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_desired_velocity(mut self, velocity: Vector3<f32>) -> Self {
+        self.desired_velocity = velocity;
+        self
+    }
+
+    pub fn without_autostep(mut self) -> Self {
+        self.autostep = None;
+        self
+    }
+
+    pub fn with_autostep(mut self, autostep: AutoStep3D) -> Self {
+        self.autostep = Some(autostep);
+        self
+    }
+
+    pub fn with_slopes(mut self, climb_angle: f32, slide_angle: f32) -> Self {
+        self.max_slope_climb_angle = climb_angle;
+        self.min_slope_slide_angle = slide_angle;
+        self
+    }
+
+    pub fn with_gravity_scale(mut self, scale: f32) -> Self {
+        self.gravity_scale = scale;
+        self
+    }
+
+    pub fn with_jump_speed(mut self, speed: f32) -> Self {
+        self.jump_speed = speed.max(0.0);
+        self
+    }
+}
+
+/// Asks a [`CharacterController3D`] to jump on the next simulation step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JumpRequest3D;
+
+/// The result of a [`CharacterController3D`]'s last completed step.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CharacterState3D {
+    /// The character is standing on a floor.
+    pub grounded: bool,
+    /// Vertical velocity in metres per second, positive up.
+    pub vertical_velocity: f32,
+    /// The character slides down a slope steeper than its slide angle.
+    pub is_sliding_down_slope: bool,
+}
+
+impl CharacterState3D {
+    pub fn new(grounded: bool, vertical_velocity: f32, is_sliding_down_slope: bool) -> Self {
+        Self {
+            grounded,
+            vertical_velocity,
+            is_sliding_down_slope,
+        }
     }
 }
 

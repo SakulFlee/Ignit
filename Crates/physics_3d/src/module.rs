@@ -2,15 +2,18 @@
 
 use cgmath::{Point3, Vector3};
 use ignit_app::Module;
-use ignit_ecs::{Commands, ComponentAccess, System, World};
-use ignit_ecs_bridge::{DeltaTime, Position, Rotation};
+use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
+use ignit_ecs_bridge::{
+    DeltaTime, ModelDirty, ModelInstanceSelector3D, ModelInstances, Position, Rotation,
+};
 use ignit_physics::{FixedStep, PhysicsPose3D};
 use wgpu::{Device, Queue};
 
 use crate::components::{
-    Collider3D, KinematicTarget3D, PhysicsPose3DComponent, RigidBody3D, TeleportRequest3D,
-    Velocity3D,
+    CharacterController3D, CharacterState3D, Collider3D, JumpRequest3D, KinematicTarget3D,
+    PhysicsPose3DComponent, RigidBody3D, TeleportRequest3D, Velocity3D,
 };
+use crate::events::{CollisionEvent3D, ContactEvent3D};
 use crate::world::PhysicsWorld3D;
 
 /// Installs a [`PhysicsWorld3D`] and the system that advances it.
@@ -53,6 +56,8 @@ impl Module for PhysicsModule3D {
         *physics.clock_mut() = FixedStep::new(self.rate_hz);
 
         ecs.insert_resource(physics);
+        ecs.insert_resource(Events::<CollisionEvent3D>::new());
+        ecs.insert_resource(Events::<ContactEvent3D>::new());
 
         vec![Box::new(PhysicsSystem3D::new())]
     }
@@ -71,7 +76,12 @@ impl PhysicsSystem3D {
                 .writes::<PhysicsWorld3D>()
                 .writes::<Position>()
                 .writes::<Rotation>()
-                .writes::<PhysicsPose3DComponent>(),
+                .writes::<PhysicsPose3DComponent>()
+                .writes::<CharacterState3D>()
+                .writes::<ModelInstances>()
+                .writes::<ModelDirty>()
+                .writes::<Events<CollisionEvent3D>>()
+                .writes::<Events<ContactEvent3D>>(),
         }
     }
 }
@@ -92,17 +102,39 @@ impl System for PhysicsSystem3D {
         let physics = &mut *physics;
 
         register_bodies(world, physics, commands);
-        prepare_bodies(world, physics, commands);
 
         let frame_time = world
             .get_resource::<DeltaTime>()
             .map_or(0.0, |delta| delta.0 as f32);
         let steps = physics.clock_mut().advance(frame_time);
+
+        prepare_bodies(world, physics, commands, steps);
         for _ in 0..steps {
             physics.step();
         }
 
+        publish_events(world, physics);
         writeback_poses(world, physics);
+        writeback_characters(world, physics);
+    }
+}
+
+fn publish_events(world: &World, physics: &PhysicsWorld3D) {
+    let collisions = physics.drain_collision_events();
+    let contacts = physics.drain_contact_events();
+
+    if let Some(mut events) = world.get_resource_mut::<Events<CollisionEvent3D>>() {
+        events.clear();
+        for event in collisions {
+            events.send(event);
+        }
+    }
+
+    if let Some(mut events) = world.get_resource_mut::<Events<ContactEvent3D>>() {
+        events.clear();
+        for event in contacts {
+            events.send(event);
+        }
     }
 }
 
@@ -155,11 +187,18 @@ fn register_bodies(world: &World, physics: &mut PhysicsWorld3D, commands: &mut C
     }
 }
 
-fn prepare_bodies(world: &World, physics: &mut PhysicsWorld3D, commands: &mut Commands) {
+fn prepare_bodies(
+    world: &World,
+    physics: &mut PhysicsWorld3D,
+    commands: &mut Commands,
+    steps: u32,
+) {
     let entities: Vec<_> = world.entities().collect();
     let teleports = world.get_component_store::<TeleportRequest3D>();
     let targets = world.get_component_store::<KinematicTarget3D>();
     let velocities = world.get_component_store::<Velocity3D>();
+
+    prepare_characters(world, physics, commands, &entities, steps);
 
     for entity in &entities {
         if let Some(request) = teleports
@@ -179,11 +218,92 @@ fn prepare_bodies(world: &World, physics: &mut PhysicsWorld3D, commands: &mut Co
     }
 
     for entity in &entities {
+        if physics.is_character(*entity) {
+            continue;
+        }
+
         if let Some(velocity) = velocities
             .as_ref()
             .and_then(|store| store.get_component(entity.index))
         {
             physics.set_velocity(*entity, velocity.linear, velocity.angular);
+        }
+    }
+}
+
+fn prepare_characters(
+    world: &World,
+    physics: &mut PhysicsWorld3D,
+    commands: &mut Commands,
+    entities: &[Entity],
+    steps: u32,
+) {
+    let controllers = world.get_component_store::<CharacterController3D>();
+    let states = world.get_component_store::<CharacterState3D>();
+    let jumps = world.get_component_store::<JumpRequest3D>();
+
+    let mut active = Vec::new();
+    for entity in entities {
+        let Some(config) = controllers
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+        else {
+            continue;
+        };
+
+        if !physics.set_character_controller(*entity, *config) {
+            continue;
+        }
+        active.push(*entity);
+
+        if states
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .is_none()
+        {
+            commands.attach_component(entity, CharacterState3D::default());
+        }
+    }
+
+    for entity in physics.character_entities().collect::<Vec<_>>() {
+        if active.contains(&entity) {
+            continue;
+        }
+        physics.clear_character_controller(entity);
+        commands.detach_component::<CharacterState3D>(&entity);
+    }
+
+    if steps == 0 {
+        return;
+    }
+
+    for entity in entities {
+        if jumps
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .is_some()
+        {
+            physics.request_jump(*entity);
+            commands.detach_component::<JumpRequest3D>(entity);
+        }
+    }
+}
+
+fn writeback_characters(world: &World, physics: &PhysicsWorld3D) {
+    let entities: Vec<_> = world.entities().collect();
+    let Some(mut states) = world.get_component_store_mut::<CharacterState3D>() else {
+        return;
+    };
+
+    for entity in entities {
+        let Some(state) = physics.character_state(entity) else {
+            continue;
+        };
+
+        if let Some(current) = states.get_component_mut(entity.index) {
+            *current = state;
+        } else {
+            states.get_mut_store().attach(entity.index, state);
         }
     }
 }
@@ -198,6 +318,9 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld3D) {
     };
     let mut positions = world.get_component_store_mut::<Position>();
     let mut rotations = world.get_component_store_mut::<Rotation>();
+    let mut instances = world.get_component_store_mut::<ModelInstances>();
+    let selectors = world.get_component_store::<ModelInstanceSelector3D>();
+    let mut dirty = world.get_component_store_mut::<ModelDirty>();
 
     for entity in entities {
         let Some(pose) = physics.pose(entity) else {
@@ -229,6 +352,44 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld3D) {
             .and_then(|store| store.get_component_mut(entity.index))
         {
             *rotation = Rotation(render.rotation);
+        }
+
+        // Model entities render from ModelInstances, not Position/Rotation.
+        // Write the selected instance (lowest ULID by default) and only mark
+        // the model dirty when the pose actually changed.
+        if let Some(instance_store) = instances.as_mut()
+            && let Some(model_instances) = instance_store.get_component_mut(entity.index)
+        {
+            let selected = selectors
+                .as_ref()
+                .and_then(|store| store.get_component(entity.index))
+                .and_then(|selector| selector.0);
+            let key = selected
+                .filter(|key| model_instances.0.contains_key(key))
+                .or_else(|| model_instances.0.keys().min().copied());
+
+            if let Some(key) = key
+                && let Some(transform) = model_instances.0.get_mut(&key)
+            {
+                let changed = transform.position
+                    != Vector3::new(render.position.x, render.position.y, render.position.z)
+                    || transform.rotation != render.rotation;
+
+                if changed {
+                    transform.position =
+                        Vector3::new(render.position.x, render.position.y, render.position.z);
+                    transform.rotation = render.rotation;
+
+                    if let Some(store) = dirty.as_mut() {
+                        match store.get_component_mut(entity.index) {
+                            Some(flag) => flag.0 = true,
+                            None => {
+                                store.get_mut_store().attach(entity.index, ModelDirty(true));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
