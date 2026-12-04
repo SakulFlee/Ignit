@@ -36,6 +36,18 @@ const HELP_WINDOW_ID: &str = "debug_help_window";
 const MOBILE_ROOT_ID: &str = "debug_next_mobile_root";
 const MOBILE_BUTTON_ID: &str = "debug_next_mobile_toggle";
 const MOBILE_TOGGLE_ACTION: &str = "debug_next_mobile_toggle";
+
+/// Window IDs of the five debug panels, in toolbar order.
+///
+/// Editors that host the panels in their own dock use these IDs to place and
+/// reparent the existing floating windows.
+pub const EDITOR_PANEL_IDS: [&str; 5] = [
+    PANEL_ID,
+    console::WINDOW_ID,
+    rendering::WINDOW_ID,
+    animation::WINDOW_ID,
+    ecs::WINDOW_ID,
+];
 /// One slot per selectable series, hidden until it is pinned.
 const GRAPH_SLOTS: usize = ignit_ecs_bridge::TIMING_STAGES.len() + 2;
 /// Bars drawn per series. Longer windows are aggregated into this many
@@ -1870,6 +1882,14 @@ fn raise_panel(world: &mut World, panel: Entity) {
 }
 
 fn set_visible(world: &mut World, root: Entity, visible: bool) {
+    // Docked panels are shown and hidden by the dock/tabs, not by the debug
+    // overlay's floating-window visibility.
+    if world
+        .get_component_store::<ignit_ui::UiDocked>()
+        .is_some_and(|store| store.get_component(root.index).is_some())
+    {
+        return;
+    }
     let Some(mut style) = world
         .get_component_store::<UiStyle>()
         .and_then(|store| store.get_component(root.index).cloned())
