@@ -22,6 +22,12 @@ jobs:
         run: bash .forgejo/ci/check-ui-f16.sh
       - name: 🧱 UI example smoke builds
         run: cargo check -p template_ui -p template_all_in_one -p template_minimal_3d -p template_minimal_2d
+      - name: 🧲 Physics feature combinations
+        run: |
+          cargo check -p ignit --no-default-features
+          cargo check -p ignit --features physics2d
+          cargo check -p ignit --features physics3d
+          cargo check -p ignit --features "physics2d physics3d"
   test:
     runs-on: ubuntu-latest
     needs: lint

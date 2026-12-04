@@ -40,6 +40,12 @@ jobs:
         run: bash .forgejo/ci/check-ui-f16.sh
       - name: Check UI examples
         run: cargo check -p template_ui -p template_all_in_one -p template_minimal_3d -p template_minimal_2d
+      - name: Check physics feature combinations
+        run: |
+          cargo check -p ignit --no-default-features
+          cargo check -p ignit --features physics2d
+          cargo check -p ignit --features physics3d
+          cargo check -p ignit --features "physics2d physics3d"
       - name: Check formatting
         id: fmt
         run: cargo fmt --all -- --check
