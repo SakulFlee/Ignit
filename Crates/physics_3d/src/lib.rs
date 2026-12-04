@@ -33,8 +33,8 @@ pub mod module;
 pub mod world;
 
 pub use components::{
-    Collider3D, ColliderShape3D, KinematicTarget3D, PhysicsPose3DComponent, RigidBody3D,
-    TeleportRequest3D, Velocity3D,
+    Collider3D, ColliderShape3D, CombineRule3D, KinematicTarget3D, PhysicsMaterial3D,
+    PhysicsPose3DComponent, RigidBody3D, TeleportRequest3D, Velocity3D,
 };
 pub use module::{PhysicsModule3D, PhysicsSystem3D};
 pub use world::PhysicsWorld3D;
