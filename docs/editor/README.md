@@ -24,9 +24,10 @@ active document by the shell.
 
 `EditorAppSettings::toggle_key` turns the editor into an in-game overlay, like
 the debug UI. The templates add it after `DebugUiModule` and start it hidden on
-`F8`; `manage_debug_ui` shows the regular debug panels alongside the editor, and
-the toolbar `Debug` button toggles them. Hiding the editor restores the game's
-active camera and the full-window render viewport.
+`F8`; the toolbar `Debug` button toggles the regular debug panels on demand.
+Hiding the editor restores the game's active camera, its authored aspect, the
+cursor grab state, the adaptive render scale, and the full-window render
+viewport.
 
 When the editor starts visible (the standalone `Examples/editor`), it reparents
 the five debug panel windows into its own root and docks them as bottom tabs
