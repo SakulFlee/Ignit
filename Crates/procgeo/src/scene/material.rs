@@ -23,7 +23,7 @@ fn mat_texture_usages() -> TextureUsages {
     TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SceneMaterial {
     Color {
         albedo: [f32; 4],

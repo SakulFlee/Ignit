@@ -12,10 +12,12 @@ input.
 | `ignit_ui_text` | cosmic-text shaping, RON-independent text cache, R8 alpha atlas, editing model |
 | `ignit_ui_render` | wgpu batching, scissor clipping, textures, glyphs, `UiLayerRenderer`, UI phase |
 | `ignit_app` | `UiSchedule`/`UiSystem` hook and generic input capture |
+| `ignit_editor` | Headless editor shell: documents, selection, properties, panels, snapshot undo/redo |
+| `ignit_ui_editor` | WYSIWYG `.ui.ron` editor: outliner, canvas, inspector, theme editor, docking |
 | `ignit_debug_ui` | ECS-native debug overlay: panels, editor widgets, mobile toggle |
 
-The facade re-exports them as `ignit::ui`, `ignit::ui_text`, and
-`ignit::ui_render`.
+The facade re-exports them as `ignit::ui`, `ignit::ui_text`,
+`ignit::ui_render`, `ignit::editor`, and `ignit::ui_editor`.
 
 ## Code-authored UI
 
@@ -143,9 +145,52 @@ toggle/checkbox, slider, progress, single- and multi-line text editing with
 clipboard, dropdown, tabs, collapsible, scroll list, a resizable floating
 window, modal, sparkline, and notifications.
 
-## Known limits in v1.7
+## Editor and docking (v1.8)
 
-- Docking, tabs in the editor sense, and 3D viewport shrink are v1.8.
+`ignit_editor` is a headless shell. Editors implement `EditorDocument` for their
+own model; the shell owns the document list, selection, outliner, property
+descriptors, panel registry, project layout, and snapshot-based undo/redo.
+
+`ignit_ui_editor` implements that trait for `UiDocument` and is built with the
+same UI stack as the game. The preview uses `spawn_document`, so the editor and
+the running game materialize documents through the same path. Register
+`UiRenderModule` before `UiEditorModule`; the unified app lives in
+`Examples/editor`.
+
+Dock layouts are a `UiDockLayout` tree of `Split`, `Tabs`, and `Leaf` nodes.
+`Leaf { window: None }` is the scene viewport. Docking is opt-in: insert or
+enable a `UiDockState`; otherwise floating windows keep the full-window scene
+path and the debug overlay keeps its floating layout. The UI phase publishes
+`UiViewportRect`, `ignit_ui_render` converts it to the physical `SceneViewport`
+resource, and `ignit_app` applies the camera aspect and the renderer viewport.
+The surface outside an inset viewport is cleared to the active theme's `bg`
+colour.
+
+```rust
+use ignit::ui::{UiDockAxis, UiDockLayout, UiDockNode, UiDockState};
+
+let layout = UiDockLayout::new(UiDockNode::split_with(
+    UiDockAxis::Horizontal,
+    0.22,
+    UiDockNode::tabs(["outliner", "themes"]),
+    UiDockNode::split_with(
+        UiDockAxis::Horizontal,
+        0.76,
+        UiDockNode::viewport(),
+        UiDockNode::tabs(["inspector"]),
+    ),
+));
+let mut dock = UiDockState::new(layout);
+dock.host = Some("editor_root".into());
+```
+
+Drag a floating-window title onto the viewport edge or another dock panel to
+dock it, drag splitters to resize, Ctrl-click a tab to close it, and drag tabs
+to reorder. Layouts serialize with `to_ron`/`from_ron`; `restore`/`save_if_dirty`
+persist them through the file manager.
+
+## Known limits
+
 - IME composition UI, accessibility, gamepad spatial navigation, and offscreen
   damage caching are out of scope.
 - RichText spans, nine-slice widgets, and full list virtualization are not

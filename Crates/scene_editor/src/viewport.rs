@@ -1,0 +1,844 @@
+//! Reusable 3D scene viewport: preview spawning, orbit controls, and picking.
+//!
+//! The standalone scene editor and the unified editor application share this
+//! type. It owns the preview entities for the active scene document and keeps
+//! an editor camera independent from the scene's own authoring camera.
+
+use cgmath::{InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
+use ignit_ecs::{Entity, World};
+use ignit_ecs_bridge::{
+    ActiveCamera, CameraDescriptor, CameraDirty, CameraStore, LightDescriptor, LightDirty,
+    ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation,
+};
+use ignit_editor::EditorShell;
+use ignit_light::LightType;
+use ignit_procgeo::scene::{SceneBuilder, SceneShape};
+use ignit_ui::{
+    UiDimension, UiEdges, UiHandle, UiId, UiInputState, UiLayout, UiPoint, UiRect, UiStyle,
+    UiViewportRect,
+};
+
+use crate::document::SceneEditorDocument;
+
+/// Orbit camera used by the editor viewport.
+#[derive(Clone, Debug)]
+pub struct OrbitCamera {
+    pub target: Point3<f32>,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+}
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self {
+            target: Point3::new(0.0, 1.0, 0.0),
+            yaw: 0.6,
+            pitch: 0.35,
+            distance: 8.0,
+        }
+    }
+}
+
+impl OrbitCamera {
+    pub fn position(&self) -> Point3<f32> {
+        let horizontal = self.distance * self.pitch.cos();
+        Point3::new(
+            self.target.x + horizontal * self.yaw.sin(),
+            self.target.y + self.distance * self.pitch.sin(),
+            self.target.z + horizontal * self.yaw.cos(),
+        )
+    }
+}
+
+/// What a viewport click resolved to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewportPick {
+    /// A scene entity was under the pointer and is now selected.
+    Entity(String),
+    /// The click landed on empty space and cleared the selection.
+    Empty,
+}
+
+#[derive(Clone, Debug)]
+struct PreviewModel {
+    id: Option<String>,
+    descriptor: ignit_procgeo::scene::EntityDescriptor,
+    material: Option<ignit_procgeo::scene::SceneMaterial>,
+    entity: Entity,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PreviewEntities {
+    models: Vec<PreviewModel>,
+    lights: Vec<(ignit_procgeo::scene::SceneLight, Entity)>,
+    camera: Option<Entity>,
+}
+
+/// Live 3D viewport state for the scene editor.
+#[derive(Clone, Debug)]
+pub struct SceneViewport {
+    preview: PreviewEntities,
+    revision: u64,
+    pub orbit: OrbitCamera,
+    press_start: Option<UiPoint>,
+    orbit_drag: Option<UiPoint>,
+    pan_drag: Option<UiPoint>,
+}
+
+impl Default for SceneViewport {
+    fn default() -> Self {
+        Self {
+            preview: PreviewEntities::default(),
+            revision: u64::MAX,
+            orbit: OrbitCamera::default(),
+            press_start: None,
+            orbit_drag: None,
+            pan_drag: None,
+        }
+    }
+}
+
+impl SceneViewport {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks the preview stale so the next [`sync`](Self::sync) respawns it.
+    pub fn invalidate(&mut self) {
+        self.revision = u64::MAX;
+    }
+
+    /// Revision of the document currently shown in the viewport.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Rebuilds preview entities when the document revision changed.
+    pub fn sync(&mut self, world: &mut World, scene: &SceneBuilder, revision: u64) {
+        if revision == self.revision {
+            return;
+        }
+        // Keep the editor camera alive across edits: recreating it on every
+        // undo or duplicate disturbs camera realization and lighting.
+        self.revision = revision;
+
+        let built = scene.build();
+        let mut previous = std::mem::take(&mut self.preview.models);
+        let mut next = Vec::with_capacity(scene.entities.len());
+        for (entity, (mesh, material, transform)) in scene.entities.iter().zip(built) {
+            let material_spec = scene.materials.get(&entity.material).cloned();
+            if let Some(index) = previous.iter().position(|model| {
+                model.id == entity.id
+                    && model.descriptor == *entity
+                    && model.material == material_spec
+            }) {
+                next.push(previous.remove(index));
+                continue;
+            }
+            if let Some(index) = previous.iter().position(|model| model.id == entity.id) {
+                world.despawn_entity(&previous.remove(index).entity);
+            }
+            let world_entity = world.spawn_entity();
+            let label = entity
+                .label
+                .clone()
+                .or_else(|| entity.id.clone())
+                .unwrap_or_else(|| "scene entity".to_string());
+            let _ = world.attach_component(
+                &world_entity,
+                ModelDescriptor {
+                    label,
+                    mesh: std::sync::Arc::new(mesh),
+                    materials: vec![material],
+                },
+            );
+            let mut instances = ModelInstances::new();
+            instances.add_instance(transform);
+            let _ = world.attach_component(&world_entity, instances);
+            let _ = world.attach_component(&world_entity, ModelDirty(true));
+            next.push(PreviewModel {
+                id: entity.id.clone(),
+                descriptor: entity.clone(),
+                material: material_spec,
+                entity: world_entity,
+            });
+        }
+        for model in previous {
+            world.despawn_entity(&model.entity);
+        }
+        self.preview.models = next;
+
+        let lights_match = self.preview.lights.len() == scene.lights.len()
+            && self
+                .preview
+                .lights
+                .iter()
+                .zip(&scene.lights)
+                .all(|((old, _), new)| old == new);
+        if !lights_match {
+            self.despawn_lights(world);
+            for light in &scene.lights {
+                let entity = world.spawn_entity();
+                let light_type = match light.kind {
+                    ignit_procgeo::scene::SceneLightKind::Point => LightType::Point {
+                        intensity: light.intensity,
+                    },
+                    ignit_procgeo::scene::SceneLightKind::Directional => LightType::Directional {
+                        intensity: light.intensity,
+                    },
+                    ignit_procgeo::scene::SceneLightKind::Spot => LightType::Spot {
+                        intensity: light.intensity,
+                        inner_cone_angle: light.inner_cone_angle,
+                        outer_cone_angle: light.outer_cone_angle,
+                    },
+                };
+                let _ = world.attach_component(
+                    &entity,
+                    LightDescriptor {
+                        light_type,
+                        color: Vector3::new(light.color[0], light.color[1], light.color[2]),
+                        direction: Vector3::new(
+                            light.direction[0],
+                            light.direction[1],
+                            light.direction[2],
+                        )
+                        .normalize(),
+                        range: light.range,
+                    },
+                );
+                let _ = world.attach_component(
+                    &entity,
+                    Position(Point3::new(
+                        light.position[0],
+                        light.position[1],
+                        light.position[2],
+                    )),
+                );
+                let _ = world.attach_component(&entity, LightDirty(true));
+                self.preview.lights.push((light.clone(), entity));
+            }
+        }
+
+        if self.preview.camera.is_some() {
+            self.update_camera(world);
+            return;
+        }
+        let camera_position = self.orbit.position();
+        let direction = (self.orbit.target - camera_position).normalize();
+        let rotation = look_rotation(direction);
+        let camera = world.spawn_entity();
+        let _ = world.attach_component(
+            &camera,
+            CameraDescriptor {
+                label: "Scene editor camera".into(),
+                aspect: 16.0 / 9.0,
+                fovy: Rad(45_f32.to_radians()),
+                projection_mode: Default::default(),
+                ortho_height: 10.0,
+                near: 0.1,
+                far: 500.0,
+                global_gamma: 2.2,
+            },
+        );
+        let _ = world.attach_component(&camera, Position(camera_position));
+        let _ = world.attach_component(&camera, Rotation(rotation));
+        let _ = world.attach_component(&camera, CameraDirty(true));
+        world.insert_resource(ActiveCamera(camera));
+        self.preview.camera = Some(camera);
+    }
+
+    /// Applies orbit changes to the preview camera.
+    pub fn update_camera(&mut self, world: &mut World) {
+        let Some(entity) = self.preview.camera else {
+            return;
+        };
+        let position = self.orbit.position();
+        let direction = (self.orbit.target - position).normalize();
+        let rotation = look_rotation(direction);
+        let current = (
+            world
+                .get_component_store::<Position>()
+                .and_then(|store| store.get_component(entity.index).copied()),
+            world
+                .get_component_store::<Rotation>()
+                .and_then(|store| store.get_component(entity.index).copied()),
+        );
+        if current == (Some(Position(position)), Some(Rotation(rotation))) {
+            return;
+        }
+        let _ = world.attach_component(&entity, Position(position));
+        let _ = world.attach_component(&entity, Rotation(rotation));
+        let _ = world.attach_component(&entity, CameraDirty(true));
+    }
+
+    /// Moves the orbit target to the current outliner selection and frames it.
+    ///
+    /// Returns `false` when nothing frameable is selected.
+    pub fn focus_selection(&mut self, world: &World) -> bool {
+        let Some((position, radius)) = selected_focus(world) else {
+            return false;
+        };
+        self.orbit.target = position;
+        self.orbit.distance = (radius * 3.0).clamp(1.0, 100.0);
+        true
+    }
+
+    /// Pans the orbit target in the camera plane.
+    fn pan(&mut self, dx: f32, dy: f32) {
+        let position = self.orbit.position();
+        let forward = (self.orbit.target - position).normalize();
+        let mut right = forward.cross(Vector3::unit_y());
+        if right.magnitude2() < 1.0e-6 {
+            right = Vector3::unit_z();
+        } else {
+            right = right.normalize();
+        }
+        let up = right.cross(forward).normalize();
+        let scale = self.orbit.distance * 0.0015;
+        self.orbit.target += (-right * dx + up * dy) * scale;
+    }
+
+    /// Removes scene geometry while keeping the editor camera alive.
+    ///
+    /// Used by hosts that show a non-scene document in the same viewport.
+    pub fn hide_content(&mut self, world: &mut World) {
+        self.despawn_models(world);
+        self.despawn_lights(world);
+        self.revision = u64::MAX;
+    }
+
+    /// Removes every preview entity, including the camera.
+    pub fn clear(&mut self, world: &mut World) {
+        self.hide_content(world);
+        if let Some(camera) = self.preview.camera.take() {
+            world.despawn_entity(&camera);
+        }
+    }
+
+    fn despawn_models(&mut self, world: &mut World) {
+        for model in self.preview.models.drain(..) {
+            world.despawn_entity(&model.entity);
+        }
+    }
+
+    fn despawn_lights(&mut self, world: &mut World) {
+        for (_, entity) in self.preview.lights.drain(..) {
+            world.despawn_entity(&entity);
+        }
+    }
+
+    /// Handles zoom, orbit, and picking for the active viewport rectangle.
+    ///
+    /// A click selects; a left-button drag orbits. This avoids relying on Alt,
+    /// which many window managers reserve for moving the window. Alt-drag also
+    /// still works when the platform delivers it.
+    pub fn handle_input(
+        &mut self,
+        world: &mut World,
+        input: &UiInputState,
+    ) -> Option<ViewportPick> {
+        let viewport = world
+            .get_resource::<UiViewportRect>()
+            .map(|viewport| *viewport)
+            .unwrap_or_default()
+            .rect()
+            .unwrap_or_default();
+        let over_window = ignit_ui::window_at(world, input.pointer).is_some();
+        if input.wheel.y.abs() > 0.01 && !over_window && viewport.contains(input.pointer) {
+            // Positive wheel is scroll-down on the platforms winit reports,
+            // so scrolling down zooms out.
+            self.orbit.distance = (self.orbit.distance
+                * if input.wheel.y > 0.0 { 1.1 } else { 0.9 })
+            .clamp(0.5, 200.0);
+        }
+        if input.primary_pressed && !over_window && viewport.contains(input.pointer) {
+            self.press_start = Some(input.pointer);
+        }
+        if input.secondary_pressed && !over_window && viewport.contains(input.pointer) {
+            self.orbit_drag = Some(input.pointer);
+        }
+        if input.primary_down {
+            if let Some(start) = self.press_start {
+                let dx = input.pointer.x - start.x;
+                let dy = input.pointer.y - start.y;
+                if dx * dx + dy * dy > 9.0 {
+                    self.press_start = None;
+                    self.pan_drag = Some(start);
+                }
+            }
+            if let Some(last) = self.pan_drag {
+                self.pan(input.pointer.x - last.x, input.pointer.y - last.y);
+                self.pan_drag = Some(input.pointer);
+            }
+        }
+        if input.secondary_down
+            && let Some(last) = self.orbit_drag
+        {
+            let dx = input.pointer.x - last.x;
+            let dy = input.pointer.y - last.y;
+            self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
+            self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
+            self.orbit_drag = Some(input.pointer);
+        }
+        if input.primary_released {
+            let click = self.press_start.take();
+            self.pan_drag = None;
+            if let Some(point) = click {
+                return Some(select_at(world, &viewport, point));
+            }
+        }
+        if input.secondary_released {
+            self.orbit_drag = None;
+        }
+        None
+    }
+
+    /// Projects the selected entity or light into the viewport marker.
+    pub fn update_marker(&self, world: &mut World, marker_id: &str) {
+        let Some(handle) = UiHandle::find(world, &UiId::from(marker_id)) else {
+            return;
+        };
+        let Some(position) = selected_position(world) else {
+            set_marker_visible(world, &handle, false);
+            return;
+        };
+        let viewport = world
+            .get_resource::<UiViewportRect>()
+            .map(|viewport| *viewport)
+            .unwrap_or_default()
+            .rect()
+            .unwrap_or_default();
+        let Some(camera) = ({
+            world.get_resource::<ActiveCamera>().and_then(|active| {
+                let store = world.get_resource::<CameraStore>()?;
+                store.get(active.0.index).cloned()
+            })
+        }) else {
+            set_marker_visible(world, &handle, false);
+            return;
+        };
+        let camera = camera.read().ok();
+        let Some(camera) = camera else {
+            set_marker_visible(world, &handle, false);
+            return;
+        };
+        let clip = *camera.perspective_view_projection_matrix()
+            * Vector4::new(position.x, position.y, position.z, 1.0);
+        if clip.w <= 0.0 {
+            set_marker_visible(world, &handle, false);
+            return;
+        }
+        let ndc = Vector3::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
+        let x = viewport.x + (ndc.x * 0.5 + 0.5) * viewport.width;
+        let y = viewport.y + (0.5 - ndc.y * 0.5) * viewport.height;
+        let target = UiLayout::default()
+            .absolute()
+            .inset(UiEdges {
+                left: UiDimension::Length(x - 9.0),
+                right: UiDimension::Auto,
+                top: UiDimension::Length(y - 9.0),
+                bottom: UiDimension::Auto,
+            })
+            .size(18.0, 18.0);
+        handle.set_layout(world, target);
+        set_marker_visible(world, &handle, true);
+    }
+}
+
+fn select_at(world: &mut World, viewport: &UiRect, point: UiPoint) -> ViewportPick {
+    match pick_entity(world, viewport, point) {
+        Some(id) => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.select_one(id.clone());
+            }
+            ViewportPick::Entity(id)
+        }
+        None => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.select(ignit_editor::Selection::none());
+            }
+            ViewportPick::Empty
+        }
+    }
+}
+
+/// Builds a roll-free camera rotation for `direction`.
+///
+/// The engine camera uses local `+X` as forward, `+Y` as up, and `+Z` as right
+/// (`compute_view_projection_matrix_from_rotation`). Building the basis from a
+/// world-up vector keeps the horizon level, unlike a shortest-arc rotation.
+fn look_rotation(direction: Vector3<f32>) -> cgmath::Quaternion<f32> {
+    let forward = direction.normalize();
+    let mut right = forward.cross(Vector3::unit_y());
+    if right.magnitude2() < 1.0e-6 {
+        right = Vector3::unit_z();
+    } else {
+        right = right.normalize();
+    }
+    let up = right.cross(forward).normalize();
+    cgmath::Quaternion::from(cgmath::Matrix3::from_cols(forward, up, right))
+}
+
+fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
+    let camera = {
+        let active = world.get_resource::<ActiveCamera>()?;
+        let store = world.get_resource::<CameraStore>()?;
+        store.get(active.0.index)?.clone()
+    };
+    let camera = camera.read().ok()?;
+    let inverse = camera
+        .perspective_view_projection_matrix()
+        .invert()
+        .unwrap_or(Matrix4::from_scale(1.0));
+    let x = ((pointer.x - viewport.x) / viewport.width.max(1.0)) * 2.0 - 1.0;
+    let y = 1.0 - ((pointer.y - viewport.y) / viewport.height.max(1.0)) * 2.0;
+    let near = inverse * Vector4::new(x, y, 0.0, 1.0);
+    let far = inverse * Vector4::new(x, y, 1.0, 1.0);
+    let near = near / near.w;
+    let far = far / far.w;
+    let origin = camera.position();
+    let direction =
+        (Point3::new(far.x, far.y, far.z) - Point3::new(near.x, near.y, near.z)).normalize();
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<SceneEditorDocument>()?;
+    let mut best = None;
+    for (index, entity) in document.scene().entities.iter().enumerate() {
+        let position = Point3::new(
+            entity.transform.position[0],
+            entity.transform.position[1],
+            entity.transform.position[2],
+        );
+        let rotation = cgmath::Quaternion::new(
+            entity.transform.rotation[3],
+            entity.transform.rotation[0],
+            entity.transform.rotation[1],
+            entity.transform.rotation[2],
+        );
+        let scale = Vector3::new(
+            entity.transform.scale[0].abs().max(1.0e-4),
+            entity.transform.scale[1].abs().max(1.0e-4),
+            entity.transform.scale[2].abs().max(1.0e-4),
+        );
+        let inverse = rotation.conjugate();
+        let local_origin = inverse * (origin - position);
+        let local_direction = inverse * direction;
+        let local_origin = Vector3::new(
+            local_origin.x / scale.x,
+            local_origin.y / scale.y,
+            local_origin.z / scale.z,
+        );
+        let local_direction = Vector3::new(
+            local_direction.x / scale.x,
+            local_direction.y / scale.y,
+            local_direction.z / scale.z,
+        );
+        let half = shape_extents(&entity.shape);
+        if let Some(along) = ray_aabb(local_origin, local_direction, -half, half)
+            && best
+                .as_ref()
+                .is_none_or(|(best_along, _)| along < *best_along)
+        {
+            best = Some((
+                along,
+                entity
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| format!("entity_{index}")),
+            ));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// Half-extents of the shape's local bounding box.
+fn shape_extents(shape: &SceneShape) -> Vector3<f32> {
+    const THIN: f32 = 0.01;
+    match shape {
+        SceneShape::Plane { size, .. } => Vector3::new(size[0] * 0.5, THIN, size[1] * 0.5),
+        SceneShape::Box { size } => Vector3::new(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5),
+        SceneShape::UvSphere { radius, .. } | SceneShape::Icosphere { radius, .. } => {
+            Vector3::new(*radius, *radius, *radius)
+        }
+        SceneShape::Cylinder { radius, height, .. } | SceneShape::Cone { radius, height, .. } => {
+            Vector3::new(*radius, height * 0.5, *radius)
+        }
+        SceneShape::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => {
+            let radius = *major_radius + *minor_radius;
+            Vector3::new(radius, *minor_radius, radius)
+        }
+        SceneShape::Capsule { radius, height, .. } => {
+            Vector3::new(*radius, height * 0.5 + *radius, *radius)
+        }
+        SceneShape::Disk { radius, .. } => Vector3::new(*radius, THIN, *radius),
+        SceneShape::Grid { width, depth, .. } => Vector3::new(width * 0.5, THIN, depth * 0.5),
+    }
+}
+
+/// Slab test in the entity's local space. Returns the ray parameter.
+fn ray_aabb(
+    origin: Vector3<f32>,
+    direction: Vector3<f32>,
+    min: Vector3<f32>,
+    max: Vector3<f32>,
+) -> Option<f32> {
+    let mut t_min = f32::NEG_INFINITY;
+    let mut t_max = f32::INFINITY;
+    for axis in 0..3 {
+        let o = origin[axis];
+        let d = direction[axis];
+        if d.abs() < 1.0e-8 {
+            if o < min[axis] || o > max[axis] {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let mut t1 = (min[axis] - o) * inv;
+        let mut t2 = (max[axis] - o) * inv;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        t_min = t_min.max(t1);
+        t_max = t_max.min(t2);
+        if t_min > t_max {
+            return None;
+        }
+    }
+    (t_max >= 0.0).then_some(t_min.max(0.0))
+}
+
+fn shape_radius(shape: &SceneShape) -> f32 {
+    match shape {
+        SceneShape::Plane { size, .. } => size[0].max(size[1]) * 0.5,
+        SceneShape::Box { size } => Vector3::new(size[0], size[1], size[2]).magnitude() * 0.5,
+        SceneShape::UvSphere { radius, .. }
+        | SceneShape::Icosphere { radius, .. }
+        | SceneShape::Cylinder { radius, .. }
+        | SceneShape::Cone { radius, .. }
+        | SceneShape::Capsule { radius, .. }
+        | SceneShape::Disk { radius, .. } => *radius,
+        SceneShape::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => *major_radius + *minor_radius,
+        SceneShape::Grid { width, depth, .. } => (*width).max(*depth) * 0.5,
+    }
+}
+
+fn selected_focus(world: &World) -> Option<(Point3<f32>, f32)> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<SceneEditorDocument>()?;
+    shell.selection().primary()?;
+    if let Some(index) = document.selected_entity() {
+        let entity = document.entity(index)?;
+        let radius = shape_radius(&entity.shape)
+            * entity
+                .transform
+                .scale
+                .iter()
+                .copied()
+                .fold(1.0_f32, f32::max);
+        return Some((
+            Point3::new(
+                entity.transform.position[0],
+                entity.transform.position[1],
+                entity.transform.position[2],
+            ),
+            radius.max(0.25),
+        ));
+    }
+    if let Some(index) = document.selected_light() {
+        let light = &document.scene().lights[index];
+        return Some((
+            Point3::new(light.position[0], light.position[1], light.position[2]),
+            1.0,
+        ));
+    }
+    None
+}
+
+fn selected_position(world: &World) -> Option<Point3<f32>> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<SceneEditorDocument>()?;
+    shell.selection().primary()?;
+    if let Some(index) = document.selected_entity() {
+        let entity = document.entity(index)?;
+        return Some(Point3::new(
+            entity.transform.position[0],
+            entity.transform.position[1],
+            entity.transform.position[2],
+        ));
+    }
+    if let Some(index) = document.selected_light() {
+        let light = &document.scene().lights[index];
+        return Some(Point3::new(
+            light.position[0],
+            light.position[1],
+            light.position[2],
+        ));
+    }
+    None
+}
+
+fn set_marker_visible(world: &mut World, handle: &UiHandle, visible: bool) {
+    let current = world.get_component_store::<UiStyle>().and_then(|store| {
+        store
+            .get_component(handle.entity.index)
+            .and_then(|style| style.visible)
+    });
+    if current != Some(visible) {
+        handle.set_visible(world, visible);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape, TransformDef};
+
+    #[test]
+    fn look_rotation_keeps_the_horizon_level() {
+        let direction = Vector3::new(1.0, -0.4, 0.6).normalize();
+        let rotation = look_rotation(direction);
+        let forward = rotation * Vector3::unit_x();
+        let up = rotation * Vector3::unit_y();
+        let right = rotation * Vector3::unit_z();
+        assert!((forward - direction).magnitude() < 1.0e-4);
+        assert!(up.y > 0.8);
+        assert!(right.y.abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn orbit_default_faces_the_target() {
+        let orbit = OrbitCamera::default();
+        let position = orbit.position();
+        let direction = (orbit.target - position).normalize();
+        let rotation = look_rotation(direction);
+        let forward = rotation * Vector3::unit_x();
+        assert!((forward - direction).magnitude() < 1.0e-4);
+    }
+
+    fn test_scene(id: &str) -> SceneBuilder {
+        let mut scene = SceneBuilder::new();
+        scene.add_material(
+            "m",
+            ignit_procgeo::scene::SceneMaterial::Color {
+                albedo: [0.5, 0.5, 0.5, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        scene.add_entity(EntityDescriptor {
+            id: Some(id.to_string()),
+            label: None,
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "m".to_string(),
+            transform: TransformDef::default(),
+        });
+        scene.lights.push(ignit_procgeo::scene::SceneLight {
+            id: Some("light".to_string()),
+            ..Default::default()
+        });
+        scene
+    }
+
+    #[test]
+    fn sync_reuses_unchanged_models_lights_and_camera() {
+        let mut world = World::new();
+        let mut viewport = SceneViewport::default();
+        let scene = test_scene("a");
+        viewport.sync(&mut world, &scene, 1);
+        let models = world
+            .get_component_store::<ModelDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+        let lights = world
+            .get_component_store::<LightDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+        let camera = world.get_resource::<ActiveCamera>().unwrap().0;
+
+        viewport.sync(&mut world, &scene, 2);
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense,
+            models.as_slice()
+        );
+        assert_eq!(
+            world
+                .get_component_store::<LightDescriptor>()
+                .unwrap()
+                .dense,
+            lights.as_slice()
+        );
+        assert_eq!(world.get_resource::<ActiveCamera>().unwrap().0, camera);
+
+        let mut extended = scene.clone();
+        extended.add_entity(EntityDescriptor {
+            id: Some("b".to_string()),
+            label: None,
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "m".to_string(),
+            transform: TransformDef::default(),
+        });
+        viewport.sync(&mut world, &extended, 3);
+        let next_models = world
+            .get_component_store::<ModelDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+        assert_eq!(next_models.len(), models.len() + 1);
+        for entity in &models {
+            assert!(next_models.contains(entity));
+        }
+        assert_eq!(
+            world
+                .get_component_store::<LightDescriptor>()
+                .unwrap()
+                .dense,
+            lights.as_slice()
+        );
+    }
+
+    #[test]
+    fn torus_picking_is_not_occluded_by_the_floor() {
+        let torus = shape_extents(&SceneShape::Torus {
+            major_radius: 0.6,
+            minor_radius: 0.2,
+            major_segments: 20,
+            minor_segments: 10,
+        });
+        let floor = shape_extents(&SceneShape::Plane {
+            size: [12.0, 12.0],
+            subdivisions: 2,
+        });
+        let origin = Vector3::new(0.0, 3.0, 0.0);
+        let down = Vector3::new(0.0, -1.0, 0.0);
+        let torus_hit = ray_aabb(origin, down, -torus, torus).unwrap();
+        let floor_hit = ray_aabb(origin, down, -floor, floor).unwrap();
+        assert!(torus_hit < floor_hit);
+    }
+}

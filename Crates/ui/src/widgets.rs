@@ -787,7 +787,15 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
             }
             UiWidgetSpec::FloatingWindow { open, .. } => {
-                set_entity_visible(world, entity, *open);
+                let docked = world
+                    .get_component_store::<crate::dock::UiDocked>()
+                    .is_some_and(|store| store.get_component(entity.index).is_some());
+                let tabbed = world
+                    .get_component_store::<crate::dock::UiDockTabbed>()
+                    .is_some_and(|store| store.get_component(entity.index).is_some());
+                if !docked {
+                    set_entity_visible(world, entity, *open);
+                }
                 let title_bar = 32.0;
                 let grip = 18.0;
                 let on_grip = input.pointer.x >= rect.rect.x + rect.rect.width - grip
@@ -802,7 +810,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         widget.resize_start = Some((input.pointer.x, input.pointer.y));
                         widget.resize_base = (rect.rect.width, rect.rect.height);
                         widget.dragging = false;
-                    } else if input.pointer.y <= rect.rect.y + title_bar {
+                    } else if !tabbed && input.pointer.y <= rect.rect.y + title_bar {
                         widget.dragging = true;
                         widget.drag_start = Some((input.pointer.x, input.pointer.y));
                         let layout = world
@@ -1483,6 +1491,12 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 }
             }
             UiWidgetSpec::FloatingWindow { title, .. } => {
+                let tabbed = world
+                    .get_component_store::<crate::dock::UiDockTabbed>()
+                    .is_some_and(|store| store.get_component(entity.index).is_some());
+                if tabbed {
+                    continue;
+                }
                 let title_style = style.text.clone().unwrap_or_else(|| default_text(theme));
                 draw.commands.push(UiDrawCommand::Text {
                     entity,

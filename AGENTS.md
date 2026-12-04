@@ -113,6 +113,10 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/ui` | ECS-native retained UI core: nodes, Taffy layout, themes, RON documents, focus, input routing, events, widgets. |
 | `Crates/ui_text` | cosmic-text shaping, R8 alpha atlas, shaped-run cache, text editing. |
 | `Crates/ui_render` | Batched wgpu UI overlay, scissor clipping, textures, glyphs, and the UI update module. |
+| `Crates/editor` | Headless editor shell: document registry, selection/properties, panel registry, project layout, snapshot undo/redo. |
+| `Crates/ui_editor` | WYSIWYG UI document editor, preview materialization, outliner/inspector/canvas/theme panels, docking chrome. |
+| `Crates/scene_editor` | Procedural scene editor: `SceneEditorDocument`, scene chrome, 3D preview spawning, picking, and camera orbit. |
+| `Crates/editor_app` | Unified editor application: one shell for UI and scene documents, shared panels, document tabs, and a document-aware centre viewport. |
 | `Crates/debug_ui` | ECS-native debug overlay: Performance, ECS, Console, Rendering, Animation, and mobile toggle. |
 | `Crates/touch_ui`, `Crates/debug_render` | Touch controls and debug overlays. |
 | `Crates/importer_gltf` | glTF 2.0 importer with `KHR_lights_punctual`, async rayon tasks. |
@@ -136,7 +140,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 
 Per update: tick timers → process overlay events → poll gamepads → run core schedule → run the `UiSchedule` UI phase → process deferred touch/wheel input with UI capture → mask focused-text keyboard input → snapshot input → poll importer → run game schedule with `TotalTime` → process engine events.
 
-Per redraw: realize cameras → lights → environment → models → shadow stagger and CPU frustum cull → build bind groups and extract scene data → shadow pass → skybox → models → main-encoder layer renderers (UI at `RenderLayer::UI`) → main-submit UI overlay → submit → owned-submission layer renderers → present.
+Per redraw: apply the UI's dock viewport and camera aspect → realize cameras → lights → environment → models → shadow stagger and CPU frustum cull → build bind groups and extract scene data → shadow pass → skybox → models → main-encoder layer renderers (UI at `RenderLayer::UI`) → main-submit UI overlay → submit → owned-submission layer renderers → present.
 
 ### ECS
 
@@ -176,9 +180,13 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_2d` provides shapes, batching, and `Camera2D`.
 - `ignit_text` provides SDF glyph atlases and text meshes for 2D/billboards.
 - `ignit_renderer` exposes `Renderer2D`, `TextRenderer`, and the legacy `UiRenderer` shim.
-- `ignit_ui` is the ECS-native retained UI core. `UiSchedule` systems run after the core schedule and before the game schedule with `&mut World`; widgets are components driven by `UiInputState`/`UiEvent`.
+- `ignit_ui` is the ECS-native retained UI core. `UiSchedule` systems run after the core schedule and before the game schedule with `&mut World`; widgets are components driven by `UiInputState`/`UiEvent`. The update starts with dock interaction/apply so splitter drags and drop targets see last-frame regions before styles and layout run.
 - `ignit_ui_text` implements `UiTextMeasure` for Taffy and provides the R8 glyph atlas/quads.
 - `ignit_ui_render` provides `UiLayerRenderer` (main-submit overlay at `RenderLayer::UI`) and `UiRenderModule`, which installs the UI phase and renderer.
+- Dock layouts live in `ignit_ui::dock` (`UiDockLayout`, `UiDockState`, `UiViewportRect`). Docking is opt-in; disabled state keeps the full-window fast path. The UI phase publishes `UiViewportRect`, `ignit_ui_render` writes the physical `SceneViewport`, and the runtime sets the camera aspect and renderer viewport. The renderer clears the surface outside an inset viewport to the theme background.
+- `ignit_editor` is the headless editor shell; `ignit_ui_editor` implements its `EditorDocument` for `.ui.ron` and renders the editor with the same UI stack. Preview documents use `spawn_document`, not a separate materialization path.
+- `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport rather than an offscreen UI texture.
+- `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document.
 - `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, and Animation panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, raw render-stage debug views, and the debug-overlay toggles including skeleton bones. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
@@ -213,11 +221,13 @@ cd Examples/minimal-3d && cargo run
 cd Examples/all-in-one && cargo run
 cd Examples/minimal-2d && cargo run
 cd Examples/ui && cargo run
+cd Examples/editor && cargo run
 
 cargo run -p template_minimal_3d
 cargo run -p template_all_in_one
 cargo run -p template_minimal_2d
 cargo run -p template_ui
+cargo run -p ignit_editor_demo
 ```
 
 | Directory | Package | Notes |
@@ -226,6 +236,7 @@ cargo run -p template_ui
 | `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, and overlays. Ships its own minimal `Assets/`. |
 | `Examples/minimal-2d` | `template_minimal_2d` | 2D shape rendering; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
+| `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
 
 The template app sources are canonical in `Examples/`. The publishable
 `ignit-cli` crate carries copies under `Crates/cli/src/template/app/`, and
@@ -357,6 +368,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 ## 8. Gotchas
 
 - **One UI stack.** `ignit_ui`/`ignit_ui_text`/`ignit_ui_render` power both application UI and the debug overlay. Do not add a second widget or overlay stack.
+- **Docking is opt-in.** A default `UiDockState` is disabled, so `UiViewportRect` is not published and the scene keeps the full-window path. Enable it with `UiDockState::new`, `restore`, or by setting `enabled`, and set `host` to the root UI ID.
 - **Taffy is thread-affine.** Taffy 0.15 stores numeric lengths in a tagged `*const ()`; `UiLayoutEngine` asserts only `Send` and lives in a `Mutex`. Keep it on the UI thread.
 - **`ignit_resources` is a shim.** It only re-exports types from the fine-grained resource crates.
 - **There is no `ignit_shaders` crate.** Use the `ignit_shader_*` family.
@@ -395,6 +407,12 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/ui_text/src/shape.rs` | cosmic-text shaping/cache and glyph quads. |
 | `Crates/ui_render/src/runtime.rs` | Generic window-event conversion and UI update system. |
 | `Crates/ui_render/src/renderer.rs` | Batched UI overlay, clipping, textures, glyphs. |
+| `Crates/ui/src/dock.rs` | Dock tree, tab strips, splitters, viewport rect, and persistence. |
+| `Crates/editor/src/lib.rs` | Headless editor shell entry and exports. |
+| `Crates/ui_editor/src/module.rs` | UI editor chrome, preview, canvas, and per-frame editor systems. |
+| `Crates/scene_editor/src/document.rs` | Scene `EditorDocument`: outliner, transforms, shapes, materials, lights, camera, environment. |
+| `Crates/scene_editor/src/module.rs` | Scene editor chrome, model/light/camera preview spawning, picking, and orbit controls. |
+| `Crates/editor_app/src/module.rs` | Unified editor chrome, document tabs, shared panels, and centre switching. |
 | `Crates/app/src/systems/realize.rs` | GPU realization for cameras, models, lights, environments. |
 | `Crates/app/src/systems/import.rs` | Import queue polling and entity spawning. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |

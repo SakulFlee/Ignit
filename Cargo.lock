@@ -1725,6 +1725,8 @@ dependencies = [
  "ignit_debug_ui",
  "ignit_ecs",
  "ignit_ecs_bridge",
+ "ignit_editor",
+ "ignit_editor_app",
  "ignit_file_manager",
  "ignit_importer_gltf",
  "ignit_input",
@@ -1735,11 +1737,13 @@ dependencies = [
  "ignit_procgeo",
  "ignit_renderer",
  "ignit_resources",
+ "ignit_scene_editor",
  "ignit_shader_compute",
  "ignit_shader_preprocessor",
  "ignit_text",
  "ignit_touch_ui",
  "ignit_ui",
+ "ignit_ui_editor",
  "ignit_ui_render",
  "ignit_ui_text",
  "image",
@@ -2019,6 +2023,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignit_editor"
+version = "1.7.0"
+dependencies = [
+ "ron",
+ "serde",
+]
+
+[[package]]
+name = "ignit_editor_app"
+version = "1.7.0"
+dependencies = [
+ "ignit_app",
+ "ignit_ecs",
+ "ignit_editor",
+ "ignit_file_manager",
+ "ignit_procgeo",
+ "ignit_scene_editor",
+ "ignit_ui",
+ "ignit_ui_editor",
+ "wgpu",
+]
+
+[[package]]
+name = "ignit_editor_demo"
+version = "1.7.0"
+dependencies = [
+ "ignit",
+]
+
+[[package]]
 name = "ignit_file_manager"
 version = "1.7.0"
 dependencies = [
@@ -2274,6 +2308,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignit_scene_editor"
+version = "1.7.0"
+dependencies = [
+ "cgmath",
+ "ignit_app",
+ "ignit_ecs",
+ "ignit_ecs_bridge",
+ "ignit_editor",
+ "ignit_file_manager",
+ "ignit_light",
+ "ignit_model",
+ "ignit_procgeo",
+ "ignit_ui",
+ "ignit_ui_editor",
+ "log",
+ "ron",
+ "serde",
+ "wgpu",
+]
+
+[[package]]
 name = "ignit_shader_2d"
 version = "1.7.0"
 dependencies = [
@@ -2418,10 +2473,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignit_ui_editor"
+version = "1.7.0"
+dependencies = [
+ "cgmath",
+ "ignit_app",
+ "ignit_ecs",
+ "ignit_ecs_bridge",
+ "ignit_editor",
+ "ignit_file_manager",
+ "ignit_ui",
+ "ignit_world_environment",
+ "ron",
+ "wgpu",
+]
+
+[[package]]
 name = "ignit_ui_render"
 version = "1.7.0"
 dependencies = [
  "bytemuck",
+ "cgmath",
  "ignit-winit",
  "ignit_app",
  "ignit_ecs",

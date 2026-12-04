@@ -557,6 +557,79 @@ struct TimestampReadback {
     mapped: Arc<AtomicBool>,
 }
 
+/// Pixel rectangle of the surface used by the 3D scene.
+///
+/// `x`/`y` are relative to the top-left of the surface. Rectangles that cover
+/// the whole surface are treated as the fast path by the runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SceneViewportRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SceneViewportRect {
+    pub fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+/// Composite state for the pass that writes the final scene to the surface.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SurfaceComposite {
+    viewport: Option<SceneViewportRect>,
+    clear: wgpu::Color,
+}
+
+impl SurfaceComposite {
+    pub(crate) fn full() -> Self {
+        Self {
+            viewport: None,
+            clear: wgpu::Color::BLACK,
+        }
+    }
+
+    fn new(viewport: Option<SceneViewportRect>, background: [f32; 4]) -> Self {
+        Self {
+            viewport: viewport.filter(|viewport| !viewport.is_empty()),
+            clear: wgpu::Color {
+                r: background[0] as f64,
+                g: background[1] as f64,
+                b: background[2] as f64,
+                a: background[3] as f64,
+            },
+        }
+    }
+
+    pub(crate) fn apply(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(viewport) = self.viewport {
+            pass.set_viewport(
+                viewport.x as f32,
+                viewport.y as f32,
+                viewport.width as f32,
+                viewport.height as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(viewport.x, viewport.y, viewport.width, viewport.height);
+        }
+    }
+
+    pub(crate) fn clear(&self) -> wgpu::Color {
+        self.clear
+    }
+}
+
 pub struct Renderer {
     surface_texture_format: TextureFormat,
     /// HDR scene-color target format, chosen from the adapter features.
@@ -566,6 +639,10 @@ pub struct Renderer {
     surface_resolution: Vector2<u32>,
     /// Internal 3D scene resolution.
     resolution: Vector2<u32>,
+    /// Surface rectangle reserved for the scene, when docked panels shrink it.
+    scene_viewport: Option<SceneViewportRect>,
+    /// Colour used outside the scene viewport.
+    viewport_background: [f32; 4],
     render_graph: RenderGraph<ScenePass>,
     texture_pool: TexturePool,
     frame_index: u64,
@@ -908,6 +985,8 @@ impl Renderer {
             scene_color_format,
             surface_resolution: resolution,
             resolution,
+            scene_viewport: None,
+            viewport_background: [0.0, 0.0, 0.0, 1.0],
             render_graph: RenderGraph::default(),
             texture_pool: TexturePool::new(3),
             frame_index: 0,
@@ -1017,6 +1096,46 @@ impl Renderer {
     /// Native surface resolution.
     pub fn surface_resolution(&self) -> Vector2<u32> {
         self.surface_resolution
+    }
+
+    /// Reserves a sub-rectangle of the surface for the 3D scene.
+    ///
+    /// A `None` viewport, or one that covers the whole surface, uses the fast
+    /// full-surface path. The area outside an inset viewport is cleared to the
+    /// configured viewport background before the scene is composited.
+    pub fn set_scene_viewport(&mut self, viewport: Option<SceneViewportRect>) {
+        self.scene_viewport = viewport;
+    }
+
+    pub fn scene_viewport(&self) -> Option<SceneViewportRect> {
+        self.scene_viewport
+    }
+
+    /// Linear RGBA background used outside an inset scene viewport.
+    pub fn set_viewport_background(&mut self, background: [f32; 4]) {
+        self.viewport_background = background;
+    }
+
+    pub fn viewport_background(&self) -> [f32; 4] {
+        self.viewport_background
+    }
+
+    fn has_inset_viewport(&self) -> bool {
+        self.scene_viewport.is_some_and(|viewport| {
+            !viewport.is_empty()
+                && !(viewport.x == 0
+                    && viewport.y == 0
+                    && viewport.width == self.surface_resolution.x
+                    && viewport.height == self.surface_resolution.y)
+        })
+    }
+
+    fn surface_composite(&self) -> SurfaceComposite {
+        if self.has_inset_viewport() {
+            SurfaceComposite::new(self.scene_viewport, self.viewport_background)
+        } else {
+            SurfaceComposite::full()
+        }
     }
 
     /// Returns the camera uniform buffer for this frame.
@@ -1896,6 +2015,14 @@ impl Renderer {
                                 &scene_color.view
                             }
                         };
+                        let composite = if matches!(
+                            self.anti_aliasing,
+                            AntiAliasing::Off | AntiAliasing::Taa
+                        ) {
+                            self.surface_composite()
+                        } else {
+                            SurfaceComposite::full()
+                        };
                         self.tonemap.record(
                             context.device,
                             context.queue,
@@ -1909,6 +2036,7 @@ impl Renderer {
                                 .and_then(|targets| targets.first())
                                 .map(|target| &target.view),
                             glare_target.as_ref().map(|glare| &glare.view),
+                            composite,
                         );
                         if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
                             context.encoder.write_timestamp(qs, 12);
@@ -1937,6 +2065,7 @@ impl Renderer {
                                 context.encoder,
                                 &post_ldr.view,
                                 target_view,
+                                self.surface_composite(),
                             );
                         }
                         if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
@@ -1945,7 +2074,7 @@ impl Renderer {
                     }
                     ScenePass::Smaa => {
                         if let Some(smaa) = smaa.as_ref() {
-                            smaa.record(context.encoder, target_view);
+                            smaa.record(context.encoder, target_view, self.surface_composite());
                         }
                         if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
                             context.encoder.write_timestamp(qs, 13);
@@ -2038,6 +2167,7 @@ impl Renderer {
                                 is_depth,
                                 [self.surface_resolution.x, self.surface_resolution.y],
                                 uv_scale,
+                                self.surface_composite(),
                             );
                         }
                     }

@@ -1,0 +1,25 @@
+[package]
+name = "ignit_editor_demo"
+description = "Unified Ignit editor for UI and scene documents"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ignit = { path = "../../Crates/ignit", default-features = false, features = [
+  "auto_request_redraw",
+  "gamepad_input",
+] }
+
+[[bin]]
+name = "ignit_editor_demo"
+path = "src/main.rs"
+
+[lib]
+name = "ignit_editor_demo"
+path = "src/lib.rs"
+crate-type = ["cdylib", "staticlib", "lib"]

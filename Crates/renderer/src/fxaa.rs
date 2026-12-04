@@ -157,6 +157,7 @@ impl Fxaa {
         encoder: &mut wgpu::CommandEncoder,
         source_view: &TextureView,
         target_view: &TextureView,
+        composite: crate::renderer::SurfaceComposite,
     ) {
         let cache_hit = self
             .bind_group_cache
@@ -197,7 +198,7 @@ impl Fxaa {
                 view: target_view,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(composite.clear()),
                     store: StoreOp::Store,
                 },
                 depth_slice: None,
@@ -210,6 +211,7 @@ impl Fxaa {
 
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, bind_group, &[]);
+        composite.apply(&mut pass);
         pass.draw(0..3, 0..1);
     }
 }

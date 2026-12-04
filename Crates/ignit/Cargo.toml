@@ -64,13 +64,17 @@ ignit_billboard = { path = "../billboard", version = "1.6.3" }
 ignit_ecs = { path = "../ecs", version = "1.6.3" }
 ignit_camera = { path = "../camera", version = "1.6.3" }
 ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.6.3" }
+ignit_editor = { path = "../editor", version = "1.7.0" }
+ignit_editor_app = { path = "../editor_app", version = "1.7.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.6.3" }
+ignit_scene_editor = { path = "../scene_editor", version = "1.7.0" }
 ignit_debug_render = { path = "../debug_render", version = "1.6.3" }
 ignit_debug_ui = { path = "../debug_ui", version = "1.6.3" }
 ignit_touch_ui = { path = "../touch_ui", version = "1.6.3" }
 ignit_2d = { path = "../2d", version = "1.6.3" }
 ignit_text = { path = "../text", version = "1.6.3" }
 ignit_ui = { path = "../ui", version = "1.6.3" }
+ignit_ui_editor = { path = "../ui_editor", version = "1.7.0" }
 ignit_ui_text = { path = "../ui_text", version = "1.6.3" }
 ignit_ui_render = { path = "../ui_render", version = "1.6.3" }
 

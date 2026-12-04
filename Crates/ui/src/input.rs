@@ -44,12 +44,24 @@ pub struct UiInputState {
     pub primary_down: bool,
     pub primary_pressed: bool,
     pub primary_released: bool,
+    pub secondary_down: bool,
+    pub secondary_pressed: bool,
+    pub secondary_released: bool,
     pub wheel: UiPoint,
     pub keys_pressed: Vec<UiKey>,
     pub text: String,
     pub modifiers: UiModifiers,
     pub pressed_entity: Option<Entity>,
 }
+
+/// One-frame snapshot of raw UI input taken before edge state is cleared.
+///
+/// `UiSchedule` systems that run after the core UI update still need key
+/// presses, wheel deltas, and pointer press/release edges. The core clears them
+/// at the end of the update; this resource keeps the same-frame copy available
+/// to those systems.
+#[derive(Clone, Debug, Default)]
+pub struct UiFrameInput(pub UiInputState);
 
 impl Default for UiInputState {
     fn default() -> Self {
@@ -59,6 +71,9 @@ impl Default for UiInputState {
             primary_down: false,
             primary_pressed: false,
             primary_released: false,
+            secondary_down: false,
+            secondary_pressed: false,
+            secondary_released: false,
             wheel: UiPoint::ZERO,
             keys_pressed: Vec::new(),
             text: String::new(),
@@ -75,6 +90,8 @@ impl UiInputState {
         self.pointer_delta = UiPoint::ZERO;
         self.primary_pressed = false;
         self.primary_released = false;
+        self.secondary_pressed = false;
+        self.secondary_released = false;
         self.wheel = UiPoint::ZERO;
         self.keys_pressed.clear();
         self.text.clear();

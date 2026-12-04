@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 use ignit_app::{Module, UiSystem};
 use ignit_ecs::{System, World};
 use ignit_ecs_bridge::{
-    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, SurfaceFormatResource,
-    WindowEvent, WindowEventQueue, WindowScaleFactor,
+    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, SceneViewport,
+    SurfaceFormatResource, WindowEvent, WindowEventQueue, WindowScaleFactor, WindowSize,
 };
 use ignit_ui::{
-    UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint, UiTextStats, UiView,
+    UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint, UiTextStats,
+    UiView, UiViewportRect,
 };
 use ignit_ui_text::TextEngine;
 use wgpu::{Device, Queue, TextureFormat};
@@ -105,6 +106,7 @@ impl UiSystem for UiUpdateSystem {
             notifications.advance(delta);
         }
         let mut text = self.text.lock().expect("ui text mutex poisoned");
+        text.set_scale(max_ui_scale(world));
         ignit_ui::update(world, &mut *text);
         let stats = text.stats();
         world.insert_resource(UiTextStats {
@@ -115,8 +117,78 @@ impl UiSystem for UiUpdateSystem {
             atlas_pages: stats.atlas_pages,
             evictions: stats.evictions,
         });
+        publish_scene_viewport(world);
         publish_capture(world, self.touch);
     }
+}
+
+/// Forwards the dock viewport and active theme background to the engine.
+///
+/// The UI works in logical units; the renderer and camera aspect use physical
+/// surface pixels.
+fn publish_scene_viewport(world: &mut World) {
+    let scale = world
+        .get_resource::<WindowScaleFactor>()
+        .map(|scale| scale.0 as f32)
+        .unwrap_or(1.0)
+        .max(0.01);
+    let (physical_width, physical_height) = world
+        .get_resource::<WindowSize>()
+        .map(|size| (size.0.x as f32, size.0.y as f32))
+        .unwrap_or((0.0, 0.0));
+    let logical_width = physical_width / scale;
+    let logical_height = physical_height / scale;
+
+    let viewport = world
+        .get_resource::<UiViewportRect>()
+        .map(|viewport| *viewport)
+        .unwrap_or_default();
+    let background = world
+        .get_resource::<ignit_ui::UiThemes>()
+        .and_then(|themes| themes.active.color("bg"))
+        .unwrap_or([0.045, 0.052, 0.075, 1.0]);
+
+    if physical_width <= 0.0 || physical_height <= 0.0 {
+        return;
+    }
+
+    if viewport.valid && !viewport.is_full(logical_width, logical_height) {
+        let x = (viewport.x * scale).clamp(0.0, physical_width);
+        let y = (viewport.y * scale).clamp(0.0, physical_height);
+        let width = (viewport.width * scale).clamp(0.0, physical_width - x);
+        let height = (viewport.height * scale).clamp(0.0, physical_height - y);
+        world.insert_resource(SceneViewport {
+            x,
+            y,
+            width,
+            height,
+            valid: width > 0.0 && height > 0.0,
+            background,
+        });
+    } else {
+        world.insert_resource(SceneViewport::full(
+            physical_width,
+            physical_height,
+            background,
+        ));
+    }
+}
+
+/// Largest logical-to-physical scale of any UI root.
+///
+/// Text is rasterized at this scale so window HiDPI scaling and editor canvas
+/// zoom stay sharp instead of magnifying a 1x glyph atlas.
+fn max_ui_scale(world: &World) -> f32 {
+    world
+        .get_component_store::<UiView>()
+        .map(|views| {
+            views
+                .components
+                .iter()
+                .map(|view| view.scale)
+                .fold(1.0, f32::max)
+        })
+        .unwrap_or(1.0)
 }
 
 fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
@@ -142,15 +214,28 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 input.pointer = UiPoint::new(position.x as f32, position.y as f32);
             }
             WindowEvent::MouseInput { state, button } => {
-                if button == winit::event::MouseButton::Left {
+                let target = match button {
+                    winit::event::MouseButton::Left => Some((
+                        &mut input.primary_down,
+                        &mut input.primary_pressed,
+                        &mut input.primary_released,
+                    )),
+                    winit::event::MouseButton::Right => Some((
+                        &mut input.secondary_down,
+                        &mut input.secondary_pressed,
+                        &mut input.secondary_released,
+                    )),
+                    _ => None,
+                };
+                if let Some((down, pressed, released)) = target {
                     match state {
                         ElementState::Pressed => {
-                            input.primary_down = true;
-                            input.primary_pressed = true;
+                            *down = true;
+                            *pressed = true;
                         }
                         ElementState::Released => {
-                            input.primary_down = false;
-                            input.primary_released = true;
+                            *down = false;
+                            *released = true;
                         }
                     }
                 }
@@ -327,6 +412,65 @@ mod tests {
         assert!(input.primary_down);
         assert!(input.primary_pressed);
         assert_eq!(input.wheel.y, -40.0);
+    }
+
+    #[test]
+    fn dock_viewport_publishes_physical_scene_bounds() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1600, 900)));
+        world.insert_resource(WindowScaleFactor(2.0));
+        world.insert_resource(ignit_ui::UiViewportRect {
+            x: 100.0,
+            y: 50.0,
+            width: 600.0,
+            height: 300.0,
+            valid: true,
+        });
+        publish_scene_viewport(&mut world);
+        let viewport = *world.get_resource::<SceneViewport>().unwrap();
+        assert!(viewport.valid);
+        assert_eq!(viewport.x, 200.0);
+        assert_eq!(viewport.y, 100.0);
+        assert_eq!(viewport.width, 1200.0);
+        assert_eq!(viewport.height, 600.0);
+    }
+
+    #[test]
+    fn a_full_viewport_uses_the_fast_path() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1600, 900)));
+        world.insert_resource(WindowScaleFactor(2.0));
+        world.insert_resource(ignit_ui::UiViewportRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 450.0,
+            valid: true,
+        });
+        publish_scene_viewport(&mut world);
+        let viewport = *world.get_resource::<SceneViewport>().unwrap();
+        assert!(viewport.is_full(1600.0, 900.0));
+    }
+
+    #[test]
+    fn max_ui_scale_uses_the_largest_root_scale() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        for scale in [1.0, 2.5, 0.5] {
+            let entity = world.spawn_entity();
+            world
+                .attach_component(
+                    &entity,
+                    UiView {
+                        scale,
+                        ..UiView::new(800.0, 600.0)
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(max_ui_scale(&world), 2.5);
     }
 
     #[test]

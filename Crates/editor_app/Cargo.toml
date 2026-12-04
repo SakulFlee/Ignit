@@ -1,0 +1,21 @@
+[package]
+name = "ignit_editor_app"
+description = "Unified Ignit editor application shell for UI and scene documents"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wgpu = { workspace = true }
+
+ignit_app = { path = "../app", version = "1.6.3" }
+ignit_ecs = { path = "../ecs", version = "1.6.3" }
+ignit_editor = { path = "../editor", version = "1.7.0" }
+ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
+ignit_procgeo = { path = "../procgeo", version = "1.6.3" }
+ignit_scene_editor = { path = "../scene_editor", version = "1.7.0" }
+ignit_ui = { path = "../ui", version = "1.7.0" }
+ignit_ui_editor = { path = "../ui_editor", version = "1.7.0" }

@@ -99,7 +99,7 @@ pub fn tab_order(world: &World) -> Vec<Entity> {
     let modal = world
         .get_resource::<UiFocusState>()
         .and_then(|state| state.modal);
-    let mut entries: Vec<(i32, usize)> = Vec::new();
+    let mut entries: Vec<(i32, f32, f32, usize)> = Vec::new();
     for entity in world.entities() {
         let Some(focus) = focusable.get_component(entity.index) else {
             continue;
@@ -107,23 +107,32 @@ pub fn tab_order(world: &World) -> Vec<Entity> {
         if focus.disabled {
             continue;
         }
-        if computed
-            .get_component(entity.index)
-            .is_some_and(|computed| !computed.visible)
-        {
+        let rect = computed.get_component(entity.index).map(|computed| {
+            if !computed.visible {
+                None
+            } else {
+                Some((computed.rect.y, computed.rect.x))
+            }
+        });
+        let Some(Some((y, x))) = rect else {
             continue;
-        }
+        };
         if let Some(modal) = modal
             && !is_descendant(world, entity, modal)
         {
             continue;
         }
-        entries.push((focus.tab_index, entity.index));
+        entries.push((focus.tab_index, y, x, entity.index));
     }
-    entries.sort_unstable();
+    entries.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.total_cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+    });
     entries
         .into_iter()
-        .map(|(_, index)| {
+        .map(|(_, _, _, index)| {
             let generation = world.generation(index);
             Entity::new(index, generation)
         })
@@ -247,4 +256,38 @@ fn is_descendant(world: &World, entity: Entity, root: Entity) -> bool {
             .and_then(|node| node.parent);
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::UiRect;
+    use crate::node::{UiComputed, UiFocusable};
+
+    fn focusable_at(world: &mut World, y: f32) -> Entity {
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, UiFocusable::default())
+            .unwrap();
+        world
+            .attach_component(
+                &entity,
+                UiComputed {
+                    rect: UiRect::new(0.0, y, 100.0, 20.0),
+                    visible: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        entity
+    }
+
+    #[test]
+    fn tab_order_follows_visual_rows() {
+        let mut world = World::new();
+        // Spawn bottom first so its entity index is lower than the top row.
+        let bottom = focusable_at(&mut world, 200.0);
+        let top = focusable_at(&mut world, 20.0);
+        assert_eq!(tab_order(&world), vec![top, bottom]);
+    }
 }

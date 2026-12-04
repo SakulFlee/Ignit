@@ -48,9 +48,9 @@ use ignit_ecs_bridge::{
     STAGE_REALIZE_LIGHTS, STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL, STAGE_SCENE_ENCODE,
     STAGE_SCENE_SUBMIT, STAGE_STAGGER, STAGE_SURFACE_ACQ, STAGE_SURFACE_ACQUIRE,
     STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK, STAGE_UI_EVENTS,
-    STAGE_UPDATE, STAGE_VOLUMETRICS, ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount,
-    ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig, TotalTime,
-    VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize,
+    STAGE_UPDATE, STAGE_VOLUMETRICS, SceneViewport, ShadowCubeFaceCount, ShadowDebugData,
+    ShadowLayerCount, ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig,
+    TotalTime, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -664,6 +664,49 @@ impl ModuleRuntime {
         );
     }
 
+    /// Applies the UI's dock viewport to the renderer and the active camera.
+    ///
+    /// A full-window viewport keeps the existing fast path and leaves the
+    /// authored camera aspect untouched. An inset viewport shrinks the scene
+    /// rect, matches the camera aspect to it, and clears the remaining surface
+    /// to the theme background.
+    fn apply_scene_viewport(&mut self) {
+        let surface_width = self.surface_size.x as f32;
+        let surface_height = self.surface_size.y as f32;
+        let viewport = self
+            .ecs_world
+            .get_resource::<SceneViewport>()
+            .map(|viewport| *viewport)
+            .unwrap_or_default();
+
+        if let Some(renderer) = self.renderer.as_mut() {
+            let inset = viewport.valid
+                && !viewport.is_full(surface_width, surface_height)
+                && viewport.width > 0.0
+                && viewport.height > 0.0;
+            renderer.set_scene_viewport(inset.then(|| {
+                ignit_renderer::SceneViewportRect::new(
+                    viewport.x.round().max(0.0) as u32,
+                    viewport.y.round().max(0.0) as u32,
+                    viewport.width.round().max(1.0) as u32,
+                    viewport.height.round().max(1.0) as u32,
+                )
+            }));
+            renderer.set_viewport_background(viewport.background);
+        }
+
+        if viewport.valid
+            && !viewport.is_full(surface_width, surface_height)
+            && let Some(aspect) = viewport.aspect()
+            && let Some(active) = self.ecs_world.get_resource::<ActiveCamera>().map(|a| a.0)
+            && let Some(store) = self.ecs_world.get_component_store_mut::<CameraDescriptor>()
+            && let Some(descriptor) = store.get_mut_store().get_component_mut(active.index)
+            && (descriptor.aspect - aspect).abs() > 1.0e-4
+        {
+            descriptor.aspect = aspect;
+        }
+    }
+
     fn redraw(&mut self) {
         self.poll_gpu_complete();
         let t_start = std::time::Instant::now();
@@ -875,6 +918,10 @@ impl ModuleRuntime {
         // Apply camera commands before realization so changes take effect in
         // this frame without recreating entities or GPU cameras.
         apply_camera_commands(&mut self.ecs_world);
+
+        // Dock/viewport state comes from the UI phase. Apply it before camera
+        // realization so the active camera uses the reserved scene aspect.
+        self.apply_scene_viewport();
 
         // Realize all ECS state (needs &mut self.ecs_world)
         let t_realize_cameras_start = Instant::now();
@@ -2155,12 +2202,12 @@ impl ApplicationHandler for ModuleRuntime {
                 let eid = active_camera.0.index;
                 if let Some(desc_store) =
                     self.ecs_world.get_component_store_mut::<CameraDescriptor>()
-                    && let Some(idx) = desc_store.sparse[eid]
+                    && let Some(idx) = desc_store.sparse.get(eid).copied().flatten()
                 {
                     desc_store.get_mut_store().components[idx].aspect = new_aspect;
                 }
                 if let Some(dirty_store) = self.ecs_world.get_component_store_mut::<CameraDirty>()
-                    && let Some(idx) = dirty_store.sparse[eid]
+                    && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
                 {
                     dirty_store.get_mut_store().components[idx].0 = true;
                 }
@@ -2480,13 +2527,13 @@ impl ApplicationHandler for ModuleRuntime {
                     let eid = active_camera.0.index;
                     if let Some(desc_store) =
                         self.ecs_world.get_component_store_mut::<CameraDescriptor>()
-                        && let Some(idx) = desc_store.sparse[eid]
+                        && let Some(idx) = desc_store.sparse.get(eid).copied().flatten()
                     {
                         desc_store.get_mut_store().components[idx].aspect = new_aspect;
                     }
                     if let Some(dirty_store) =
                         self.ecs_world.get_component_store_mut::<CameraDirty>()
-                        && let Some(idx) = dirty_store.sparse[eid]
+                        && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
                     {
                         dirty_store.get_mut_store().components[idx].0 = true;
                     }

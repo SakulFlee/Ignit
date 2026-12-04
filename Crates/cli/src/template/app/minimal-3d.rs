@@ -117,6 +117,7 @@ impl Module for GameModule {
             },
         );
         scene.add_entity(EntityDescriptor {
+            id: None,
             label: Some("Floor".into()),
             shape: SceneShape::Plane {
                 size: [10.0, 10.0],
@@ -126,6 +127,7 @@ impl Module for GameModule {
             transform: TransformDef::default(),
         });
         scene.add_entity(EntityDescriptor {
+            id: None,
             label: Some("Cube".into()),
             shape: SceneShape::Box {
                 size: [1.0, 1.0, 1.0],

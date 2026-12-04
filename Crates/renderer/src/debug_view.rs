@@ -6,7 +6,7 @@
 use wgpu::{
     BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBindingType,
-    BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites, CommandEncoder,
+    BufferDescriptor, BufferUsages, ColorTargetState, ColorWrites, CommandEncoder,
     ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, Device, FragmentState,
     LoadOp, Operations, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue,
     RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
@@ -293,6 +293,7 @@ impl DebugViewRenderer {
         depth: bool,
         target_size: [u32; 2],
         uv_scale: f32,
+        composite: crate::renderer::SurfaceComposite,
     ) {
         let width = target_size[0].max(1) as f32;
         let height = target_size[1].max(1) as f32;
@@ -372,7 +373,7 @@ impl DebugViewRenderer {
                 view: target_view,
                 resolve_target: None,
                 ops: Operations {
-                    load: LoadOp::Clear(Color::BLACK),
+                    load: LoadOp::Clear(composite.clear()),
                     store: StoreOp::Store,
                 },
                 depth_slice: None,
@@ -384,6 +385,7 @@ impl DebugViewRenderer {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
+        composite.apply(&mut pass);
         pass.draw(0..3, 0..1);
     }
 }

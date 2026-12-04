@@ -820,6 +820,7 @@ impl Tonemap {
         volumetric_view: Option<&TextureView>,
         bloom_view: Option<&TextureView>,
         glare_view: Option<&TextureView>,
+        composite: crate::renderer::SurfaceComposite,
     ) {
         // Toggle the fog path from the view that is actually bound. This keeps
         // the fallback texture from being sampled when integration did not run.
@@ -906,7 +907,7 @@ impl Tonemap {
                 view: target_view,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(composite.clear()),
                     store: StoreOp::Store,
                 },
                 depth_slice: None,
@@ -919,6 +920,7 @@ impl Tonemap {
 
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, bind_group, &[]);
+        composite.apply(&mut pass);
         pass.draw(0..3, 0..1);
     }
 }
