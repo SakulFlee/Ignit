@@ -18,7 +18,8 @@ use rapier3d::prelude::{
 };
 
 use crate::components::{
-    CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, RigidBody3D,
+    CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, CombineRule3D,
+    RigidBody3D,
 };
 use crate::convert::{
     from_rapier_point, from_rapier_rotation, to_rapier_point, to_rapier_rotation, to_rapier_vector,
@@ -821,12 +822,25 @@ fn collider_builder(collider: &Collider3D) -> Option<ColliderBuilder> {
             .sensor(collider.sensor)
             .friction(collider.friction.max(0.0))
             .restitution(collider.restitution.clamp(0.0, 1.0))
+            .density(collider.density.max(0.0))
+            .friction_combine_rule(combine_rule(collider.friction_combine))
+            .restitution_combine_rule(combine_rule(collider.restitution_combine))
             // Rapier's default omits kinematic-fixed pairs, which would hide a
             // fixed trigger from a kinematic character.
             .active_collision_types(ActiveCollisionTypes::all())
             .active_events(active_events)
             .contact_force_event_threshold(contact_force_threshold),
     )
+}
+
+fn combine_rule(rule: CombineRule3D) -> rapier3d::prelude::CoefficientCombineRule {
+    use rapier3d::prelude::CoefficientCombineRule;
+    match rule {
+        CombineRule3D::Average => CoefficientCombineRule::Average,
+        CombineRule3D::Min => CoefficientCombineRule::Min,
+        CombineRule3D::Multiply => CoefficientCombineRule::Multiply,
+        CombineRule3D::Max => CoefficientCombineRule::Max,
+    }
 }
 
 #[cfg(test)]
