@@ -36,6 +36,6 @@ valid because these fields are serde-defaulted.
   handle.
 - The unified editor does not yet implement file open dialogs; it opens the
   scene and UI paths supplied in `EditorAppSettings`.
-- The scene camera is orbit + shift-drag pan + `F` focus-selection. A
-  continuous WASD freecam is not implemented.
+- The scene camera is left-drag pan + right-drag orbit + `F` focus-selection.
+  A continuous WASD freecam is not implemented.
 

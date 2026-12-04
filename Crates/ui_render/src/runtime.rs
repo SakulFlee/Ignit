@@ -214,15 +214,28 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 input.pointer = UiPoint::new(position.x as f32, position.y as f32);
             }
             WindowEvent::MouseInput { state, button } => {
-                if button == winit::event::MouseButton::Left {
+                let target = match button {
+                    winit::event::MouseButton::Left => Some((
+                        &mut input.primary_down,
+                        &mut input.primary_pressed,
+                        &mut input.primary_released,
+                    )),
+                    winit::event::MouseButton::Right => Some((
+                        &mut input.secondary_down,
+                        &mut input.secondary_pressed,
+                        &mut input.secondary_released,
+                    )),
+                    _ => None,
+                };
+                if let Some((down, pressed, released)) = target {
                     match state {
                         ElementState::Pressed => {
-                            input.primary_down = true;
-                            input.primary_pressed = true;
+                            *down = true;
+                            *pressed = true;
                         }
                         ElementState::Released => {
-                            input.primary_down = false;
-                            input.primary_released = true;
+                            *down = false;
+                            *released = true;
                         }
                     }
                 }

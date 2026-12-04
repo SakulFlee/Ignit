@@ -353,43 +353,43 @@ impl SceneViewport {
             .clamp(0.5, 200.0);
         }
         if input.primary_pressed && !over_window && viewport.contains(input.pointer) {
-            if input.modifiers.shift {
-                self.pan_drag = Some(input.pointer);
-            } else if input.modifiers.alt {
-                self.orbit_drag = Some(input.pointer);
-            } else {
-                self.press_start = Some(input.pointer);
-            }
+            self.press_start = Some(input.pointer);
+        }
+        if input.secondary_pressed && !over_window && viewport.contains(input.pointer) {
+            self.orbit_drag = Some(input.pointer);
         }
         if input.primary_down {
+            if let Some(start) = self.press_start {
+                let dx = input.pointer.x - start.x;
+                let dy = input.pointer.y - start.y;
+                if dx * dx + dy * dy > 9.0 {
+                    self.press_start = None;
+                    self.pan_drag = Some(start);
+                }
+            }
             if let Some(last) = self.pan_drag {
                 self.pan(input.pointer.x - last.x, input.pointer.y - last.y);
                 self.pan_drag = Some(input.pointer);
-            } else {
-                if let Some(start) = self.press_start {
-                    let dx = input.pointer.x - start.x;
-                    let dy = input.pointer.y - start.y;
-                    if dx * dx + dy * dy > 9.0 {
-                        self.press_start = None;
-                        self.orbit_drag = Some(start);
-                    }
-                }
-                if let Some(last) = self.orbit_drag {
-                    let dx = input.pointer.x - last.x;
-                    let dy = input.pointer.y - last.y;
-                    self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
-                    self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
-                    self.orbit_drag = Some(input.pointer);
-                }
             }
+        }
+        if input.secondary_down
+            && let Some(last) = self.orbit_drag
+        {
+            let dx = input.pointer.x - last.x;
+            let dy = input.pointer.y - last.y;
+            self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
+            self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
+            self.orbit_drag = Some(input.pointer);
         }
         if input.primary_released {
             let click = self.press_start.take();
-            self.orbit_drag = None;
             self.pan_drag = None;
             if let Some(point) = click {
                 return Some(select_at(world, &viewport, point));
             }
+        }
+        if input.secondary_released {
+            self.orbit_drag = None;
         }
         None
     }
@@ -512,21 +512,32 @@ fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<Str
             entity.transform.position[1],
             entity.transform.position[2],
         );
-        let offset = position - origin;
-        let along = offset.dot(direction);
-        if along < 0.0 {
-            continue;
-        }
-        let closest = origin + direction * along;
-        let radius = shape_radius(&entity.shape)
-            * entity
-                .transform
-                .scale
-                .iter()
-                .copied()
-                .fold(1.0_f32, f32::max)
-                .max(0.1);
-        if (closest - position).magnitude() <= radius
+        let rotation = cgmath::Quaternion::new(
+            entity.transform.rotation[3],
+            entity.transform.rotation[0],
+            entity.transform.rotation[1],
+            entity.transform.rotation[2],
+        );
+        let scale = Vector3::new(
+            entity.transform.scale[0].abs().max(1.0e-4),
+            entity.transform.scale[1].abs().max(1.0e-4),
+            entity.transform.scale[2].abs().max(1.0e-4),
+        );
+        let inverse = rotation.conjugate();
+        let local_origin = inverse * (origin - position);
+        let local_direction = inverse * direction;
+        let local_origin = Vector3::new(
+            local_origin.x / scale.x,
+            local_origin.y / scale.y,
+            local_origin.z / scale.z,
+        );
+        let local_direction = Vector3::new(
+            local_direction.x / scale.x,
+            local_direction.y / scale.y,
+            local_direction.z / scale.z,
+        );
+        let half = shape_extents(&entity.shape);
+        if let Some(along) = ray_aabb(local_origin, local_direction, -half, half)
             && best
                 .as_ref()
                 .is_none_or(|(best_along, _)| along < *best_along)
@@ -541,6 +552,67 @@ fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<Str
         }
     }
     best.map(|(_, id)| id)
+}
+
+/// Half-extents of the shape's local bounding box.
+fn shape_extents(shape: &SceneShape) -> Vector3<f32> {
+    const THIN: f32 = 0.01;
+    match shape {
+        SceneShape::Plane { size, .. } => Vector3::new(size[0] * 0.5, THIN, size[1] * 0.5),
+        SceneShape::Box { size } => Vector3::new(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5),
+        SceneShape::UvSphere { radius, .. } | SceneShape::Icosphere { radius, .. } => {
+            Vector3::new(*radius, *radius, *radius)
+        }
+        SceneShape::Cylinder { radius, height, .. } | SceneShape::Cone { radius, height, .. } => {
+            Vector3::new(*radius, height * 0.5, *radius)
+        }
+        SceneShape::Torus {
+            major_radius,
+            minor_radius,
+            ..
+        } => {
+            let radius = *major_radius + *minor_radius;
+            Vector3::new(radius, *minor_radius, radius)
+        }
+        SceneShape::Capsule { radius, height, .. } => {
+            Vector3::new(*radius, height * 0.5 + *radius, *radius)
+        }
+        SceneShape::Disk { radius, .. } => Vector3::new(*radius, THIN, *radius),
+        SceneShape::Grid { width, depth, .. } => Vector3::new(width * 0.5, THIN, depth * 0.5),
+    }
+}
+
+/// Slab test in the entity's local space. Returns the ray parameter.
+fn ray_aabb(
+    origin: Vector3<f32>,
+    direction: Vector3<f32>,
+    min: Vector3<f32>,
+    max: Vector3<f32>,
+) -> Option<f32> {
+    let mut t_min = f32::NEG_INFINITY;
+    let mut t_max = f32::INFINITY;
+    for axis in 0..3 {
+        let o = origin[axis];
+        let d = direction[axis];
+        if d.abs() < 1.0e-8 {
+            if o < min[axis] || o > max[axis] {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let mut t1 = (min[axis] - o) * inv;
+        let mut t2 = (max[axis] - o) * inv;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        t_min = t_min.max(t1);
+        t_max = t_max.min(t2);
+        if t_min > t_max {
+            return None;
+        }
+    }
+    (t_max >= 0.0).then_some(t_min.max(0.0))
 }
 
 fn shape_radius(shape: &SceneShape) -> f32 {
@@ -749,5 +821,24 @@ mod tests {
                 .dense,
             lights.as_slice()
         );
+    }
+
+    #[test]
+    fn torus_picking_is_not_occluded_by_the_floor() {
+        let torus = shape_extents(&SceneShape::Torus {
+            major_radius: 0.6,
+            minor_radius: 0.2,
+            major_segments: 20,
+            minor_segments: 10,
+        });
+        let floor = shape_extents(&SceneShape::Plane {
+            size: [12.0, 12.0],
+            subdivisions: 2,
+        });
+        let origin = Vector3::new(0.0, 3.0, 0.0);
+        let down = Vector3::new(0.0, -1.0, 0.0);
+        let torus_hit = ray_aabb(origin, down, -torus, torus).unwrap();
+        let floor_hit = ray_aabb(origin, down, -floor, floor).unwrap();
+        assert!(torus_hit < floor_hit);
     }
 }
