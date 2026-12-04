@@ -1,7 +1,7 @@
 use ignit_macros::EditableFields;
 
 use cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation as _, Rotation3, Vector2, Vector3};
-use ignit_2d::{ShapeCollider, ShapeDescriptor, ShapeGeometry, Vertex2D};
+use ignit_2d::{ClipRect, ShapeCollider, ShapeDescriptor, ShapeGeometry, Vertex2D};
 use ignit_ecs::Entity;
 
 pub use ignit_math::Transform2D;
@@ -573,6 +573,8 @@ pub struct Shape2D {
     /// Draw order; lower values render first.
     pub z: f32,
     pub visible: bool,
+    /// Optional world-space clip rectangle.
+    pub clip: Option<ClipRect>,
 }
 
 impl Shape2D {
@@ -583,6 +585,7 @@ impl Shape2D {
             pivot: Vector2::new(0.5, 0.5),
             z: 0.0,
             visible: true,
+            clip: None,
         }
     }
 
@@ -617,6 +620,17 @@ impl Shape2D {
 
     pub fn hidden(mut self) -> Self {
         self.visible = false;
+        self
+    }
+
+    /// Clips this shape to a world-space rectangle.
+    pub fn with_clip(mut self, clip: ClipRect) -> Self {
+        self.clip = Some(clip);
+        self
+    }
+
+    pub fn without_clip(mut self) -> Self {
+        self.clip = None;
         self
     }
 

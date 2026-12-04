@@ -9,6 +9,8 @@ pub struct Scene2DStats {
     pub vertices: usize,
     /// Number of draw calls in the batch.
     pub draw_calls: usize,
+    /// Number of visible shapes skipped by camera or clip culling.
+    pub culled: usize,
 }
 
 /// The extracted 2D scene geometry for the current frame.
