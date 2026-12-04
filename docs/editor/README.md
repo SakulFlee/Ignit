@@ -34,6 +34,9 @@ next to Diagnostics. The debug panels keep the same state and systems, so the
 editor and the standalone debug overlay share their content. In overlay mode
 the panels stay floating so the game's normal F1 debug UI is untouched.
 
+On Android and iOS the hidden editor installs a touch `Editor` button in the
+top-right corner, so the overlay does not depend on a function key.
+
 Scene/UI load failures, save failures, and save-all failures also post a
 `UiNotifications` card, so a broken asset path is visible even when the
 diagnostics panel is collapsed.
