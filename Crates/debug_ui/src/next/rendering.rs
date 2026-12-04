@@ -6,7 +6,7 @@
 
 use std::any::TypeId;
 
-use ignit_app::{CameraControlSettings, OrthographicForwardMode, RenderSettings};
+use ignit_app::{CameraControlSettings, OrthographicForwardMode, RenderSettings, Scene2DBatch};
 use ignit_camera::ProjectionMode;
 use ignit_debug_render::{BoundsMode, DebugToggleState};
 use ignit_ecs::{Entity, World};
@@ -590,6 +590,22 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             ),
         ));
     content = content.child(ui_details);
+
+    content = content.child(heading("2D scene"));
+    let scene_2d = world.get_resource::<Scene2DBatch>();
+    content = content.child(note_with_id(
+        "debug_render_2d_stats",
+        &match scene_2d {
+            Some(scene) => format!(
+                "{} shapes, {} vertices, {} draws, {} culled",
+                scene.stats.shapes,
+                scene.stats.vertices,
+                scene.stats.draw_calls,
+                scene.stats.culled
+            ),
+            None => "Scene2DModule is not installed.".to_string(),
+        },
+    ));
 
     UiDocumentNode::new(WINDOW_ID)
         .layout(
@@ -1358,6 +1374,18 @@ pub(super) fn refresh(world: &mut World) {
             text_stats.cache_misses,
             text_stats.rasterizations
         ),
+    );
+
+    let scene_2d_stats = world.get_resource::<Scene2DBatch>().map(|scene| {
+        format!(
+            "{} shapes, {} vertices, {} draws, {} culled",
+            scene.stats.shapes, scene.stats.vertices, scene.stats.draw_calls, scene.stats.culled
+        )
+    });
+    super::set_text(
+        world,
+        "debug_render_2d_stats",
+        scene_2d_stats.unwrap_or_else(|| "Scene2DModule is not installed.".to_string()),
     );
 
     let open = world

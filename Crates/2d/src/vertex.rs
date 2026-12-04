@@ -1,10 +1,14 @@
-/// Vertex format for 2D rendering.
+/// Vertex format for 2D rendering **and 2D text**.
 ///
 /// Each vertex contains:
 /// - Position in world space (2D)
 /// - Color (RGBA)
-/// - Texture coordinates (UV)
-/// - Shape parameters (edge count, reserved for future use)
+/// - Texture coordinates (UV) — used by `ignit_text`, not by world-2D solids
+/// - Shape parameters (reserved for future use)
+///
+/// `ignit_text`, `ignit_billboard`, and their shaders share this layout. See
+/// `docs/2d/vertex-layout.md` before changing a field: appending is safe,
+/// reordering or removing one is not.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex2D {
