@@ -3,21 +3,52 @@
 //! All Rapier types stay inside this module. Callers work with
 //! [`PhysicsHandle`], [`PhysicsPose3D`], and [`Collider3D`].
 
-use cgmath::{Point3, Quaternion, Vector3};
+use cgmath::{InnerSpace, Point3, Quaternion, Vector3};
 use hashbrown::HashMap;
 use ignit_ecs::Entity;
-use ignit_physics::{BodyKind, FixedStep, HandleRegistry, PhysicsHandle, PhysicsPose3D};
+use ignit_physics::{
+    BodyKind, FixedStep, HandleRegistry, PhysicsHandle, PhysicsPose3D, QueryFilter,
+};
+use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::{
-    ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode, PhysicsWorld,
-    Pose, RigidBodyBuilder, RigidBodyHandle, Rotation, Vector,
+    ActiveCollisionTypes, ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+    InteractionTestMode, PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray,
+    RigidBodyBuilder, RigidBodyHandle, Rotation, SharedShape, Vector,
 };
 
-use crate::components::{Collider3D, RigidBody3D};
+use crate::components::{
+    CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, RigidBody3D,
+};
+use crate::events::{CollisionEvent3D, CollisionEventCollector, ContactEvent3D};
+use crate::queries::{Hit3D, Intersection3D, PointProjection3D};
+
+#[derive(Debug, Clone, Copy)]
+struct CharacterRecord {
+    config: CharacterController3D,
+    vertical_velocity: f32,
+    grounded: bool,
+    is_sliding_down_slope: bool,
+    jump_requested: bool,
+}
+
+impl CharacterRecord {
+    fn new(config: CharacterController3D) -> Self {
+        Self {
+            config,
+            vertical_velocity: 0.0,
+            grounded: false,
+            is_sliding_down_slope: false,
+            jump_requested: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct BodyRecord {
     body: RigidBodyHandle,
     collider: Option<ColliderHandle>,
+    character: Option<CharacterRecord>,
 }
 
 /// A 3D physics world: bodies, colliders, gravity, and a fixed-step clock.
@@ -29,6 +60,8 @@ pub struct PhysicsWorld3D {
     clock: FixedStep,
     entities: HandleRegistry<Entity>,
     records: HashMap<PhysicsHandle, BodyRecord>,
+    collider_owners: HashMap<ColliderHandle, PhysicsHandle>,
+    events: CollisionEventCollector,
 }
 
 impl Default for PhysicsWorld3D {
@@ -45,6 +78,8 @@ impl PhysicsWorld3D {
             clock: FixedStep::new(60.0),
             entities: HandleRegistry::new(),
             records: HashMap::new(),
+            collider_owners: HashMap::new(),
+            events: CollisionEventCollector::new(),
         }
     }
 
@@ -82,6 +117,38 @@ impl PhysicsWorld3D {
         self.entities.element(handle)
     }
 
+    /// The physics handle that owns `collider`.
+    pub fn owner_of(&self, collider: ColliderHandle) -> Option<PhysicsHandle> {
+        self.collider_owners.get(&collider).copied()
+    }
+
+    fn owner_entity(&self, collider: ColliderHandle) -> Option<(Entity, PhysicsHandle)> {
+        let handle = self.owner_of(collider)?;
+        Some((self.entities.element(handle)?, handle))
+    }
+
+    /// Translates the shared query filter into Rapier's.
+    ///
+    /// Layer matching keeps the engine's symmetric semantics: both sides must
+    /// accept the other, which is `InteractionTestMode::And` in Rapier.
+    fn rapier_query_filter<'a>(&'a self, filter: &QueryFilter) -> RapierQueryFilter<'a> {
+        let mut query = RapierQueryFilter::default();
+        if !filter.include_sensors {
+            query = query.exclude_sensors();
+        }
+        query.groups = Some(InteractionGroups::new(
+            Group::from_bits_truncate(filter.layers.memberships()),
+            Group::from_bits_truncate(filter.layers.filters()),
+            InteractionTestMode::And,
+        ));
+        if let Some(handle) = filter.exclude
+            && let Some(record) = self.records.get(&handle)
+        {
+            query = query.exclude_rigid_body(record.body);
+        }
+        query
+    }
+
     pub fn body_count(&self) -> usize {
         self.entities.len()
     }
@@ -116,6 +183,7 @@ impl PhysicsWorld3D {
             BodyRecord {
                 body: handle,
                 collider: None,
+                character: None,
             },
         );
 
@@ -131,6 +199,7 @@ impl PhysicsWorld3D {
         };
 
         if let Some(existing) = record.collider {
+            self.collider_owners.remove(&existing);
             self.world.colliders.remove(
                 existing,
                 &mut self.world.islands,
@@ -149,6 +218,7 @@ impl PhysicsWorld3D {
                 .colliders
                 .insert_with_parent(builder, record.body, &mut self.world.bodies);
 
+        self.collider_owners.insert(handle, physics_handle);
         if let Some(record) = self.records.get_mut(&physics_handle) {
             record.collider = Some(handle);
         }
@@ -178,6 +248,7 @@ impl PhysicsWorld3D {
         };
 
         if let Some(collider) = record.collider {
+            self.collider_owners.remove(&collider);
             self.world.colliders.remove(
                 collider,
                 &mut self.world.islands,
@@ -285,12 +356,360 @@ impl PhysicsWorld3D {
         true
     }
 
+    /// Casts a ray from `origin` along `direction` and returns the first hit.
+    pub fn cast_ray(
+        &self,
+        origin: Point3<f32>,
+        direction: Vector3<f32>,
+        max_distance: f32,
+        filter: &QueryFilter,
+    ) -> Option<Hit3D> {
+        let direction = normalized(direction)?;
+        if !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+
+        let ray = Ray::new(
+            Vector::new(origin.x, origin.y, origin.z),
+            Vector::new(direction.x, direction.y, direction.z),
+        );
+        let (collider, hit) = self.world.cast_ray_and_get_normal(
+            &ray,
+            max_distance,
+            true,
+            self.rapier_query_filter(filter),
+        )?;
+
+        let (entity, handle) = self.owner_entity(collider)?;
+        let hit_point = ray.point_at(hit.time_of_impact);
+
+        Some(Hit3D {
+            entity,
+            handle,
+            distance: hit.time_of_impact,
+            point: Point3::new(hit_point.x, hit_point.y, hit_point.z),
+            normal: Vector3::new(hit.normal.x, hit.normal.y, hit.normal.z),
+        })
+    }
+
+    /// Sweeps `shape` from `origin` by `displacement` and returns the first hit.
+    pub fn cast_shape(
+        &self,
+        origin: Point3<f32>,
+        rotation: Quaternion<f32>,
+        shape: &ColliderShape3D,
+        displacement: Vector3<f32>,
+        filter: &QueryFilter,
+    ) -> Option<Hit3D> {
+        let length = displacement.magnitude();
+        if !length.is_finite() || length <= f32::EPSILON {
+            return None;
+        }
+
+        let shape = shared_shape(shape)?;
+        let pose = Pose::from_parts(
+            Vector::new(origin.x, origin.y, origin.z),
+            to_rapier_rotation(rotation),
+        );
+        let options = ShapeCastOptions {
+            max_time_of_impact: 1.0,
+            target_distance: 0.0,
+            stop_at_penetration: true,
+            compute_impact_geometry_on_penetration: true,
+        };
+
+        let (collider, hit) = self.world.cast_shape(
+            &pose,
+            Vector::new(displacement.x, displacement.y, displacement.z),
+            shape.as_ref(),
+            options,
+            self.rapier_query_filter(filter),
+        )?;
+
+        let (entity, handle) = self.owner_entity(collider)?;
+        Some(Hit3D {
+            entity,
+            handle,
+            distance: hit.time_of_impact * length,
+            point: Point3::new(hit.witness1.x, hit.witness1.y, hit.witness1.z),
+            normal: Vector3::new(hit.normal1.x, hit.normal1.y, hit.normal1.z),
+        })
+    }
+
+    /// Projects `point` onto the closest collider within `max_distance`.
+    pub fn project_point(
+        &self,
+        point: Point3<f32>,
+        max_distance: f32,
+        filter: &QueryFilter,
+    ) -> Option<PointProjection3D> {
+        if !max_distance.is_finite() || max_distance < 0.0 {
+            return None;
+        }
+
+        let (collider, projection) = self.world.project_point(
+            Vector::new(point.x, point.y, point.z),
+            max_distance,
+            false,
+            self.rapier_query_filter(filter),
+        )?;
+
+        let (entity, handle) = self.owner_entity(collider)?;
+        let projected = Point3::new(projection.point.x, projection.point.y, projection.point.z);
+
+        Some(PointProjection3D {
+            entity,
+            handle,
+            point: projected,
+            distance: (projected - point).magnitude(),
+            is_inside: projection.is_inside,
+        })
+    }
+
+    /// Every collider overlapping `shape` at `origin` with `rotation`.
+    pub fn intersections_with_shape(
+        &self,
+        origin: Point3<f32>,
+        rotation: Quaternion<f32>,
+        shape: &ColliderShape3D,
+        filter: &QueryFilter,
+    ) -> Vec<Intersection3D> {
+        let Some(shape) = shared_shape(shape) else {
+            return Vec::new();
+        };
+        let pose = Pose::from_parts(
+            Vector::new(origin.x, origin.y, origin.z),
+            to_rapier_rotation(rotation),
+        );
+
+        self.world
+            .query_pipeline_with_filter(self.rapier_query_filter(filter))
+            .intersect_shape(pose, shape.as_ref())
+            .filter_map(|(collider, _)| {
+                let (entity, handle) = self.owner_entity(collider)?;
+                Some(Intersection3D { entity, handle })
+            })
+            .collect()
+    }
+
+    /// Every collider that contains `point`.
+    pub fn intersections_with_point(
+        &self,
+        point: Point3<f32>,
+        filter: &QueryFilter,
+    ) -> Vec<Intersection3D> {
+        self.world
+            .intersect_point(
+                Vector::new(point.x, point.y, point.z),
+                self.rapier_query_filter(filter),
+            )
+            .filter_map(|(collider, _)| {
+                let (entity, handle) = self.owner_entity(collider)?;
+                Some(Intersection3D { entity, handle })
+            })
+            .collect()
+    }
+
+    /// Enables the character controller on `entity`.
+    pub fn set_character_controller(
+        &mut self,
+        entity: Entity,
+        config: CharacterController3D,
+    ) -> bool {
+        let Some(handle) = self.handle_for(entity) else {
+            return false;
+        };
+        let Some(record) = self.records.get(&handle) else {
+            return false;
+        };
+        if record.collider.is_none() {
+            return false;
+        }
+        let Some(body) = self.world.bodies.get(record.body) else {
+            return false;
+        };
+        if !body.is_kinematic() {
+            return false;
+        }
+
+        let Some(record) = self.records.get_mut(&handle) else {
+            return false;
+        };
+        match record.character.as_mut() {
+            Some(character) => character.config = config,
+            None => record.character = Some(CharacterRecord::new(config)),
+        }
+        true
+    }
+
+    /// Disables the character controller on `entity`, keeping its body.
+    pub fn clear_character_controller(&mut self, entity: Entity) -> bool {
+        let Some(handle) = self.handle_for(entity) else {
+            return false;
+        };
+        self.records
+            .get_mut(&handle)
+            .and_then(|record| record.character.take())
+            .is_some()
+    }
+
+    pub fn is_character(&self, entity: Entity) -> bool {
+        self.handle_for(entity)
+            .and_then(|handle| self.records.get(&handle))
+            .is_some_and(|record| record.character.is_some())
+    }
+
+    pub fn character_entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.records.iter().filter_map(|(handle, record)| {
+            record.character.as_ref()?;
+            self.entities.element(*handle)
+        })
+    }
+
+    /// Queues a jump for the next step.
+    pub fn request_jump(&mut self, entity: Entity) -> bool {
+        let Some(handle) = self.handle_for(entity) else {
+            return false;
+        };
+        let Some(character) = self
+            .records
+            .get_mut(&handle)
+            .and_then(|record| record.character.as_mut())
+        else {
+            return false;
+        };
+        character.jump_requested = true;
+        true
+    }
+
+    /// The character state from the last completed step.
+    pub fn character_state(&self, entity: Entity) -> Option<CharacterState3D> {
+        let handle = self.handle_for(entity)?;
+        let character = self.records.get(&handle)?.character.as_ref()?;
+        Some(CharacterState3D {
+            grounded: character.grounded,
+            vertical_velocity: character.vertical_velocity,
+            is_sliding_down_slope: character.is_sliding_down_slope,
+        })
+    }
+
+    /// Advances the simulation by exactly one fixed step.
     pub fn step(&mut self) {
-        self.world.step();
+        let dt = self.clock.step();
+        self.world.integration_parameters.dt = dt;
+        self.move_characters(dt);
+        self.world.step_with_events(&(), &self.events);
     }
 
     pub fn step_with_events(&mut self, events: &dyn rapier3d::prelude::EventHandler) {
         self.world.step_with_events(&(), events);
+    }
+
+    fn move_characters(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+
+        let handles: Vec<PhysicsHandle> = self
+            .records
+            .iter()
+            .filter_map(|(handle, record)| record.character.is_some().then_some(*handle))
+            .collect();
+
+        for handle in handles {
+            self.move_character(handle, dt);
+        }
+    }
+
+    fn move_character(&mut self, handle: PhysicsHandle, dt: f32) {
+        let Some(record) = self.records.get(&handle).copied() else {
+            return;
+        };
+        let (Some(mut character), Some(collider_handle)) = (record.character, record.collider)
+        else {
+            return;
+        };
+        let Some(collider) = self.world.colliders.get(collider_handle) else {
+            return;
+        };
+        let Some(body) = self.world.bodies.get(record.body) else {
+            return;
+        };
+        let body_position = body.translation();
+
+        if character.jump_requested {
+            if character.grounded {
+                character.vertical_velocity = character.config.jump_speed.max(0.0);
+            }
+            character.jump_requested = false;
+        }
+        if character.grounded && character.vertical_velocity < 0.0 {
+            character.vertical_velocity = 0.0;
+        }
+
+        character.vertical_velocity += self.world.gravity.y * character.config.gravity_scale * dt;
+        if !character.vertical_velocity.is_finite() {
+            character.vertical_velocity = 0.0;
+        }
+
+        let velocity =
+            character.config.desired_velocity + Vector3::new(0.0, character.vertical_velocity, 0.0);
+        let desired = Vector::new(velocity.x, velocity.y, velocity.z) * dt;
+        let desired = if desired.x.is_finite() && desired.y.is_finite() && desired.z.is_finite() {
+            desired
+        } else {
+            Vector::ZERO
+        };
+
+        let movement = character_controller(&character.config).move_shape(
+            dt,
+            &self.world.query_pipeline_with_filter(
+                RapierQueryFilter::new()
+                    .exclude_rigid_body(record.body)
+                    .exclude_sensors()
+                    .groups(collider.collision_groups()),
+            ),
+            collider.shape(),
+            collider.position(),
+            desired,
+            |_| {},
+        );
+
+        if let Some(body) = self.world.bodies.get_mut(record.body) {
+            body.set_next_kinematic_translation(body_position + movement.translation);
+        }
+
+        character.grounded = movement.grounded;
+        character.is_sliding_down_slope = movement.is_sliding_down_slope;
+        if let Some(record) = self.records.get_mut(&handle) {
+            record.character = Some(character);
+        }
+    }
+
+    /// Drains the collision events of the steps run since the last drain.
+    pub fn drain_collision_events(&self) -> Vec<CollisionEvent3D> {
+        self.events
+            .drain_collisions()
+            .into_iter()
+            .filter_map(|pending| {
+                let (a, _) = self.owner_entity(pending.a)?;
+                let (b, _) = self.owner_entity(pending.b)?;
+                Some(CollisionEvent3D::new(a, b, pending.phase, pending.sensor))
+            })
+            .collect()
+    }
+
+    /// Drains the contact-force events of the steps run since the last drain.
+    pub fn drain_contact_events(&self) -> Vec<ContactEvent3D> {
+        self.events
+            .drain_contacts()
+            .into_iter()
+            .filter_map(|pending| {
+                let (a, _) = self.owner_entity(pending.a)?;
+                let (b, _) = self.owner_entity(pending.b)?;
+                Some(ContactEvent3D::new(a, b, pending.total_force_magnitude))
+            })
+            .collect()
     }
 
     pub fn len(&self) -> usize {
@@ -308,6 +727,64 @@ fn to_rapier_rotation(rotation: Quaternion<f32>) -> Rotation {
 
 fn from_rapier_rotation(rotation: Rotation) -> Quaternion<f32> {
     Quaternion::new(rotation.w, rotation.x, rotation.y, rotation.z)
+}
+
+fn normalized(direction: Vector3<f32>) -> Option<Vector3<f32>> {
+    let length = direction.magnitude();
+    if !length.is_finite() || length <= f32::EPSILON {
+        None
+    } else {
+        Some(direction / length)
+    }
+}
+
+/// Builds the Rapier shape used by shape casts and overlap tests.
+fn shared_shape(shape: &ColliderShape3D) -> Option<SharedShape> {
+    match shape {
+        ColliderShape3D::Cuboid { half_extents } => Some(SharedShape::cuboid(
+            half_extents.x.max(0.0),
+            half_extents.y.max(0.0),
+            half_extents.z.max(0.0),
+        )),
+        ColliderShape3D::Ball { radius } => Some(SharedShape::ball(radius.max(0.0))),
+        ColliderShape3D::Capsule {
+            half_height,
+            radius,
+        } => Some(SharedShape::capsule_y(
+            half_height.max(0.0),
+            radius.max(0.0),
+        )),
+        ColliderShape3D::ConvexPolygon { points } => {
+            let points: Vec<Vector> = points
+                .iter()
+                .map(|point| Vector::new(point.x, point.y, point.z))
+                .collect();
+            SharedShape::convex_hull(&points)
+        }
+    }
+}
+
+fn character_controller(config: &CharacterController3D) -> KinematicCharacterController {
+    let mut controller = KinematicCharacterController {
+        offset: CharacterLength::Absolute(config.offset.max(0.0)),
+        slide: config.slide,
+        max_slope_climb_angle: cgmath::Deg(config.max_slope_climb_angle).0,
+        min_slope_slide_angle: cgmath::Deg(config.min_slope_slide_angle).0,
+        snap_to_ground: config
+            .snap_to_ground
+            .map(|distance| CharacterLength::Absolute(distance.max(0.0))),
+        ..KinematicCharacterController::default()
+    };
+
+    if let Some(autostep) = config.autostep {
+        controller.autostep = Some(CharacterAutostep {
+            max_height: CharacterLength::Absolute(autostep.max_height.max(0.0)),
+            min_width: CharacterLength::Absolute(autostep.min_width.max(0.0)),
+            include_dynamic_bodies: autostep.include_dynamic_bodies,
+        });
+    }
+
+    controller
 }
 
 fn collider_builder(collider: &Collider3D) -> Option<ColliderBuilder> {
@@ -339,6 +816,12 @@ fn collider_builder(collider: &Collider3D) -> Option<ColliderBuilder> {
         InteractionTestMode::And,
     );
 
+    let mut active_events = ActiveEvents::COLLISION_EVENTS;
+    let contact_force_threshold = collider.contact_force_threshold.unwrap_or(0.0);
+    if collider.contact_force_threshold.is_some() {
+        active_events |= ActiveEvents::CONTACT_FORCE_EVENTS;
+    }
+
     Some(
         builder
             .translation(Vector::new(
@@ -349,7 +832,12 @@ fn collider_builder(collider: &Collider3D) -> Option<ColliderBuilder> {
             .collision_groups(groups)
             .sensor(collider.sensor)
             .friction(collider.friction.max(0.0))
-            .restitution(collider.restitution.clamp(0.0, 1.0)),
+            .restitution(collider.restitution.clamp(0.0, 1.0))
+            // Rapier's default omits kinematic-fixed pairs, which would hide a
+            // fixed trigger from a kinematic character.
+            .active_collision_types(ActiveCollisionTypes::all())
+            .active_events(active_events)
+            .contact_force_event_threshold(contact_force_threshold),
     )
 }
 

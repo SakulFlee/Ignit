@@ -251,6 +251,27 @@ impl ModelInstances {
     }
 }
 
+/// Selects which [`ModelInstances`] entry a 3D physics body drives.
+///
+/// A model entity can own several instances. A Rapier body has exactly one
+/// pose, so physics writes the body pose into the selected instance (or the
+/// lowest ULID when this component is absent). All other instances keep their
+/// authored transforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelInstanceSelector3D(pub Option<Ulid>);
+
+impl ModelInstanceSelector3D {
+    /// Selects a specific instance.
+    pub fn new(ulid: Ulid) -> Self {
+        Self(Some(ulid))
+    }
+
+    /// Uses the lowest ULID, which is the oldest instance.
+    pub fn first() -> Self {
+        Self::default()
+    }
+}
+
 /// GPU model state. Shared via `Arc`.
 /// This is the "realization" link component.
 #[derive(Debug, Clone)]

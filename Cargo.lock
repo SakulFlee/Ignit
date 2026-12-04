@@ -2222,6 +2222,7 @@ dependencies = [
  "ignit_app",
  "ignit_ecs",
  "ignit_ecs_bridge",
+ "ignit_math",
  "ignit_physics",
  "rapier3d",
  "wgpu",
