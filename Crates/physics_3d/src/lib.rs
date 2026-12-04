@@ -28,6 +28,7 @@
 //! [`PhysicsPose3DComponent`]: crate::components::PhysicsPose3DComponent
 
 pub mod components;
+pub mod convert;
 pub mod events;
 pub mod module;
 pub mod queries;

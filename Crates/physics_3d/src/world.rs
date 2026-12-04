@@ -14,11 +14,14 @@ use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::{
     ActiveCollisionTypes, ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
     InteractionTestMode, PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray,
-    RigidBodyBuilder, RigidBodyHandle, Rotation, SharedShape, Vector,
+    RigidBodyBuilder, RigidBodyHandle, SharedShape, Vector,
 };
 
 use crate::components::{
     CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, RigidBody3D,
+};
+use crate::convert::{
+    from_rapier_point, from_rapier_rotation, to_rapier_point, to_rapier_rotation, to_rapier_vector,
 };
 use crate::events::{CollisionEvent3D, CollisionEventCollector, ContactEvent3D};
 use crate::queries::{Hit3D, Intersection3D, PointProjection3D};
@@ -43,7 +46,6 @@ impl CharacterRecord {
         }
     }
 }
-
 #[derive(Debug, Clone, Copy)]
 struct BodyRecord {
     body: RigidBodyHandle,
@@ -169,7 +171,7 @@ impl PhysicsWorld3D {
             BodyKind::Static => RigidBodyBuilder::fixed(),
         }
         .pose(Pose::from_parts(
-            Vector::new(pose.position.x, pose.position.y, pose.position.z),
+            to_rapier_point(pose.position),
             to_rapier_rotation(pose.rotation),
         ))
         .gravity_scale(body.gravity_scale)
@@ -273,12 +275,9 @@ impl PhysicsWorld3D {
         let handle = self.handle_for(entity)?;
         let record = self.records.get(&handle)?;
         let body = self.world.bodies.get(record.body)?;
-        let translation = body.translation();
-        let rotation = body.rotation();
-
         Some(PhysicsPose3D::new(
-            Point3::new(translation.x, translation.y, translation.z),
-            from_rapier_rotation(*rotation),
+            from_rapier_point(body.translation()),
+            from_rapier_rotation(*body.rotation()),
         ))
     }
 
@@ -304,10 +303,7 @@ impl PhysicsWorld3D {
             return false;
         };
 
-        body.set_translation(
-            Vector::new(pose.position.x, pose.position.y, pose.position.z),
-            true,
-        );
+        body.set_translation(to_rapier_point(pose.position), true);
         body.set_rotation(to_rapier_rotation(pose.rotation), true);
         body.set_linvel(Vector::new(0.0, 0.0, 0.0), true);
         body.set_angvel(Vector::new(0.0, 0.0, 0.0), true);
@@ -330,8 +326,8 @@ impl PhysicsWorld3D {
             return false;
         };
 
-        body.set_linvel(Vector::new(velocity.x, velocity.y, velocity.z), true);
-        body.set_angvel(Vector::new(angular.x, angular.y, angular.z), true);
+        body.set_linvel(to_rapier_vector(velocity), true);
+        body.set_angvel(to_rapier_vector(angular), true);
         true
     }
 
@@ -350,7 +346,7 @@ impl PhysicsWorld3D {
         }
 
         body.set_next_kinematic_position(Pose::from_parts(
-            Vector::new(pose.position.x, pose.position.y, pose.position.z),
+            to_rapier_point(pose.position),
             to_rapier_rotation(pose.rotation),
         ));
         true
@@ -721,14 +717,6 @@ impl PhysicsWorld3D {
     }
 }
 
-fn to_rapier_rotation(rotation: Quaternion<f32>) -> Rotation {
-    Rotation::from_xyzw(rotation.v.x, rotation.v.y, rotation.v.z, rotation.s)
-}
-
-fn from_rapier_rotation(rotation: Rotation) -> Quaternion<f32> {
-    Quaternion::new(rotation.w, rotation.x, rotation.y, rotation.z)
-}
-
 fn normalized(direction: Vector3<f32>) -> Option<Vector3<f32>> {
     let length = direction.magnitude();
     if !length.is_finite() || length <= f32::EPSILON {
@@ -845,6 +833,7 @@ fn collider_builder(collider: &Collider3D) -> Option<ColliderBuilder> {
 mod tests {
     use super::*;
     use crate::components::ColliderShape3D;
+    use cgmath::{Point3, Quaternion};
 
     fn world_with_gravity() -> PhysicsWorld3D {
         PhysicsWorld3D::with_gravity(Vector3::new(0.0, -10.0, 0.0))
