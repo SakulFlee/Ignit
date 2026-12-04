@@ -744,6 +744,7 @@ mod tests {
             },
         );
         scene.add_entity(EntityDescriptor {
+            physics: None,
             id: Some(id.to_string()),
             label: None,
             shape: SceneShape::Box {
@@ -796,6 +797,7 @@ mod tests {
 
         let mut extended = scene.clone();
         extended.add_entity(EntityDescriptor {
+            physics: None,
             id: Some("b".to_string()),
             label: None,
             shape: SceneShape::Box {

@@ -14,6 +14,7 @@ use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, ShadowCubeFaceCount, ShadowLayerCount, ShadowPcf,
     ShadowSettings, SkyClock, VolumetricQuality, VolumetricSettings,
 };
+use ignit_physics::PhysicsDiagnostics;
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
 use ignit_ui::{
     UiColor, UiDebugSettings, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiStats, UiStyle,
@@ -604,6 +605,16 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
                 scene.stats.culled
             ),
             None => "Scene2DModule is not installed.".to_string(),
+        },
+    ));
+
+    content = content.child(heading("3D physics"));
+    let diagnostics = world.get_resource::<PhysicsDiagnostics>();
+    content = content.child(note_with_id(
+        "debug_render_physics_stats",
+        &match diagnostics {
+            Some(diagnostics) => format!("{} (F9 toggles collider debug)", diagnostics.summary()),
+            None => "PhysicsModule3D is not installed.".to_string(),
         },
     ));
 
@@ -1386,6 +1397,15 @@ pub(super) fn refresh(world: &mut World) {
         world,
         "debug_render_2d_stats",
         scene_2d_stats.unwrap_or_else(|| "Scene2DModule is not installed.".to_string()),
+    );
+
+    let physics_stats = world
+        .get_resource::<PhysicsDiagnostics>()
+        .map(|diagnostics| format!("{} (F9 toggles collider debug)", diagnostics.summary()));
+    super::set_text(
+        world,
+        "debug_render_physics_stats",
+        physics_stats.unwrap_or_else(|| "PhysicsModule3D is not installed.".to_string()),
     );
 
     let open = world

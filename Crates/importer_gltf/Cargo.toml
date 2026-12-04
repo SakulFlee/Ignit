@@ -19,6 +19,7 @@ ignit_model = { path = "../model", version = "1.6.3" }
 ignit_shader_pbr = { path = "../shader_pbr", version = "1.6.3" }
 ignit_texture = { path = "../texture", version = "1.6.3" }
 ignit_math = { path = "../math", version = "1.6.3" }
+ignit_vertex = { path = "../vertex", version = "1.6.3" }
 ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
 cgmath = { workspace = true }
 gltf = { workspace = true }

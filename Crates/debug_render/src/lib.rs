@@ -183,6 +183,14 @@ pub struct SphereInstance {
     pub color: [f32; 3],
 }
 
+/// Extra line vertices contributed by another module.
+///
+/// Each entry is one vertex as `[x, y, z, r, g, b]`; a line is two consecutive
+/// vertices. `DebugRenderOverlay` appends these to its own extra lines, so a
+/// module such as the 3D physics debugger can draw without owning a renderer.
+#[derive(Debug, Clone, Default)]
+pub struct DebugLineSegments(pub Vec<[f32; 6]>);
+
 // ---------------------------------------------------------------------------
 // DebugRenderer — standalone GPU debug overlay
 // ---------------------------------------------------------------------------
@@ -722,6 +730,9 @@ impl LayerRenderer for DebugRenderOverlay {
         }
         if settings.weights {
             extra_lines.extend(collect_weight_lines(ctx.ecs, &settings));
+        }
+        if let Some(lines) = ctx.ecs.get_resource::<DebugLineSegments>() {
+            extra_lines.extend_from_slice(&lines.0);
         }
 
         let live_corners = settings

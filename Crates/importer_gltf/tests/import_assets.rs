@@ -119,7 +119,7 @@ fn imports_gltf_with_external_assets() {
 
     // External `.bin`, padded to 4 bytes per the glTF spec.
     let mut bin = mesh_bin();
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     std::fs::write(models_dir.join("triangle.bin"), &bin).expect("write bin");
@@ -236,7 +236,7 @@ fn skips_images_that_no_material_references() {
     let models_dir = root.join("Assets").join("Models");
 
     let mut bin = mesh_bin();
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     std::fs::write(models_dir.join("triangle.bin"), &bin).expect("write bin");
@@ -371,7 +371,7 @@ fn shared_material_primitives_each_get_correct_material() {
     let models_dir = root.join("Assets").join("Models");
 
     let mut bin = mesh_bin();
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     std::fs::write(models_dir.join("triangle.bin"), &bin).expect("write bin");
@@ -706,7 +706,7 @@ fn expands_triangle_fan_to_triangle_list() {
 /// trailing characters, while spaces parse fine.
 fn build_glb(json: &[u8], bin: &[u8]) -> Vec<u8> {
     fn pad4(bytes: &mut Vec<u8>, fill: u8) {
-        while bytes.len() % 4 != 0 {
+        while !bytes.len().is_multiple_of(4) {
             bytes.push(fill);
         }
     }

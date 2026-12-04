@@ -25,6 +25,67 @@ pub struct EntityDescriptor {
     pub shape: SceneShape,
     pub material: String,
     pub transform: TransformDef,
+    /// Optional physics body/collider declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<ScenePhysics>,
+}
+
+/// How a procedural scene entity participates in physics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum SceneMotion {
+    /// Fixed level geometry.
+    #[default]
+    Static,
+    /// Simulated by forces and contacts.
+    Dynamic,
+    /// Driven by gameplay targets.
+    Kinematic,
+}
+
+/// A collider description in the procedural scene format.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub enum SceneCollider {
+    /// Use the entity's mesh bounds (a cuboid AABB).
+    #[default]
+    Auto,
+    /// Explicit box half extents in metres.
+    Cuboid { half_extents: [f32; 3] },
+    /// Sphere in metres.
+    Ball { radius: f32 },
+    /// Capsule aligned with +Y.
+    Capsule { half_height: f32, radius: f32 },
+}
+
+/// Physics settings attached to a procedural scene entity.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScenePhysics {
+    #[serde(default)]
+    pub motion: SceneMotion,
+    #[serde(default)]
+    pub collider: SceneCollider,
+    /// Sensors report overlaps but do not resolve contacts.
+    #[serde(default)]
+    pub sensor: bool,
+    #[serde(default = "default_friction")]
+    pub friction: f32,
+    #[serde(default)]
+    pub restitution: f32,
+}
+
+fn default_friction() -> f32 {
+    0.5
+}
+
+impl Default for ScenePhysics {
+    fn default() -> Self {
+        Self {
+            motion: SceneMotion::Static,
+            collider: SceneCollider::Auto,
+            sensor: false,
+            friction: default_friction(),
+            restitution: 0.0,
+        }
+    }
 }
 
 /// Light kinds supported by the procedural scene format.
@@ -396,6 +457,47 @@ SceneBuilder(
         let mesh = scene.entities[0].shape.generate();
         assert!(!mesh.vertices.is_empty());
         assert!(!mesh.indices.is_empty());
+    }
+
+    #[test]
+    fn physics_declarations_parse_and_default_off() {
+        let input = r#"
+SceneBuilder(
+    entities: [
+        Entity(
+            label: Some("Crate"),
+            shape: Cube(size: (1.0, 1.0, 1.0)),
+            material: "red",
+            transform: Transform(position: (0.0, 1.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+            physics: Some((
+                motion: Dynamic,
+                collider: Cuboid(half_extents: (0.5, 0.5, 0.5)),
+                friction: 0.8,
+            )),
+        ),
+        Entity(
+            label: Some("Floor"),
+            shape: Plane(size: (10.0, 10.0), subdivisions: 2),
+            material: "red",
+            transform: Transform(position: (0.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+    ],
+    materials: {
+        "red": Color(albedo: (1.0, 0.0, 0.0, 1.0), metallic: 0.0, roughness: 0.5),
+    },
+)
+"#;
+        let scene = SceneBuilder::from_ron(input).expect("physics scene must parse");
+        let physics = scene.entities[0].physics.as_ref().expect("physics block");
+        assert_eq!(physics.motion, SceneMotion::Dynamic);
+        assert_eq!(
+            physics.collider,
+            SceneCollider::Cuboid {
+                half_extents: [0.5, 0.5, 0.5]
+            }
+        );
+        assert_eq!(physics.friction, 0.8);
+        assert!(scene.entities[1].physics.is_none());
     }
 
     #[test]

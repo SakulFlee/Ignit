@@ -98,6 +98,9 @@ jobs:
       - name: Compile workspace
         run: cargo check --workspace --locked
 
+      - name: Check physics features
+        run: cargo check -p ignit --locked --features "physics2d physics3d"
+
       - name: License check
         shell: bash
         run: |

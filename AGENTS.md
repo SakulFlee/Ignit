@@ -98,8 +98,11 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/math` | Transforms, modes, projections. |
 | `Crates/camera`, `Crates/instance`, `Crates/vertex`, `Crates/mesh`, `Crates/model`, `Crates/light`, `Crates/cull`, `Crates/shadow`, `Crates/texture`, `Crates/material_shader` | Geometry, scene, and GPU resource crates. |
 | `Crates/animation` | Animation clips, skeletons, and CPU skinning. |
+| `Crates/physics` | Backend-agnostic physics foundation: fixed step, handles, poses, layers, events, queries, debug lines, diagnostics, and spring-bone math. No Rapier dependency. |
+| `Crates/physics_2d` | Rapier 2D backend: `PhysicsWorld2D`, `PhysicsModule2D`, components, queries, events, character controller, and `PhysicsDebug2D`. |
+| `Crates/physics_3d` | Rapier 3D backend: `PhysicsWorld3D`, `PhysicsModule3D`, components, queries, events, character controller, instance writeback, and `PhysicsDebug3D`. |
+| `Crates/procgeo` | Procedural shapes and RON scenes, including optional per-entity physics declarations. |
 | `Crates/ibl_brdf`, `Crates/world_environment` | BRDF LUT and HDR/IBL environment handling. |
-| `Crates/procgeo` | Procedural shapes and RON scene descriptions (`SceneBuilder`). |
 | `Crates/billboard` | Camera-facing textured billboards realized as normal models. |
 | `Crates/resources` | Compatibility re-export shim only; real types live in the fine-grained crates. |
 | `Crates/shader_preprocessor` | Named WGSL `ShaderNode` registry and `ShaderBuilder`. |
@@ -158,6 +161,18 @@ Per redraw: apply the UI's dock viewport and camera aspect → realize cameras �
 
 Camera, model, light, and environment resources follow descriptor → ECS component/dirty flag → realization system → GPU resource/cache.
 Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_core::cache::Cache` (5 s default TTL, `Arc` strong-count tracking).
+
+### Physics
+
+- Physics is **opt-in** per backend: `ignit` features `physics2d` and `physics3d`. Neither Rapier backend is built unless enabled. A module bootstraps its backend only when registered.
+- Rapier is pinned exactly to `0.36.1`. Rapier types stay inside `ignit_physics_2d` and `ignit_physics_3d`; `ignit_physics` has no Rapier dependency. Engine/Rapier conversions live in each backend's `convert` module.
+- World-2D and world-3D use **metres** and **+Y up**. UI stays +Y down; `UpdateCursorWorld2DSystem` converts the cursor. 2D also stores a `pixels_per_meter` value (default 100) for games that think in pixels.
+- Gameplay writes **intent** (`TeleportRequest2D/3D`, `KinematicTarget2D/3D`, `Velocity2D/3D`, `CharacterController2D/3D`). Physics owns `PhysicsPose2DComponent`/`PhysicsPose3DComponent` and writes the interpolated pose for rendering. Teleport and jump requests are consumed so they cannot replay.
+- One ordered system per backend runs register → prepare → step → publish events → writeback. Characters move before the solver and push dynamic bodies.
+- 2D and 3D queries return ECS entities. Collision start/stop events are always published; contact-force events are opt-in per collider. Colliders enable all Rapier collision types so fixed sensors see kinematic characters.
+- 3D model entities render from `ModelInstances`. `PhysicsSystem3D` writes the selected instance (lowest ULID by default, or `ModelInstanceSelector3D`) and only sets `ModelDirty` when the pose changed.
+- Debug overlays are opt-in: `PhysicsDebug2D` (F8) uses `Renderer2D`; `PhysicsDebug3D` (F9) contributes lines to `DebugModule` through `DebugLineSegments`. `PhysicsDiagnostics` feeds the debug UI.
+- Examples: `minimal-2d` is the 2D reference; the all-in-one **Physics** room is the 3D reference. Both are mirrored into the CLI templates.
 
 ### Shaders and rendering
 
@@ -233,8 +248,8 @@ cargo run -p ignit_editor_demo
 | Directory | Package | Notes |
 |-----------|---------|-------|
 | `Examples/minimal-3d` | `template_minimal_3d` | Procedural 3D scene; no asset files. |
-| `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, and overlays. Ships its own minimal `Assets/`. |
-| `Examples/minimal-2d` | `template_minimal_2d` | 2D shape rendering; no asset files. |
+| `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, overlays, and the 3D **Physics** room. Ships its own minimal `Assets/`. |
+| `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and F8 debug overlay; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
 
@@ -374,6 +389,12 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **There is no `ignit_shaders` crate.** Use the `ignit_shader_*` family.
 - **`ignit_ecs` lives in `Crates/ecs`.**
 - **Examples own their assets.** There is no repository-wide `Assets/` tree; the all-in-one example keeps its scene and models under `Examples/all-in-one/Assets/`.
+- **Physics is opt-in.** Enable `physics2d` and/or `physics3d` on the `ignit` facade. Registering neither backend must keep Rapier out of the build.
+- **Rapier stays in the backends.** Do not expose Rapier types through gameplay or the facade. Use engine components, `PhysicsPose2D/3D`, `QueryFilter`, and entity-returning queries.
+- **World-2D is +Y up.** Screen-space UI is +Y down; use `world_to_screen`/`screen_to_world` rather than flipping axes by hand. 2D physics positions are metres, not pixels.
+- **Physics owns dynamic poses.** Do not write a dynamic body's `Transform2D`/`Position` as gameplay intent; use `TeleportRequest2D/3D`. Requests are consumed on the next physics pass.
+- **3D models move through `ModelInstances`.** `Position`/`Rotation` alone do not move a rendered model. Physics writes the selected instance and sets `ModelDirty` only on change.
+- **Fixed sensors need all collision types.** 2D and 3D colliders enable every Rapier collision type so a fixed trigger sees a kinematic character. Do not narrow this without re-testing sensors.
 - **`Assets/Sources` is authoring-only.** It is excluded from Android and iOS bundles; finished glTF belongs in `Assets/Models`.
 - **The shadow depth shader is embedded.** It lives in `Crates/shadow/src/shadow_depth.wgsl`.
 - **iOS is simulator-only.** `ignit build ios` builds for the iOS Simulator, and `ignit run ios --device` takes a simulator UDID, not a physical device. Device builds and code signing are not wired up; macOS with Xcode is required and engine rendering on iOS is not verified yet. iOS app crates need `staticlib` in `[lib] crate-type`.
@@ -427,7 +448,16 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/app/src/systems/animation.rs` | Animation advancement and CPU skinning. |
 | `Crates/renderer/src/renderer.rs` | Pass ordering, models, overlays, 2D/UI/text. |
 | `Crates/renderer/src/volumetric.rs` | Froxel injection/composite pipelines for volumetric lighting and height fog. |
-| `Crates/importer_gltf/src/lib.rs` | Async glTF importer. |
+| `Crates/importer_gltf/src/lib.rs` | Async glTF importer, including opt-in collider generation. |
+| `Crates/physics/src/pose.rs` | Pose ownership, history, and interpolation shared by both backends. |
+| `Crates/physics/src/spring_bone.rs` | Rapier-free VRM-style secondary-motion chains and collision math. |
+| `Crates/physics_2d/src/world.rs` | Rapier 2D world: bodies, colliders, queries, events, character, and debug snapshots. |
+| `Crates/physics_2d/src/module.rs` | 2D frame system: register, prepare, step, publish, writeback. |
+| `Crates/physics_2d/src/debug.rs` | 2D collider/contact overlay through `Renderer2D`. |
+| `Crates/physics_3d/src/world.rs` | Rapier 3D world: bodies, colliders, queries, events, character, diagnostics, and debug snapshots. |
+| `Crates/physics_3d/src/module.rs` | 3D frame system and selected-instance model writeback. |
+| `Crates/physics_3d/src/debug.rs` | 3D collider/contact overlay through `DebugLineSegments`. |
+| `docs/physics/2d.md`, `docs/physics/3d.md` | Physics component, query, character, and example guides. |
 | `.forgejo/workflows/lint.yml` | Strict Forgejo fmt/clippy. |
 | `.forgejo/workflows/release.yml` | Forgejo release entry point (calls `.github/workflows/release-shared.yml`). |
 | `.github/workflows/release.yml` | GitHub release entry point (calls `release-github.yml`). |
