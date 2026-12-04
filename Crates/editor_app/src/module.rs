@@ -308,6 +308,7 @@ impl UiSystem for EditorAppSystem {
                 }
                 set_node_visible(world, ROOT, false);
                 set_node_visible(world, MOBILE_ROOT, true);
+                set_debug_layer(world, false);
                 world.insert_resource(UiViewportRect::default());
                 world.insert_resource(state);
                 return;
@@ -315,6 +316,11 @@ impl UiSystem for EditorAppSystem {
         }
         if state.debug_docked {
             hide_debug_root(world);
+        } else {
+            let debug_visible = world
+                .get_resource::<ignit_debug_ui::state::DebugUiState>()
+                .is_some_and(|debug| debug.visible || debug.next_visible);
+            set_debug_layer(world, debug_visible);
         }
 
         handle_shortcuts(world, &mut state, &input);
@@ -1650,6 +1656,7 @@ fn set_debug_layer(world: &mut World, active: bool) {
         && let Some(view) = store.get_mut_store().get_component_mut(entity.index)
     {
         view.order = if active { 20 } else { 0 };
+        view.offset.y = if active { 44.0 } else { 0.0 };
     }
 }
 
