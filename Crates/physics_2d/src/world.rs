@@ -10,6 +10,7 @@ use ignit_ecs::Entity;
 use ignit_physics::{
     BodyKind, FixedStep, HandleRegistry, PhysicsHandle, PhysicsPose2D, QueryFilter,
 };
+use rapier2d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier2d::parry::query::ShapeCastOptions;
 use rapier2d::prelude::{
     ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode,
@@ -17,7 +18,7 @@ use rapier2d::prelude::{
     Rotation, SharedShape, Vector,
 };
 
-use crate::components::{Collider2D, RigidBody2D};
+use crate::components::{CharacterController2D, CharacterState2D, Collider2D, RigidBody2D};
 use crate::events::{CollisionEvent2D, CollisionEventCollector, ContactEvent2D};
 use crate::queries::{Hit2D, Intersection2D, PointProjection2D};
 
@@ -26,6 +27,29 @@ use crate::queries::{Hit2D, Intersection2D, PointProjection2D};
 struct BodyRecord {
     body: RigidBodyHandle,
     collider: Option<ColliderHandle>,
+    character: Option<CharacterRecord>,
+}
+
+/// Character-specific state that outlives a single step.
+#[derive(Debug, Clone, Copy)]
+struct CharacterRecord {
+    config: CharacterController2D,
+    vertical_velocity: f32,
+    grounded: bool,
+    jump_requested: bool,
+    is_sliding_down_slope: bool,
+}
+
+impl CharacterRecord {
+    fn new(config: CharacterController2D) -> Self {
+        Self {
+            config,
+            vertical_velocity: 0.0,
+            grounded: false,
+            jump_requested: false,
+            is_sliding_down_slope: false,
+        }
+    }
 }
 
 /// A 2D physics world: bodies, colliders, gravity, and a fixed-step clock.
@@ -169,6 +193,7 @@ impl PhysicsWorld2D {
             BodyRecord {
                 body: handle,
                 collider: None,
+                character: None,
             },
         );
 
@@ -329,6 +354,18 @@ impl PhysicsWorld2D {
         body.set_rotation(Rotation::new(pose.rotation), true);
         body.set_linvel(Vector::new(0.0, 0.0), true);
         body.set_angvel(0.0, true);
+
+        // A teleport is a fresh start: old fall speed and grounded state would
+        // otherwise carry over to the new position.
+        if let Some(character) = self
+            .records
+            .get_mut(&handle)
+            .and_then(|record| record.character.as_mut())
+        {
+            character.vertical_velocity = 0.0;
+            character.grounded = false;
+        }
+
         true
     }
 
@@ -369,6 +406,99 @@ impl PhysicsWorld2D {
             pose.rotation,
         ));
         true
+    }
+
+    /// Enables the character controller on `entity`.
+    ///
+    /// The body must be kinematic and have a collider; dynamic and fixed bodies,
+    /// and collider-less bodies, are rejected with `false`. Re-configuring an
+    /// existing character keeps its vertical velocity and grounded state.
+    pub fn set_character_controller(
+        &mut self,
+        entity: Entity,
+        config: CharacterController2D,
+    ) -> bool {
+        let Some(handle) = self.handle_for(entity) else {
+            return false;
+        };
+        let Some(record) = self.records.get(&handle) else {
+            return false;
+        };
+        if record.collider.is_none() {
+            return false;
+        }
+        let Some(body) = self.world.bodies.get(record.body) else {
+            return false;
+        };
+        if !body.is_kinematic() {
+            return false;
+        }
+
+        let Some(record) = self.records.get_mut(&handle) else {
+            return false;
+        };
+        match record.character.as_mut() {
+            Some(character) => character.config = config,
+            None => record.character = Some(CharacterRecord::new(config)),
+        }
+        true
+    }
+
+    /// Disables the character controller on `entity`, keeping its body.
+    ///
+    /// Returns `true` when a controller was removed.
+    pub fn clear_character_controller(&mut self, entity: Entity) -> bool {
+        let Some(handle) = self.handle_for(entity) else {
+            return false;
+        };
+        self.records
+            .get_mut(&handle)
+            .and_then(|record| record.character.take())
+            .is_some()
+    }
+
+    /// Whether `entity` currently runs a character controller.
+    pub fn is_character(&self, entity: Entity) -> bool {
+        self.handle_for(entity)
+            .and_then(|handle| self.records.get(&handle))
+            .is_some_and(|record| record.character.is_some())
+    }
+
+    /// Every entity that currently runs a character controller.
+    pub fn character_entities(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.records.iter().filter_map(|(handle, record)| {
+            record.character.as_ref()?;
+            self.entities.element(*handle)
+        })
+    }
+
+    /// Queues a jump for the next step.
+    ///
+    /// Returns `false` when `entity` is not a character.
+    pub fn request_jump(&mut self, entity: Entity) -> bool {
+        let Some(handle) = self.handle_for(entity) else {
+            return false;
+        };
+        let Some(character) = self
+            .records
+            .get_mut(&handle)
+            .and_then(|record| record.character.as_mut())
+        else {
+            return false;
+        };
+        character.jump_requested = true;
+        true
+    }
+
+    /// The character state from the last completed step.
+    pub fn character_state(&self, entity: Entity) -> Option<CharacterState2D> {
+        let handle = self.handle_for(entity)?;
+        let character = self.records.get(&handle)?.character.as_ref()?;
+        Some(CharacterState2D {
+            grounded: character.grounded,
+            vertical_velocity: character.vertical_velocity,
+            is_sliding_down_slope: character.is_sliding_down_slope,
+        })
     }
 
     /// Casts a ray from `origin` along `direction` and returns the first hit.
@@ -534,12 +664,102 @@ impl PhysicsWorld2D {
 
     /// Advances the simulation by exactly one fixed step.
     ///
+    /// Characters move before the solver runs, so their motion reaches the
+    /// solver as a kinematic target and can push dynamic bodies.
+    ///
     /// Collision and contact events are buffered internally; call
     /// [`drain_collision_events`](Self::drain_collision_events) or
     /// [`drain_contact_events`](Self::drain_contact_events) to read them once
     /// the step is done.
     pub fn step(&mut self) {
+        let dt = self.clock.step();
+        // Keep integration in lockstep with the fixed-step clock; otherwise a
+        // custom rate would still simulate at Rapier's own default timestep.
+        self.world.integration_parameters.dt = dt;
+
+        self.move_characters(dt);
         self.world.step_with_events(&(), &self.events);
+    }
+
+    fn move_characters(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+
+        let handles: Vec<PhysicsHandle> = self
+            .records
+            .iter()
+            .filter_map(|(handle, record)| record.character.is_some().then_some(*handle))
+            .collect();
+
+        for handle in handles {
+            self.move_character(handle, dt);
+        }
+    }
+
+    fn move_character(&mut self, handle: PhysicsHandle, dt: f32) {
+        let Some(record) = self.records.get(&handle).copied() else {
+            return;
+        };
+        let (Some(mut character), Some(collider_handle)) = (record.character, record.collider)
+        else {
+            return;
+        };
+        let Some(collider) = self.world.colliders.get(collider_handle) else {
+            return;
+        };
+        let Some(body) = self.world.bodies.get(record.body) else {
+            return;
+        };
+        let body_position = body.translation();
+
+        if character.jump_requested {
+            if character.grounded {
+                character.vertical_velocity = character.config.jump_speed.max(0.0);
+            }
+            character.jump_requested = false;
+        }
+        if character.grounded && character.vertical_velocity < 0.0 {
+            character.vertical_velocity = 0.0;
+        }
+
+        character.vertical_velocity += self.world.gravity.y * character.config.gravity_scale * dt;
+        if !character.vertical_velocity.is_finite() {
+            character.vertical_velocity = 0.0;
+        }
+
+        let velocity =
+            character.config.desired_velocity + Vector2::new(0.0, character.vertical_velocity);
+        let desired = Vector::new(velocity.x * dt, velocity.y * dt);
+        let desired = if desired.x.is_finite() && desired.y.is_finite() {
+            desired
+        } else {
+            Vector::ZERO
+        };
+
+        let movement = character_controller(&character.config).move_shape(
+            dt,
+            &self.world.query_pipeline_with_filter(
+                RapierQueryFilter::new()
+                    .exclude_rigid_body(record.body)
+                    .exclude_sensors()
+                    .groups(collider.collision_groups()),
+            ),
+            collider.shape(),
+            collider.position(),
+            desired,
+            |_| {},
+        );
+
+        if let Some(body) = self.world.bodies.get_mut(record.body) {
+            body.set_next_kinematic_translation(body_position + movement.translation);
+        }
+
+        character.grounded = movement.grounded;
+        character.is_sliding_down_slope = movement.is_sliding_down_slope;
+        if let Some(record) = self.records.get_mut(&handle) {
+            record.character = Some(character);
+        }
     }
 
     /// Drains the collision events of the steps run since the last drain.
@@ -610,6 +830,36 @@ fn shared_shape(shape: &ColliderShape) -> Option<SharedShape> {
                 .collect();
             SharedShape::convex_hull(&points)
         }
+    }
+}
+
+/// Translates the engine-side character settings into Rapier's controller.
+fn character_controller(config: &CharacterController2D) -> KinematicCharacterController {
+    KinematicCharacterController {
+        up: Vector::Y,
+        // Rapier requires a non-zero gap for numerical stability.
+        offset: CharacterLength::Absolute(config.offset.max(1.0e-4)),
+        slide: config.slide,
+        autostep: config.autostep.map(|step| CharacterAutostep {
+            max_height: CharacterLength::Absolute(step.max_height.max(0.0)),
+            min_width: CharacterLength::Absolute(step.min_width.max(0.0)),
+            include_dynamic_bodies: step.include_dynamic_bodies,
+        }),
+        snap_to_ground: config
+            .snap_to_ground
+            .map(|distance| CharacterLength::Absolute(distance.max(0.0))),
+        max_slope_climb_angle: sanitized_angle(config.max_slope_climb_angle),
+        min_slope_slide_angle: sanitized_angle(config.min_slope_slide_angle),
+        normal_nudge_factor: 1.0e-4,
+    }
+}
+
+/// Converts degrees to radians, clamping to `0..=90` and rejecting NaN.
+fn sanitized_angle(degrees: f32) -> f32 {
+    if degrees.is_finite() {
+        degrees.clamp(0.0, 90.0).to_radians()
+    } else {
+        std::f32::consts::FRAC_PI_4
     }
 }
 
@@ -1075,5 +1325,371 @@ mod tests {
                 )
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod character_tests {
+    use super::*;
+    use ignit_2d::ColliderShape;
+    use ignit_physics::{PhysicsPose2D, QueryFilter};
+
+    fn gravity_world() -> PhysicsWorld2D {
+        let mut world = PhysicsWorld2D::new();
+        world.set_gravity(Vector2::new(0.0, -10.0));
+        world
+    }
+
+    fn spawn_static(
+        world: &mut PhysicsWorld2D,
+        entity: Entity,
+        position: Point2<f32>,
+        rotation: f32,
+        collider: Collider2D,
+    ) {
+        world
+            .insert_body(
+                entity,
+                &RigidBody2D::fixed(),
+                PhysicsPose2D::new(position, rotation),
+            )
+            .expect("static body");
+        assert!(world.attach_collider(entity, &collider));
+    }
+
+    fn spawn_character(
+        world: &mut PhysicsWorld2D,
+        entity: Entity,
+        position: Point2<f32>,
+        collider: Collider2D,
+        controller: CharacterController2D,
+    ) -> bool {
+        world
+            .insert_body(
+                entity,
+                &RigidBody2D::kinematic(),
+                PhysicsPose2D::from_position(position),
+            )
+            .expect("character body");
+        assert!(world.attach_collider(entity, &collider));
+        world.set_character_controller(entity, controller)
+    }
+
+    fn ball_character() -> Collider2D {
+        Collider2D::new(ColliderShape::Ball { radius: 0.5 })
+    }
+
+    fn box_character() -> Collider2D {
+        box_collider(Vector2::new(0.4, 0.6))
+    }
+
+    fn floor(world: &mut PhysicsWorld2D, entity: Entity) {
+        spawn_static(
+            world,
+            entity,
+            Point2::new(0.0, -0.5),
+            0.0,
+            Collider2D::new(ColliderShape::Cuboid {
+                half_extents: Vector2::new(10.0, 0.5),
+            }),
+        );
+    }
+
+    fn box_collider(half_extents: Vector2<f32>) -> Collider2D {
+        Collider2D::new(ColliderShape::Cuboid { half_extents })
+    }
+
+    #[test]
+    fn registration_requires_a_kinematic_body_with_a_collider() {
+        let mut world = gravity_world();
+        let pose = PhysicsPose2D::from_position(Point2::new(0.0, 0.0));
+
+        let dynamic = Entity::new(0, 0);
+        world
+            .insert_body(dynamic, &RigidBody2D::dynamic(), pose)
+            .unwrap();
+        assert!(!world.set_character_controller(dynamic, CharacterController2D::new()));
+
+        let bare = Entity::new(1, 0);
+        world
+            .insert_body(bare, &RigidBody2D::kinematic(), pose)
+            .unwrap();
+        assert!(!world.set_character_controller(Entity::new(9, 0), CharacterController2D::new()));
+        assert!(!world.set_character_controller(bare, CharacterController2D::new()));
+
+        let hero = Entity::new(2, 0);
+        world
+            .insert_body(hero, &RigidBody2D::kinematic(), pose)
+            .unwrap();
+        assert!(world.attach_collider(hero, &Collider2D::new(ColliderShape::Ball { radius: 0.5 })));
+        assert!(world.set_character_controller(hero, CharacterController2D::new()));
+        assert!(world.is_character(hero));
+        assert_eq!(world.character_entities().count(), 1);
+
+        assert!(world.clear_character_controller(hero));
+        assert!(!world.is_character(hero));
+        assert_eq!(world.character_entities().count(), 0);
+    }
+
+    #[test]
+    fn a_character_falls_and_lands_on_the_floor() {
+        let mut world = gravity_world();
+        floor(&mut world, Entity::new(0, 0));
+
+        let hero = Entity::new(1, 0);
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(0.0, 3.0),
+            ball_character(),
+            CharacterController2D::new()
+        ));
+
+        for _ in 0..120 {
+            world.step();
+        }
+
+        let pose = world.pose(hero).expect("character pose");
+        let state = world.character_state(hero).expect("character state");
+        assert!(state.grounded, "the character never landed");
+        assert!(
+            (pose.position.y - 0.5).abs() < 0.1,
+            "unexpected rest height: {}",
+            pose.position.y
+        );
+    }
+
+    #[test]
+    fn a_wall_stops_the_character() {
+        let mut world = gravity_world();
+        floor(&mut world, Entity::new(0, 0));
+        spawn_static(
+            &mut world,
+            Entity::new(1, 0),
+            Point2::new(3.0, 2.0),
+            0.0,
+            box_collider(Vector2::new(0.25, 2.0)),
+        );
+
+        let hero = Entity::new(2, 0);
+        let controller = CharacterController2D::new().with_desired_velocity(Vector2::new(4.0, 0.0));
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(0.0, 0.61),
+            box_character(),
+            controller
+        ));
+
+        for _ in 0..120 {
+            world.step();
+        }
+
+        let x = world.pose(hero).unwrap().position.x;
+        assert!(x < 2.5, "the character passed the wall: {x}");
+        assert!(x > 1.0, "the character never reached the wall: {x}");
+    }
+
+    #[test]
+    fn autostep_climbs_a_low_step() {
+        let mut world = gravity_world();
+        floor(&mut world, Entity::new(0, 0));
+        spawn_static(
+            &mut world,
+            Entity::new(1, 0),
+            Point2::new(2.0, 0.075),
+            0.0,
+            box_collider(Vector2::new(1.0, 0.075)),
+        );
+
+        let hero = Entity::new(2, 0);
+        let controller = CharacterController2D::new().with_desired_velocity(Vector2::new(2.0, 0.0));
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(0.0, 0.61),
+            box_character(),
+            controller
+        ));
+
+        for _ in 0..180 {
+            world.step();
+        }
+
+        let pose = world.pose(hero).unwrap();
+        assert!(
+            pose.position.x > 3.0,
+            "the character did not cross the step: {}",
+            pose.position.x
+        );
+        assert!(
+            pose.position.y > 0.6,
+            "the character did not climb the step: {}",
+            pose.position.y
+        );
+    }
+
+    #[test]
+    fn autostep_can_be_disabled() {
+        let mut world = gravity_world();
+        floor(&mut world, Entity::new(0, 0));
+        spawn_static(
+            &mut world,
+            Entity::new(1, 0),
+            Point2::new(2.0, 0.075),
+            0.0,
+            box_collider(Vector2::new(1.0, 0.075)),
+        );
+
+        let hero = Entity::new(2, 0);
+        let controller = CharacterController2D::new()
+            .without_autostep()
+            .with_desired_velocity(Vector2::new(2.0, 0.0));
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(0.0, 0.61),
+            box_character(),
+            controller
+        ));
+
+        for _ in 0..180 {
+            world.step();
+        }
+
+        let pose = world.pose(hero).unwrap();
+        assert!(
+            pose.position.x < 0.8,
+            "the character stepped up anyway: {}",
+            pose.position.x
+        );
+        assert!(
+            pose.position.y < 0.7,
+            "the character rose without autostep: {}",
+            pose.position.y
+        );
+    }
+
+    #[test]
+    fn a_jump_lifts_the_character_and_lands_again() {
+        let mut world = gravity_world();
+        floor(&mut world, Entity::new(0, 0));
+
+        let hero = Entity::new(1, 0);
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(0.0, 0.51),
+            ball_character(),
+            CharacterController2D::new()
+        ));
+
+        for _ in 0..30 {
+            world.step();
+        }
+        let ground_y = world.pose(hero).unwrap().position.y;
+
+        assert!(world.request_jump(hero));
+        for _ in 0..20 {
+            world.step();
+        }
+        let airborne_y = world.pose(hero).unwrap().position.y;
+        assert!(
+            airborne_y > ground_y + 0.1,
+            "the jump did not lift the character: {airborne_y}"
+        );
+
+        for _ in 0..120 {
+            world.step();
+        }
+        let state = world.character_state(hero).unwrap();
+        assert!(state.grounded, "the character never landed after the jump");
+        assert!(world.pose(hero).unwrap().position.y < ground_y + 0.1);
+    }
+
+    #[test]
+    fn a_character_walks_up_a_shallow_slope() {
+        let mut world = gravity_world();
+        spawn_static(
+            &mut world,
+            Entity::new(0, 0),
+            Point2::new(0.0, 0.0),
+            20.0_f32.to_radians(),
+            box_collider(Vector2::new(5.0, 0.4)),
+        );
+
+        let hero = Entity::new(1, 0);
+        let controller = CharacterController2D::new().with_desired_velocity(Vector2::new(1.0, 0.0));
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(-2.0, 1.0),
+            ball_character(),
+            controller
+        ));
+
+        for _ in 0..30 {
+            world.step();
+        }
+        let start = world.pose(hero).unwrap().position;
+
+        for _ in 0..180 {
+            world.step();
+        }
+        let end = world.pose(hero).unwrap().position;
+
+        assert!(
+            end.x > start.x + 1.0,
+            "the character did not move along the slope: {} -> {}",
+            start.x,
+            end.x
+        );
+        assert!(
+            end.y > start.y + 0.3,
+            "the character did not climb the slope: {} -> {}",
+            start.y,
+            end.y
+        );
+    }
+
+    #[test]
+    fn teleporting_a_character_clears_its_fall_speed() {
+        let mut world = gravity_world();
+        let hero = Entity::new(0, 0);
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(0.0, 5.0),
+            ball_character(),
+            CharacterController2D::new()
+        ));
+
+        for _ in 0..30 {
+            world.step();
+        }
+        assert!(world.character_state(hero).unwrap().vertical_velocity < 0.0);
+
+        world.teleport(hero, PhysicsPose2D::from_position(Point2::new(0.0, 6.0)));
+        let state = world.character_state(hero).unwrap();
+        assert_eq!(state.vertical_velocity, 0.0);
+        assert!(!state.grounded);
+    }
+
+    #[test]
+    fn characters_are_visible_to_queries() {
+        let mut world = gravity_world();
+        let hero = Entity::new(0, 0);
+        assert!(spawn_character(
+            &mut world,
+            hero,
+            Point2::new(0.0, 5.0),
+            ball_character(),
+            CharacterController2D::new()
+        ));
+        world.step();
+
+        let hits = world.intersections_with_point(Point2::new(0.0, 5.0), &QueryFilter::new());
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entity, hero);
     }
 }

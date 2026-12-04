@@ -8,7 +8,8 @@ use ignit_ecs::{Commands, Events, System, World};
 use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
 use ignit_physics::{CollisionPhase, QueryFilter};
 use ignit_physics_2d::components::{
-    Collider2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D,
+    CharacterController2D, CharacterState2D, Collider2D, JumpRequest2D, PhysicsPose2DComponent,
+    RigidBody2D, TeleportRequest2D,
 };
 use ignit_physics_2d::{CollisionEvent2D, ContactEvent2D, PhysicsSystem2D, PhysicsWorld2D};
 
@@ -340,4 +341,126 @@ fn contact_force_events_are_opt_in() {
 
     let event = contact.expect("no contact force event after landing");
     assert!(event.total_force_magnitude > 0.0);
+}
+
+#[test]
+fn a_character_lands_and_publishes_its_state() {
+    let mut world = physics_world();
+    world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, -0.5)),
+        RigidBody2D::fixed(),
+        Shape2D::quad(Vector2::new(20.0, 1.0), [1.0; 4]),
+    ));
+    let hero = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 3.0)),
+        RigidBody2D::kinematic(),
+        Shape2D::circle(0.5, [1.0; 4]),
+        CharacterController2D::new(),
+    ));
+
+    run_frames(&mut world, 120);
+
+    let transform = world
+        .get_component_store::<Transform2D>()
+        .and_then(|store| store.get_component(hero.index).copied())
+        .expect("hero transform");
+    assert!(
+        (transform.position.y - 0.5).abs() < 0.1,
+        "unexpected hero height: {}",
+        transform.position.y
+    );
+
+    let state = world
+        .get_component_store::<CharacterState2D>()
+        .and_then(|store| store.get_component(hero.index).copied())
+        .expect("character state");
+    assert!(state.grounded, "the character never reported grounded");
+}
+
+#[test]
+fn jump_requests_are_consumed_by_the_next_step() {
+    let mut world = physics_world();
+    world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, -0.5)),
+        RigidBody2D::fixed(),
+        Shape2D::quad(Vector2::new(20.0, 1.0), [1.0; 4]),
+    ));
+    let hero = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 0.51)),
+        RigidBody2D::kinematic(),
+        Shape2D::circle(0.5, [1.0; 4]),
+        CharacterController2D::new(),
+    ));
+
+    run_frames(&mut world, 30);
+    let ground_y = world
+        .get_component_store::<Transform2D>()
+        .and_then(|store| store.get_component(hero.index).copied())
+        .expect("hero transform")
+        .position
+        .y;
+
+    world
+        .attach_component(&hero, JumpRequest2D)
+        .expect("jump request");
+    run_frames(&mut world, 1);
+
+    let still_attached = world
+        .get_component_store::<JumpRequest2D>()
+        .map(|store| store.get_component(hero.index).is_some())
+        .unwrap_or(false);
+    assert!(!still_attached, "jump request must be consumed");
+
+    run_frames(&mut world, 15);
+    let airborne_y = world
+        .get_component_store::<Transform2D>()
+        .and_then(|store| store.get_component(hero.index).copied())
+        .expect("hero transform")
+        .position
+        .y;
+    assert!(
+        airborne_y > ground_y + 0.1,
+        "the jump did not lift the character: {ground_y} -> {airborne_y}"
+    );
+}
+
+#[test]
+fn removing_the_controller_detaches_its_state() {
+    let mut world = physics_world();
+    world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, -0.5)),
+        RigidBody2D::fixed(),
+        Shape2D::quad(Vector2::new(20.0, 1.0), [1.0; 4]),
+    ));
+    let hero = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 0.51)),
+        RigidBody2D::kinematic(),
+        Shape2D::circle(0.5, [1.0; 4]),
+        CharacterController2D::new(),
+    ));
+
+    run_frames(&mut world, 30);
+    assert!(
+        world
+            .get_component_store::<CharacterState2D>()
+            .map(|store| store.get_component(hero.index).is_some())
+            .unwrap_or(false)
+    );
+
+    world
+        .detach_component::<CharacterController2D>(&hero)
+        .expect("controller detach");
+    run_frames(&mut world, 1);
+
+    let has_state = world
+        .get_component_store::<CharacterState2D>()
+        .map(|store| store.get_component(hero.index).is_some())
+        .unwrap_or(false);
+    assert!(!has_state, "stopped characters must not keep their state");
+
+    let has_body = world
+        .get_resource::<PhysicsWorld2D>()
+        .map(|physics| physics.handle_for(hero).is_some())
+        .unwrap_or(false);
+    assert!(has_body, "removing the controller must keep the body");
 }
