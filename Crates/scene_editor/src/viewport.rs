@@ -248,6 +248,13 @@ impl SceneViewport {
         self.preview.camera = Some(camera);
     }
 
+    /// Makes the preview camera the active camera again after a host hid it.
+    pub fn activate_camera(&self, world: &mut World) {
+        if let Some(camera) = self.preview.camera {
+            world.insert_resource(ActiveCamera(camera));
+        }
+    }
+
     /// Applies orbit changes to the preview camera.
     pub fn update_camera(&mut self, world: &mut World) {
         let Some(entity) = self.preview.camera else {

@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use ignit_app::input::InputButton;
 use ignit_app::{Module, UiSystem};
 use ignit_ecs::{Entity, World};
+use ignit_ecs_bridge::{ActiveCamera, InputSnapshot};
 use ignit_editor::{
     Diagnostic, DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument, EditorProject,
     EditorShell, PropertyDescriptor, PropertyKind, Selection,
@@ -20,6 +22,7 @@ use ignit_ui::{
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
 use ignit_ui_editor::chrome;
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 const ROOT: &str = "editor_app_root";
 const TOPBAR: &str = "editor_app_topbar";
@@ -38,6 +41,7 @@ const TAB_PREFIX: &str = "editor_app_tab_";
 const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
+const DEBUG_ROOT: &str = "debug_next_root";
 
 /// Configuration for the unified editor application.
 #[derive(Clone, Debug)]
@@ -48,6 +52,12 @@ pub struct EditorAppSettings {
     pub layout_path: Option<String>,
     pub view_width: f32,
     pub view_height: f32,
+    /// Key that shows or hides the editor overlay. `None` keeps it always on.
+    pub toggle_key: Option<KeyCode>,
+    /// Whether the editor starts visible.
+    pub start_visible: bool,
+    /// Show and hide the regular debug overlay with the editor.
+    pub manage_debug_ui: bool,
 }
 
 impl Default for EditorAppSettings {
@@ -59,6 +69,9 @@ impl Default for EditorAppSettings {
             layout_path: Some("editor_app_layout.ron".to_string()),
             view_width: 1440.0,
             view_height: 900.0,
+            toggle_key: None,
+            start_visible: true,
+            manage_debug_ui: false,
         }
     }
 }
@@ -82,6 +95,11 @@ pub struct EditorAppState {
     diagnostics_signature: String,
     tabs_signature: String,
     status: String,
+    /// Whether the editor chrome is currently shown.
+    pub visible: bool,
+    toggle_was_pressed: bool,
+    saved_camera: Option<Entity>,
+    debug_was_visible: Option<bool>,
 }
 
 impl Default for EditorAppState {
@@ -103,6 +121,10 @@ impl Default for EditorAppState {
             diagnostics_signature: String::new(),
             tabs_signature: String::new(),
             status: "Ready".to_string(),
+            visible: true,
+            toggle_was_pressed: false,
+            saved_camera: None,
+            debug_was_visible: None,
         }
     }
 }
@@ -143,7 +165,7 @@ impl Module for EditorAppModule {
         ecs.insert_resource(shell);
 
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
-            dock.enabled = true;
+            dock.enabled = self.settings.start_visible;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
             dock.top_inset = 44.0;
@@ -162,21 +184,46 @@ impl Module for EditorAppModule {
             .build(ecs)
             .expect("editor chrome should build");
 
+        let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
+        let mut debug_was_visible = None;
+        if !self.settings.start_visible {
+            set_node_visible(ecs, ROOT, false);
+            ecs.insert_resource(UiViewportRect::default());
+        } else if self.settings.manage_debug_ui
+            && let Some(mut debug) = ecs.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
+        {
+            debug_was_visible = Some(debug.next_visible);
+            debug.next_visible = true;
+            debug.visible = true;
+        }
+        if self.settings.start_visible {
+            set_debug_layer(ecs, true);
+        }
+
         ecs.insert_resource(EditorAppState {
             scene_document: scene_id,
             ui_document: ui_id,
             status: format!("{scene_status} · {ui_status}"),
+            visible: self.settings.start_visible,
+            saved_camera,
+            debug_was_visible,
             ..Default::default()
         });
         Vec::new()
     }
 
     fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
-        vec![Box::new(EditorAppSystem)]
+        vec![Box::new(EditorAppSystem {
+            toggle_key: self.settings.toggle_key,
+            manage_debug_ui: self.settings.manage_debug_ui,
+        })]
     }
 }
 
-struct EditorAppSystem;
+struct EditorAppSystem {
+    toggle_key: Option<KeyCode>,
+    manage_debug_ui: bool,
+}
 
 impl UiSystem for EditorAppSystem {
     fn name(&self) -> &str {
@@ -201,6 +248,27 @@ impl UiSystem for EditorAppSystem {
             .get_resource::<EditorAppState>()
             .map(|state| (*state).clone())
             .unwrap_or_default();
+
+        if let Some(key) = self.toggle_key {
+            let pressed = world
+                .get_resource::<InputSnapshot>()
+                .and_then(|input| {
+                    input
+                        .0
+                        .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
+                        .map(|(_, pressed)| pressed)
+                })
+                .unwrap_or(false);
+            if pressed && !state.toggle_was_pressed {
+                let next = !state.visible;
+                set_editor_visible(world, &mut state, next, self.manage_debug_ui);
+            }
+            state.toggle_was_pressed = pressed;
+        }
+        if !state.visible {
+            world.insert_resource(state);
+            return;
+        }
 
         handle_shortcuts(world, &mut state, &input);
         handle_events(world, &mut state, &events);
@@ -313,6 +381,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(chrome::button("editor_app_add", "+ Item"))
         .child(chrome::button("editor_app_delete", "Delete"))
         .child(chrome::button("editor_app_duplicate", "Duplicate"))
+        .child(chrome::button("editor_app_debug", "Debug"))
         .child(
             UiDocumentNode::new(STATUS)
                 .text("Ready")
@@ -633,6 +702,7 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_add" => run_command(world, state, EditorCommand::AddItem),
         "editor_app_delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor_app_duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
+        "editor_app_debug" => toggle_debug_panels(world, state),
         _ => {}
     }
 }
@@ -646,6 +716,26 @@ fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCom
         Ok(()) => format!("{command:?}"),
         Err(error) => error,
     };
+}
+
+fn toggle_debug_panels(world: &mut World, state: &mut EditorAppState) {
+    let next = {
+        let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
+        else {
+            state.status = "Debug UI is not installed".to_string();
+            return;
+        };
+        let next = !debug.next_visible;
+        debug.next_visible = next;
+        debug.visible = next;
+        next
+    };
+    state.status = if next {
+        "Debug panels shown".to_string()
+    } else {
+        "Debug panels hidden".to_string()
+    };
+    set_debug_layer(world, next);
 }
 
 fn save_document(world: &mut World, state: &mut EditorAppState) {
@@ -1208,6 +1298,85 @@ fn ui_entity(world: &World, id: &str) -> Option<Entity> {
     world
         .get_resource::<UiForest>()
         .and_then(|forest| forest.find(&id.into()))
+}
+
+/// Shows or hides the editor overlay and restores the game camera when hidden.
+fn set_editor_visible(
+    world: &mut World,
+    state: &mut EditorAppState,
+    visible: bool,
+    manage_debug_ui: bool,
+) {
+    state.visible = visible;
+    set_node_visible(world, ROOT, visible);
+    if let Some(mut dock) = world.get_resource_mut::<UiDockState>() {
+        dock.enabled = visible;
+    }
+    if visible {
+        if state.saved_camera.is_none() {
+            state.saved_camera = world.get_resource::<ActiveCamera>().map(|active| active.0);
+        }
+        state.scene_view.activate_camera(world);
+        if manage_debug_ui
+            && let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
+        {
+            if state.debug_was_visible.is_none() {
+                state.debug_was_visible = Some(debug.next_visible);
+            }
+            debug.next_visible = true;
+            debug.visible = true;
+        }
+        set_debug_layer(world, manage_debug_ui);
+    } else {
+        if let Some(camera) = state.saved_camera {
+            world.insert_resource(ActiveCamera(camera));
+        }
+        world.insert_resource(UiViewportRect::default());
+        if let Some(previous) = state.debug_was_visible.take()
+            && let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
+        {
+            debug.next_visible = previous;
+            debug.visible = previous;
+        }
+        set_debug_layer(world, false);
+    }
+}
+
+fn set_node_visible(world: &mut World, id: &str, visible: bool) {
+    let Some(entity) = ui_entity(world, id) else {
+        return;
+    };
+    let current = world.get_component_store::<UiStyle>().and_then(|store| {
+        store
+            .get_component(entity.index)
+            .and_then(|style| style.visible)
+    });
+    if current == Some(visible) {
+        return;
+    }
+    let mut style = world
+        .get_component_store::<UiStyle>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .unwrap_or_default();
+    style.visible = Some(visible);
+    let _ = world.attach_component(&entity, style);
+    if let Some(store) = world.get_component_store_mut::<UiDirty>()
+        && let Some(dirty) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        *dirty |= UiDirty::LAYOUT | UiDirty::PAINT;
+    }
+}
+
+/// Raises the debug overlay above the editor chrome while the editor is open.
+fn set_debug_layer(world: &mut World, active: bool) {
+    let Some(entity) = ui_entity(world, DEBUG_ROOT) else {
+        return;
+    };
+    if let Some(store) = world.get_component_store_mut::<UiView>()
+        && let Some(view) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        view.order = if active { 20 } else { 0 };
+    }
 }
 
 fn clear_children(world: &mut World, parent: Entity) {

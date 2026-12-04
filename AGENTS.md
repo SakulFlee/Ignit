@@ -116,7 +116,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/editor` | Headless editor shell: document registry, selection/properties, panel registry, project layout, snapshot undo/redo. |
 | `Crates/ui_editor` | WYSIWYG UI document editor, preview materialization, outliner/inspector/canvas/theme panels, docking chrome. |
 | `Crates/scene_editor` | Procedural scene editor: `SceneEditorDocument`, scene chrome, 3D preview spawning, picking, and camera orbit. |
-| `Crates/editor_app` | Unified editor application: one shell for UI and scene documents, shared panels, document tabs, and a document-aware centre viewport. |
+| `Crates/editor_app` | Unified editor application: one shell for UI and scene documents, shared panels, document tabs, and a document-aware centre viewport. Supports a toggle-key overlay mode for games and templates. |
 | `Crates/debug_ui` | ECS-native debug overlay: Performance, ECS, Console, Rendering, Animation, and mobile toggle. |
 | `Crates/touch_ui`, `Crates/debug_render` | Touch controls and debug overlays. |
 | `Crates/importer_gltf` | glTF 2.0 importer with `KHR_lights_punctual`, async rayon tasks. |
@@ -186,7 +186,7 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - Dock layouts live in `ignit_ui::dock` (`UiDockLayout`, `UiDockState`, `UiViewportRect`). Docking is opt-in; disabled state keeps the full-window fast path. The UI phase publishes `UiViewportRect`, `ignit_ui_render` writes the physical `SceneViewport`, and the runtime sets the camera aspect and renderer viewport. The renderer clears the surface outside an inset viewport to the theme background.
 - `ignit_editor` is the headless editor shell; `ignit_ui_editor` implements its `EditorDocument` for `.ui.ron` and renders the editor with the same UI stack. Preview documents use `spawn_document`, not a separate materialization path.
 - `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport rather than an offscreen UI texture.
-- `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document.
+- `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document. `EditorAppSettings::toggle_key` makes it a toggleable in-game overlay; `manage_debug_ui` keeps the regular debug panels available while the editor is open.
 - `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, and Animation panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, raw render-stage debug views, and the debug-overlay toggles including skeleton bones. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
@@ -229,6 +229,10 @@ cargo run -p template_minimal_2d
 cargo run -p template_ui
 cargo run -p ignit_editor_demo
 ```
+
+The minimal/ui/all-in-one templates install the unified editor overlay with
+`F8`; it starts hidden. The standalone `Examples/editor` starts visible and also
+uses `F8` to toggle.
 
 | Directory | Package | Notes |
 |-----------|---------|-------|

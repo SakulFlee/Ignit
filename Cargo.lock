@@ -2034,8 +2034,11 @@ dependencies = [
 name = "ignit_editor_app"
 version = "1.7.0"
 dependencies = [
+ "ignit-winit",
  "ignit_app",
+ "ignit_debug_ui",
  "ignit_ecs",
+ "ignit_ecs_bridge",
  "ignit_editor",
  "ignit_file_manager",
  "ignit_procgeo",

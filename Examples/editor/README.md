@@ -17,3 +17,5 @@ cargo run
 - UI documents render in the same viewport: click to select, drag to move or
   resize, alt-drag to pan, and use the wheel to zoom the canvas.
 - Undo/redo history is per document, so switching tabs never mixes histories.
+- `F8` toggles the editor overlay in the editor example and in the templates.
+  The toolbar `Debug` button toggles the regular debug panels on top.
