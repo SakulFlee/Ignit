@@ -2163,14 +2163,18 @@ dependencies = [
 name = "ignit_physics_2d"
 version = "1.7.0"
 dependencies = [
+ "bytemuck",
  "cgmath",
  "hashbrown 0.17.2",
+ "ignit-winit",
  "ignit_2d",
  "ignit_app",
+ "ignit_core",
  "ignit_ecs",
  "ignit_ecs_bridge",
  "ignit_math",
  "ignit_physics",
+ "ignit_renderer",
  "rapier2d",
  "wgpu",
 ]

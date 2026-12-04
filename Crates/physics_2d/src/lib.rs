@@ -39,6 +39,12 @@
 //! the world as of the last completed step, because Rapier rebuilds its broad
 //! phase while stepping.
 //!
+//! [`PhysicsDebug2D`] draws collider outlines, body axes, and contact points
+//! from [`PhysicsWorld2D::debug_colliders`],
+//! [`PhysicsWorld2D::debug_bodies`], and [`PhysicsWorld2D::debug_contacts`].
+//! It is opt-in and off by default; [`PhysicsDebugSettings2D::enabled`] or the
+//! toggle key turns it on.
+//!
 //! [`RigidBody2D`]: crate::components::RigidBody2D
 //! [`Collider2D`]: crate::components::Collider2D
 //! [`TeleportRequest2D`]: crate::components::TeleportRequest2D
@@ -50,6 +56,7 @@
 //! [`PhysicsPose2DComponent`]: crate::components::PhysicsPose2DComponent
 
 pub mod components;
+pub mod debug;
 pub mod events;
 pub mod module;
 pub mod queries;
@@ -59,10 +66,13 @@ pub use components::{
     AutoStep2D, CharacterController2D, CharacterState2D, Collider2D, JumpRequest2D,
     KinematicTarget2D, PhysicsPose2DComponent, RigidBody2D, TeleportRequest2D, Velocity2D,
 };
+pub use debug::{PhysicsDebug2D, PhysicsDebugSettings2D, PhysicsDebugToggle2D};
 pub use events::{CollisionEvent2D, ContactEvent2D};
 pub use module::{PhysicsModule2D, PhysicsSystem2D};
 pub use queries::{Hit2D, Intersection2D, PointProjection2D};
-pub use world::{DEFAULT_PIXELS_PER_METER, PhysicsWorld2D};
+pub use world::{
+    DEFAULT_PIXELS_PER_METER, DebugBody2D, DebugCollider2D, DebugContact2D, PhysicsWorld2D,
+};
 
 pub use rapier2d;
 
