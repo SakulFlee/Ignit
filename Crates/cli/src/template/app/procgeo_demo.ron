@@ -86,6 +86,14 @@ SceneBuilder(
         Entity(label: Some("R5 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (25.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R5 Pedestal"), shape: Cylinder(radius: 0.5, height: 1.5, segments: 24), material: "pedestal", transform: Transform(position: (20.0, 0.75, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
+        // ── Room 11: Empty Room (first row, x: 25 to 35) ──
+        // The gallery now extends one cell past R5. This plain room closes the
+        // first-row end of the hallway instead of leaving an open, floorless
+        // gap beside the physics gallery.
+        Entity(label: Some("R11 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (30.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R11 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (30.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R11 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+
         // ── Physics gallery (second row, x: 25 to 35) ──
         // A fresh room beyond R10; the shells are authored directly in the
         // second row so the mirroring pass does not duplicate them.

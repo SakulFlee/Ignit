@@ -128,6 +128,12 @@ mod tests {
         // mirroring pass must leave it alone.
         assert!(!is_room_shell("Physics Floor"));
         assert!(!is_room_shell("Physics Back"));
+        // R11 closes the first-row end of the hallway. It is already in the
+        // first row, so mirroring it would duplicate the physics room.
+        assert!(is_room_shell("R11 Floor"));
+        assert!(mirrors_into_second_row("R5 Right", 25.0));
+        assert!(!mirrors_into_second_row("R11 Floor", 30.0));
+        assert!(!mirrors_into_second_row("R11 Right", 35.0));
 
         assert_eq!(second_row_room_name(-20.0), "R6");
         assert_eq!(second_row_room_name(-10.0), "R7");
@@ -183,6 +189,31 @@ mod tests {
                 "scene is missing {label}"
             );
         }
+    }
+
+    #[test]
+    fn empty_room_closes_the_first_row_end() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        for (label, position) in [
+            ("R11 Floor", [30.0, 0.0, 0.0]),
+            ("R11 Back", [30.0, 5.0, -5.0]),
+            ("R11 Right", [35.0, 5.0, 0.0]),
+        ] {
+            let room = scene
+                .entities
+                .iter()
+                .find(|entity| entity.label.as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("scene is missing {label}"));
+            assert_eq!(room.transform.position, position);
+        }
+
+        // The existing R5 wall and the hall-end wall complete the box.
+        assert!(scene.entities.iter().any(|entity| {
+            entity.label.as_deref() == Some("R5 Right")
+                && entity.transform.position == [25.0, 5.0, 0.0]
+        }));
     }
 
     fn model_instance_position(world: &World, entity: Entity) -> Vector3<f32> {
@@ -378,6 +409,16 @@ fn is_room_shell(label: &str) -> bool {
         && [" Floor", " Back", " Left", " Right"]
             .iter()
             .any(|suffix| label.contains(suffix))
+}
+
+/// Whether a first-row room shell belongs to the mirrored second row.
+///
+/// The mirror pass generates R6-R10 from R1-R5. `R5 Right` at x = 25 is the
+/// last shared wall and must be mirrored to close R10 and the physics room;
+/// everything further along +X (the empty R11 and the physics gallery) is
+/// already authored in place.
+fn mirrors_into_second_row(label: &str, x: f32) -> bool {
+    is_room_shell(label) && x <= 25.0
 }
 
 fn second_row_room_name(x: f32) -> &'static str {
@@ -1429,14 +1470,14 @@ impl Module for ProcgeoSceneModule {
         };
 
         // Build and spawn the authored first row (R1-R5) and the second-row
-        // exhibits. Only the room shells are mirrored; the physics room is
-        // authored directly in the second row, so it is not duplicated.
+        // exhibits. Only R1-R5 shells are mirrored into R6-R10; R11 and the
+        // physics gallery are authored in place, so they are not duplicated.
         let built = scene.build();
         for (descriptor, (mesh, material, transform)) in scene.entities.iter().zip(built) {
             let label = descriptor.label.as_deref().unwrap_or("procgeo");
             spawn_scene_model(ecs, label, mesh.clone(), material.clone(), transform);
 
-            if is_room_shell(label) {
+            if mirrors_into_second_row(label, transform.position.x) {
                 let mut mirrored = transform;
                 mirrored.position.z = 2.0 * HALLWAY_MIRROR_Z - mirrored.position.z;
                 let room = second_row_room_name(transform.position.x);
