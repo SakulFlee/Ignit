@@ -14,9 +14,9 @@ use rapier2d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier2d::parry::query::ShapeCastOptions;
 use rapier2d::parry::shape::Shape;
 use rapier2d::prelude::{
-    ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode,
-    PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle,
-    Rotation, SharedShape, Vector,
+    ActiveCollisionTypes, ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+    InteractionTestMode, PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray,
+    RigidBodyBuilder, RigidBodyHandle, Rotation, SharedShape, Vector,
 };
 
 use crate::components::{CharacterController2D, CharacterState2D, Collider2D, RigidBody2D};
@@ -1130,6 +1130,10 @@ fn collider_builder(collider: &Collider2D) -> Option<ColliderBuilder> {
             .sensor(collider.sensor)
             .friction(collider.friction.max(0.0))
             .restitution(collider.restitution.clamp(0.0, 1.0))
+            // Detect sensors against every body kind. Rapier's default omits
+            // kinematic-fixed pairs, which would hide a fixed trigger from a
+            // kinematic character controller.
+            .active_collision_types(ActiveCollisionTypes::all())
             .active_events(active_events)
             .contact_force_event_threshold(contact_force_threshold),
     )
