@@ -159,21 +159,29 @@ impl System for PhysicsDebugSystem3D {
             return;
         };
 
-        if let (Some(input), Some(toggle)) = (
-            world.get_resource::<InputSnapshot>(),
-            world.get_resource::<PhysicsDebugToggle3D>(),
-        ) {
-            let pressed = input
-                .0
-                .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
-                    toggle.key,
-                )))
-                .map(|(_, pressed)| pressed)
-                .unwrap_or(false);
+        // Copy the key out of the toggle resource before taking its write lock
+        // below. Holding the read guard across `get_resource_mut` for the same
+        // resource deadlocks on the `RwLock`, which would stall the whole frame.
+        let toggle_key = world
+            .get_resource::<PhysicsDebugToggle3D>()
+            .map(|toggle| toggle.key);
 
-            if let Some(mut toggle) = world.get_resource_mut::<PhysicsDebugToggle3D>() {
-                toggle.update(pressed, &mut settings);
-            }
+        let pressed = toggle_key.is_some_and(|key| {
+            world
+                .get_resource::<InputSnapshot>()
+                .and_then(|input| {
+                    input
+                        .0
+                        .button_state_any(&ignit_app::input::InputButton::Keyboard(
+                            PhysicalKey::Code(key),
+                        ))
+                        .map(|(_, pressed)| pressed)
+                })
+                .unwrap_or(false)
+        });
+
+        if let Some(mut toggle) = world.get_resource_mut::<PhysicsDebugToggle3D>() {
+            toggle.update(pressed, &mut settings);
         }
 
         let Some(mut lines) = world.get_resource_mut::<DebugLineSegments>() else {
@@ -477,6 +485,34 @@ mod tests {
         assert_eq!(collider_color(&sample), KINEMATIC_COLOR);
         sample.kind = BodyKind::Static;
         assert_eq!(collider_color(&sample), STATIC_COLOR);
+    }
+
+    #[test]
+    fn the_debug_system_does_not_deadlock_on_its_toggle() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // A read guard on the toggle must not be alive while the system takes
+        // the toggle's write lock. Run the system on a worker so a regression
+        // fails the test instead of hanging the test harness.
+        let (finished, finished_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut world = World::new();
+            world.insert_resource(PhysicsDebugSettings3D::default());
+            world.insert_resource(PhysicsDebugToggle3D::new(KeyCode::F9));
+            world.insert_resource(DebugLineSegments::default());
+            world.insert_resource(InputSnapshot(ignit_app::input::InputState::new()));
+
+            let mut system = PhysicsDebugSystem3D::new();
+            let mut commands = Commands::new();
+            system.run(&world, &mut commands);
+            let _ = finished.send(());
+        });
+
+        assert!(
+            finished_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "the 3D physics debug system deadlocked on its own toggle resource"
+        );
     }
 
     #[test]
