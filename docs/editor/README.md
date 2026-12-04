@@ -28,6 +28,10 @@ the debug UI. The templates add it after `DebugUiModule` and start it hidden on
 the toolbar `Debug` button toggles them. Hiding the editor restores the game's
 active camera and the full-window render viewport.
 
+Scene/UI load failures, save failures, and save-all failures also post a
+`UiNotifications` card, so a broken asset path is visible even when the
+diagnostics panel is collapsed.
+
 ## Scene document additions
 
 `ignit_procgeo::scene` now carries optional stable entity IDs and first-class

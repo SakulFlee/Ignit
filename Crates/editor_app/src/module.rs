@@ -16,8 +16,8 @@ use ignit_scene_editor::{SceneEditorDocument, SceneViewport, ViewportPick};
 use ignit_ui::{
     UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode, UiDockState, UiDocument,
     UiDocumentNode, UiEdges, UiEvent, UiForest, UiFrameInput, UiHandle, UiId, UiInputCapture,
-    UiInputState, UiKey, UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes,
-    UiView, UiViewportRect,
+    UiInputState, UiKey, UiLayout, UiNotification, UiNotificationSeverity, UiNotifications,
+    UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect,
 };
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
@@ -150,8 +150,8 @@ impl Module for EditorAppModule {
         ignit_ui::init(ecs);
         install_themes(ecs);
 
-        let (scene_document, scene_status) = load_scene(self.settings.scene_path.as_deref());
-        let (ui_document, ui_status) = load_ui(self.settings.ui_path.as_deref());
+        let (scene_document, scene_status) = load_scene(ecs, self.settings.scene_path.as_deref());
+        let (ui_document, ui_status) = load_ui(ecs, self.settings.ui_path.as_deref());
 
         let mut shell = EditorShell::new();
         let scene_id =
@@ -307,28 +307,61 @@ fn install_themes(ecs: &mut World) {
     }
 }
 
-fn load_scene(path: Option<&str>) -> (SceneEditorDocument, String) {
+fn notify(
+    world: &mut World,
+    severity: UiNotificationSeverity,
+    title: &str,
+    message: impl Into<String>,
+    key: &str,
+) {
+    let Some(mut notifications) = world.get_resource_mut::<UiNotifications>() else {
+        return;
+    };
+    let mut notification = UiNotification::new(severity, title, message);
+    notification.key = Some(key.to_string());
+    notifications.post(notification);
+}
+
+fn load_scene(ecs: &mut World, path: Option<&str>) -> (SceneEditorDocument, String) {
     match path {
         Some(path) if path_exists(path) => match SceneEditorDocument::load(path) {
             Ok(document) => (document, format!("Opened {path}")),
-            Err(error) => (
-                starter_scene(),
-                format!("Could not open {path}: {error}. Using starter scene."),
-            ),
+            Err(error) => {
+                notify(
+                    ecs,
+                    UiNotificationSeverity::Warning,
+                    "Scene load failed",
+                    format!("{path}: {error}. Using the starter scene."),
+                    "editor-scene-load",
+                );
+                (
+                    starter_scene(),
+                    format!("Could not open {path}: {error}. Using starter scene."),
+                )
+            }
         },
         Some(path) => (starter_scene(), format!("New scene at {path}")),
         None => (starter_scene(), "Starter scene".to_string()),
     }
 }
 
-fn load_ui(path: Option<&str>) -> (UiEditorDocument, String) {
+fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
     match path {
         Some(path) if path_exists(path) => match UiEditorDocument::load(path) {
             Ok(document) => (document, format!("Opened {path}")),
-            Err(error) => (
-                starter_ui(),
-                format!("Could not open {path}: {error}. Using starter screen."),
-            ),
+            Err(error) => {
+                notify(
+                    ecs,
+                    UiNotificationSeverity::Warning,
+                    "UI document load failed",
+                    format!("{path}: {error}. Using the starter screen."),
+                    "editor-ui-load",
+                );
+                (
+                    starter_ui(),
+                    format!("Could not open {path}: {error}. Using starter screen."),
+                )
+            }
         },
         Some(path) => (starter_ui(), format!("New UI document at {path}")),
         None => (starter_ui(), "Starter screen".to_string()),
@@ -745,7 +778,16 @@ fn save_document(world: &mut World, state: &mut EditorAppState) {
         .unwrap_or_else(|| Err("editor shell missing".to_string()));
     state.status = match result {
         Ok(_) => "Saved".to_string(),
-        Err(error) => error,
+        Err(error) => {
+            notify(
+                world,
+                UiNotificationSeverity::Critical,
+                "Save failed",
+                error.clone(),
+                "editor-save",
+            );
+            error
+        }
     };
     rebuild_diagnostics(world, state);
 }
@@ -757,7 +799,16 @@ fn save_all(world: &mut World, state: &mut EditorAppState) {
         .unwrap_or_else(|| Err("editor shell missing".to_string()));
     state.status = match result {
         Ok(count) => format!("Saved {count} document(s)"),
-        Err(error) => error,
+        Err(error) => {
+            notify(
+                world,
+                UiNotificationSeverity::Critical,
+                "Save all failed",
+                error.clone(),
+                "editor-save",
+            );
+            error
+        }
     };
     rebuild_diagnostics(world, state);
 }
