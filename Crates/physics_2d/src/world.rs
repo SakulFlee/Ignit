@@ -12,6 +12,7 @@ use ignit_physics::{
 };
 use rapier2d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier2d::parry::query::ShapeCastOptions;
+use rapier2d::parry::shape::Shape;
 use rapier2d::prelude::{
     ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode,
     PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle,
@@ -50,6 +51,51 @@ impl CharacterRecord {
             is_sliding_down_slope: false,
         }
     }
+}
+
+/// A body's confirmed state, for debug drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DebugBody2D {
+    /// The entity that owns the body.
+    pub entity: Entity,
+    /// The pose the solver has, in metres and radians.
+    pub pose: PhysicsPose2D,
+    /// Dynamic, kinematic, or static.
+    pub kind: BodyKind,
+    /// Whether the body is currently asleep.
+    pub sleeping: bool,
+}
+
+/// A collider's shape and world pose, for debug drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DebugCollider2D {
+    /// The entity that owns the collider.
+    pub entity: Entity,
+    /// The collider's world pose, including its offset from the body.
+    pub pose: PhysicsPose2D,
+    /// The local-space shape to draw at [`Self::pose`].
+    pub shape: ColliderShape,
+    /// The kind of body the collider belongs to.
+    pub kind: BodyKind,
+    /// Sensors report overlaps but do not push.
+    pub sensor: bool,
+    /// Whether the owning body is currently asleep.
+    pub sleeping: bool,
+}
+
+/// A narrow-phase contact point, for debug drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DebugContact2D {
+    /// The first collider's entity.
+    pub entity_a: Entity,
+    /// The second collider's entity.
+    pub entity_b: Entity,
+    /// The contact point in world space.
+    pub point: Point2<f32>,
+    /// The unit contact normal, pointing from `entity_a` towards `entity_b`.
+    pub normal: Vector2<f32>,
+    /// Penetration depth, positive when the shapes overlap.
+    pub depth: f32,
 }
 
 /// A 2D physics world: bodies, colliders, gravity, and a fixed-step clock.
@@ -160,6 +206,114 @@ impl PhysicsWorld2D {
 
     pub fn body_count(&self) -> usize {
         self.entities.len()
+    }
+
+    // -----------------------------------------------------------------------
+    // Debug snapshots
+    // -----------------------------------------------------------------------
+
+    /// Every body's confirmed pose and kind, ordered by entity.
+    ///
+    /// Uses the state from the last completed step, not the interpolated render
+    /// pose, so the debug overlay shows what the solver actually has.
+    pub fn debug_bodies(&self) -> Vec<DebugBody2D> {
+        let mut bodies: Vec<_> = self
+            .entities
+            .iter()
+            .filter_map(|(entity, handle)| {
+                let record = self.records.get(&handle)?;
+                let body = self.world.bodies.get(record.body)?;
+                Some(DebugBody2D {
+                    entity,
+                    pose: engine_pose(body.translation(), body.rotation().angle()),
+                    kind: body_kind(body),
+                    sleeping: body.is_sleeping(),
+                })
+            })
+            .collect();
+
+        bodies.sort_by_key(|body| (body.entity.index, body.entity.generation));
+        bodies
+    }
+
+    /// Every collider's shape and world pose, ordered by entity.
+    ///
+    /// Shapes stay local, so drawing them at [`DebugCollider2D::pose`] shows the
+    /// collider as the solver sees it, including its offset from the body.
+    pub fn debug_colliders(&self) -> Vec<DebugCollider2D> {
+        let mut colliders: Vec<_> = self
+            .entities
+            .iter()
+            .filter_map(|(entity, handle)| {
+                let record = self.records.get(&handle)?;
+                let collider_handle = record.collider?;
+                let collider = self.world.colliders.get(collider_handle)?;
+                let (shape, pose) = debug_shape(collider.shape(), collider.position());
+                let body = self.world.bodies.get(record.body)?;
+
+                Some(DebugCollider2D {
+                    entity,
+                    pose,
+                    shape,
+                    kind: body_kind(body),
+                    sensor: collider.is_sensor(),
+                    sleeping: body.is_sleeping(),
+                })
+            })
+            .collect();
+
+        colliders.sort_by_key(|collider| (collider.entity.index, collider.entity.generation));
+        colliders
+    }
+
+    /// Contact points from the narrow phase as of the last completed step.
+    ///
+    /// Points are in world space, the normal points from `entity_a` towards
+    /// `entity_b`, and `depth` is positive for penetration. Speculative
+    /// contacts (still separated) are skipped.
+    pub fn debug_contacts(&self) -> Vec<DebugContact2D> {
+        let mut contacts = Vec::new();
+
+        for pair in self.world.contact_pairs() {
+            let Some((entity_a, _)) = self.owner_entity(pair.collider1) else {
+                continue;
+            };
+            let Some((entity_b, _)) = self.owner_entity(pair.collider2) else {
+                continue;
+            };
+            let Some(collider) = self.world.colliders.get(pair.collider1) else {
+                continue;
+            };
+
+            for manifold in pair.manifolds() {
+                let normal = Vector2::new(manifold.data.normal.x, manifold.data.normal.y);
+                for contact in &manifold.points {
+                    if contact.dist > 0.0 {
+                        continue;
+                    }
+
+                    let local = Vector::new(contact.local_p1.x, contact.local_p1.y);
+                    let world = collider.position().transform_point(local);
+                    contacts.push(DebugContact2D {
+                        entity_a,
+                        entity_b,
+                        point: Point2::new(world.x, world.y),
+                        normal,
+                        depth: -contact.dist,
+                    });
+                }
+            }
+        }
+
+        contacts.sort_by_key(|contact| {
+            (
+                contact.entity_a.index,
+                contact.entity_a.generation,
+                contact.entity_b.index,
+                contact.entity_b.generation,
+            )
+        });
+        contacts
     }
 
     /// Registers a body for `entity` at `pose`.
@@ -864,6 +1018,84 @@ fn sanitized_angle(degrees: f32) -> f32 {
 }
 
 /// Builds a Rapier collider from the engine-side description.
+/// Maps a Rapier body to the engine's body kind.
+fn body_kind(body: &rapier2d::prelude::RigidBody) -> BodyKind {
+    if body.is_dynamic() {
+        BodyKind::Dynamic
+    } else if body.is_kinematic() {
+        BodyKind::Kinematic
+    } else {
+        BodyKind::Static
+    }
+}
+
+/// Converts a Rapier translation and rotation into an engine pose.
+fn engine_pose(translation: Vector, rotation: f32) -> PhysicsPose2D {
+    PhysicsPose2D::new(Point2::new(translation.x, translation.y), rotation)
+}
+
+/// Rotates a 2D vector counter-clockwise by `rotation` radians.
+fn rotate(rotation: f32, vector: Vector2<f32>) -> Vector2<f32> {
+    let (sin, cos) = rotation.sin_cos();
+    Vector2::new(
+        vector.x * cos - vector.y * sin,
+        vector.x * sin + vector.y * cos,
+    )
+}
+
+/// Converts a Rapier collider shape into the engine's collider vocabulary.
+///
+/// The engine only creates balls, cuboids, and convex polygons; anything else
+/// falls back to the shape's local AABB so it still shows up in the overlay.
+fn debug_shape(shape: &dyn Shape, position: &Pose) -> (ColliderShape, PhysicsPose2D) {
+    let mut pose = engine_pose(position.translation, position.rotation.angle());
+
+    if let Some(ball) = shape.as_ball() {
+        return (
+            ColliderShape::Ball {
+                radius: ball.radius,
+            },
+            pose,
+        );
+    }
+
+    if let Some(cuboid) = shape.as_cuboid() {
+        return (
+            ColliderShape::Cuboid {
+                half_extents: Vector2::new(cuboid.half_extents.x, cuboid.half_extents.y),
+            },
+            pose,
+        );
+    }
+
+    if let Some(polygon) = shape.as_convex_polygon() {
+        return (
+            ColliderShape::ConvexPolygon {
+                points: polygon
+                    .points()
+                    .iter()
+                    .map(|point| Vector2::new(point.x, point.y))
+                    .collect(),
+            },
+            pose,
+        );
+    }
+
+    let aabb = shape.compute_local_aabb();
+    let centre = (aabb.mins + aabb.maxs) * 0.5;
+    pose.position += rotate(pose.rotation, Vector2::new(centre.x, centre.y));
+
+    (
+        ColliderShape::Cuboid {
+            half_extents: Vector2::new(
+                (aabb.maxs.x - aabb.mins.x).abs() * 0.5,
+                (aabb.maxs.y - aabb.mins.y).abs() * 0.5,
+            ),
+        },
+        pose,
+    )
+}
+
 fn collider_builder(collider: &Collider2D) -> Option<ColliderBuilder> {
     let builder = match &collider.shape {
         ignit_2d::ColliderShape::Cuboid { half_extents } => {
@@ -1691,5 +1923,229 @@ mod character_tests {
         let hits = world.intersections_with_point(Point2::new(0.0, 5.0), &QueryFilter::new());
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entity, hero);
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::*;
+    use ignit_2d::ColliderShape;
+    use ignit_physics::PhysicsPose2D;
+
+    fn gravity_world() -> PhysicsWorld2D {
+        let mut world = PhysicsWorld2D::new();
+        world.set_gravity(Vector2::new(0.0, -10.0));
+        world
+    }
+
+    fn spawn(
+        world: &mut PhysicsWorld2D,
+        entity: Entity,
+        body: &RigidBody2D,
+        pose: PhysicsPose2D,
+        collider: Collider2D,
+    ) {
+        world.insert_body(entity, body, pose).expect("body");
+        assert!(world.attach_collider(entity, &collider));
+    }
+
+    #[test]
+    fn colliders_report_their_shape_and_world_pose() {
+        let mut world = gravity_world();
+        let floor = Entity::new(0, 0);
+        spawn(
+            &mut world,
+            floor,
+            &RigidBody2D::fixed(),
+            PhysicsPose2D::from_position(Point2::new(0.0, -0.5)),
+            Collider2D::new(ColliderShape::Cuboid {
+                half_extents: Vector2::new(5.0, 0.5),
+            }),
+        );
+
+        let ball = Entity::new(1, 0);
+        spawn(
+            &mut world,
+            ball,
+            &RigidBody2D::dynamic(),
+            PhysicsPose2D::new(Point2::new(2.0, 3.0), 0.5),
+            Collider2D::new(ColliderShape::Ball { radius: 0.25 }).with_friction(0.1),
+        );
+
+        let colliders = world.debug_colliders();
+        assert_eq!(colliders.len(), 2);
+
+        assert_eq!(colliders[0].entity, floor);
+        assert_eq!(colliders[0].kind, BodyKind::Static);
+        assert_eq!(
+            colliders[0].shape,
+            ColliderShape::Cuboid {
+                half_extents: Vector2::new(5.0, 0.5)
+            }
+        );
+
+        assert_eq!(colliders[1].entity, ball);
+        assert_eq!(colliders[1].kind, BodyKind::Dynamic);
+        assert_eq!(colliders[1].shape, ColliderShape::Ball { radius: 0.25 });
+        assert!((colliders[1].pose.position.x - 2.0).abs() < 1e-6);
+        assert!((colliders[1].pose.position.y - 3.0).abs() < 1e-6);
+        assert!((colliders[1].pose.rotation - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn collider_offsets_are_baked_into_the_debug_pose() {
+        let mut world = gravity_world();
+        let entity = Entity::new(0, 0);
+        spawn(
+            &mut world,
+            entity,
+            &RigidBody2D::fixed(),
+            PhysicsPose2D::from_position(Point2::new(1.0, 0.0)),
+            Collider2D {
+                offset: Vector2::new(0.0, 2.0),
+                ..Collider2D::new(ColliderShape::Ball { radius: 0.5 })
+            },
+        );
+
+        let collider = &world.debug_colliders()[0];
+        assert!((collider.pose.position.x - 1.0).abs() < 1e-6);
+        assert!((collider.pose.position.y - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sensors_are_flagged() {
+        let mut world = gravity_world();
+        spawn(
+            &mut world,
+            Entity::new(0, 0),
+            &RigidBody2D::fixed(),
+            PhysicsPose2D::default(),
+            Collider2D::new(ColliderShape::Ball { radius: 1.0 }).as_sensor(),
+        );
+
+        assert!(world.debug_colliders()[0].sensor);
+    }
+
+    #[test]
+    fn bodies_report_their_kind() {
+        let mut world = gravity_world();
+        spawn(
+            &mut world,
+            Entity::new(0, 0),
+            &RigidBody2D::fixed(),
+            PhysicsPose2D::default(),
+            Collider2D::new(ColliderShape::Ball { radius: 0.5 }),
+        );
+        spawn(
+            &mut world,
+            Entity::new(1, 0),
+            &RigidBody2D::dynamic(),
+            PhysicsPose2D::from_position(Point2::new(0.0, 5.0)),
+            Collider2D::new(ColliderShape::Ball { radius: 0.5 }),
+        );
+        spawn(
+            &mut world,
+            Entity::new(2, 0),
+            &RigidBody2D::kinematic(),
+            PhysicsPose2D::from_position(Point2::new(5.0, 5.0)),
+            Collider2D::new(ColliderShape::Ball { radius: 0.5 }),
+        );
+
+        let bodies = world.debug_bodies();
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(bodies[0].kind, BodyKind::Static);
+        assert_eq!(bodies[1].kind, BodyKind::Dynamic);
+        assert_eq!(bodies[2].kind, BodyKind::Kinematic);
+    }
+
+    #[test]
+    fn a_resting_ball_reports_a_contact_point() {
+        let mut world = gravity_world();
+        spawn(
+            &mut world,
+            Entity::new(0, 0),
+            &RigidBody2D::fixed(),
+            PhysicsPose2D::from_position(Point2::new(0.0, -0.5)),
+            Collider2D::new(ColliderShape::Cuboid {
+                half_extents: Vector2::new(5.0, 0.5),
+            }),
+        );
+        let ball = Entity::new(1, 0);
+        spawn(
+            &mut world,
+            ball,
+            &RigidBody2D::dynamic(),
+            PhysicsPose2D::from_position(Point2::new(0.0, 0.5)),
+            Collider2D::new(ColliderShape::Ball { radius: 0.5 }),
+        );
+
+        for _ in 0..30 {
+            world.step();
+        }
+
+        let contacts = world.debug_contacts();
+        assert!(!contacts.is_empty(), "a resting ball must report contacts");
+
+        let contact = contacts[0];
+        assert!(contact.entity_a == ball || contact.entity_b == ball);
+        assert!(
+            contact.depth.abs() < 0.5,
+            "unexpected depth {}",
+            contact.depth
+        );
+        assert!(
+            (contact.point.y - 0.0).abs() < 0.1,
+            "unexpected contact height: {}",
+            contact.point.y
+        );
+        assert!(
+            (contact.normal.magnitude() - 1.0).abs() < 1e-3,
+            "normal must be unit length"
+        );
+    }
+
+    #[test]
+    fn separated_bodies_report_no_contacts() {
+        let mut world = gravity_world();
+        spawn(
+            &mut world,
+            Entity::new(0, 0),
+            &RigidBody2D::fixed(),
+            PhysicsPose2D::from_position(Point2::new(0.0, -0.5)),
+            Collider2D::new(ColliderShape::Cuboid {
+                half_extents: Vector2::new(5.0, 0.5),
+            }),
+        );
+        spawn(
+            &mut world,
+            Entity::new(1, 0),
+            &RigidBody2D::fixed(),
+            PhysicsPose2D::from_position(Point2::new(0.0, 4.0)),
+            Collider2D::new(ColliderShape::Ball { radius: 0.5 }),
+        );
+
+        world.step();
+        assert!(world.debug_contacts().is_empty());
+    }
+
+    #[test]
+    fn snapshots_are_ordered_by_entity() {
+        let mut world = gravity_world();
+        for index in [3usize, 1, 2] {
+            spawn(
+                &mut world,
+                Entity::new(index, 0),
+                &RigidBody2D::fixed(),
+                PhysicsPose2D::default(),
+                Collider2D::new(ColliderShape::Ball { radius: 0.5 }),
+            );
+        }
+
+        let entities: Vec<_> = world
+            .debug_colliders()
+            .iter()
+            .map(|collider| collider.entity.index)
+            .collect();
+        assert_eq!(entities, vec![1, 2, 3]);
     }
 }
