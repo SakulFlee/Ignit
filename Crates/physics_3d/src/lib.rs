@@ -29,6 +29,7 @@
 
 pub mod components;
 pub mod convert;
+pub mod debug;
 pub mod events;
 pub mod module;
 pub mod queries;
@@ -39,10 +40,11 @@ pub use components::{
     JumpRequest3D, KinematicTarget3D, PhysicsPose3DComponent, RigidBody3D, TeleportRequest3D,
     Velocity3D,
 };
+pub use debug::{PhysicsDebug3D, PhysicsDebugSettings3D, PhysicsDebugToggle3D};
 pub use events::{CollisionEvent3D, ContactEvent3D};
 pub use module::{PhysicsModule3D, PhysicsSystem3D};
 pub use queries::{Hit3D, Intersection3D, PointProjection3D};
-pub use world::PhysicsWorld3D;
+pub use world::{DebugBody3D, DebugCollider3D, DebugContact3D, PhysicsWorld3D};
 
 pub use rapier3d;
 

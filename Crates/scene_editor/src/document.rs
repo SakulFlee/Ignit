@@ -396,6 +396,7 @@ impl EditorDocument for SceneEditorDocument {
                     );
                 }
                 self.scene.entities.push(EntityDescriptor {
+                    physics: None,
                     id: Some(id.clone()),
                     label: Some("New entity".to_string()),
                     shape: SceneShape::Box {
@@ -1399,6 +1400,7 @@ mod tests {
             },
         );
         scene.add_entity(EntityDescriptor {
+            physics: None,
             id: Some("cube".into()),
             label: Some("Cube".into()),
             shape: SceneShape::Box {

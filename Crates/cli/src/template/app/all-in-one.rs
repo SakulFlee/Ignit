@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
+use ignit::app::input::InputButton;
 use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
     sys_camera_controller, sys_ortho_dolly,
@@ -11,10 +12,10 @@ use ignit::billboard::{
 };
 use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector3};
 use ignit::debug_render::DebugModule;
-use ignit::ecs::{Commands, ComponentAccess, Entity, System, World};
+use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
     ActiveCamera, CameraDescriptor, CursorGrabConfig, CursorGrabState, DeltaTime,
-    EnvironmentDescriptorResource, ImportQueueResource, LightDescriptor, LightDirty,
+    EnvironmentDescriptorResource, ImportQueueResource, InputSnapshot, LightDescriptor, LightDirty,
     ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation, SkyClock, VolumetricQuality,
     VolumetricSettings,
 };
@@ -22,12 +23,14 @@ use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use ignit::logging;
 use ignit::logging::{error, info};
-use ignit::physics::PhysicsPose3D;
+use ignit::physics::{CollisionPhase, PhysicsPose3D};
 use ignit::physics_3d::{
-    Collider3D, ColliderShape3D, KinematicTarget3D, PhysicsModule3D, RigidBody3D, TeleportRequest3D,
+    CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, CollisionEvent3D,
+    JumpRequest3D, KinematicTarget3D, PhysicsDebug3D, PhysicsModule3D, RigidBody3D,
+    TeleportRequest3D,
 };
 use ignit::procgeo::scene::SceneBuilder;
-use ignit::procgeo::shapes::{box_, uv_sphere};
+use ignit::procgeo::shapes::{box_, capsule, uv_sphere};
 use ignit::renderer::{AntiAliasing, Camera2DUniform, Renderer2D};
 use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::resources::{
@@ -36,6 +39,7 @@ use ignit::resources::{
 };
 use ignit::text::{DefaultFont, TextConfig};
 use ignit::twod::Vertex2D;
+use ignit::winit::keyboard::{KeyCode, PhysicalKey};
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
@@ -600,6 +604,9 @@ const PHYSICS_RESET_SECONDS: f32 = 7.0;
 struct PhysicsGallery {
     reset_bodies: Vec<(Entity, PhysicsPose3D)>,
     platform: Entity,
+    character: Entity,
+    character_pose: PhysicsPose3D,
+    trigger: Entity,
 }
 
 /// Spawns the physics exhibit: a static floor, a leaning crate tower, three
@@ -719,9 +726,47 @@ fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGaller
     );
     reset_bodies.push((rider, rider_pose));
 
+    // A kinematic character lives in the room and follows the arrow keys.
+    // Arrow keys avoid the camera's WASD bindings, so both can be used at once.
+    let character_pose = PhysicsPose3D::from_position(Point3::new(27.5, 1.2, 17.0));
+    let character = spawn_physics_body(
+        ecs,
+        "Physics Character",
+        capsule(0.3, 0.8, 20, 12),
+        material("r3_yellow"),
+        transform_from_pose(character_pose),
+        RigidBody3D::kinematic(),
+        Collider3D::new(ColliderShape3D::capsule(0.4, 0.3)).with_friction(0.9),
+    );
+    ecs.attach_component(
+        &character,
+        CharacterController3D::new()
+            .with_jump_speed(5.0)
+            .with_slopes(50.0, 40.0),
+    )
+    .unwrap();
+    ecs.attach_component(&character, CharacterState3D::default())
+        .unwrap();
+
+    // A translucent sensor near the room entrance. Walking the character
+    // through it changes the driver's inside flag and logs the transition.
+    let trigger_pose = PhysicsPose3D::from_position(Point3::new(32.0, 1.2, 17.0));
+    let trigger = spawn_physics_body(
+        ecs,
+        "Physics Trigger",
+        box_(Vector3::new(1.6, 2.2, 1.6)),
+        material("pane_green"),
+        transform_from_pose(trigger_pose),
+        RigidBody3D::fixed(),
+        Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.8, 1.1, 0.8))).as_sensor(),
+    );
+
     PhysicsGallery {
         reset_bodies,
         platform,
+        character,
+        character_pose,
+        trigger,
     }
 }
 
@@ -801,6 +846,8 @@ struct PhysicsGalleryDriver {
     elapsed: f32,
     sweep_phase: f32,
     next_reset: f32,
+    inside_trigger: bool,
+    jump_was_pressed: bool,
     access: ComponentAccess,
 }
 
@@ -811,12 +858,13 @@ impl PhysicsGalleryDriver {
             elapsed: 0.0,
             sweep_phase: 0.0,
             next_reset: PHYSICS_RESET_SECONDS,
+            inside_trigger: false,
+            jump_was_pressed: false,
             access: ComponentAccess::new()
-                .reads::<Position>()
-                .reads::<Rotation>()
-                .reads::<RigidBody3D>()
-                .writes::<ModelInstances>()
-                .writes::<ModelDirty>()
+                .reads::<InputSnapshot>()
+                .reads::<Events<CollisionEvent3D>>()
+                .writes::<CharacterController3D>()
+                .writes::<JumpRequest3D>()
                 .writes::<KinematicTarget3D>()
                 .writes::<TeleportRequest3D>(),
         }
@@ -855,11 +903,79 @@ impl System for PhysicsGalleryDriver {
                 &self.gallery.platform,
                 KinematicTarget3D::new(platform_pose(PHYSICS_ROOM_X)),
             );
+            commands.attach_component(
+                &self.gallery.character,
+                TeleportRequest3D::new(self.gallery.character_pose),
+            );
+            self.inside_trigger = false;
             self.next_reset += PHYSICS_RESET_SECONDS;
         }
 
         self.sweep_phase += dt;
-        sync_physics_models(world, commands);
+
+        let mut velocity = Vector3::new(0.0, 0.0, 0.0);
+        let mut jump_pressed = false;
+        if let Some(input) = world.get_resource::<InputSnapshot>() {
+            let pressed = |key: KeyCode| {
+                input
+                    .0
+                    .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
+                    .map(|(_, pressed)| pressed)
+                    .unwrap_or(false)
+            };
+
+            if pressed(KeyCode::ArrowLeft) {
+                velocity.x -= 3.0;
+            }
+            if pressed(KeyCode::ArrowRight) {
+                velocity.x += 3.0;
+            }
+            if pressed(KeyCode::ArrowUp) {
+                velocity.z += 3.0;
+            }
+            if pressed(KeyCode::ArrowDown) {
+                velocity.z -= 3.0;
+            }
+            jump_pressed = pressed(KeyCode::Enter);
+        }
+
+        let controllers = world.get_component_store::<CharacterController3D>();
+        if let Some(controller) = controllers
+            .as_ref()
+            .and_then(|store| store.get_component(self.gallery.character.index))
+            .copied()
+        {
+            let mut updated = controller;
+            updated.desired_velocity = velocity;
+            commands.attach_component(&self.gallery.character, updated);
+        }
+
+        if jump_pressed && !self.jump_was_pressed {
+            commands.attach_component(&self.gallery.character, JumpRequest3D);
+        }
+        self.jump_was_pressed = jump_pressed;
+
+        if let Some(events) = world.get_resource::<Events<CollisionEvent3D>>() {
+            for event in events.read() {
+                if !event.sensor
+                    || !event.involves(self.gallery.trigger)
+                    || event.other(self.gallery.trigger) != Some(self.gallery.character)
+                {
+                    continue;
+                }
+                match event.phase {
+                    CollisionPhase::Started => {
+                        self.inside_trigger = true;
+                        info!("Physics character entered the sensor");
+                    }
+                    CollisionPhase::Stopped if self.inside_trigger => {
+                        self.inside_trigger = false;
+                        info!("Physics character left the sensor");
+                    }
+                    CollisionPhase::Stopped => {}
+                }
+            }
+        }
     }
 }
 
@@ -868,50 +984,6 @@ fn platform_pose(x: f32) -> PhysicsPose3D {
         Point3::new(x, 1.0, 23.0),
         Quaternion::new(1.0, 0.0, 0.0, 0.0),
     )
-}
-
-/// Copies the interpolated physics pose of every body into its rendered model
-/// instance. Models use `ModelInstances` as their transform source, so physics
-/// cannot move them through `Position`/`Rotation` alone.
-fn sync_physics_models(world: &World, commands: &mut Commands) {
-    let Some(bodies) = world.get_component_store::<RigidBody3D>() else {
-        return;
-    };
-    let Some(positions) = world.get_component_store::<Position>() else {
-        return;
-    };
-    let Some(rotations) = world.get_component_store::<Rotation>() else {
-        return;
-    };
-    let Some(instances) = world.get_component_store::<ModelInstances>() else {
-        return;
-    };
-
-    let entities: Vec<Entity> = world.entities().collect();
-    for entity in entities {
-        if bodies.get_component(entity.index).is_none() {
-            continue;
-        }
-        let (Some(position), Some(rotation)) = (
-            positions.get_component(entity.index),
-            rotations.get_component(entity.index),
-        ) else {
-            continue;
-        };
-        let Some(source) = instances.get_component(entity.index) else {
-            continue;
-        };
-
-        let mut updated = source.clone();
-        let Some(transform) = updated.0.values_mut().next() else {
-            continue;
-        };
-        transform.position = Vector3::new(position.0.x, position.0.y, position.0.z);
-        transform.rotation = rotation.0;
-
-        commands.attach_component(&entity, updated);
-        commands.attach_component(&entity, ModelDirty(true));
-    }
 }
 
 #[ignit::main]
@@ -968,6 +1040,8 @@ pub fn entrypoint(
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
+        // F9 toggles collider, axis, and contact overlays for the physics room.
+        .add_module(PhysicsDebug3D::new())
         // F1 toggles the debug UI; F2-F6 open panels; Shift+F1/F2 drive the
         // debug renderer.
         .add_module(ignit::debug_ui::DebugUiModule::new())

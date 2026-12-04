@@ -6,7 +6,7 @@ use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit_ecs_bridge::{
     DeltaTime, ModelDirty, ModelInstanceSelector3D, ModelInstances, Position, Rotation,
 };
-use ignit_physics::{FixedStep, PhysicsPose3D};
+use ignit_physics::{FixedStep, PhysicsDiagnostics, PhysicsPose3D};
 use wgpu::{Device, Queue};
 
 use crate::components::{
@@ -58,6 +58,7 @@ impl Module for PhysicsModule3D {
         ecs.insert_resource(physics);
         ecs.insert_resource(Events::<CollisionEvent3D>::new());
         ecs.insert_resource(Events::<ContactEvent3D>::new());
+        ecs.insert_resource(PhysicsDiagnostics::default());
 
         vec![Box::new(PhysicsSystem3D::new())]
     }
@@ -80,6 +81,7 @@ impl PhysicsSystem3D {
                 .writes::<CharacterState3D>()
                 .writes::<ModelInstances>()
                 .writes::<ModelDirty>()
+                .writes::<PhysicsDiagnostics>()
                 .writes::<Events<CollisionEvent3D>>()
                 .writes::<Events<ContactEvent3D>>(),
         }
@@ -114,6 +116,9 @@ impl System for PhysicsSystem3D {
         }
 
         publish_events(world, physics);
+        if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics>() {
+            *diagnostics = physics.diagnostics();
+        }
         writeback_poses(world, physics);
         writeback_characters(world, physics);
     }

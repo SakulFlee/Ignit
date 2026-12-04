@@ -30,6 +30,7 @@
 //! the backend crates.
 
 pub mod debug;
+pub mod diagnostics;
 pub mod events;
 pub mod fixed_step;
 pub mod handles;
@@ -38,6 +39,7 @@ pub mod pose;
 pub mod queries;
 
 pub use debug::{DebugLine2D, DebugLine3D, DebugLines};
+pub use diagnostics::PhysicsDiagnostics;
 pub use events::{CollisionPhase, PhysicsCollisionEvent, PhysicsContactEvent};
 pub use fixed_step::FixedStep;
 pub use handles::{HandleRegistry, PhysicsHandle};

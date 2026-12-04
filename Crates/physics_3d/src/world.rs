@@ -7,10 +7,12 @@ use cgmath::{InnerSpace, Point3, Quaternion, Vector3};
 use hashbrown::HashMap;
 use ignit_ecs::Entity;
 use ignit_physics::{
-    BodyKind, FixedStep, HandleRegistry, PhysicsHandle, PhysicsPose3D, QueryFilter,
+    BodyKind, FixedStep, HandleRegistry, PhysicsDiagnostics, PhysicsHandle, PhysicsPose3D,
+    QueryFilter,
 };
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::parry::query::ShapeCastOptions;
+use rapier3d::parry::shape::Shape;
 use rapier3d::prelude::{
     ActiveCollisionTypes, ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
     InteractionTestMode, PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray,
@@ -64,6 +66,37 @@ pub struct PhysicsWorld3D {
     records: HashMap<PhysicsHandle, BodyRecord>,
     collider_owners: HashMap<ColliderHandle, PhysicsHandle>,
     events: CollisionEventCollector,
+    last_step_ms: f32,
+}
+
+/// A body's confirmed state, for debug drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DebugBody3D {
+    pub entity: Entity,
+    pub pose: PhysicsPose3D,
+    pub kind: BodyKind,
+    pub sleeping: bool,
+}
+
+/// A collider's shape and world pose, for debug drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DebugCollider3D {
+    pub entity: Entity,
+    pub pose: PhysicsPose3D,
+    pub shape: ColliderShape3D,
+    pub kind: BodyKind,
+    pub sensor: bool,
+    pub sleeping: bool,
+}
+
+/// A narrow-phase contact point, for debug drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DebugContact3D {
+    pub entity_a: Entity,
+    pub entity_b: Entity,
+    pub point: Point3<f32>,
+    pub normal: Vector3<f32>,
+    pub depth: f32,
 }
 
 impl Default for PhysicsWorld3D {
@@ -82,6 +115,7 @@ impl PhysicsWorld3D {
             records: HashMap::new(),
             collider_owners: HashMap::new(),
             events: CollisionEventCollector::new(),
+            last_step_ms: 0.0,
         }
     }
 
@@ -153,6 +187,142 @@ impl PhysicsWorld3D {
 
     pub fn body_count(&self) -> usize {
         self.entities.len()
+    }
+
+    /// Body counts, step cost, and gravity for the debug panel.
+    pub fn diagnostics(&self) -> PhysicsDiagnostics {
+        let mut awake = 0;
+        let mut sleeping = 0;
+        for (_, body) in self.world.bodies.iter() {
+            if body.is_sleeping() {
+                sleeping += 1;
+            } else {
+                awake += 1;
+            }
+        }
+
+        PhysicsDiagnostics {
+            body_count: self.entities.len(),
+            awake,
+            sleeping,
+            step_ms: self.last_step_ms,
+            gravity: self.gravity(),
+            three_dimensional: true,
+        }
+    }
+
+    /// Every body's confirmed pose and kind, ordered by entity.
+    pub fn debug_bodies(&self) -> Vec<DebugBody3D> {
+        let mut bodies: Vec<_> = self
+            .entities
+            .iter()
+            .filter_map(|(entity, handle)| {
+                let record = self.records.get(&handle)?;
+                let body = self.world.bodies.get(record.body)?;
+                Some(DebugBody3D {
+                    entity,
+                    pose: PhysicsPose3D::new(
+                        Point3::new(
+                            body.translation().x,
+                            body.translation().y,
+                            body.translation().z,
+                        ),
+                        from_rapier_rotation(*body.rotation()),
+                    ),
+                    kind: body_kind(body),
+                    sleeping: body.is_sleeping(),
+                })
+            })
+            .collect();
+
+        bodies.sort_by_key(|body| (body.entity.index, body.entity.generation));
+        bodies
+    }
+
+    /// Every collider's shape and world pose, ordered by entity.
+    pub fn debug_colliders(&self) -> Vec<DebugCollider3D> {
+        let mut colliders: Vec<_> = self
+            .entities
+            .iter()
+            .filter_map(|(entity, handle)| {
+                let record = self.records.get(&handle)?;
+                let collider_handle = record.collider?;
+                let collider = self.world.colliders.get(collider_handle)?;
+                let shape = debug_shape(collider.shape())?;
+                let body = self.world.bodies.get(record.body)?;
+                let position = collider.position();
+
+                Some(DebugCollider3D {
+                    entity,
+                    pose: PhysicsPose3D::new(
+                        Point3::new(
+                            position.translation.x,
+                            position.translation.y,
+                            position.translation.z,
+                        ),
+                        from_rapier_rotation(position.rotation),
+                    ),
+                    shape,
+                    kind: body_kind(body),
+                    sensor: collider.is_sensor(),
+                    sleeping: body.is_sleeping(),
+                })
+            })
+            .collect();
+
+        colliders.sort_by_key(|collider| (collider.entity.index, collider.entity.generation));
+        colliders
+    }
+
+    /// Contact points from the narrow phase as of the last completed step.
+    pub fn debug_contacts(&self) -> Vec<DebugContact3D> {
+        let mut contacts = Vec::new();
+
+        for pair in self.world.contact_pairs() {
+            let Some((entity_a, _)) = self.owner_entity(pair.collider1) else {
+                continue;
+            };
+            let Some((entity_b, _)) = self.owner_entity(pair.collider2) else {
+                continue;
+            };
+            let Some(collider) = self.world.colliders.get(pair.collider1) else {
+                continue;
+            };
+
+            for manifold in pair.manifolds() {
+                let normal = Vector3::new(
+                    manifold.data.normal.x,
+                    manifold.data.normal.y,
+                    manifold.data.normal.z,
+                );
+                for contact in &manifold.points {
+                    if contact.dist > 0.0 {
+                        continue;
+                    }
+
+                    let local =
+                        Vector::new(contact.local_p1.x, contact.local_p1.y, contact.local_p1.z);
+                    let world = collider.position().transform_point(local);
+                    contacts.push(DebugContact3D {
+                        entity_a,
+                        entity_b,
+                        point: Point3::new(world.x, world.y, world.z),
+                        normal,
+                        depth: -contact.dist,
+                    });
+                }
+            }
+        }
+
+        contacts.sort_by_key(|contact| {
+            (
+                contact.entity_a.index,
+                contact.entity_a.generation,
+                contact.entity_b.index,
+                contact.entity_b.generation,
+            )
+        });
+        contacts
     }
 
     pub fn insert_body(
@@ -591,10 +761,12 @@ impl PhysicsWorld3D {
 
     /// Advances the simulation by exactly one fixed step.
     pub fn step(&mut self) {
+        let started = std::time::Instant::now();
         let dt = self.clock.step();
         self.world.integration_parameters.dt = dt;
         self.move_characters(dt);
         self.world.step_with_events(&(), &self.events);
+        self.last_step_ms = started.elapsed().as_secs_f32() * 1000.0;
     }
 
     pub fn step_with_events(&mut self, events: &dyn rapier3d::prelude::EventHandler) {
@@ -715,6 +887,52 @@ impl PhysicsWorld3D {
     pub fn is_empty(&self) -> bool {
         self.world.bodies.is_empty()
     }
+}
+
+/// Maps a Rapier body to the engine's body kind.
+fn body_kind(body: &rapier3d::prelude::RigidBody) -> BodyKind {
+    if body.is_dynamic() {
+        BodyKind::Dynamic
+    } else if body.is_kinematic() {
+        BodyKind::Kinematic
+    } else {
+        BodyKind::Static
+    }
+}
+
+/// Converts a Rapier collider shape into the engine's collider vocabulary.
+fn debug_shape(shape: &dyn Shape) -> Option<ColliderShape3D> {
+    if let Some(ball) = shape.as_ball() {
+        return Some(ColliderShape3D::Ball {
+            radius: ball.radius,
+        });
+    }
+    if let Some(cuboid) = shape.as_cuboid() {
+        return Some(ColliderShape3D::Cuboid {
+            half_extents: Vector3::new(
+                cuboid.half_extents.x,
+                cuboid.half_extents.y,
+                cuboid.half_extents.z,
+            ),
+        });
+    }
+    if let Some(capsule) = shape.as_capsule() {
+        let half_height = (capsule.segment.b - capsule.segment.a).length() * 0.5;
+        return Some(ColliderShape3D::Capsule {
+            half_height,
+            radius: capsule.radius,
+        });
+    }
+    if let Some(polyhedron) = shape.as_convex_polyhedron() {
+        let points = polyhedron
+            .points()
+            .iter()
+            .map(|point| Point3::new(point.x, point.y, point.z))
+            .collect();
+        return Some(ColliderShape3D::ConvexPolygon { points });
+    }
+
+    None
 }
 
 fn normalized(direction: Vector3<f32>) -> Option<Vector3<f32>> {
