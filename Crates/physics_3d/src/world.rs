@@ -12,7 +12,7 @@ use rapier3d::prelude::{
     Pose, RigidBodyBuilder, RigidBodyHandle, Rotation, Vector,
 };
 
-use crate::components::{Collider3D, RigidBody3D};
+use crate::components::{Collider3D, CombineRule3D, RigidBody3D};
 
 #[derive(Debug, Clone, Copy)]
 struct BodyRecord {
@@ -349,8 +349,21 @@ fn collider_builder(collider: &Collider3D) -> Option<ColliderBuilder> {
             .collision_groups(groups)
             .sensor(collider.sensor)
             .friction(collider.friction.max(0.0))
-            .restitution(collider.restitution.clamp(0.0, 1.0)),
+            .restitution(collider.restitution.clamp(0.0, 1.0))
+            .density(collider.density.max(0.0))
+            .friction_combine_rule(combine_rule(collider.friction_combine))
+            .restitution_combine_rule(combine_rule(collider.restitution_combine)),
     )
+}
+
+fn combine_rule(rule: CombineRule3D) -> rapier3d::prelude::CoefficientCombineRule {
+    use rapier3d::prelude::CoefficientCombineRule;
+    match rule {
+        CombineRule3D::Average => CoefficientCombineRule::Average,
+        CombineRule3D::Min => CoefficientCombineRule::Min,
+        CombineRule3D::Multiply => CoefficientCombineRule::Multiply,
+        CombineRule3D::Max => CoefficientCombineRule::Max,
+    }
 }
 
 #[cfg(test)]
