@@ -208,6 +208,8 @@ impl PhysicsWorld3D {
             step_ms: self.last_step_ms,
             gravity: self.gravity(),
             three_dimensional: true,
+            writebacks: 0,
+            skipped_writebacks: 0,
         }
     }
 

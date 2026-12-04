@@ -20,6 +20,10 @@ pub struct PhysicsDiagnostics {
     pub gravity: Vector3<f32>,
     /// Whether the backend is 3D (`true`) or 2D (`false`).
     pub three_dimensional: bool,
+    /// Bodies whose render pose was written this frame.
+    pub writebacks: usize,
+    /// Bodies whose render pose was unchanged and skipped.
+    pub skipped_writebacks: usize,
 }
 
 impl Default for PhysicsDiagnostics {
@@ -31,6 +35,8 @@ impl Default for PhysicsDiagnostics {
             step_ms: 0.0,
             gravity: Vector3::new(0.0, 0.0, 0.0),
             three_dimensional: false,
+            writebacks: 0,
+            skipped_writebacks: 0,
         }
     }
 }
@@ -62,6 +68,8 @@ mod tests {
             step_ms: 0.42,
             gravity: Vector3::new(0.0, -9.81, 0.0),
             three_dimensional: true,
+            writebacks: 4,
+            skipped_writebacks: 5,
         };
 
         let summary = diagnostics.summary();

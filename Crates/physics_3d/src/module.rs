@@ -116,11 +116,15 @@ impl System for PhysicsSystem3D {
         }
 
         publish_events(world, physics);
-        if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics>() {
-            *diagnostics = physics.diagnostics();
-        }
-        writeback_poses(world, physics);
+        let (written, skipped) = writeback_poses(world, physics);
         writeback_characters(world, physics);
+
+        if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics>() {
+            let mut snapshot = physics.diagnostics();
+            snapshot.writebacks = written;
+            snapshot.skipped_writebacks = skipped;
+            *diagnostics = snapshot;
+        }
     }
 }
 
@@ -313,13 +317,19 @@ fn writeback_characters(world: &World, physics: &PhysicsWorld3D) {
     }
 }
 
-fn writeback_poses(world: &World, physics: &PhysicsWorld3D) {
+/// Writes confirmed poses into ECS and returns `(written, skipped)`.
+///
+/// A body whose pose did not change is skipped entirely, so a sleeping stack
+/// does not rewrite `Position`, `Rotation`, or `ModelInstances` every frame.
+fn writeback_poses(world: &World, physics: &PhysicsWorld3D) -> (usize, usize) {
     let alpha = physics.clock().alpha();
     let entities: Vec<_> = world.entities().collect();
+    let mut written = 0;
+    let mut skipped = 0;
 
     let mut poses = match world.get_component_store_mut::<PhysicsPose3DComponent>() {
         Some(store) => store,
-        None => return,
+        None => return (0, 0),
     };
     let mut positions = world.get_component_store_mut::<Position>();
     let mut rotations = world.get_component_store_mut::<Rotation>();
@@ -332,10 +342,12 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld3D) {
             continue;
         };
 
+        let mut changed = false;
         if poses.get_component(entity.index).is_none() {
             poses
                 .get_mut_store()
                 .attach(entity.index, PhysicsPose3DComponent::new(pose));
+            changed = true;
         }
 
         let Some(history) = poses.get_component_mut(entity.index) else {
@@ -350,13 +362,21 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld3D) {
             .as_mut()
             .and_then(|store| store.get_component_mut(entity.index))
         {
-            *position = Position(render.position);
+            let next = Position(render.position);
+            if *position != next {
+                *position = next;
+                changed = true;
+            }
         }
         if let Some(rotation) = rotations
             .as_mut()
             .and_then(|store| store.get_component_mut(entity.index))
         {
-            *rotation = Rotation(render.rotation);
+            let next = Rotation(render.rotation);
+            if *rotation != next {
+                *rotation = next;
+                changed = true;
+            }
         }
 
         // Model entities render from ModelInstances, not Position/Rotation.
@@ -376,11 +396,12 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld3D) {
             if let Some(key) = key
                 && let Some(transform) = model_instances.0.get_mut(&key)
             {
-                let changed = transform.position
+                let instance_changed = transform.position
                     != Vector3::new(render.position.x, render.position.y, render.position.z)
                     || transform.rotation != render.rotation;
 
-                if changed {
+                if instance_changed {
+                    changed = true;
                     transform.position =
                         Vector3::new(render.position.x, render.position.y, render.position.z);
                     transform.rotation = render.rotation;
@@ -396,5 +417,13 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld3D) {
                 }
             }
         }
+
+        if changed {
+            written += 1;
+        } else {
+            skipped += 1;
+        }
     }
+
+    (written, skipped)
 }
