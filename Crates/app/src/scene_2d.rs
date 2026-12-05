@@ -1,11 +1,11 @@
 //! Retained 2D scene extraction and the world-2D layer renderer.
 
 use cgmath::{Point2, Vector2};
-use ignit_2d::{Camera2D, Scene2DBatch};
+use ignit_2d::{Camera2D, ClipRect, Scene2DBatch};
 use ignit_ecs::{Commands, ComponentAccess, System, World};
 use ignit_ecs_bridge::{
-    ActiveCamera2D, Camera2DComponent, CursorPosition, CursorWorld2D, DeviceResource, Shape2D,
-    SurfaceFormatResource, Transform2D, WindowSize,
+    ActiveCamera2D, Camera2DComponent, CursorPosition, CursorWorld2D, DeviceResource, InputCapture,
+    Shape2D, SurfaceFormatResource, Transform2D, WindowSize,
 };
 use ignit_renderer::{Camera2DUniform, Renderer2D};
 use wgpu::{BindGroup, Buffer, BufferDescriptor, BufferUsages};
@@ -117,6 +117,12 @@ impl System for Extract2DSystem {
             return;
         };
 
+        // Cull against the camera's visible world rectangle. Without a window
+        // size (for example in a headless test) nothing is culled.
+        let visible = world.get_resource::<WindowSize>().map(|window| {
+            ClipRect::from_camera(&active_camera(world), window.0.x as f32, window.0.y as f32)
+        });
+
         let mut ordered = Vec::with_capacity(shapes.dense.len());
         for &entity_index in &shapes.dense {
             let Some(shape_index) = shapes.sparse.get(entity_index).copied().flatten() else {
@@ -154,6 +160,29 @@ impl System for Extract2DSystem {
 
             let shape = &shapes.components[shape_index];
             let transform = &transforms.components[transform_index];
+
+            let bounds = world_bounds(shape, transform);
+            if let Some(visible) = &visible
+                && !visible.intersects(&bounds)
+            {
+                output.stats.culled += 1;
+                continue;
+            }
+
+            // A per-shape clip is intersected with the camera, so the renderer
+            // only ever sees the part of the world that can be on screen.
+            let clip = match (shape.clip, visible) {
+                (Some(clip), Some(visible)) => match clip.intersection(&visible) {
+                    Some(clip) => Some(clip),
+                    None => {
+                        output.stats.culled += 1;
+                        continue;
+                    }
+                },
+                (Some(clip), None) => Some(clip),
+                (None, _) => None,
+            };
+
             let mut vertices = shape.vertices();
             for vertex in &mut vertices {
                 let world_position =
@@ -161,13 +190,37 @@ impl System for Extract2DSystem {
                 vertex.position = [world_position.x, world_position.y];
             }
 
-            output.batch.push_shape(&vertices);
+            output.batch.push_shape_clipped(&vertices, clip);
             output.stats.shapes += 1;
         }
 
         output.stats.vertices = output.batch.vertex_count();
         output.stats.draw_calls = output.batch.draw_call_count();
     }
+}
+
+/// The world-space AABB of a shaped entity.
+fn world_bounds(shape: &Shape2D, transform: &Transform2D) -> ClipRect {
+    let (min, max) = shape.geometry().bounds();
+    let offset = shape.pivot_offset();
+    let corners = [
+        Vector2::new(min.x, min.y) + offset,
+        Vector2::new(max.x, min.y) + offset,
+        Vector2::new(max.x, max.y) + offset,
+        Vector2::new(min.x, max.y) + offset,
+    ];
+
+    let mut world_min = Vector2::new(f32::INFINITY, f32::INFINITY);
+    let mut world_max = Vector2::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for corner in corners {
+        let world = transform.transform_point(corner);
+        world_min.x = world_min.x.min(world.x);
+        world_min.y = world_min.y.min(world.y);
+        world_max.x = world_max.x.max(world.x);
+        world_max.y = world_max.y.max(world.y);
+    }
+
+    ClipRect::new(world_min, world_max)
 }
 
 /// Converts the window cursor position into world-2D space once per frame.
@@ -183,7 +236,11 @@ pub struct UpdateCursorWorld2DSystem {
 impl UpdateCursorWorld2DSystem {
     pub fn new() -> Self {
         Self {
-            access: ComponentAccess::new().writes::<CursorWorld2D>(),
+            access: ComponentAccess::new()
+                .reads::<InputCapture>()
+                .reads::<CursorPosition>()
+                .reads::<WindowSize>()
+                .writes::<CursorWorld2D>(),
         }
     }
 }
@@ -204,6 +261,17 @@ impl System for UpdateCursorWorld2DSystem {
     }
 
     fn run(&mut self, world: &World, _commands: &mut Commands) {
+        // A pointer owned by the UI must not also pick or trigger the world.
+        if world
+            .get_resource::<InputCapture>()
+            .is_some_and(|capture| capture.pointer)
+        {
+            if let Some(mut output) = world.get_resource_mut::<CursorWorld2D>() {
+                output.0 = None;
+            }
+            return;
+        }
+
         let Some(cursor) = world.get_resource::<CursorPosition>() else {
             return;
         };
@@ -309,7 +377,27 @@ impl LayerRenderer for World2DLayer {
         render_pass.set_pipeline(self.renderer.pipeline());
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         render_pass.set_vertex_buffer(0, self.renderer.vertex_buffer().slice(..));
-        render_pass.draw(0..scene.batch.vertex_count() as u32, 0..1);
+
+        let full = ignit_2d::full_scissor(ctx.screen_size.0, ctx.screen_size.1);
+        for call in &scene.batch.draw_calls {
+            let scissor = match call.clip {
+                Some(clip) => {
+                    let Some(scissor) =
+                        clip.to_scissor(&camera, ctx.screen_size.0, ctx.screen_size.1)
+                    else {
+                        continue;
+                    };
+                    scissor
+                }
+                None => full,
+            };
+
+            render_pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+            render_pass.draw(
+                call.vertex_offset..call.vertex_offset + call.vertex_count,
+                0..1,
+            );
+        }
     }
 }
 
@@ -448,6 +536,113 @@ mod tests {
         let cursor = world.get_resource::<CursorWorld2D>().unwrap().0.unwrap();
         assert!((cursor.x - 12.0).abs() < 1e-4, "x was {}", cursor.x);
         assert!((cursor.y + 5.0).abs() < 1e-4, "y was {}", cursor.y);
+    }
+
+    #[test]
+    fn offscreen_shapes_are_culled() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(WindowSize(cgmath::Vector2::new(800, 600)));
+
+        let camera = world.spawn_entity();
+        world
+            .attach_component(&camera, Camera2DComponent(Camera2D::orthographic(100.0)))
+            .unwrap();
+        world.insert_resource(ActiveCamera2D(camera));
+
+        world.spawn_bundle((
+            Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+            Shape2D::quad(Vector2::new(1.0, 1.0), [1.0, 0.0, 0.0, 1.0]),
+        ));
+        world.spawn_bundle((
+            Transform2D::from_translation(Vector2::new(100.0, 100.0)),
+            Shape2D::quad(Vector2::new(1.0, 1.0), [0.0, 1.0, 0.0, 1.0]),
+        ));
+
+        let output = run_extract(&world);
+        assert_eq!(output.stats.shapes, 1);
+        assert_eq!(output.stats.culled, 1);
+        assert_eq!(output.stats.vertices, 6);
+    }
+
+    #[test]
+    fn a_shape_clip_intersects_the_camera() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(WindowSize(cgmath::Vector2::new(800, 600)));
+
+        let camera = world.spawn_entity();
+        world
+            .attach_component(&camera, Camera2DComponent(Camera2D::orthographic(100.0)))
+            .unwrap();
+        world.insert_resource(ActiveCamera2D(camera));
+
+        let clip = ignit_2d::ClipRect::new(Vector2::new(-100.0, -2.0), Vector2::new(2.0, 2.0));
+        world.spawn_bundle((
+            Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+            Shape2D::quad(Vector2::new(1.0, 1.0), [1.0; 4]).with_clip(clip),
+        ));
+
+        let output = run_extract(&world);
+        assert_eq!(output.stats.shapes, 1);
+        let call = output.batch.draw_calls[0];
+        let visible = call.clip.expect("clip");
+        // The camera is 8 x 6 world units around the origin.
+        assert!((visible.min.x + 4.0).abs() < 1e-4);
+        assert!((visible.max.x - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_clip_outside_the_camera_culls_the_shape() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(WindowSize(cgmath::Vector2::new(800, 600)));
+
+        let camera = world.spawn_entity();
+        world
+            .attach_component(&camera, Camera2DComponent(Camera2D::orthographic(100.0)))
+            .unwrap();
+        world.insert_resource(ActiveCamera2D(camera));
+
+        let clip = ignit_2d::ClipRect::new(Vector2::new(100.0, 100.0), Vector2::new(101.0, 101.0));
+        world.spawn_bundle((
+            Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+            Shape2D::quad(Vector2::new(1.0, 1.0), [1.0; 4]).with_clip(clip),
+        ));
+
+        let output = run_extract(&world);
+        assert_eq!(output.stats.shapes, 0);
+        assert_eq!(output.stats.culled, 1);
+    }
+
+    #[test]
+    fn ui_capture_clears_the_world_cursor() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(CursorWorld2D(Some(Point2::new(3.0, 4.0))));
+        world.insert_resource(WindowSize(cgmath::Vector2::new(800, 600)));
+        world.insert_resource(CursorPosition(Vector2::new(400.0, 300.0)));
+
+        let camera = world.spawn_entity();
+        world
+            .attach_component(&camera, Camera2DComponent(Camera2D::orthographic(100.0)))
+            .unwrap();
+        world.insert_resource(ActiveCamera2D(camera));
+
+        let mut system = UpdateCursorWorld2DSystem::new();
+        let mut commands = Commands::new();
+        system.run(&world, &mut commands);
+        assert!(world.get_resource::<CursorWorld2D>().unwrap().0.is_some());
+
+        world.insert_resource(InputCapture {
+            pointer: true,
+            ..InputCapture::default()
+        });
+        system.run(&world, &mut commands);
+        assert!(
+            world.get_resource::<CursorWorld2D>().unwrap().0.is_none(),
+            "a UI-captured pointer must not pick the world"
+        );
     }
 
     #[test]

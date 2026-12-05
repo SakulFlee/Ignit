@@ -22,12 +22,15 @@ use crate::vertex::Vertex2D;
 pub const CIRCLE_SEGMENTS: u32 = 32;
 
 /// Fill mode for shapes.
+///
+/// Only solid fills are implemented. World-2D has no texture atlas binding, so
+/// the former `Textured` variant was removed rather than advertising behaviour
+/// the shader does not provide. `Vertex2D::texcoord` remains because the text
+/// renderer shares the vertex format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillMode {
     /// Solid color fill.
     Solid,
-    /// Textured fill (would use texture coordinates).
-    Textured,
 }
 
 /// The geometry family of a 2D shape.
@@ -496,7 +499,7 @@ mod tests {
     fn every_triangle_is_counter_clockwise() {
         for geometry in every_shape() {
             let vertices = geometry.vertices(solid());
-            for triangle in vertices.chunks_exact(3) {
+            for triangle in vertices.as_chunks::<3>().0 {
                 let points: Vec<Vector2<f32>> = triangle
                     .iter()
                     .map(|vertex| Vector2::new(vertex.position[0], vertex.position[1]))

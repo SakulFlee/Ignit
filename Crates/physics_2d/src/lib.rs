@@ -56,6 +56,7 @@
 //! [`PhysicsPose2DComponent`]: crate::components::PhysicsPose2DComponent
 
 pub mod components;
+pub mod convert;
 pub mod debug;
 pub mod events;
 pub mod module;

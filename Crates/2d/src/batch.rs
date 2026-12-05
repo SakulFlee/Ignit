@@ -1,17 +1,22 @@
+use crate::clip::ClipRect;
 use crate::vertex::Vertex2D;
 
-/// A single draw call in a batch.
-#[derive(Debug, Clone)]
+/// A contiguous range of vertices drawn with one clip state.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawCall {
     /// Number of vertices to draw.
     pub vertex_count: u32,
     /// Index into the batch's vertex buffer where this draw starts.
     pub vertex_offset: u32,
+    /// Optional world-space clip rectangle.
+    pub clip: Option<ClipRect>,
 }
 
-/// A batch of 2D geometry to be rendered in a single draw call.
+/// A batch of 2D geometry.
 ///
-/// Collects vertices and draw calls for efficient GPU rendering.
+/// Shapes that share a clip state are merged into one draw call. A new call is
+/// started only when the clip changes, so an unclipped batch still renders in a
+/// single draw even when it contains thousands of shapes.
 #[derive(Debug, Clone)]
 pub struct Batch2D {
     /// All vertices in this batch.
@@ -37,23 +42,37 @@ impl Batch2D {
         }
     }
 
-    /// Pushes a shape's vertices into the batch.
+    /// Pushes an unclipped shape's vertices into the batch.
     pub fn push_shape(&mut self, vertices: &[Vertex2D]) {
+        self.push_shape_clipped(vertices, None);
+    }
+
+    /// Pushes a shape with an optional world-space clip rectangle.
+    pub fn push_shape_clipped(&mut self, vertices: &[Vertex2D], clip: Option<ClipRect>) {
         if vertices.is_empty() {
             return;
         }
 
         let vertex_offset = self.vertices.len() as u32;
         let vertex_count = vertices.len() as u32;
-
         self.vertices.extend_from_slice(vertices);
+
+        if let Some(last) = self.draw_calls.last_mut()
+            && last.clip == clip
+            && last.vertex_offset + last.vertex_count == vertex_offset
+        {
+            last.vertex_count += vertex_count;
+            return;
+        }
+
         self.draw_calls.push(DrawCall {
             vertex_count,
             vertex_offset,
+            clip,
         });
     }
 
-    /// Pushes multiple shapes into the batch.
+    /// Pushes multiple unclipped shapes into the batch.
     pub fn push_shapes(&mut self, shapes: &[Vec<Vertex2D>]) {
         for shape in shapes {
             self.push_shape(shape);
@@ -95,6 +114,7 @@ impl Batch2D {
             self.draw_calls.push(DrawCall {
                 vertex_count: draw_call.vertex_count,
                 vertex_offset: draw_call.vertex_offset + vertex_offset,
+                clip: draw_call.clip,
             });
         }
     }
@@ -109,9 +129,14 @@ impl Default for Batch2D {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cgmath::Vector2;
 
     fn test_vertex(x: f32, y: f32) -> Vertex2D {
         Vertex2D::new([x, y], [1.0, 1.0, 1.0, 1.0])
+    }
+
+    fn clip() -> ClipRect {
+        ClipRect::new(Vector2::new(0.0, 0.0), Vector2::new(1.0, 1.0))
     }
 
     #[test]
@@ -123,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn push_single_shape() {
+    fn contiguous_shapes_share_one_draw_call() {
         let mut batch = Batch2D::new();
         let verts = vec![
             test_vertex(0.0, 0.0),
@@ -132,32 +157,40 @@ mod tests {
         ];
 
         batch.push_shape(&verts);
+        batch.push_shape(&verts);
 
-        assert_eq!(batch.vertex_count(), 3);
+        assert_eq!(batch.vertex_count(), 6);
         assert_eq!(batch.draw_call_count(), 1);
-        assert_eq!(batch.draw_calls[0].vertex_count, 3);
+        assert_eq!(batch.draw_calls[0].vertex_count, 6);
         assert_eq!(batch.draw_calls[0].vertex_offset, 0);
+        assert_eq!(batch.draw_calls[0].clip, None);
     }
 
     #[test]
-    fn push_multiple_shapes() {
+    fn a_clip_change_starts_a_new_draw_call() {
         let mut batch = Batch2D::new();
-        let shape1 = vec![test_vertex(0.0, 0.0), test_vertex(1.0, 0.0)];
-        let shape2 = vec![test_vertex(0.0, 1.0), test_vertex(1.0, 1.0)];
+        let verts = vec![test_vertex(0.0, 0.0), test_vertex(1.0, 0.0)];
 
-        batch.push_shape(&shape1);
-        batch.push_shape(&shape2);
+        batch.push_shape(&verts);
+        batch.push_shape_clipped(&verts, Some(clip()));
+        batch.push_shape_clipped(&verts, Some(clip()));
+        batch.push_shape(&verts);
 
-        assert_eq!(batch.vertex_count(), 4);
-        assert_eq!(batch.draw_call_count(), 2);
+        assert_eq!(batch.draw_call_count(), 3);
         assert_eq!(batch.draw_calls[0].vertex_offset, 0);
+        assert_eq!(batch.draw_calls[0].vertex_count, 2);
+        assert_eq!(batch.draw_calls[0].clip, None);
         assert_eq!(batch.draw_calls[1].vertex_offset, 2);
+        assert_eq!(batch.draw_calls[1].vertex_count, 4);
+        assert_eq!(batch.draw_calls[1].clip, Some(clip()));
+        assert_eq!(batch.draw_calls[2].vertex_offset, 6);
+        assert_eq!(batch.draw_calls[2].clip, None);
     }
 
     #[test]
     fn clear_batch() {
         let mut batch = Batch2D::new();
-        batch.push_shape(&vec![test_vertex(0.0, 0.0)]);
+        batch.push_shape(&[test_vertex(0.0, 0.0)]);
 
         batch.clear();
 
@@ -165,25 +198,25 @@ mod tests {
     }
 
     #[test]
-    fn merge_batches() {
+    fn merge_keeps_offsets_and_clips() {
         let mut batch1 = Batch2D::new();
-        batch1.push_shape(&vec![test_vertex(0.0, 0.0), test_vertex(1.0, 0.0)]);
+        batch1.push_shape(&[test_vertex(0.0, 0.0), test_vertex(1.0, 0.0)]);
 
         let mut batch2 = Batch2D::new();
-        batch2.push_shape(&vec![test_vertex(2.0, 0.0), test_vertex(3.0, 0.0)]);
+        batch2.push_shape_clipped(&[test_vertex(2.0, 0.0)], Some(clip()));
 
         batch1.merge(&batch2);
 
-        assert_eq!(batch1.vertex_count(), 4);
+        assert_eq!(batch1.vertex_count(), 3);
         assert_eq!(batch1.draw_call_count(), 2);
-        // Second batch's draw calls should be offset
         assert_eq!(batch1.draw_calls[1].vertex_offset, 2);
+        assert_eq!(batch1.draw_calls[1].clip, Some(clip()));
     }
 
     #[test]
     fn as_bytes_length() {
         let mut batch = Batch2D::new();
-        batch.push_shape(&vec![test_vertex(0.0, 0.0)]);
+        batch.push_shape(&[test_vertex(0.0, 0.0)]);
 
         let bytes = batch.as_bytes();
         assert_eq!(bytes.len(), std::mem::size_of::<Vertex2D>());
@@ -200,6 +233,6 @@ mod tests {
         batch.push_shapes(&shapes);
 
         assert_eq!(batch.vertex_count(), 4);
-        assert_eq!(batch.draw_call_count(), 2);
+        assert_eq!(batch.draw_call_count(), 1);
     }
 }

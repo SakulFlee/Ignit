@@ -12,7 +12,7 @@ struct WindingAudit {
 fn audit(mesh: &MeshDescriptor) -> WindingAudit {
     let mut audit = WindingAudit::default();
 
-    for triangle in mesh.indices.chunks_exact(3) {
+    for triangle in mesh.indices.as_chunks::<3>().0 {
         let [i, j, k] = [
             triangle[0] as usize,
             triangle[1] as usize,

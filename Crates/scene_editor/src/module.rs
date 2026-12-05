@@ -402,6 +402,7 @@ fn starter_document(source: Option<&str>) -> SceneEditorDocument {
         },
     );
     scene.add_entity(EntityDescriptor {
+        physics: None,
         id: Some("floor".into()),
         label: Some("Floor".into()),
         shape: SceneShape::Plane {
@@ -412,6 +413,7 @@ fn starter_document(source: Option<&str>) -> SceneEditorDocument {
         transform: ignit_procgeo::scene::TransformDef::default(),
     });
     scene.add_entity(EntityDescriptor {
+        physics: None,
         id: Some("cube".into()),
         label: Some("Cube".into()),
         shape: SceneShape::Box {

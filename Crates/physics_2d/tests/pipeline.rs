@@ -464,3 +464,58 @@ fn removing_the_controller_detaches_its_state() {
         .unwrap_or(false);
     assert!(has_body, "removing the controller must keep the body");
 }
+
+#[test]
+fn a_walking_character_enters_a_sensor() {
+    let mut world = physics_world();
+
+    // A floor under the whole walk, so the character stays grounded.
+    world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, -1.0)),
+        RigidBody2D::fixed(),
+        Shape2D::quad(Vector2::new(12.0, 1.0), [1.0; 4]),
+    ));
+
+    let sensor = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(2.0, 0.0)),
+        RigidBody2D::fixed(),
+        Collider2D::new(ignit_2d::ColliderShape::Cuboid {
+            half_extents: Vector2::new(0.6, 1.0),
+        })
+        .as_sensor(),
+    ));
+
+    let character = world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+        RigidBody2D::kinematic(),
+        Shape2D::quad(Vector2::new(0.6, 1.4), [1.0; 4]),
+        CharacterController2D::new().with_desired_velocity(Vector2::new(3.0, 0.0)),
+    ));
+
+    let mut entered = false;
+    for _ in 0..120 {
+        run_frames(&mut world, 1);
+        let events = world
+            .get_resource::<Events<CollisionEvent2D>>()
+            .expect("collision events");
+        entered |= events.read().any(|event| {
+            event.sensor
+                && event.phase == CollisionPhase::Started
+                && event.involves(sensor)
+                && event.other(sensor) == Some(character)
+        });
+        if entered {
+            break;
+        }
+    }
+
+    let end = world
+        .get_component_store::<Transform2D>()
+        .and_then(|store| store.get_component(character.index).copied())
+        .expect("character transform");
+    assert!(
+        entered,
+        "the walking character never entered the sensor (ended at x={})",
+        end.position.x
+    );
+}
