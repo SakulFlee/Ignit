@@ -1,6 +1,6 @@
 //! Unified editor module: one shell, one chrome, and a document-aware centre.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ignit_app::input::InputButton;
@@ -180,18 +180,19 @@ impl Module for EditorAppModule {
             dock.layout = default_layout(debug_docked);
             dock.host = Some(ROOT.into());
             dock.top_inset = 44.0;
-            dock.persist_path = self.settings.layout_path.clone();
-            if let Some(path) = &self.settings.layout_path {
+            let layout_path = self
+                .settings
+                .layout_path
+                .as_deref()
+                .map(|path| mode_layout_path(path, debug_docked));
+            dock.persist_path = layout_path.clone();
+            if let Some(path) = &layout_path {
                 dock.restore(path);
             }
-            if debug_docked {
-                let windows = dock.layout.windows();
-                let all_present = ignit_debug_ui::EDITOR_PANEL_IDS
-                    .iter()
-                    .all(|id| windows.iter().any(|window| window.as_str() == *id));
-                if !all_present {
-                    dock.layout = default_layout(true);
-                }
+            let keep = editor_window_ids(debug_docked);
+            if dock.layout.prune_windows(&keep) {
+                let layout = dock.layout.clone();
+                dock.set_layout(layout);
             }
         }
 
@@ -507,6 +508,29 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
         },
         Some(path) => (starter_ui(), format!("New UI document at {path}")),
         None => (starter_ui(), "Starter screen".to_string()),
+    }
+}
+
+fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
+    let mut keep: HashSet<UiId> = [OUTLINER, INSPECTOR, DIAGNOSTICS]
+        .into_iter()
+        .map(UiId::from)
+        .collect();
+    if debug_docked {
+        keep.extend(
+            ignit_debug_ui::EDITOR_PANEL_IDS
+                .iter()
+                .map(|id| UiId::from(*id)),
+        );
+    }
+    keep
+}
+
+fn mode_layout_path(base: &str, debug_docked: bool) -> String {
+    let suffix = if debug_docked { "docked" } else { "overlay" };
+    match base.rsplit_once('.') {
+        Some((stem, extension)) => format!("{stem}.{suffix}.{extension}"),
+        None => format!("{base}.{suffix}"),
     }
 }
 
@@ -1728,6 +1752,15 @@ mod tests {
         assert!(viewport.valid);
         assert!(viewport.width > 0.0);
         assert!(viewport.height > 0.0);
+    }
+
+    #[test]
+    fn overlay_layouts_drop_debug_windows() {
+        assert_eq!(mode_layout_path("layout.ron", true), "layout.docked.ron");
+        assert_eq!(mode_layout_path("layout.ron", false), "layout.overlay.ron");
+        let keep = editor_window_ids(false);
+        assert!(!keep.contains(&UiId::from("debug_next_perf_window")));
+        assert!(keep.contains(&UiId::from(OUTLINER)));
     }
 
     #[test]
