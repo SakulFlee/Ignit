@@ -23,6 +23,7 @@ pub mod id;
 pub mod input;
 pub mod layout;
 pub mod layout_engine;
+pub mod menu;
 pub mod node;
 pub mod notifications;
 pub mod style;
@@ -60,6 +61,7 @@ pub use layout::{
 pub use layout_engine::{
     UiFallbackTextMeasure, UiLayoutEngine, UiLayoutState, UiReconcileState, UiTextMeasure,
 };
+pub use menu::{UiMenu, UiMenuBar, UiMenuItem};
 pub use node::{
     UiAction, UiActionKind, UiComputed, UiDirty, UiFocusable, UiInteraction, UiNode, UiRoot,
     UiScroll, UiScrollContainer, UiThemeScope, UiView,
