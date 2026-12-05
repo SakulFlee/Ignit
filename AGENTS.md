@@ -538,16 +538,14 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 6. Merge commits are the history convention (`Merge branch 'pr-123' into 'main'`). Do not squash unless explicitly asked.
 7. Delete the source branch after merge.
 
-### GitLab API access
+### GitLab access
 
-Pushes go over SSH and need no token. Merge-request metadata (assignee, milestone, labels) and pipeline reads go through the REST API and do need one:
+Pushes go over SSH. Everything else — assignee, milestone, labels, pipeline status and job logs — is done through the already-authenticated GitLab web UI with the browser tools. No token is required.
 
-- Token: a personal access token with `api` scope (Developer role is enough for MR metadata; Maintainer is only needed to merge or push protected branches).
-- Storage: `${XDG_CONFIG_HOME:-$HOME/.config}/ignit/gitlab-pat`, mode `600`, token only. Read it per command; never print it, copy it into the repository, or commit it.
-- Project: `ignit-gfx/Ignit` (URL-encoded: `ignit-gfx%2FIgnit`). Assignee `SakulFlee` is user id `200085`.
-- Milestones are project-scoped; resolve the id by title first (`GET /projects/:id/milestones?title=<name>`), then set `milestone_id` on the MR.
-- Fallback without a token: `git push -u origin pr-<id> -o merge_request.create -o merge_request.target=main -o merge_request.title="..."`. This opens the MR but cannot set assignee or milestone; do those manually.
-- If the token file does not exist and the user has not provided one, ask instead of using stored credentials from elsewhere.
+- Open the MR without a token: `git push -u origin pr-<id> -o merge_request.create -o merge_request.target=main -o merge_request.title="..." -o merge_request.remove_source_branch`.
+- Then open the MR page in the browser, confirm the assignee is `@SakulFlee`, set the milestone copied from the issue, and use the Pipelines tab for CI state.
+- The browser inherits the user's login; never ask for credentials or read them from another tool. If no browser is attached to the session, say so and ask how to proceed.
+- A personal access token is optional and should not be requested by default. If the user supplies one at `${XDG_CONFIG_HOME:-$HOME/.config}/ignit/gitlab-pat` (mode `600`), it is only for bulk metadata updates or structured reads; never print it, copy it into the repository, or commit it. Use only the permissions the task needs on `ignit-gfx/Ignit` (merge requests, issues/milestones, pipelines).
 
 ### Commit and MR hygiene
 
