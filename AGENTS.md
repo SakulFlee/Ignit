@@ -6,6 +6,9 @@ It is also the project's contributor contract.
 If you are an AI agent, treat this file as your project instructions.
 If you are a human contributor, the same rules apply to you.
 
+This file doubles as the repository index and starting point.
+It was audited against `main` at `b879fe40` on 2026-12-05; update the audit line and the affected section when the repository moves.
+
 ---
 
 ## 1. Ownership and AI policy
@@ -28,7 +31,7 @@ Publishing code you did not inspect, test, and take responsibility for is not.
 
 ---
 
-## 2. Before you commit or open a pull request
+## 2. Before you commit or open a merge request
 
 From the repository root:
 
@@ -38,20 +41,20 @@ cargo clippy -- -D warnings
 cargo test --no-fail-fast
 ```
 
-- Forgejo CI runs `cargo fmt --all -- --check` and `cargo clippy -- -D warnings`. GitHub and TeamCity are looser. Use the strict Forgejo commands locally.
+- GitLab is canonical but has no CI pipelines yet (see section 7). Run the strict commands locally; treat legacy Forgejo/GitHub results as supporting evidence, not proof.
 - Run the affected example(s) from the table in section 6.
 - For changes to `Crates/cli` or its templates, test the CLI end to end: build it, scaffold a throwaway project, and exercise the affected `ignit build`/`ignit run` path.
 - Review `git diff` yourself: no debug leftovers, secrets, generated assets, or unrelated files.
-- Commit messages, pull-request metadata, and code must not contain AI/model attribution.
+- Commit messages, merge-request metadata, and code must not contain AI/model attribution.
 
-### Pull-request ownership checklist
+### Merge-request ownership checklist
 
 - [ ] I have read and understood every line in this change.
 - [ ] I can explain and maintain the change without relying on the tool that produced it.
 - [ ] I ran formatting, clippy, and tests, and they pass.
 - [ ] I ran or otherwise verified the affected example/app.
 - [ ] The diff is focused and contains no unrelated or generated files.
-- [ ] There is no AI/model attribution in commits, code, docs, or PR metadata.
+- [ ] There is no AI/model attribution in commits, code, docs, or MR metadata.
 - [ ] I accept ownership and responsibility for this change.
 
 ---
@@ -61,10 +64,14 @@ cargo test --no-fail-fast
 **Ignit** is a cross-platform real-time 3D rendering engine and framework written in Rust.
 It renders PBR scenes (glTF import, image-based lighting, shadows) with **WGPU** and **WGSL** shaders.
 
-- Canonical repository: [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit).
-- GitHub is a mirror. Open pull requests on Forgejo; if you can only use GitHub, treat a GitHub PR as a proposal to be ported to Forgejo before merge.
+- **Canonical repository:** [GitLab](https://gitlab.com/ignit-gfx/Ignit). Open merge requests there.
+- **Mirrors:** [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) and [GitHub](https://github.com/SakulFlee/Ignit) are legacy mirrors. Do not open pull requests on them; port any existing proposal to a GitLab merge request first.
+- **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); `forgejo` is the old origin and still works read/write during the migration. SSH is the supported push path.
+- **Scope:** 52 engine crates in `Crates/` plus 5 example apps in `Examples/` — 57 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
+- **Release state:** `v1.7.0` is tagged and the workspace version is `1.7.0`, but `docs/editor/README.md` and `docs/ui/README.md` already describe unreleased v1.8 editor work.
+- **Branching:** `main` is protected (Maintainers push/merge). Every change goes through a merge request.
 - New projects and platform builds go through the `ignit` CLI (`Crates/cli`); it is a primary user-facing part of the project.
-- Edition: 2024. Workspace resolver: v2.
+- Edition: 2024. Workspace resolver: v2. Pinned toolchain: Rust 1.100.1; MSRV 1.95.
 - License: see `LICENSE`. Do not rely on older documentation for licensing terms.
 
 ### History
@@ -79,6 +86,21 @@ The engine was rewritten several times; this explains some naming:
 | Orbital (Rust/WGPU/WGSL) | Rust + WGPU/WGSL | Previous Rust iteration, renamed to Ignit |
 | **Ignit (Rust/WGPU/WGSL)** | **Current** | Cross-platform shaders via WGPU/WGSL |
 
+History is effectively single-author: 5,748 commits, newest release `v1.7.0`.
+
+### Third-party fork repositories
+
+The `ignit-gfx` GitLab group also hosts the forks the engine needed. Only one is an active dependency:
+
+| Repository | Status |
+|------------|--------|
+| [`Ignit-Winit`](https://gitlab.com/ignit-gfx/Ignit-Winit) | **Active.** Published as `ignit-winit 0.30.8-ignit.1` and consumed from crates.io; carries a Wayland cursor-grab backport and `handleUrl` support. The fork hardcodes `smol_str 0.2`, which is why `renovate.json` caps `smol_str` below `0.3`. |
+| [`Ignit-Cosmic-Text`](https://gitlab.com/ignit-gfx/Ignit-Cosmic-Text) | Archival. `Crates/ui_text` resolves upstream `cosmic-text 0.19` from crates.io. |
+| [`Ignit-Cryoglyph`](https://gitlab.com/ignit-gfx/Ignit-Cryoglyph) | Archival. No crate in this workspace resolves it. |
+| [`Ignit-Iced`](https://gitlab.com/ignit-gfx/Ignit-Iced) | Archival. The v1.7 ECS-native UI replaced iced; kept for v1.6 consumers. |
+
+Fork changes are released independently and then consumed by bumping the dependency in the root `Cargo.toml`. Do not patch a fork crate inside this workspace.
+
 ---
 
 ## 4. Workspace layout
@@ -87,7 +109,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 
 | Path | Purpose |
 |------|---------|
-| `Crates/ignit` | Facade crate. Re-exports engine modules (`twod`, `app`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `file_manager`, `importer`, `procgeo`, `renderer`, `resources`, `shader_preprocessor`, `text`, `touch_ui`, `ui`) plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
+| `Crates/ignit` | Facade crate. Re-exports `twod`, `animation`, `app`, `billboard`, `camera`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `editor`, `editor_app`, `file_manager`, `importer`, `physics`, feature-gated `physics_2d`/`physics_3d`, `procgeo`, `renderer`, `resources`, `scene_editor`, `shader_compute`, `shader_preprocessor`, `text`, `touch_ui`, `ui`, `ui_editor`, `ui_render`, `ui_text`, plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
 | `Crates/app` | `App` builder, `Module` trait, `ModuleRuntime`, core/game schedules, realization systems, render layers and overlays. |
 | `Crates/ecs` (`ignit_ecs`) | ECS: world, entities, components, queries, systems, schedules, events. |
 | `Crates/ecs_bridge` | Engine-specific ECS components/resources: camera, model, light, time, input snapshots, GPU resources, and importer state. |
@@ -126,6 +148,29 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/cli` | `ignit-cli` package with the `ignit` binary. Project scaffolding (`init`, `init-android`, `init-ios`), templates, desktop/Android/iOS build and run, and `Ignit.toml` handling. |
 | `Examples/` | Official templates as runnable workspace example crates. |
 | `Images/` | README screenshots. |
+
+### Dependency layers
+
+Resolved with `cargo metadata`; use it when a change needs to know what it can safely depend on.
+
+| Layer | Crates |
+|-------|--------|
+| Foundations | `ecs`, `math`, `vertex`, `cull`, `light`, `render_graph`, `editor`, `physics` |
+| Platform / IO | `file_manager`, `input`, `core`, `texture`, `shader_preprocessor` |
+| Shader stack | `shader_math` → `shader_engine` → `shader_pbr` / `shader_debug` / `shader_2d`, plus `shader_core`, `shader_compute`, `material_shader` |
+| Scene and GPU resources | `mesh`, `instance`, `camera`, `model`, `animation`, `shadow`, `ibl_brdf`, `world_environment` |
+| Rendering | `renderer` (main, 2D, text, UI), `billboard`, `2d`, `text`, `debug_render` |
+| UI | `ui`, `ui_text`, `ui_render`, `debug_ui` |
+| Editors | `ui_editor`, `scene_editor`, `editor_app` |
+| Runtime | `ecs_bridge`, `procgeo`, `importer_gltf`, `app`, facade `ignit` |
+| Physics backends | `physics_2d`, `physics_3d` (opt-in facade features; keep Rapier inside them) |
+| Tooling | `cli` → binary `ignit` |
+
+### High-churn files
+
+These files are the largest and absorb the most cross-cutting change; read the module and its callers before editing:
+
+`Crates/renderer/src/renderer.rs`, `Crates/app/src/module_runtime.rs`, `Crates/ecs_bridge/src/resources.rs`, `Crates/ui/src/dock.rs`, `Crates/ui/src/widgets.rs`, `Crates/debug_ui/src/next/mod.rs`, `Crates/debug_ui/src/next/rendering.rs`, `Crates/editor_app/src/module.rs`, `Crates/ui_editor/src/module.rs`, `Crates/physics_2d/src/world.rs`, `Crates/importer_gltf/src/gltf/mod.rs`.
 
 ---
 
@@ -302,7 +347,7 @@ ignit run --release
 ignit run ios --device "<simulator-udid>"
 ```
 
-- `init` supports the `minimal-3d`, `all-in-one`, and `minimal-2d` templates and defaults to the published `ignit` crate. The interactive engine-source menu also offers Forgejo `main`, the GitHub mirror `main`, a custom git repository, and a local checkout; `--engine-repo`, `--engine-branch`, and `--engine-path` override the menu. `--android` and `--ios` generate the native projects during `init`; otherwise `ignit build`/`ignit run` for those platforms generates them on demand.
+- `init` supports the `minimal-3d`, `all-in-one`, and `minimal-2d` templates and defaults to the published `ignit` crate. The interactive engine-source menu also offers Forgejo `main`, the GitHub mirror `main`, a custom git repository, and a local checkout; `--engine-repo`, `--engine-branch`, and `--engine-path` override the menu. The built-in menu does not offer GitLab yet: `Crates/cli/src/init/prompt.rs` still hardcodes the Forgejo and GitHub URLs (see section 11). `--android` and `--ios` generate the native projects during `init`; otherwise `ignit build`/`ignit run` for those platforms generates them on demand.
 - The CLI writes `Ignit.toml` for Android and iOS packaging/deployment settings. Missing SDK and deployment-target values are filled in when `build`/`run` generates a platform project (asked for in a terminal, defaults in non-interactive runs) and written back to `Ignit.toml`. The engine source is recorded in the generated `Cargo.toml`; the optional engine fields in `Ignit.toml` are only defaults for `init`.
 - iOS support is simulator-only: `ignit build ios` targets the simulator, `ignit run ios --device` selects a simulator UDID, and physical-device builds and signing are not wired up. Generated iOS app crates need `staticlib` in the `[lib] crate-type`.
 - `ignit convert` is the asset pipeline: it walks `Assets/Sources/`, runs Blender headlessly, validates the result, and atomically writes `Assets/Models/`. Per-file `.toml` files configure format, output, and export options. `build`/`run` call the same conversion step first.
@@ -333,13 +378,16 @@ Keep the flake minimal. If the pinned git dependencies or toolchain drift, prefe
 
 ### CI
 
+**GitLab does not run CI yet.** There is no `.gitlab-ci.yml` and the project has no pipelines. Every merge request merged today is verified by the author locally; do not describe it as CI-verified. The workflows below are the legacy setup and still target the Forgejo registry image, the Forgejo/GitHub APIs, and their secrets.
+
 | System | Files | Lint/test behavior |
 |--------|-------|--------------------|
-| Forgejo | `.forgejo/workflows/` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings` on PRs and pushes to `main`; PRs may auto-fix and push a `[ci]` commit. Tests run for all PRs: directly changed crates only, with the full suite for pushes to `main`, PRs targeting `release/**`, and manual runs. Release tags use `.forgejo/workflows/release.yml`, which calls `.github/workflows/release-shared.yml` and builds Linux/Windows/Android artifacts only. Forgejo write-isolates `pull_request` caches, so the full `main` run seeds the shared cache that PRs restore. |
-| GitHub | `.github/workflows/main.yml`, `.github/workflows/release.yml`, `.github/workflows/release-github.yml` | `main.yml` runs `cargo fmt --all -- --check`, `cargo clippy -- -D warnings`, `cargo test --no-fail-fast`, and a `macos-latest` iOS simulator check for branches and PRs. Release tags use `release.yml`, which calls `release-github.yml` to build and publish artifacts, build the desktop macOS targets, and validate an iOS simulator build on a macOS runner. |
-| TeamCity | `.teamcity/settings.kts` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings`, `cargo test --no-fail-fast`. |
+| GitLab (canonical) | none | **No pipelines.** Add `.gitlab-ci.yml` and mirror the gates below before relying on GitLab checks. |
+| Forgejo (legacy) | `.forgejo/workflows/` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings` on PRs and pushes to `main`; PRs may auto-fix and push a `[ci]` commit. Tests run through `.forgejo/ci/smart-test.mjs` with `cargo-nextest`: directly changed crates only on PRs, full suite for `main`, `release/**`, and manual runs. Release tags use `.forgejo/workflows/release.yml`, which calls `.github/workflows/release-shared.yml` and builds Linux/Windows/Android artifacts only. |
+| GitHub (mirror) | `.github/workflows/main.yml`, `.github/workflows/release.yml`, `.github/workflows/release-github.yml` | `main.yml` runs fmt, clippy, the UI `F16` check, UI example smoke builds, and the physics feature matrix. Tests run on pushes and `release/*` pull requests only (`if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')`). The macOS iOS simulator check runs on a `macos-latest` runner. Release tags use `release.yml` → `release-github.yml`. |
+| TeamCity (legacy) | `.teamcity/settings.kts` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings`, `cargo test --no-fail-fast`. |
 
-All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup.
+All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup. The extra gates that are easy to miss locally are `bash .forgejo/ci/check-ui-f16.sh`, `bash .forgejo/ci/test-templates.sh`, `bash .forgejo/ci/generate-crate-readmes.sh --check`, the UI example `cargo check` set, and the `ignit` physics feature matrix.
 
 ### Release artifacts
 
@@ -352,7 +400,9 @@ Release tags (`v*`) run `.github/workflows/release-github.yml` on GitHub and `.g
 
 GitHub additionally builds macOS. iOS is not part of the release matrix yet.
 
-Dependencies are auto-updated by Renovate (`renovate.json`).
+Release automation has **not** been ported to GitLab. Pushing a `v*` tag to GitLab triggers nothing today; releases are still cut through the legacy Forgejo/GitHub workflows.
+
+Dependencies are auto-updated by Renovate (`renovate.json`). Whether the GitLab project is onboarded to Renovate is unverified; do not assume dependency-bot merge requests appear there.
 
 ### crates.io
 
@@ -360,7 +410,8 @@ The release also publishes to crates.io:
 
 - the `ignit` facade and the `ignit_*` engine crates at the workspace version
 - `ignit-cli`, whose binary is named `ignit`
-- the fork packages `ignit-winit` and `ignit-cryoglyph`
+- the windowing fork `ignit-winit`, the only fork this workspace resolves
+- archival fork packages `ignit-cryoglyph`, `ignit-cosmic-text`, and the `ignit-iced-*` family, which are released from their own repositories
 
 `Examples/*` are `publish = false`. The CLI templates are vendored under
 `Crates/cli/src/template/app` so the `ignit-cli` crate is self-contained;
@@ -389,7 +440,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 
 - **One UI stack.** `ignit_ui`/`ignit_ui_text`/`ignit_ui_render` power both application UI and the debug overlay. Do not add a second widget or overlay stack.
 - **Docking is opt-in.** A default `UiDockState` is disabled, so `UiViewportRect` is not published and the scene keeps the full-window path. Enable it with `UiDockState::new`, `restore`, or by setting `enabled`, and set `host` to the root UI ID.
-- **Taffy is thread-affine.** Taffy 0.15 stores numeric lengths in a tagged `*const ()`; `UiLayoutEngine` asserts only `Send` and lives in a `Mutex`. Keep it on the UI thread.
+- **Taffy is thread-affine.** Taffy 0.16 stores numeric lengths in a tagged `*const ()`; `UiLayoutEngine` asserts only `Send` and lives in a `Mutex`. Keep it on the UI thread.
 - **`ignit_resources` is a shim.** It only re-exports types from the fine-grained resource crates.
 - **There is no `ignit_shaders` crate.** Use the `ignit_shader_*` family.
 - **`ignit_ecs` lives in `Crates/ecs`.**
@@ -404,7 +455,8 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **The shadow depth shader is embedded.** It lives in `Crates/shadow/src/shadow_depth.wgsl`.
 - **iOS is simulator-only.** `ignit build ios` builds for the iOS Simulator, and `ignit run ios --device` takes a simulator UDID, not a physical device. Device builds and code signing are not wired up; macOS with Xcode is required and engine rendering on iOS is not verified yet. iOS app crates need `staticlib` in `[lib] crate-type`.
 - **`App` state hooks.** `CombinedModule` forwards `setup` and `register_overlays`, but not per-module `save_state`/`restore_state`/`clear_state`.
-- **CI coverage is uneven.** Linux is the primary target; Windows/macOS/Android/iOS paths exist but are not equally covered. GitHub runs the macOS desktop and iOS simulator checks; Forgejo has no macOS or Windows runners and cannot run them.
+- **CI coverage is uneven — and currently absent on GitLab.** Linux is the primary target; Windows/macOS/Android/iOS paths exist but are not equally covered. GitHub runs the macOS desktop and iOS simulator checks; Forgejo has no macOS or Windows runners; GitLab has no pipelines at all yet.
+- **`core.1479326` is tracked.** A 0-byte core-dump placeholder was committed in `89bfde32`; remove it in a dedicated cleanup, not inside a feature change.
 
 ---
 
@@ -471,3 +523,68 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `.github/workflows/main.yml` | GitHub lint/test. |
 | `.teamcity/settings.kts` | TeamCity configuration. |
 | `Examples/all-in-one/Assets/Scenes/procgeo_demo.ron` | Procedural scene used by the all-in-one example. |
+
+---
+
+## 10. Working on GitLab
+
+### Issue and merge-request flow
+
+1. Read the issue and its milestone before branching.
+2. Branch from current `main` as `pr-<issue-number>` (for example issue #123 → `pr-123`). One issue per branch; do not mix unrelated fixes.
+3. Reference the issue in the merge-request description with `Closes #<issue-number>`. GitLab closes it on merge, so the phrase is required.
+4. Assign the merge request to `@SakulFlee` and copy the milestone from the issue. If the issue has no milestone, leave it empty and say so.
+5. Do not merge `main` into the branch to "update" it unless a conflict requires it; keep the history reviewable.
+6. Merge commits are the history convention (`Merge branch 'pr-123' into 'main'`). Do not squash unless explicitly asked.
+7. Delete the source branch after merge.
+
+### GitLab API access
+
+Pushes go over SSH and need no token. Merge-request metadata (assignee, milestone, labels) and pipeline reads go through the REST API and do need one:
+
+- Token: a personal access token with `api` scope (Developer role is enough for MR metadata; Maintainer is only needed to merge or push protected branches).
+- Storage: `${XDG_CONFIG_HOME:-$HOME/.config}/ignit/gitlab-pat`, mode `600`, token only. Read it per command; never print it, copy it into the repository, or commit it.
+- Project: `ignit-gfx/Ignit` (URL-encoded: `ignit-gfx%2FIgnit`). Assignee `SakulFlee` is user id `200085`.
+- Milestones are project-scoped; resolve the id by title first (`GET /projects/:id/milestones?title=<name>`), then set `milestone_id` on the MR.
+- Fallback without a token: `git push -u origin pr-<id> -o merge_request.create -o merge_request.target=main -o merge_request.title="..."`. This opens the MR but cannot set assignee or milestone; do those manually.
+- If the token file does not exist and the user has not provided one, ask instead of using stored credentials from elsewhere.
+
+### Commit and MR hygiene
+
+- Conventional commit subjects with a scope: `feat(editor): …`, `fix(physics): …`, `perf(renderer): …`, `chore(cli): …`, `docs(ui): …`.
+- No `Co-authored-by`, `Signed-off-by`, or "Generated with …" trailers for AI.
+- Keep generated files out unless the change is specifically about them (crate READMEs, vendored templates, `Cargo.lock`).
+- If a change affects `Examples/` template sources, update the vendored copies under `Crates/cli/src/template/app/` and run `bash .forgejo/ci/test-templates.sh`.
+
+---
+
+## 11. Repository state and known gaps
+
+Audited 2026-12-05 at `b879fe40`. Re-run the checks below before trusting this section.
+
+### Verified baseline
+
+```bash
+cargo fmt --all -- --check                          # clean
+cargo check -p ignit --no-default-features           # clean
+cargo test -p ignit_ecs -p ignit_ui -p ignit_math    # all pass
+```
+
+These do not cover the full workspace. `cargo clippy -- -D warnings` and the full test suite are the real gates but take considerably longer.
+
+### Migration gaps
+
+- No `.gitlab-ci.yml`; GitLab has zero pipelines. The lint/test/release logic still lives in `.forgejo/` and `.github/`.
+- Forgejo URLs remain in `README.md`, `Cargo.toml` (`workspace.package.repository`), `Ignit.toml` (`engine_repo`), `.github/PULL_REQUEST_TEMPLATE.md`, `.forgejo/ci/generate-crate-readmes.sh`, the CLI engine-source menu, and the release workflows.
+- `Crates/{ignit,cli}/README.md` are generated with hardcoded Forgejo URL rewriting; regenerate them after the URL move.
+- The Ignit CI build image is hosted on the Forgejo registry (`forgejo.sakul-flee.de/sakulflee/ignit-ci-build-image`). A GitLab runner needs an equivalent image and cache strategy.
+- Tag pushes to GitLab do not publish releases or crates.
+
+### Hygiene backlog
+
+- `core.1479326` is a tracked 0-byte file (see gotchas).
+- 48 of 52 registered worktrees are stale/prunable (`git worktree prune` cleans the metadata; confirm before running).
+- 169 local branches, 157 merged; 12 unmerged, including `fix/693-parallel-system-execution` and `feat/procgeo-model-resolution`. GitLab has 173 branches, partly a different historical set. `main` and all 21 tags agree between hosts.
+- Intra-workspace path dependencies mix required versions `1.6.3` (most crates) and `1.7.0` (`editor_app`, `scene_editor`, `editor`, `ui_editor`). Semver-compatible, but normalize before the next publish.
+- `docs/editor/README.md` and `docs/ui/README.md` describe v1.8 work while the workspace is still `1.7.0`.
+- `README.md` documents `ignit = "1.6"` and says the forks include `ignit-cryoglyph` as a live dependency; both are stale.
