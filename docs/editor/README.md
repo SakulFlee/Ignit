@@ -28,6 +28,12 @@ the debug UI. The templates add it after `DebugUiModule` and start it hidden on
 the toolbar `Debug` button toggles them. Hiding the editor restores the game's
 active camera and the full-window render viewport.
 
+When the editor starts visible (the standalone `Examples/editor`), it reparents
+the five debug panel windows into its own root and docks them as bottom tabs
+next to Diagnostics. The debug panels keep the same state and systems, so the
+editor and the standalone debug overlay share their content. In overlay mode
+the panels stay floating so the game's normal F1 debug UI is untouched.
+
 Scene/UI load failures, save failures, and save-all failures also post a
 `UiNotifications` card, so a broken asset path is visible even when the
 diagnostics panel is collapsed.

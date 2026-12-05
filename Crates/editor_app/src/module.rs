@@ -100,6 +100,7 @@ pub struct EditorAppState {
     toggle_was_pressed: bool,
     saved_camera: Option<Entity>,
     debug_was_visible: Option<bool>,
+    debug_docked: bool,
 }
 
 impl Default for EditorAppState {
@@ -125,6 +126,7 @@ impl Default for EditorAppState {
             toggle_was_pressed: false,
             saved_camera: None,
             debug_was_visible: None,
+            debug_docked: false,
         }
     }
 }
@@ -164,14 +166,26 @@ impl Module for EditorAppModule {
         shell.push_diagnostic(Diagnostic::info(ui_status.clone()));
         ecs.insert_resource(shell);
 
+        let debug_docked = self.settings.manage_debug_ui
+            && self.settings.start_visible
+            && debug_panels_present(ecs);
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
             dock.enabled = self.settings.start_visible;
-            dock.layout = default_layout();
+            dock.layout = default_layout(debug_docked);
             dock.host = Some(ROOT.into());
             dock.top_inset = 44.0;
             dock.persist_path = self.settings.layout_path.clone();
             if let Some(path) = &self.settings.layout_path {
                 dock.restore(path);
+            }
+            if debug_docked {
+                let windows = dock.layout.windows();
+                let all_present = ignit_debug_ui::EDITOR_PANEL_IDS
+                    .iter()
+                    .all(|id| windows.iter().any(|window| window.as_str() == *id));
+                if !all_present {
+                    dock.layout = default_layout(true);
+                }
             }
         }
 
@@ -184,19 +198,25 @@ impl Module for EditorAppModule {
             .build(ecs)
             .expect("editor chrome should build");
 
+        if debug_docked {
+            adopt_debug_panels(ecs);
+            install_docked_debug_state(ecs);
+        }
+
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
         let mut debug_was_visible = None;
         if !self.settings.start_visible {
             set_node_visible(ecs, ROOT, false);
             ecs.insert_resource(UiViewportRect::default());
-        } else if self.settings.manage_debug_ui
+        } else if !debug_docked
+            && self.settings.manage_debug_ui
             && let Some(mut debug) = ecs.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
         {
             debug_was_visible = Some(debug.next_visible);
             debug.next_visible = true;
             debug.visible = true;
         }
-        if self.settings.start_visible {
+        if self.settings.start_visible && !debug_docked {
             set_debug_layer(ecs, true);
         }
 
@@ -205,6 +225,7 @@ impl Module for EditorAppModule {
             ui_document: ui_id,
             status: format!("{scene_status} · {ui_status}"),
             visible: self.settings.start_visible,
+            debug_docked,
             saved_camera,
             debug_was_visible,
             ..Default::default()
@@ -269,6 +290,9 @@ impl UiSystem for EditorAppSystem {
             world.insert_resource(state);
             return;
         }
+        if state.debug_docked {
+            hide_debug_root(world);
+        }
 
         handle_shortcuts(world, &mut state, &input);
         handle_events(world, &mut state, &events);
@@ -322,6 +346,95 @@ fn notify(
     notifications.post(notification);
 }
 
+fn debug_panels_present(world: &World) -> bool {
+    let Some(forest) = world.get_resource::<UiForest>() else {
+        return false;
+    };
+    ignit_debug_ui::EDITOR_PANEL_IDS
+        .iter()
+        .all(|id| forest.find(&(*id).into()).is_some())
+}
+
+/// Moves the debug panel windows from the debug root into the editor root so
+/// the editor dock can own them.
+fn adopt_debug_panels(world: &mut World) {
+    let Some(host) = ui_entity(world, ROOT) else {
+        return;
+    };
+    for id in ignit_debug_ui::EDITOR_PANEL_IDS {
+        let Some(entity) = ui_entity(world, id) else {
+            continue;
+        };
+        let old_parent = {
+            let nodes = world.get_component_store::<ignit_ui::UiNode>();
+            nodes
+                .as_ref()
+                .and_then(|store| store.get_component(entity.index))
+                .and_then(|node| node.parent)
+        };
+        if let Some(store) = world.get_component_store_mut::<ignit_ui::UiNode>() {
+            let store = store.get_mut_store();
+            if let Some(old) = old_parent
+                && let Some(parent) = store.get_component_mut(old.index)
+            {
+                parent.children.retain(|child| *child != entity);
+            }
+            if let Some(node) = store.get_component_mut(entity.index) {
+                node.parent = Some(host);
+            }
+            if let Some(parent) = store.get_component_mut(host.index)
+                && !parent.children.contains(&entity)
+            {
+                parent.children.push(entity);
+            }
+        }
+    }
+}
+
+fn install_docked_debug_state(world: &mut World) {
+    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
+        debug.next_visible = true;
+        debug.visible = true;
+        debug.next_panels = [true; 5];
+        debug.help_visible = false;
+    }
+    hide_debug_root(world);
+}
+
+fn hide_debug_root(world: &mut World) {
+    set_node_visible(world, DEBUG_ROOT, false);
+}
+
+fn focus_debug_tab(world: &mut World) {
+    let Some(performance) = ignit_debug_ui::EDITOR_PANEL_IDS.first() else {
+        return;
+    };
+    let target = world.get_resource::<UiDockState>().and_then(|state| {
+        let leaf = state
+            .regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.tabs.iter().any(|id| id.as_str() == *performance))?;
+        let index = leaf
+            .tabs
+            .iter()
+            .position(|id| id.as_str() == *performance)?;
+        Some((leaf.path.clone(), index))
+    });
+    let Some((path, index)) = target else {
+        return;
+    };
+    let mut layout = world
+        .get_resource::<UiDockState>()
+        .map(|state| state.layout.clone())
+        .unwrap_or_default();
+    if layout.set_active(&path, index)
+        && let Some(mut state) = world.get_resource_mut::<UiDockState>()
+    {
+        state.set_layout(layout);
+    }
+}
+
 fn load_scene(ecs: &mut World, path: Option<&str>) -> (SceneEditorDocument, String) {
     match path {
         Some(path) if path_exists(path) => match SceneEditorDocument::load(path) {
@@ -368,7 +481,11 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
     }
 }
 
-fn default_layout() -> UiDockLayout {
+fn default_layout(debug: bool) -> UiDockLayout {
+    let mut bottom = vec![DIAGNOSTICS];
+    if debug {
+        bottom.extend(ignit_debug_ui::EDITOR_PANEL_IDS);
+    }
     UiDockLayout::new(UiDockNode::split_with(
         UiDockAxis::Horizontal,
         0.2,
@@ -380,7 +497,7 @@ fn default_layout() -> UiDockLayout {
                 UiDockAxis::Vertical,
                 0.75,
                 UiDockNode::viewport(),
-                UiDockNode::tabs([DIAGNOSTICS]),
+                UiDockNode::tabs(bottom),
             ),
             UiDockNode::tabs([INSPECTOR]),
         ),
@@ -754,6 +871,12 @@ fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCom
 }
 
 fn toggle_debug_panels(world: &mut World, state: &mut EditorAppState) {
+    if state.debug_docked {
+        install_docked_debug_state(world);
+        focus_debug_tab(world);
+        state.status = "Debug panel shown".to_string();
+        return;
+    }
     let next = {
         let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
         else {
@@ -1370,7 +1493,9 @@ fn set_editor_visible(
             state.saved_camera = world.get_resource::<ActiveCamera>().map(|active| active.0);
         }
         state.scene_view.activate_camera(world);
-        if manage_debug_ui
+        if state.debug_docked {
+            install_docked_debug_state(world);
+        } else if manage_debug_ui
             && let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
         {
             if state.debug_was_visible.is_none() {
@@ -1379,13 +1504,20 @@ fn set_editor_visible(
             debug.next_visible = true;
             debug.visible = true;
         }
-        set_debug_layer(world, manage_debug_ui);
+        set_debug_layer(world, manage_debug_ui && !state.debug_docked);
     } else {
         if let Some(camera) = state.saved_camera {
             world.insert_resource(ActiveCamera(camera));
         }
         world.insert_resource(UiViewportRect::default());
-        if let Some(previous) = state.debug_was_visible.take()
+        if state.debug_docked {
+            if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
+            {
+                debug.next_visible = false;
+                debug.visible = false;
+            }
+            hide_debug_root(world);
+        } else if let Some(previous) = state.debug_was_visible.take()
             && let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
         {
             debug.next_visible = previous;
@@ -1484,7 +1616,7 @@ mod tests {
         ignit_ui::init(&mut world);
         let mut dock = UiDockState::default();
         dock.enabled = true;
-        dock.layout = default_layout();
+        dock.layout = default_layout(false);
         dock.host = Some(ROOT.into());
         dock.top_inset = 44.0;
         world.insert_resource(dock);

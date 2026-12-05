@@ -36,7 +36,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use crate::panels::edit;
 use crate::state::{DebugMessage, DebugUiState, MAX_GRAPH_WINDOW_SECS, PanelId};
 
-pub use next::DebugUiModule;
+pub use next::{DebugUiModule, EDITOR_PANEL_IDS};
 
 struct DebugUiCursorSync {
     access: ComponentAccess,
