@@ -7,7 +7,7 @@ use ignit_camera::CameraDescriptor;
 use ignit_light::LightDescriptor;
 use ignit_model::ModelDescriptor;
 
-pub use gltf::{GltfImport, GltfImportTask, GltfImporter};
+pub use gltf::{GltfImport, GltfImportResult, GltfImportTask, GltfImporter, ImportedCollider3D};
 
 #[derive(Debug)]
 pub enum ImportTask {

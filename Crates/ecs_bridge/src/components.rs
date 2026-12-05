@@ -1,7 +1,7 @@
 use ignit_macros::EditableFields;
 
 use cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation as _, Rotation3, Vector2, Vector3};
-use ignit_2d::{ShapeCollider, ShapeDescriptor, ShapeGeometry, Vertex2D};
+use ignit_2d::{ClipRect, ShapeCollider, ShapeDescriptor, ShapeGeometry, Vertex2D};
 use ignit_ecs::Entity;
 
 pub use ignit_math::Transform2D;
@@ -248,6 +248,27 @@ impl ModelInstances {
 
     pub fn remove_instance(&mut self, ulid: &Ulid) -> Option<ignit_math::Transform> {
         self.0.remove(ulid)
+    }
+}
+
+/// Selects which [`ModelInstances`] entry a 3D physics body drives.
+///
+/// A model entity can own several instances. A Rapier body has exactly one
+/// pose, so physics writes the body pose into the selected instance (or the
+/// lowest ULID when this component is absent). All other instances keep their
+/// authored transforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelInstanceSelector3D(pub Option<Ulid>);
+
+impl ModelInstanceSelector3D {
+    /// Selects a specific instance.
+    pub fn new(ulid: Ulid) -> Self {
+        Self(Some(ulid))
+    }
+
+    /// Uses the lowest ULID, which is the oldest instance.
+    pub fn first() -> Self {
+        Self::default()
     }
 }
 
@@ -573,6 +594,8 @@ pub struct Shape2D {
     /// Draw order; lower values render first.
     pub z: f32,
     pub visible: bool,
+    /// Optional world-space clip rectangle.
+    pub clip: Option<ClipRect>,
 }
 
 impl Shape2D {
@@ -583,6 +606,7 @@ impl Shape2D {
             pivot: Vector2::new(0.5, 0.5),
             z: 0.0,
             visible: true,
+            clip: None,
         }
     }
 
@@ -617,6 +641,17 @@ impl Shape2D {
 
     pub fn hidden(mut self) -> Self {
         self.visible = false;
+        self
+    }
+
+    /// Clips this shape to a world-space rectangle.
+    pub fn with_clip(mut self, clip: ClipRect) -> Self {
+        self.clip = Some(clip);
+        self
+    }
+
+    pub fn without_clip(mut self) -> Self {
+        self.clip = None;
         self
     }
 

@@ -400,6 +400,16 @@ mod tests {
     }
 
     #[test]
+    fn visible_world_size_preserves_the_viewport_aspect() {
+        let cam = Camera2D::orthographic(4.0);
+        let (width, height) = (1280.0, 720.0);
+        let size = cam.visible_world_size(width, height);
+
+        assert!((size.y - height / 4.0).abs() < 1e-4);
+        assert!((size.x / size.y - width / height).abs() < 1e-4);
+    }
+
+    #[test]
     fn visible_world_size_follows_resize() {
         let cam = Camera2D::orthographic(4.0);
 

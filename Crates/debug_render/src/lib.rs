@@ -183,6 +183,18 @@ pub struct SphereInstance {
     pub color: [f32; 3],
 }
 
+/// Extra line vertices contributed by another module.
+///
+/// Each entry is one vertex as `[x, y, z, r, g, b]`; a line is two consecutive
+/// vertices. `DebugRenderOverlay` appends these to its own extra lines, so a
+/// module such as the 3D physics debugger can draw without owning a renderer.
+///
+/// The master [`DebugRenderSettings::enabled`] switch does not gate this
+/// resource: the producer owns its own toggle. A module that fills this
+/// resource draws as soon as it publishes vertices.
+#[derive(Debug, Clone, Default)]
+pub struct DebugLineSegments(pub Vec<[f32; 6]>);
+
 // ---------------------------------------------------------------------------
 // DebugRenderer — standalone GPU debug overlay
 // ---------------------------------------------------------------------------
@@ -667,6 +679,15 @@ impl System for DebugToggleSystem {
     }
 }
 
+/// Whether the overlay has anything to render this frame.
+///
+/// [`DebugRenderSettings::enabled`] only covers the categories this module
+/// owns. Lines published through [`DebugLineSegments`] belong to their
+/// producer, which keeps its own toggle, so they draw regardless.
+fn overlay_should_draw(settings: &DebugRenderSettings, external_lines: &[[f32; 6]]) -> bool {
+    settings.enabled || !external_lines.is_empty()
+}
+
 /// [`LayerRenderer`] implementation that draws bounding spheres and frustum.
 struct DebugRenderOverlay {
     inner: DebugRenderer,
@@ -683,7 +704,18 @@ impl LayerRenderer for DebugRenderOverlay {
             .get_resource::<DebugToggleState>()
             .map(|state| state.settings)
             .unwrap_or_default();
-        if !settings.enabled {
+
+        // Lines published by another module (for example the 3D physics
+        // debugger) carry their own master switch. They must render even while
+        // this module's built-in categories are off, otherwise F9 would draw
+        // nothing until the user also found the separate debug overlay key.
+        let external = ctx.ecs.get_resource::<DebugLineSegments>();
+        let external_lines: &[[f32; 6]] = external
+            .as_ref()
+            .map(|lines| lines.0.as_slice())
+            .unwrap_or_default();
+
+        if !overlay_should_draw(&settings, external_lines) {
             return;
         }
 
@@ -723,6 +755,7 @@ impl LayerRenderer for DebugRenderOverlay {
         if settings.weights {
             extra_lines.extend(collect_weight_lines(ctx.ecs, &settings));
         }
+        extra_lines.extend_from_slice(external_lines);
 
         let live_corners = settings
             .frustum
@@ -1742,6 +1775,23 @@ mod tests {
         assert!(!settings.weights);
         assert!(settings.weight_entity.is_none());
         assert!(settings.weight_joint.is_none());
+    }
+
+    #[test]
+    fn external_lines_draw_with_the_master_switch_off() {
+        let disabled = DebugRenderSettings::default();
+        assert!(!overlay_should_draw(&disabled, &[]));
+        assert!(
+            overlay_should_draw(&disabled, &[[0.0; 6], [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]]),
+            "physics debug lines must not depend on the debug overlay key"
+        );
+
+        let enabled = DebugRenderSettings {
+            enabled: true,
+            ..DebugRenderSettings::default()
+        };
+        assert!(overlay_should_draw(&enabled, &[]));
+        assert!(overlay_should_draw(&enabled, &[[0.0; 6]]));
     }
 
     #[test]

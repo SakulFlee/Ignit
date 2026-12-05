@@ -160,6 +160,17 @@ impl GltfImporter {
     /// If a given model/mesh (_glTF primitive mesh_) appears multiple times in the scene with the same
     /// materials, it will be automatically instanced by the World system.
     /// Each instance gets a unique transform that preserves the original positioning.
+    /// Like [`Self::import`], but also derives AABB colliders for every
+    /// imported model instance.
+    ///
+    /// This is the opt-in path for physics-enabled imports. The normal
+    /// [`Self::import`] leaves [`GltfImportResult::colliders`] empty.
+    pub fn import_with_physics(import_task: GltfImportTask) -> GltfImportResult {
+        let mut result = Self::import(import_task);
+        result.generate_colliders();
+        result
+    }
+
     pub fn import(import_task: GltfImportTask) -> GltfImportResult {
         let file_manager = match FileManager::global() {
             Ok(fm) => fm,
@@ -518,6 +529,7 @@ impl GltfImporter {
             cameras: camera_descriptors,
             lights: light_descriptors,
             animations: Vec::new(),
+            colliders: Vec::new(),
             errors,
         }
     }

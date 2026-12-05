@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
+use ignit::app::input::InputButton;
 use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
     sys_camera_controller, sys_ortho_dolly,
@@ -11,10 +12,10 @@ use ignit::billboard::{
 };
 use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector3};
 use ignit::debug_render::DebugModule;
-use ignit::ecs::{Commands, ComponentAccess, Entity, System, World};
+use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
     ActiveCamera, CameraDescriptor, CursorGrabConfig, CursorGrabState, DeltaTime,
-    EnvironmentDescriptorResource, ImportQueueResource, LightDescriptor, LightDirty,
+    EnvironmentDescriptorResource, ImportQueueResource, InputSnapshot, LightDescriptor, LightDirty,
     ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation, SkyClock, VolumetricQuality,
     VolumetricSettings,
 };
@@ -22,12 +23,14 @@ use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use ignit::logging;
 use ignit::logging::{error, info};
-use ignit::physics::PhysicsPose3D;
+use ignit::physics::{CollisionPhase, PhysicsPose3D};
 use ignit::physics_3d::{
-    Collider3D, ColliderShape3D, KinematicTarget3D, PhysicsModule3D, RigidBody3D, TeleportRequest3D,
+    CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, CollisionEvent3D,
+    JumpRequest3D, KinematicTarget3D, PhysicsDebug3D, PhysicsModule3D, RigidBody3D,
+    TeleportRequest3D,
 };
 use ignit::procgeo::scene::SceneBuilder;
-use ignit::procgeo::shapes::{box_, uv_sphere};
+use ignit::procgeo::shapes::{box_, capsule, uv_sphere};
 use ignit::renderer::{AntiAliasing, Camera2DUniform, Renderer2D};
 use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::resources::{
@@ -36,6 +39,7 @@ use ignit::resources::{
 };
 use ignit::text::{DefaultFont, TextConfig};
 use ignit::twod::Vertex2D;
+use ignit::winit::keyboard::{KeyCode, PhysicalKey};
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
@@ -128,6 +132,12 @@ mod tests {
         // mirroring pass must leave it alone.
         assert!(!is_room_shell("Physics Floor"));
         assert!(!is_room_shell("Physics Back"));
+        // R11 closes the first-row end of the hallway. It is already in the
+        // first row, so mirroring it would duplicate the physics room.
+        assert!(is_room_shell("R11 Floor"));
+        assert!(mirrors_into_second_row("R5 Right", 25.0));
+        assert!(!mirrors_into_second_row("R11 Floor", 30.0));
+        assert!(!mirrors_into_second_row("R11 Right", 35.0));
 
         assert_eq!(second_row_room_name(-20.0), "R6");
         assert_eq!(second_row_room_name(-10.0), "R7");
@@ -183,6 +193,31 @@ mod tests {
                 "scene is missing {label}"
             );
         }
+    }
+
+    #[test]
+    fn empty_room_closes_the_first_row_end() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        for (label, position) in [
+            ("R11 Floor", [30.0, 0.0, 0.0]),
+            ("R11 Back", [30.0, 5.0, -5.0]),
+            ("R11 Right", [35.0, 5.0, 0.0]),
+        ] {
+            let room = scene
+                .entities
+                .iter()
+                .find(|entity| entity.label.as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("scene is missing {label}"));
+            assert_eq!(room.transform.position, position);
+        }
+
+        // The existing R5 wall and the hall-end wall complete the box.
+        assert!(scene.entities.iter().any(|entity| {
+            entity.label.as_deref() == Some("R5 Right")
+                && entity.transform.position == [25.0, 5.0, 0.0]
+        }));
     }
 
     fn model_instance_position(world: &World, entity: Entity) -> Vector3<f32> {
@@ -380,6 +415,16 @@ fn is_room_shell(label: &str) -> bool {
             .any(|suffix| label.contains(suffix))
 }
 
+/// Whether a first-row room shell belongs to the mirrored second row.
+///
+/// The mirror pass generates R6-R10 from R1-R5. `R5 Right` at x = 25 is the
+/// last shared wall and must be mirrored to close R10 and the physics room;
+/// everything further along +X (the empty R11 and the physics gallery) is
+/// already authored in place.
+fn mirrors_into_second_row(label: &str, x: f32) -> bool {
+    is_room_shell(label) && x <= 25.0
+}
+
 fn second_row_room_name(x: f32) -> &'static str {
     match x.round() as i32 {
         -25 | -20 => "R6",
@@ -559,6 +604,9 @@ const PHYSICS_RESET_SECONDS: f32 = 7.0;
 struct PhysicsGallery {
     reset_bodies: Vec<(Entity, PhysicsPose3D)>,
     platform: Entity,
+    character: Entity,
+    character_pose: PhysicsPose3D,
+    trigger: Entity,
 }
 
 /// Spawns the physics exhibit: a static floor, a leaning crate tower, three
@@ -678,9 +726,47 @@ fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGaller
     );
     reset_bodies.push((rider, rider_pose));
 
+    // A kinematic character lives in the room and follows the arrow keys.
+    // Arrow keys avoid the camera's WASD bindings, so both can be used at once.
+    let character_pose = PhysicsPose3D::from_position(Point3::new(27.5, 1.2, 17.0));
+    let character = spawn_physics_body(
+        ecs,
+        "Physics Character",
+        capsule(0.3, 0.8, 20, 12),
+        material("r3_yellow"),
+        transform_from_pose(character_pose),
+        RigidBody3D::kinematic(),
+        Collider3D::new(ColliderShape3D::capsule(0.4, 0.3)).with_friction(0.9),
+    );
+    ecs.attach_component(
+        &character,
+        CharacterController3D::new()
+            .with_jump_speed(5.0)
+            .with_slopes(50.0, 40.0),
+    )
+    .unwrap();
+    ecs.attach_component(&character, CharacterState3D::default())
+        .unwrap();
+
+    // A translucent sensor near the room entrance. Walking the character
+    // through it changes the driver's inside flag and logs the transition.
+    let trigger_pose = PhysicsPose3D::from_position(Point3::new(32.0, 1.2, 17.0));
+    let trigger = spawn_physics_body(
+        ecs,
+        "Physics Trigger",
+        box_(Vector3::new(1.6, 2.2, 1.6)),
+        material("pane_green"),
+        transform_from_pose(trigger_pose),
+        RigidBody3D::fixed(),
+        Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.8, 1.1, 0.8))).as_sensor(),
+    );
+
     PhysicsGallery {
         reset_bodies,
         platform,
+        character,
+        character_pose,
+        trigger,
     }
 }
 
@@ -760,6 +846,8 @@ struct PhysicsGalleryDriver {
     elapsed: f32,
     sweep_phase: f32,
     next_reset: f32,
+    inside_trigger: bool,
+    jump_was_pressed: bool,
     access: ComponentAccess,
 }
 
@@ -770,12 +858,13 @@ impl PhysicsGalleryDriver {
             elapsed: 0.0,
             sweep_phase: 0.0,
             next_reset: PHYSICS_RESET_SECONDS,
+            inside_trigger: false,
+            jump_was_pressed: false,
             access: ComponentAccess::new()
-                .reads::<Position>()
-                .reads::<Rotation>()
-                .reads::<RigidBody3D>()
-                .writes::<ModelInstances>()
-                .writes::<ModelDirty>()
+                .reads::<InputSnapshot>()
+                .reads::<Events<CollisionEvent3D>>()
+                .writes::<CharacterController3D>()
+                .writes::<JumpRequest3D>()
                 .writes::<KinematicTarget3D>()
                 .writes::<TeleportRequest3D>(),
         }
@@ -814,11 +903,79 @@ impl System for PhysicsGalleryDriver {
                 &self.gallery.platform,
                 KinematicTarget3D::new(platform_pose(PHYSICS_ROOM_X)),
             );
+            commands.attach_component(
+                &self.gallery.character,
+                TeleportRequest3D::new(self.gallery.character_pose),
+            );
+            self.inside_trigger = false;
             self.next_reset += PHYSICS_RESET_SECONDS;
         }
 
         self.sweep_phase += dt;
-        sync_physics_models(world, commands);
+
+        let mut velocity = Vector3::new(0.0, 0.0, 0.0);
+        let mut jump_pressed = false;
+        if let Some(input) = world.get_resource::<InputSnapshot>() {
+            let pressed = |key: KeyCode| {
+                input
+                    .0
+                    .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
+                    .map(|(_, pressed)| pressed)
+                    .unwrap_or(false)
+            };
+
+            if pressed(KeyCode::ArrowLeft) {
+                velocity.x -= 3.0;
+            }
+            if pressed(KeyCode::ArrowRight) {
+                velocity.x += 3.0;
+            }
+            if pressed(KeyCode::ArrowUp) {
+                velocity.z += 3.0;
+            }
+            if pressed(KeyCode::ArrowDown) {
+                velocity.z -= 3.0;
+            }
+            jump_pressed = pressed(KeyCode::Enter);
+        }
+
+        let controllers = world.get_component_store::<CharacterController3D>();
+        if let Some(controller) = controllers
+            .as_ref()
+            .and_then(|store| store.get_component(self.gallery.character.index))
+            .copied()
+        {
+            let mut updated = controller;
+            updated.desired_velocity = velocity;
+            commands.attach_component(&self.gallery.character, updated);
+        }
+
+        if jump_pressed && !self.jump_was_pressed {
+            commands.attach_component(&self.gallery.character, JumpRequest3D);
+        }
+        self.jump_was_pressed = jump_pressed;
+
+        if let Some(events) = world.get_resource::<Events<CollisionEvent3D>>() {
+            for event in events.read() {
+                if !event.sensor
+                    || !event.involves(self.gallery.trigger)
+                    || event.other(self.gallery.trigger) != Some(self.gallery.character)
+                {
+                    continue;
+                }
+                match event.phase {
+                    CollisionPhase::Started => {
+                        self.inside_trigger = true;
+                        info!("Physics character entered the sensor");
+                    }
+                    CollisionPhase::Stopped if self.inside_trigger => {
+                        self.inside_trigger = false;
+                        info!("Physics character left the sensor");
+                    }
+                    CollisionPhase::Stopped => {}
+                }
+            }
+        }
     }
 }
 
@@ -827,50 +984,6 @@ fn platform_pose(x: f32) -> PhysicsPose3D {
         Point3::new(x, 1.0, 23.0),
         Quaternion::new(1.0, 0.0, 0.0, 0.0),
     )
-}
-
-/// Copies the interpolated physics pose of every body into its rendered model
-/// instance. Models use `ModelInstances` as their transform source, so physics
-/// cannot move them through `Position`/`Rotation` alone.
-fn sync_physics_models(world: &World, commands: &mut Commands) {
-    let Some(bodies) = world.get_component_store::<RigidBody3D>() else {
-        return;
-    };
-    let Some(positions) = world.get_component_store::<Position>() else {
-        return;
-    };
-    let Some(rotations) = world.get_component_store::<Rotation>() else {
-        return;
-    };
-    let Some(instances) = world.get_component_store::<ModelInstances>() else {
-        return;
-    };
-
-    let entities: Vec<Entity> = world.entities().collect();
-    for entity in entities {
-        if bodies.get_component(entity.index).is_none() {
-            continue;
-        }
-        let (Some(position), Some(rotation)) = (
-            positions.get_component(entity.index),
-            rotations.get_component(entity.index),
-        ) else {
-            continue;
-        };
-        let Some(source) = instances.get_component(entity.index) else {
-            continue;
-        };
-
-        let mut updated = source.clone();
-        let Some(transform) = updated.0.values_mut().next() else {
-            continue;
-        };
-        transform.position = Vector3::new(position.0.x, position.0.y, position.0.z);
-        transform.rotation = rotation.0;
-
-        commands.attach_component(&entity, updated);
-        commands.attach_component(&entity, ModelDirty(true));
-    }
 }
 
 #[ignit::main]
@@ -927,10 +1040,12 @@ pub fn entrypoint(
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
-        // F1 toggles the editor overlay; F2-F6 open its panel windows;
+        // F9 toggles collider, axis, and contact overlays for the physics room.
+        .add_module(PhysicsDebug3D::new())
+        // F1 toggles the editor overlay; F2-F6 toggle its panel windows;
         // Shift+F1/F2 drive the debug renderer.
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
-        // F1 toggles the in-game editor overlay. It opens the AIO scene and
+        // The editor opens the AIO scene and owns the debug panels.
         // shares the debug panels.
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
@@ -1442,14 +1557,14 @@ impl Module for ProcgeoSceneModule {
         };
 
         // Build and spawn the authored first row (R1-R5) and the second-row
-        // exhibits. Only the room shells are mirrored; the physics room is
-        // authored directly in the second row, so it is not duplicated.
+        // exhibits. Only R1-R5 shells are mirrored into R6-R10; R11 and the
+        // physics gallery are authored in place, so they are not duplicated.
         let built = scene.build();
         for (descriptor, (mesh, material, transform)) in scene.entities.iter().zip(built) {
             let label = descriptor.label.as_deref().unwrap_or("procgeo");
             spawn_scene_model(ecs, label, mesh.clone(), material.clone(), transform);
 
-            if is_room_shell(label) {
+            if mirrors_into_second_row(label, transform.position.x) {
                 let mut mirrored = transform;
                 mirrored.position.z = 2.0 * HALLWAY_MIRROR_Z - mirrored.position.z;
                 let room = second_row_room_name(transform.position.x);

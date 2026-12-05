@@ -8,7 +8,8 @@
 //! - [`ShapeGeometry`] — colour-free geometry shared by rendering and colliders
 //! - [`ShapeCollider`] — backend-agnostic collider derived from that geometry
 //! - [`Vertex2D`] — vertex format for 2D rendering
-//! - [`Batch2D`] — batched rendering for efficient draw calls
+//! - [`Batch2D`] — batched rendering with per-clip draw ranges
+//! - [`ClipRect`] — world-space clipping converted to a scissor rectangle
 //!
 //! ## Quick Start
 //!
@@ -29,12 +30,14 @@
 
 pub mod batch;
 pub mod camera;
+pub mod clip;
 pub mod scene;
 pub mod shape;
 pub mod vertex;
 
-pub use batch::Batch2D;
+pub use batch::{Batch2D, DrawCall};
 pub use camera::Camera2D;
+pub use clip::{ClipRect, full_scissor};
 pub use scene::{Scene2DBatch, Scene2DStats};
 pub use shape::{
     ColliderShape, FillMode, ShapeCollider, ShapeDescriptor, ShapeGeometry, ShapeKind,
@@ -85,7 +88,8 @@ mod tests {
         let tri = ShapeDescriptor::solid_triangle([0.0, 0.0, 1.0, 1.0]);
         batch.push_shape(&shape::generate_shape_vertices(&tri, 40.0, 40.0));
 
-        assert_eq!(batch.draw_call_count(), 3);
+        // Every shape shares the same clip state, so it is one draw call.
+        assert_eq!(batch.draw_call_count(), 1);
         assert_eq!(batch.vertex_count(), 6 + 48 + 3); // quad + circle(16*3) + triangle
     }
 }
