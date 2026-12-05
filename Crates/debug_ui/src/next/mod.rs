@@ -251,26 +251,32 @@ impl UiSystem for DebugUiSystem {
     }
 
     fn run(&mut self, world: &mut World) {
-        let visible = world
+        let (visible, root_managed) = world
             .get_resource::<DebugUiState>()
-            .is_some_and(|state| state.next_visible);
-        if self.last_visible != Some(visible) {
-            self.last_visible = Some(visible);
-            set_visible(world, self.state.root, visible);
-            set_visible(world, self.state.mobile, !visible && is_mobile());
-            debug!("debug UI {}", if visible { "shown" } else { "hidden" });
-        }
-        if !visible {
-            if !mobile_toggle_requested(world) {
-                return;
+            .map(|state| (state.next_visible, state.root_managed))
+            .unwrap_or((false, false));
+        if !root_managed {
+            // Without a host, this module owns the overlay root. The editor
+            // adopts the panels into its dock and hides the root itself, but
+            // still needs the panel refreshes below.
+            if self.last_visible != Some(visible) {
+                self.last_visible = Some(visible);
+                set_visible(world, self.state.root, visible);
+                set_visible(world, self.state.mobile, !visible && is_mobile());
+                debug!("debug UI {}", if visible { "shown" } else { "hidden" });
             }
-            if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
-                state.toggle_next_visibility();
+            if !visible {
+                if !mobile_toggle_requested(world) {
+                    return;
+                }
+                if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
+                    state.toggle_next_visibility();
+                }
+                self.last_visible = Some(true);
+                set_visible(world, self.state.root, true);
+                set_visible(world, self.state.mobile, false);
+                debug!("debug UI shown");
             }
-            self.last_visible = Some(true);
-            set_visible(world, self.state.root, true);
-            set_visible(world, self.state.mobile, false);
-            debug!("debug UI shown");
         }
 
         sync_windows(world);

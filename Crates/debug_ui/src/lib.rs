@@ -31,6 +31,7 @@ use ignit_ecs_bridge::{
     PerformanceLogConfig, ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig,
     VolumetricSettings,
 };
+use ignit_ui::{UiDockState, UiId};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::panels::edit;
@@ -666,6 +667,42 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
     if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
         state.apply(&message);
     }
+    sync_docked_panel(world, &message);
+}
+
+/// Removes a docked panel window when its own close button hides it.
+///
+/// The floating-window visibility path is ignored for docked windows, so
+/// without this the panel's close button only flips its state flag and the
+/// dock keeps showing the window.
+fn sync_docked_panel(world: &mut World, message: &DebugMessage) {
+    let panel = match message {
+        DebugMessage::HideNextPanel(panel) | DebugMessage::ToggleNextPanel(panel) => *panel,
+        _ => return,
+    };
+    let visible = world
+        .get_resource::<DebugUiState>()
+        .is_some_and(|state| state.is_next_panel_visible(panel));
+    if visible {
+        return;
+    }
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    let window = UiId::from(match panel {
+        PanelId::Performance => EDITOR_PANEL_IDS[0],
+        PanelId::Console => EDITOR_PANEL_IDS[1],
+        PanelId::Rendering => EDITOR_PANEL_IDS[2],
+        PanelId::Animation => EDITOR_PANEL_IDS[3],
+        PanelId::Ecs => EDITOR_PANEL_IDS[4],
+    });
+    if !dock.layout.contains(&window) {
+        return;
+    }
+    let mut layout = dock.layout.clone();
+    if layout.remove_window(&window) {
+        dock.set_layout(layout);
+    }
 }
 
 /// Crossfades one entity to an imported clip by name.
@@ -855,6 +892,28 @@ mod tests {
         apply_debug_shortcut(&mut state, 0);
         assert!(state.next_visible);
         assert!(state.is_next_panel_visible(PanelId::Ecs));
+    }
+
+    #[test]
+    fn hiding_a_docked_panel_removes_its_window() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let window = UiId::from(EDITOR_PANEL_IDS[2]);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = ignit_ui::UiDockLayout::new(ignit_ui::UiDockNode::tabs([window.clone()]));
+        dock.host = Some("test_host".into());
+        world.insert_resource(dock);
+        let mut debug = state();
+        debug.next_visible = true;
+        debug.next_panels[PanelId::Rendering.index()] = true;
+        world.insert_resource(debug);
+
+        handle_debug_message_world(DebugMessage::HideNextPanel(PanelId::Rendering), &mut world);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(!dock.layout.contains(&window));
+        assert!(dock.layout.has_viewport());
     }
 
     #[test]
