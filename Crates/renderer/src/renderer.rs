@@ -30,6 +30,7 @@ use crate::taa::TaaTarget;
 use crate::timestamp_readback::{
     GpuTimestampHistory, STAGING_SLOTS, TS_COUNT, TimestampReadbackRing,
 };
+use crate::timestamp_writes::TimestampWrites;
 use crate::tonemap::{Tonemap, TonemapSettings};
 use crate::volumetric::VolumetricRenderer;
 
@@ -913,11 +914,14 @@ impl Renderer {
     }
 }
 
-// 0=shadow_start, 1=after shadow, 2=after sky, 3=after G-buffer,
+// 0=shadow start, 1=after shadow, 2=after sky, 3=after G-buffer,
 // 4=after light culling, 5=after deferred lighting, 6=after forward models,
-// 7=after transparent/models, 8=after volumetric inject, 9=after volumetric
-// accumulate, 10=after volumetric integrate, 11=after volumetric composite,
-// 12=after tonemap, 13=after AA.
+// 7=after the transparent pass, 8=after volumetric inject, 9=after volumetric
+// accumulate, 10=after volumetric integrate, 11=after volumetric composite
+// (folded into tonemap), 12=after tonemap, 13=after AA.
+//
+// Every index is written once per frame by `TimestampWrites`, even when the
+// pass that owns it is skipped.
 const TS_BUF_SIZE: u64 = TS_COUNT as u64 * 8;
 
 /// Number of GPU timestamp samples returned by [`Renderer::prev_gpu_ns`].
@@ -1751,12 +1755,14 @@ impl Renderer {
         // staging slot is still waiting for its map callback, skip timestamp
         // capture for this frame instead of overwriting a pending buffer.
         let timestamp_slot = self.acquire_timestamp_slot(device);
-        let timestamps_enabled = timestamp_slot.is_some();
+        // Clone the handle: the pass closure borrows `self` mutably, so it
+        // cannot keep a reference into the renderer alive. This is a refcount
+        // bump, not a GPU copy.
+        let timestamp_query_set = timestamp_slot.and(self.timestamp_query_set.clone());
+        let mut timestamps = TimestampWrites::new(timestamp_query_set.as_ref());
 
-        // Write timestamp 0: start of shadow pass
-        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-            command_encoder.write_timestamp(qs, 0);
-        }
+        // Write timestamp 0: start of shadow pass.
+        timestamps.write_until(&mut command_encoder, 0);
 
         let mut world_bind_group: Option<BindGroup> = None;
         let camera_position = scene.camera.as_ref().map(|camera| camera.position);
@@ -1794,9 +1800,7 @@ impl Renderer {
                                 scene.shadow_pcf_taps,
                             );
                         }
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 1);
-                        }
+                        timestamps.write_until(context.encoder, 1);
                     }
                     ScenePass::PrepareWorld => {
                         world_bind_group = Some(self.world_bind_group(scene, device, queue));
@@ -1811,9 +1815,7 @@ impl Renderer {
                             world_bind_group.as_ref(),
                             context.encoder,
                         );
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 2);
-                        }
+                        timestamps.write_until(context.encoder, 2);
                     }
                     ScenePass::Gbuffer => {
                         if let (Some(bind_group), Some(gbuffer)) =
@@ -1829,9 +1831,7 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 3);
-                        }
+                        timestamps.write_until(context.encoder, 3);
                     }
                     ScenePass::LightCulling => {
                         if let Some(bind_group) = world_bind_group.as_ref() {
@@ -1842,9 +1842,7 @@ impl Renderer {
                                 &depth.view,
                             );
                         }
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 4);
-                        }
+                        timestamps.write_until(context.encoder, 4);
                     }
                     ScenePass::DeferredLighting => {
                         if let (Some(bind_group), Some(gbuffer)) =
@@ -1867,24 +1865,15 @@ impl Renderer {
                                 &scene_color.view,
                             );
                         }
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 5);
-                        }
+                        timestamps.write_until(context.encoder, 5);
                     }
                     ScenePass::ClearDepth => {
                         self.clear_depth(context.encoder, &depth.view);
                     }
                     ScenePass::Models => {
-                        if timestamps_enabled
-                            && !has_deferred
-                            && let Some(qs) = &self.timestamp_query_set
-                        {
-                            // Forward-only frames have no G-buffer/light-culling/
-                            // deferred passes; keep the timeline monotonic.
-                            context.encoder.write_timestamp(qs, 3);
-                            context.encoder.write_timestamp(qs, 4);
-                            context.encoder.write_timestamp(qs, 5);
-                        }
+                        // Forward-only and otherwise skipped passes close their
+                        // slots here so the model stage starts on time.
+                        timestamps.write_until(context.encoder, 5);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             let draw = if has_deferred {
                                 ModelDraw::ForwardOpaque
@@ -1902,11 +1891,12 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 6);
-                        }
+                        timestamps.write_until(context.encoder, 6);
                     }
                     ScenePass::Transparent => {
+                        // Close the forward-model section if that pass was
+                        // skipped, so transparency is not attributed to it.
+                        timestamps.write_until(context.encoder, 6);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             self.render_models(
                                 &scene.models,
@@ -1919,6 +1909,7 @@ impl Renderer {
                                 camera_position,
                             );
                         }
+                        timestamps.write_until(context.encoder, 7);
                     }
                     ScenePass::Bloom => {
                         if let Some(targets) = bloom_targets.as_ref() {
@@ -1943,9 +1934,8 @@ impl Renderer {
                         }
                     }
                     ScenePass::VolumetricInject => {
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 7);
-                        }
+                        // Close the transparent section if that pass was skipped.
+                        timestamps.write_until(context.encoder, 7);
                         if let (Some(bind_group), Some(targets)) =
                             (world_bind_group.as_ref(), volumetric_targets.as_ref())
                         {
@@ -1955,9 +1945,7 @@ impl Renderer {
                                 bind_group,
                                 &targets.view,
                             );
-                            if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                                context.encoder.write_timestamp(qs, 8);
-                            }
+                            timestamps.write_until(context.encoder, 8);
                             volumetric_accumulated = self.volumetric.record_accumulate(
                                 context.device,
                                 context.queue,
@@ -1965,9 +1953,7 @@ impl Renderer {
                                 bind_group,
                                 &targets.view,
                             );
-                            if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                                context.encoder.write_timestamp(qs, 9);
-                            }
+                            timestamps.write_until(context.encoder, 9);
                             let source = volumetric_accumulated.as_ref().unwrap_or(&targets.view);
                             volumetric_integrated = Some(self.volumetric.record_integrate(
                                 context.device,
@@ -1975,30 +1961,19 @@ impl Renderer {
                                 context.encoder,
                                 source,
                             ));
-                            if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                                context.encoder.write_timestamp(qs, 10);
-                                // The composite moved into tonemap; keep the
-                                // query slot so stage history stays aligned.
-                                context.encoder.write_timestamp(qs, 11);
-                            }
-                        } else if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 8);
-                            context.encoder.write_timestamp(qs, 9);
-                            context.encoder.write_timestamp(qs, 10);
-                            context.encoder.write_timestamp(qs, 11);
+                            timestamps.write_until(context.encoder, 10);
+                            // The composite moved into tonemap; keep the
+                            // query slot so stage history stays aligned.
+                            timestamps.write_until(context.encoder, 11);
+                        } else {
+                            // No volumetric targets this frame; close the slots
+                            // at the pass boundary.
+                            timestamps.write_until(context.encoder, 11);
                         }
                     }
                     ScenePass::Tonemap => {
-                        if timestamps_enabled
-                            && !has_volumetrics
-                            && let Some(qs) = &self.timestamp_query_set
-                        {
-                            context.encoder.write_timestamp(qs, 7);
-                            context.encoder.write_timestamp(qs, 8);
-                            context.encoder.write_timestamp(qs, 9);
-                            context.encoder.write_timestamp(qs, 10);
-                            context.encoder.write_timestamp(qs, 11);
-                        }
+                        // Close the volumetric slots if that pass was skipped.
+                        timestamps.write_until(context.encoder, 11);
                         let tonemap_target = match self.anti_aliasing {
                             AntiAliasing::Off | AntiAliasing::Taa => target_view,
                             AntiAliasing::Fxaa => post_ldr
@@ -2038,14 +2013,11 @@ impl Renderer {
                             glare_target.as_ref().map(|glare| &glare.view),
                             composite,
                         );
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 12);
-                            if matches!(self.anti_aliasing, AntiAliasing::Off | AntiAliasing::Taa) {
-                                // TAA runs before tonemap, so its cost is folded
-                                // into the tonemap stage; close the AA slot
-                                // here to keep the query order monotonic.
-                                context.encoder.write_timestamp(qs, 13);
-                            }
+                        timestamps.write_until(context.encoder, 12);
+                        if matches!(self.anti_aliasing, AntiAliasing::Off | AntiAliasing::Taa) {
+                            // TAA runs before tonemap, so its cost is folded
+                            // into the tonemap stage; close the AA slot here.
+                            timestamps.write_until(context.encoder, 13);
                         }
                     }
                     ScenePass::Taa => {
@@ -2068,17 +2040,13 @@ impl Renderer {
                                 self.surface_composite(),
                             );
                         }
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 13);
-                        }
+                        timestamps.write_until(context.encoder, 13);
                     }
                     ScenePass::Smaa => {
                         if let Some(smaa) = smaa.as_ref() {
                             smaa.record(context.encoder, target_view, self.surface_composite());
                         }
-                        if timestamps_enabled && let Some(qs) = &self.timestamp_query_set {
-                            context.encoder.write_timestamp(qs, 13);
-                        }
+                        timestamps.write_until(context.encoder, 13);
                     }
                     ScenePass::DebugView => {
                         let source = match self.debug_view {
@@ -2174,6 +2142,11 @@ impl Renderer {
                 },
             )
             .expect("render graph must be compiled before execution");
+
+        // Close any timestamp slot the frame never reached, so the resolve
+        // below can never read a value left by an earlier frame.
+        timestamps.finish(&mut command_encoder);
+
         let taa_jittered = taa.is_some();
         if let Some(taa) = taa.as_mut() {
             taa.complete_frame(taa_view_projection, taa_camera_position);
