@@ -15,8 +15,12 @@ RUN dpkg --add-architecture arm64 \
  && rm -rf /var/lib/apt/lists/*
 
 RUN cargo install cargo-binstall --locked \
- && cargo binstall --no-confirm sccache cargo-nextest cargo-xwin \
- && ln -s /usr/bin/clang /usr/local/bin/clang-cl
+ && cargo binstall --no-confirm sccache cargo-nextest cargo-xwin
+
+# The cc crate resolves a symlinked clang-cl to clang and loses the cl driver
+# mode. A wrapper keeps the MSVC-style flags working.
+RUN printf '#!/bin/sh\nexec clang --driver-mode=cl "$@"\n' > /usr/local/bin/clang-cl \
+ && chmod +x /usr/local/bin/clang-cl
 
 COPY rust-toolchain.toml /tmp/rust-toolchain.toml
 RUN cd /tmp \
