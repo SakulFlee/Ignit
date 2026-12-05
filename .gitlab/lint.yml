@@ -4,6 +4,8 @@ lint:quick:
   interruptible: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web" && $RELEASE_VERSION != ""
+      when: never
     - if: $CI_PIPELINE_SOURCE == "web"
   script:
     - bash .ci/generate-crate-readmes.sh --check
@@ -20,6 +22,8 @@ lint:clippy:
   timeout: 45m
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web" && $RELEASE_VERSION != ""
+      when: never
     - if: $CI_PIPELINE_SOURCE == "web"
   script:
     - |
@@ -78,6 +82,8 @@ lint:templates:
         - Cargo.toml
         - Cargo.lock
         - .ci/test-templates.sh
+    - if: $CI_PIPELINE_SOURCE == "web" && $RELEASE_VERSION != ""
+      when: never
     - if: $CI_PIPELINE_SOURCE == "web"
   script:
     - bash .ci/test-templates.sh

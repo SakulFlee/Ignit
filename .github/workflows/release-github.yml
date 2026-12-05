@@ -20,7 +20,7 @@ jobs:
   desktop:
     runs-on: ubuntu-latest
     container:
-      image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
+      image: registry.gitlab.com/ignit-gfx/ignit/ci-release:latest
     strategy:
       fail-fast: false
       matrix:
@@ -204,7 +204,7 @@ jobs:
   android:
     runs-on: ubuntu-latest
     container:
-      image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
+      image: registry.gitlab.com/ignit-gfx/ignit/ci-release:latest
     env:
       RUSTC_WRAPPER: sccache
       CARGO_INCREMENTAL: "0"
@@ -331,7 +331,7 @@ jobs:
       - android
     runs-on: ubuntu-latest
     container:
-      image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
+      image: registry.gitlab.com/ignit-gfx/ignit/ci-release:latest
     steps:
       - uses: actions/checkout@v7
       - name: Download artifacts

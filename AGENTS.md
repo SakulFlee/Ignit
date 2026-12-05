@@ -388,7 +388,7 @@ GitLab runs CI for merge requests and releases. The Forgejo workflows are remove
 
 All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup. The extra gates that are easy to miss locally are `bash .ci/check-ui-f16.sh`, `bash .ci/test-templates.sh`, `bash .ci/generate-crate-readmes.sh --check`, the `ignit` physics feature matrix, and `.ci/smart-test.mjs --dry-run`.
 
-The Linux jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-build:latest`. The image is rebuilt manually from a web pipeline (`.gitlab/image.yml`) so a merge request cannot replace the tag other jobs run from; rebuild it before merging a `.ci/Dockerfile` change, then retry the jobs that pulled the old image. macOS jobs use `saas-macos-medium-m1` with `macos-26-xcode-26` and install Rust themselves. Windows x86_64 runs on `saas-windows-medium-amd64` with MSVC and a static CRT; Windows ARM64 cross-compiles with `cargo-xwin` on the Linux image.
+The Linux merge-request jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-build:latest` (a lean Rust image). Release jobs that need the arm64 sysroot, mingw, the JDK, or LLVM run from `registry.gitlab.com/ignit-gfx/ignit/ci-release:latest`, which is built from the lean image. Both images are rebuilt manually from a web pipeline (`.gitlab/image.yml`) so a merge request cannot replace the tags other jobs run from; rebuild them before merging a `.ci/Dockerfile` change, then retry the jobs that pulled the old images. macOS jobs use `saas-macos-medium-m1` with `macos-26-xcode-26` and install Rust themselves. Windows x86_64 runs on `saas-windows-medium-amd64` with MSVC and a static CRT; Windows ARM64 cross-compiles with `cargo-xwin` on the release image.
 
 ### Release artifacts
 

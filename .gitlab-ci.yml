@@ -28,7 +28,7 @@ include:
   - local: .gitlab/release.yml
   - local: .gitlab/publish.yml
 
-# Shared Linux job template. The CI image is rebuilt manually from a web
+# Shared Linux job template. The lean CI image is rebuilt manually from a web
 # pipeline (see .gitlab/image.yml) before a Dockerfile change is merged.
 .linux:
   image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
@@ -43,6 +43,11 @@ include:
         - .cargo/registry/index
         - .cargo/registry/cache
         - .cargo/git/db
+
+# Release jobs that need the arm64 sysroot, mingw, the JDK, or LLVM.
+.linux-release:
+  extends: .linux
+  image: registry.gitlab.com/ignit-gfx/ignit/ci-release:latest
 
 .linux-small:
   extends: .linux

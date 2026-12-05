@@ -1,9 +1,9 @@
-# Rebuild the shared Linux CI image.
+# Rebuild the shared Linux CI images.
 #
-# The image is rebuilt manually so a malicious merge request cannot replace
-# the tag that every other job runs from. Run this job from a web pipeline on
-# the branch that changes .ci/Dockerfile, then retry the jobs that pulled the
-# old image. Tag pipelines can refresh it as well.
+# The images are rebuilt manually so a malicious merge request cannot replace
+# the tags that every other job runs from. Run this job from a web pipeline on
+# the branch that changes .ci/Dockerfile or .ci/Dockerfile.release, then retry
+# the jobs that pulled the old images. Tag pipelines can refresh them as well.
 image:ci-build:
   stage: .pre
   image: docker:27-cli
@@ -27,6 +27,7 @@ image:ci-build:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - .ci/Dockerfile
+        - .ci/Dockerfile.release
         - .gitlab/image.yml
         - rust-toolchain.toml
       when: manual
@@ -37,5 +38,12 @@ image:ci-build:
         --tag "$CI_REGISTRY_IMAGE/ci-build:latest"
         --tag "$CI_REGISTRY_IMAGE/ci-build:$CI_COMMIT_SHORT_SHA"
         --file .ci/Dockerfile .
-    - docker push "$CI_REGISTRY_IMAGE/ci-build:latest"
     - docker push "$CI_REGISTRY_IMAGE/ci-build:$CI_COMMIT_SHORT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE/ci-build:latest"
+    - docker build --pull
+        --build-arg "BASE_IMAGE=$CI_REGISTRY_IMAGE/ci-build:$CI_COMMIT_SHORT_SHA"
+        --tag "$CI_REGISTRY_IMAGE/ci-release:latest"
+        --tag "$CI_REGISTRY_IMAGE/ci-release:$CI_COMMIT_SHORT_SHA"
+        --file .ci/Dockerfile.release .
+    - docker push "$CI_REGISTRY_IMAGE/ci-release:$CI_COMMIT_SHORT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE/ci-release:latest"

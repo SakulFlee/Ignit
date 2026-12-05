@@ -952,6 +952,9 @@ async function main() {
     'ci',
     '--no-fail-fast',
     '--no-tests=pass',
+    '--lib',
+    '--bins',
+    '--tests',
     ...(selection.mode === 'full' ? ['--workspace'] : []),
     ...packageArgs,
   ];

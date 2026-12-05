@@ -36,7 +36,7 @@ release:linux:x86_64:
 release:linux:aarch64:
   stage: build
   extends:
-    - .linux-medium
+    - .linux-release
     - .release-rules
   needs:
     - job: release:validate
@@ -88,7 +88,7 @@ release:windows:x86_64:
 release:windows:aarch64:
   stage: build
   extends:
-    - .linux-medium
+    - .linux-release
     - .release-rules
   needs:
     - job: release:validate
@@ -189,7 +189,7 @@ release:ios:simulator:
 release:android:
   stage: build
   extends:
-    - .linux-medium
+    - .linux-release
     - .release-rules
   needs:
     - job: release:validate
