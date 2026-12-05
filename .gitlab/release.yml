@@ -56,6 +56,12 @@ release:windows:x86_64:
   extends: .release-rules
   tags:
     - saas-windows-medium-amd64
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+      - api_failure
   needs:
     - job: release:validate
       artifacts: true
@@ -112,6 +118,12 @@ release:macos:aarch64:
   tags:
     - saas-macos-medium-m1
   image: macos-26-xcode-26
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+      - api_failure
   needs:
     - job: release:validate
       artifacts: true
@@ -144,6 +156,12 @@ release:ios:simulator:
   tags:
     - saas-macos-medium-m1
   image: macos-26-xcode-26
+  retry:
+    max: 2
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+      - api_failure
   needs:
     - job: release:validate
       artifacts: true
