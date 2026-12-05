@@ -37,6 +37,11 @@ and toggle are disabled when the editor owns the panels.
 On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
+The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus.
+`View` opens the optional Outliner, Inspector, and debug panel windows; F2-F6
+remain shortcuts for the debug panels. The menu model and submenu handling live
+in `ignit_ui::menu`, so other apps can reuse them.
+
 Scene/UI load failures, save failures, and save-all failures also post a
 `UiNotifications` card and write to the Console log, so a broken asset path is
 visible without opening a separate diagnostics panel.

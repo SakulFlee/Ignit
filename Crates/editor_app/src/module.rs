@@ -16,9 +16,9 @@ use ignit_scene_editor::{SceneEditorDocument, SceneViewport, ViewportPick};
 use ignit_ui::{
     UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode, UiDockSide, UiDockState,
     UiDocument, UiDocumentNode, UiEdges, UiEvent, UiForest, UiFrameInput, UiHandle, UiId,
-    UiInputCapture, UiInputState, UiKey, UiLayout, UiNotification, UiNotificationSeverity,
-    UiNotifications, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView,
-    UiViewportRect,
+    UiInputCapture, UiInputState, UiKey, UiLayout, UiMenu, UiMenuBar, UiMenuItem, UiNotification,
+    UiNotificationSeverity, UiNotifications, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle,
+    UiThemes, UiView, UiViewportRect,
 };
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
@@ -35,6 +35,7 @@ const OUTLINER_LIST: &str = "editor_app_outliner_list";
 const INSPECTOR_LIST: &str = "editor_app_inspector_list";
 const SELECTION_MARKER: &str = "editor_app_selection_marker";
 const STATUS: &str = "editor_app_status";
+const MENU_BAR: &str = "editor_app_menu";
 const TAB_PREFIX: &str = "editor_app_tab_";
 const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
@@ -207,6 +208,7 @@ impl Module for EditorAppModule {
             builder = builder.root(mobile);
         }
         builder.build(ecs).expect("editor chrome should build");
+        ecs.insert_resource(UiMenuBar::new(MENU_BAR, editor_menus()));
 
         if debug_docked {
             adopt_debug_panels(ecs);
@@ -325,6 +327,7 @@ impl UiSystem for EditorAppSystem {
         }
 
         handle_shortcuts(world, &mut state, &input);
+        ignit_ui::menu::update(world);
         handle_events(world, &mut state, &events);
         let interacting = state.ui_drag.is_some() || state.ui_pan.is_some();
         handle_viewport(world, &mut state, &input);
@@ -589,6 +592,62 @@ fn default_layout() -> UiDockLayout {
     ))
 }
 
+fn editor_menus() -> Vec<UiMenu> {
+    vec![
+        UiMenu {
+            title: "File".to_string(),
+            items: vec![
+                UiMenuItem::action("Save", "editor.save").shortcut("Ctrl+S"),
+                UiMenuItem::action("Save All", "editor.save_all"),
+                UiMenuItem::action("Reload Active", "editor.reload"),
+                UiMenuItem::action("Close Active", "editor.close"),
+                UiMenuItem::action("Exit", "editor.exit"),
+            ],
+        },
+        UiMenu {
+            title: "Edit".to_string(),
+            items: vec![
+                UiMenuItem::action("Undo", "editor.undo").shortcut("Ctrl+Z"),
+                UiMenuItem::action("Redo", "editor.redo").shortcut("Ctrl+Y"),
+                UiMenuItem::action("Add Item", "editor.add"),
+                UiMenuItem::action("Delete", "editor.delete").shortcut("Del"),
+                UiMenuItem::action("Duplicate", "editor.duplicate"),
+            ],
+        },
+        UiMenu {
+            title: "Scene".to_string(),
+            items: vec![
+                UiMenuItem::action("Add Entity", "editor.add"),
+                UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
+            ],
+        },
+        UiMenu {
+            title: "View".to_string(),
+            items: vec![
+                UiMenuItem::action("Outliner", "view.outliner"),
+                UiMenuItem::action("Inspector", "view.inspector"),
+                UiMenuItem::submenu(
+                    "Debug Panels",
+                    vec![
+                        UiMenuItem::action("Performance", "view.performance").shortcut("F2"),
+                        UiMenuItem::action("Console", "view.console").shortcut("F3"),
+                        UiMenuItem::action("Rendering", "view.rendering").shortcut("F4"),
+                        UiMenuItem::action("Animation", "view.animation").shortcut("F5"),
+                        UiMenuItem::action("ECS", "view.ecs").shortcut("F6"),
+                    ],
+                ),
+            ],
+        },
+        UiMenu {
+            title: "Help".to_string(),
+            items: vec![
+                UiMenuItem::action("Shortcuts", "editor.help.shortcuts"),
+                UiMenuItem::action("About", "editor.help.about"),
+            ],
+        },
+    ]
+}
+
 fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
     let topbar = UiDocumentNode::new(TOPBAR)
         .layout(
@@ -607,16 +666,11 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 }),
         )
         .style(UiStyle::default().class("panel"))
+        .child(
+            UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
+        )
         .child(chrome::button(format!("{TAB_PREFIX}0"), "Scene"))
         .child(chrome::button(format!("{TAB_PREFIX}1"), "UI"))
-        .child(chrome::button("editor_app_save", "Save"))
-        .child(chrome::button("editor_app_save_all", "Save All"))
-        .child(chrome::button("editor_app_undo", "Undo"))
-        .child(chrome::button("editor_app_redo", "Redo"))
-        .child(chrome::button("editor_app_add", "+ Item"))
-        .child(chrome::button("editor_app_delete", "Delete"))
-        .child(chrome::button("editor_app_duplicate", "Duplicate"))
-        .child(chrome::button("editor_app_debug", "Debug"))
         .child(
             UiDocumentNode::new(STATUS)
                 .text("Ready")
@@ -867,8 +921,10 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
     let mut activate: Option<usize> = None;
     let mut toolbar = Vec::new();
     let mut properties = Vec::new();
+    let mut actions = Vec::new();
     for event in events {
         match event {
+            UiEvent::Action { action, .. } => actions.push(action.name.clone()),
             UiEvent::Click { id, .. } => {
                 let id = id.as_str();
                 if let Some(index) = id.strip_prefix(TAB_PREFIX) {
@@ -940,6 +996,110 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
     }
     for id in toolbar {
         handle_toolbar(world, state, &id);
+    }
+    for action in actions {
+        handle_menu_action(world, state, &action);
+    }
+}
+
+fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &str) {
+    match action {
+        "editor.save" => save_document(world, state),
+        "editor.save_all" => save_all(world, state),
+        "editor.reload" => reload_active(world, state),
+        "editor.close" => close_active(world, state),
+        "editor.exit" => {
+            if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
+                events.push(EngineEvent::RequestClose);
+            }
+        }
+        "editor.undo" => undo(world, state),
+        "editor.redo" => redo(world, state),
+        "editor.add" => run_command(world, state, EditorCommand::AddItem),
+        "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
+        "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
+        "editor.focus" => {
+            if state.scene_view.focus_selection(world) {
+                state.status = "Focused selection".to_string();
+            }
+        }
+        "view.outliner" => focus_dock_window(world, OUTLINER),
+        "view.inspector" => focus_dock_window(world, INSPECTOR),
+        "view.performance" => show_debug_panel(world, state, 0),
+        "view.console" => show_debug_panel(world, state, 1),
+        "view.rendering" => show_debug_panel(world, state, 2),
+        "view.animation" => show_debug_panel(world, state, 3),
+        "view.ecs" => show_debug_panel(world, state, 4),
+        "editor.help.shortcuts" => {
+            state.status =
+                "F1 editor · F2 Performance · F3 Console · F4 Rendering · F5 Animation · F6 ECS"
+                    .to_string();
+        }
+        "editor.help.about" => state.status = "Ignit Editor".to_string(),
+        _ => {}
+    }
+}
+
+fn focus_dock_window(world: &mut World, window: &str) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    let mut layout = dock.layout.clone();
+    if layout.focus_window(&UiId::from(window)) {
+        dock.set_layout(layout);
+    }
+}
+
+fn reload_active(world: &mut World, state: &mut EditorAppState) {
+    let Some((id, path, kind)) = world.get_resource::<EditorShell>().and_then(|shell| {
+        let id = shell.active_id()?;
+        let path = shell.document_path(id)?.to_string();
+        let kind = shell.document(id)?.kind().to_string();
+        Some((id, path, kind))
+    }) else {
+        state.status = "No document path to reload".to_string();
+        return;
+    };
+    let loaded: Result<Box<dyn EditorDocument>, String> = match kind.as_str() {
+        "scene" => SceneEditorDocument::load(&path)
+            .map(|document| Box::new(document) as Box<dyn EditorDocument>),
+        "ui" => UiEditorDocument::load(&path)
+            .map(|document| Box::new(document) as Box<dyn EditorDocument>),
+        _ => Err(format!("unknown document kind '{kind}'")),
+    };
+    match loaded {
+        Ok(document) => {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.replace_document(id, document);
+            }
+            state.inspector_signature.clear();
+            state.status = format!("Reloaded {path}");
+        }
+        Err(error) => {
+            state.status = error.clone();
+            notify(
+                world,
+                UiNotificationSeverity::Warning,
+                "Reload failed",
+                error,
+                "editor-reload",
+            );
+        }
+    }
+}
+
+fn close_active(world: &mut World, state: &mut EditorAppState) {
+    let Some(id) = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.active_id())
+    else {
+        return;
+    };
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>()
+        && shell.close_document(id)
+    {
+        state.status = "Closed document".to_string();
+        state.inspector_signature.clear();
     }
 }
 
@@ -1714,6 +1874,22 @@ mod tests {
         assert!(viewport.valid);
         assert!(viewport.width > 0.0);
         assert!(viewport.height > 0.0);
+    }
+
+    #[test]
+    fn editor_menu_exposes_file_and_view_entries() {
+        let menus = editor_menus();
+        assert!(menus.iter().any(|menu| menu.title == "File"));
+        let view = menus
+            .iter()
+            .find(|menu| menu.title == "View")
+            .expect("View menu");
+        assert!(view.items.iter().any(|item| item.label == "Outliner"));
+        assert!(
+            view.items
+                .iter()
+                .any(|item| item.label == "Debug Panels" && !item.children.is_empty())
+        );
     }
 
     #[test]
