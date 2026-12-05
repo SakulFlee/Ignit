@@ -161,6 +161,59 @@ impl UiDockNode {
         }
     }
 
+    fn has_viewport(&self) -> bool {
+        match self {
+            Self::Leaf { window: None } => true,
+            Self::Split { first, second, .. } => first.has_viewport() || second.has_viewport(),
+            Self::Leaf { .. } | Self::Tabs { .. } => false,
+        }
+    }
+
+    fn prune_windows(self, keep: &HashSet<UiId>) -> Option<Self> {
+        match self {
+            Self::Leaf { window: None } => Some(Self::viewport()),
+            Self::Leaf {
+                window: Some(window),
+            } => keep.contains(&window).then_some(Self::Leaf {
+                window: Some(window),
+            }),
+            Self::Tabs { active, tabs } => {
+                let active_window = tabs.get(active).cloned();
+                let tabs: Vec<UiId> = tabs
+                    .into_iter()
+                    .filter(|window| keep.contains(window))
+                    .collect();
+                match tabs.len() {
+                    0 => None,
+                    1 => Some(Self::Leaf {
+                        window: tabs.into_iter().next(),
+                    }),
+                    _ => {
+                        let active = active_window
+                            .and_then(|window| tabs.iter().position(|tab| *tab == window))
+                            .unwrap_or(0);
+                        Some(Self::Tabs { active, tabs })
+                    }
+                }
+            }
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => match (first.prune_windows(keep), second.prune_windows(keep)) {
+                (Some(first), Some(second)) => Some(Self::Split {
+                    axis,
+                    ratio,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                }),
+                (Some(node), None) | (None, Some(node)) => Some(node),
+                (None, None) => None,
+            },
+        }
+    }
+
     fn dock_at(&mut self, path: &[usize], window: UiId, side: UiDockSide) -> Result<(), String> {
         if let Some((&branch, rest)) = path.split_first() {
             match self {
@@ -623,6 +676,26 @@ impl UiDockLayout {
         let mut windows = Vec::new();
         self.root.windows_into(&mut windows);
         windows
+    }
+
+    /// Whether the layout still contains the scene viewport leaf.
+    pub fn has_viewport(&self) -> bool {
+        self.root.has_viewport()
+    }
+
+    /// Removes windows that are not in `keep` and collapses empty nodes.
+    ///
+    /// Viewport leaves are always kept. Returns `true` when the tree changed.
+    pub fn prune_windows(&mut self, keep: &HashSet<UiId>) -> bool {
+        let previous = self.root.clone();
+        let root = std::mem::take(&mut self.root);
+        self.root = root
+            .prune_windows(keep)
+            .unwrap_or_else(UiDockNode::viewport);
+        if !self.root.has_viewport() {
+            self.root = UiDockNode::viewport();
+        }
+        self.root != previous
     }
 
     /// Docks `window` at `path`. The path must point at a leaf or tab node.
@@ -2367,6 +2440,42 @@ mod tests {
                     })
             })
             .collect()
+    }
+
+    #[test]
+    fn pruning_unknown_windows_collapses_tabs_and_keeps_viewport() {
+        let mut layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.2,
+            UiDockNode::tabs(["outliner", "themes"]),
+            UiDockNode::split_with(
+                UiDockAxis::Vertical,
+                0.75,
+                UiDockNode::viewport(),
+                UiDockNode::tabs(["diagnostics", "performance", "console"]),
+            ),
+        ));
+        let keep: HashSet<UiId> = ["outliner", "diagnostics"]
+            .into_iter()
+            .map(UiId::from)
+            .collect();
+        assert!(layout.prune_windows(&keep));
+        assert_eq!(
+            layout.windows(),
+            vec![UiId::from("outliner"), UiId::from("diagnostics")]
+        );
+        assert!(layout.has_viewport());
+        let regions = layout.regions(bounds());
+        assert!(regions.viewport.is_some());
+        assert!(regions.leaves.iter().all(|leaf| leaf.tabs.len() <= 1));
+    }
+
+    #[test]
+    fn pruning_every_window_leaves_a_viewport() {
+        let mut layout = UiDockLayout::new(UiDockNode::tabs(["a", "b"]));
+        assert!(layout.prune_windows(&HashSet::new()));
+        assert!(layout.is_default_viewport());
+        assert!(layout.has_viewport());
     }
 
     #[test]
