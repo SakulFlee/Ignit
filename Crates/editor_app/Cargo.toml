@@ -9,10 +9,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+winit = { workspace = true }
 wgpu = { workspace = true }
 
 ignit_app = { path = "../app", version = "1.6.3" }
+ignit_debug_ui = { path = "../debug_ui", version = "1.7.0" }
 ignit_ecs = { path = "../ecs", version = "1.6.3" }
+ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.6.3" }
 ignit_editor = { path = "../editor", version = "1.7.0" }
 ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
 ignit_procgeo = { path = "../procgeo", version = "1.6.3" }

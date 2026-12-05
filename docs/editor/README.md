@@ -22,6 +22,12 @@ shared outliner, inspector, and diagnostics panel set, and switches the centre
 view between the 3D scene and the UI preview canvas. Undo/redo is scoped to the
 active document by the shell.
 
+`EditorAppSettings::toggle_key` turns the editor into an in-game overlay, like
+the debug UI. The templates add it after `DebugUiModule` and start it hidden on
+`F8`; `manage_debug_ui` shows the regular debug panels alongside the editor, and
+the toolbar `Debug` button toggles them. Hiding the editor restores the game's
+active camera and the full-window render viewport.
+
 ## Scene document additions
 
 `ignit_procgeo::scene` now carries optional stable entity IDs and first-class
@@ -31,7 +37,8 @@ valid because these fields are serde-defaulted.
 ## Current limitations
 
 - The scene viewport does not yet use an offscreen UI texture widget.
-- Picking selects entities by a transform/bounding-sphere approximation.
+- Picking selects entities with a rotated/scaled ray-AABB test against their
+  shape extents, not the rendered triangles.
 - The selection gizmo is a screen-space marker, not a draggable translation
   handle.
 - The unified editor does not yet implement file open dialogs; it opens the

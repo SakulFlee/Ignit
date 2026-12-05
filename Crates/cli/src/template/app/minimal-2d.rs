@@ -64,6 +64,17 @@ pub fn entrypoint(
         // F8 toggles the collider, axis, and contact overlay.
         .add_module(PhysicsDebug2D::new())
         .add_module(ignit::debug_ui::DebugUiModule::new())
+        .add_module(ignit::editor_app::EditorAppModule::new(
+            ignit::editor_app::EditorAppSettings {
+                title: NAME.to_string(),
+                scene_path: None,
+                ui_path: None,
+                toggle_key: Some(ignit::winit::keyboard::KeyCode::F8),
+                start_visible: false,
+                manage_debug_ui: true,
+                ..Default::default()
+            },
+        ))
         .liftoff(event_loop, app_settings)
     {
         Ok(()) => info!("Cleanly exited!"),

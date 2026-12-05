@@ -22,6 +22,8 @@ pub fn entrypoint(
         title: NAME.to_string(),
         scene_path: Some("Assets/Scenes/scene_demo.ron".to_string()),
         ui_path: Some("Assets/Scenes/editor_demo.ui.ron".to_string()),
+        toggle_key: Some(ignit::winit::keyboard::KeyCode::F8),
+        manage_debug_ui: true,
         ..Default::default()
     };
     let app_settings = AppSettings {
@@ -33,6 +35,7 @@ pub fn entrypoint(
 
     match App::new()
         .add_module(UiRenderModule::new(text))
+        .add_module(ignit::debug_ui::DebugUiModule::new())
         .add_module(EditorAppModule::new(settings))
         .liftoff(event_loop, app_settings)
     {
