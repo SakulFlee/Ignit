@@ -481,6 +481,24 @@ fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usiz
     }
 }
 
+/// Debug-state slot for an index into [`ignit_debug_ui::EDITOR_PANEL_IDS`].
+///
+/// The editor orders its panels Performance, Console, Rendering, Animation,
+/// ECS, but `PanelId`'s slots are Performance, ECS, Console, Rendering,
+/// Animation. Using the editor index directly toggled a different window.
+fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
+    use ignit_debug_ui::state::PanelId;
+
+    match index {
+        0 => Some(PanelId::Performance),
+        1 => Some(PanelId::Console),
+        2 => Some(PanelId::Rendering),
+        3 => Some(PanelId::Animation),
+        4 => Some(PanelId::Ecs),
+        _ => None,
+    }
+}
+
 fn hide_debug_panel(
     world: &mut World,
     state: &mut EditorAppState,
@@ -497,8 +515,10 @@ fn hide_debug_panel(
     }
     dock.set_layout(layout);
     drop(dock);
-    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
-        debug.next_panels[index] = false;
+    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
+        && let Some(panel_id) = debug_panel_id(index)
+    {
+        debug.next_panels[panel_id.index()] = false;
     }
     state.status = format!("Closed {panel}");
 }
@@ -536,10 +556,12 @@ fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize)
     layout.focus_window(&window);
     dock.set_layout(layout);
     drop(dock);
-    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
+    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
+        && let Some(panel_id) = debug_panel_id(index)
+    {
         debug.next_visible = true;
         debug.visible = true;
-        debug.next_panels[index] = true;
+        debug.next_panels[panel_id.index()] = true;
     }
     hide_debug_root(world);
     state.status = format!("Opened {panel}");
@@ -2109,6 +2131,56 @@ mod tests {
             .get_resource::<ignit_debug_ui::state::DebugUiState>()
             .unwrap();
         assert!(!debug.next_panels[0]);
+    }
+
+    #[test]
+    fn panel_shortcuts_flag_the_matching_debug_panel() {
+        use ignit_debug_ui::state::{DebugUiState, PanelId};
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::viewport());
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let mut state = EditorAppState::default();
+
+        // Editor shortcut order: F2 Performance, F3 Console, F4 Rendering,
+        // F5 Animation, F6 ECS.
+        let expected = [
+            PanelId::Performance,
+            PanelId::Console,
+            PanelId::Rendering,
+            PanelId::Animation,
+            PanelId::Ecs,
+        ];
+
+        for (index, panel) in expected.into_iter().enumerate() {
+            let window = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[index]);
+            show_debug_panel(&mut world, &mut state, index);
+
+            let debug = world.get_resource::<DebugUiState>().unwrap();
+            for candidate in expected {
+                assert_eq!(
+                    debug.next_panels[candidate.index()],
+                    candidate == panel,
+                    "panel index {index} should only open {panel:?}"
+                );
+            }
+            drop(debug);
+
+            hide_debug_panel(
+                &mut world,
+                &mut state,
+                index,
+                &window,
+                ignit_debug_ui::EDITOR_PANEL_IDS[index],
+            );
+            let debug = world.get_resource::<DebugUiState>().unwrap();
+            assert!(debug.next_panels.iter().all(|open| !open));
+        }
     }
 
     #[test]
