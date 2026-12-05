@@ -215,9 +215,7 @@ impl Module for EditorAppModule {
         if debug_docked {
             adopt_debug_panels(ecs);
             install_docked_debug_state(ecs);
-            if let Some(mut debug) = ecs.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
-                debug.next_panels = [false; 5];
-            }
+            sync_docked_panel_flags(ecs);
         }
 
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
@@ -323,6 +321,7 @@ impl UiSystem for EditorAppSystem {
         }
         if state.debug_docked {
             hide_debug_root(world);
+            close_hidden_docked_panels(world);
             handle_panel_shortcuts(world, &mut state);
         } else {
             let debug_visible = world
@@ -575,6 +574,71 @@ fn install_docked_debug_state(world: &mut World) {
         debug.root_managed = true;
     }
     hide_debug_root(world);
+}
+
+/// Mirrors the docked windows into the debug UI's panel flags.
+///
+/// A docked panel is shown by the dock, but the debug UI still skips its
+/// content refresh while the panel's `next_panels` flag is off. The dock owns
+/// window visibility, so the flags have to follow the restored layout instead
+/// of the debug UI's own defaults: a saved panel must be flagged open so it is
+/// populated on the first frame, and a panel that is not part of the layout
+/// must stay closed. Panels the user drags out of the dock afterwards keep
+/// their flag and float, as before.
+fn sync_docked_panel_flags(world: &mut World) {
+    let open: [bool; 5] = {
+        let Some(dock) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        let mut open = [false; ignit_debug_ui::state::PANEL_COUNT];
+        for (index, id) in ignit_debug_ui::EDITOR_PANEL_IDS.iter().enumerate() {
+            let Some(panel) = debug_panel_id(index) else {
+                continue;
+            };
+            open[panel.index()] = dock.layout.contains(&UiId::from(*id));
+        }
+        open
+    };
+    let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() else {
+        return;
+    };
+    debug.next_panels = open;
+}
+
+/// Removes docked panels the debug UI has switched off.
+///
+/// The panel title bars keep their close button while a single panel is docked,
+/// and the debug UI only clears its own flag for it. Without this the dock
+/// would keep showing the window while its content refresh stops.
+fn close_hidden_docked_panels(world: &mut World) {
+    let hidden: Vec<UiId> = {
+        let (Some(dock), Some(debug)) = (
+            world.get_resource::<UiDockState>(),
+            world.get_resource::<ignit_debug_ui::state::DebugUiState>(),
+        ) else {
+            return;
+        };
+        ignit_debug_ui::EDITOR_PANEL_IDS
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                debug_panel_id(*index).is_some_and(|panel| !debug.next_panels[panel.index()])
+            })
+            .map(|(_, id)| UiId::from(*id))
+            .filter(|id| dock.layout.contains(id))
+            .collect()
+    };
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    let mut layout = dock.layout.clone();
+    let mut changed = false;
+    for id in hidden {
+        changed |= layout.remove_window(&id);
+    }
+    if changed {
+        dock.set_layout(layout);
+    }
 }
 
 fn hide_debug_root(world: &mut World) {
@@ -2134,9 +2198,45 @@ mod tests {
     }
 
     #[test]
+    fn restored_layout_marks_its_open_debug_panels() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let performance = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0]);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.7,
+            UiDockNode::viewport(),
+            UiDockNode::tabs([performance.clone()]),
+        ));
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        let mut debug = ignit_debug_ui::state::DebugUiState::new(KeyCode::F1);
+        debug.next_panels = [false; ignit_debug_ui::state::PANEL_COUNT];
+        world.insert_resource(debug);
+
+        install_docked_debug_state(&mut world);
+        sync_docked_panel_flags(&mut world);
+
+        let debug = world
+            .get_resource::<ignit_debug_ui::state::DebugUiState>()
+            .unwrap();
+        assert!(
+            debug.next_panels[0],
+            "restored performance panel stays empty"
+        );
+        assert!(debug.next_panels[1..].iter().all(|open| !open));
+        assert!(
+            debug.is_next_panel_visible(ignit_debug_ui::state::PanelId::Performance),
+            "the restored panel must refresh on the first frame"
+        );
+        assert!(!debug.is_next_panel_visible(ignit_debug_ui::state::PanelId::Console));
+    }
+
+    #[test]
     fn panel_shortcuts_flag_the_matching_debug_panel() {
         use ignit_debug_ui::state::{DebugUiState, PanelId};
-
         let mut world = World::new();
         ignit_ui::init(&mut world);
         let mut dock = UiDockState::default();
@@ -2181,6 +2281,55 @@ mod tests {
             let debug = world.get_resource::<DebugUiState>().unwrap();
             assert!(debug.next_panels.iter().all(|open| !open));
         }
+    }
+
+    #[test]
+    fn panels_outside_the_restored_layout_stay_closed() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        let mut debug = ignit_debug_ui::state::DebugUiState::new(KeyCode::F1);
+        debug.next_panels[0] = true;
+        world.insert_resource(debug);
+
+        install_docked_debug_state(&mut world);
+        sync_docked_panel_flags(&mut world);
+
+        let debug = world
+            .get_resource::<ignit_debug_ui::state::DebugUiState>()
+            .unwrap();
+        assert!(debug.next_panels.iter().all(|open| !open));
+        assert!(!debug.is_next_panel_visible(ignit_debug_ui::state::PanelId::Performance));
+    }
+
+    #[test]
+    fn a_panel_closed_from_its_title_bar_leaves_the_dock() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let performance = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0]);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.7,
+            UiDockNode::viewport(),
+            UiDockNode::tabs([performance.clone()]),
+        ));
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        let mut debug = ignit_debug_ui::state::DebugUiState::new(KeyCode::F1);
+        debug.next_panels[0] = false;
+        world.insert_resource(debug);
+
+        close_hidden_docked_panels(&mut world);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(!dock.layout.contains(&performance));
+        assert!(dock.layout.has_viewport());
     }
 
     #[test]
