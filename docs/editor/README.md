@@ -18,29 +18,28 @@ resize behaviour on the normal render path.
 
 `ignit_editor_app` composes the document-specific crates into one application.
 It opens both document types in one `EditorShell`, keeps a
-shared outliner, inspector, and diagnostics panel set, and switches the centre
-view between the 3D scene and the UI preview canvas. Undo/redo is scoped to the
-active document by the shell.
+shared outliner and inspector, and switches the centre view between the 3D
+scene and the UI preview canvas. Undo/redo is scoped to the active document by
+the shell.
 
 `EditorAppSettings::toggle_key` turns the editor into an in-game overlay, like
 the debug UI. The templates add it after `DebugUiModule` and start it hidden on
-`F8`; the toolbar `Debug` button toggles the regular debug panels on demand.
-Hiding the editor restores the game's active camera, its authored aspect, the
-cursor grab state, the adaptive render scale, and the full-window render
-viewport.
+`F1`; `F2`–`F6` open the optional debug panel windows. Hiding the editor
+restores the game's active camera, its authored aspect, the cursor grab state,
+the adaptive render scale, and the full-window render viewport.
 
 When the editor starts visible (the standalone `Examples/editor`), it reparents
-the five debug panel windows into its own root and docks them as bottom tabs
-next to Diagnostics. The debug panels keep the same state and systems, so the
-editor and the standalone debug overlay share their content. In overlay mode
-the panels stay floating so the game's normal F1 debug UI is untouched.
+the five debug panel windows into its own root and keeps them as optional dock
+tabs. The debug panels keep the same state and systems, so the editor and the
+standalone debug overlay share their content. The debug overlay's own top bar
+and toggle are disabled when the editor owns the panels.
 
 On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
 Scene/UI load failures, save failures, and save-all failures also post a
-`UiNotifications` card, so a broken asset path is visible even when the
-diagnostics panel is collapsed.
+`UiNotifications` card and write to the Console log, so a broken asset path is
+visible without opening a separate diagnostics panel.
 
 ## Scene document additions
 

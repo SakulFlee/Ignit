@@ -8,16 +8,17 @@ use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents, InputSnapshot};
 use ignit_editor::{
-    Diagnostic, DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument, EditorProject,
-    EditorShell, PropertyDescriptor, PropertyKind, Selection,
+    Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
+    PropertyDescriptor, PropertyKind, Selection,
 };
 use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape};
 use ignit_scene_editor::{SceneEditorDocument, SceneViewport, ViewportPick};
 use ignit_ui::{
-    UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode, UiDockState, UiDocument,
-    UiDocumentNode, UiEdges, UiEvent, UiForest, UiFrameInput, UiHandle, UiId, UiInputCapture,
-    UiInputState, UiKey, UiLayout, UiNotification, UiNotificationSeverity, UiNotifications,
-    UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect,
+    UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode, UiDockSide, UiDockState,
+    UiDocument, UiDocumentNode, UiEdges, UiEvent, UiForest, UiFrameInput, UiHandle, UiId,
+    UiInputCapture, UiInputState, UiKey, UiLayout, UiNotification, UiNotificationSeverity,
+    UiNotifications, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView,
+    UiViewportRect,
 };
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
@@ -28,13 +29,10 @@ const ROOT: &str = "editor_app_root";
 const TOPBAR: &str = "editor_app_topbar";
 const OUTLINER: &str = "editor_app_outliner";
 const INSPECTOR: &str = "editor_app_inspector";
-const DIAGNOSTICS: &str = "editor_app_diagnostics";
 const OUTLINER_BODY: &str = "editor_app_outliner_body";
 const INSPECTOR_BODY: &str = "editor_app_inspector_body";
-const DIAGNOSTICS_BODY: &str = "editor_app_diagnostics_body";
 const OUTLINER_LIST: &str = "editor_app_outliner_list";
 const INSPECTOR_LIST: &str = "editor_app_inspector_list";
-const DIAGNOSTICS_LIST: &str = "editor_app_diagnostics_list";
 const SELECTION_MARKER: &str = "editor_app_selection_marker";
 const STATUS: &str = "editor_app_status";
 const TAB_PREFIX: &str = "editor_app_tab_";
@@ -94,12 +92,12 @@ pub struct EditorAppState {
     outliner_map: Vec<String>,
     inspector_signature: String,
     inspector_kinds: HashMap<String, PropertyKind>,
-    diagnostics_signature: String,
     tabs_signature: String,
     status: String,
     /// Whether the editor chrome is currently shown.
     pub visible: bool,
     toggle_was_pressed: bool,
+    shortcut_was_pressed: [bool; 5],
     saved_camera: Option<Entity>,
     saved_camera_aspect: Option<f32>,
     debug_docked: bool,
@@ -123,11 +121,11 @@ impl Default for EditorAppState {
             outliner_map: Vec::new(),
             inspector_signature: String::new(),
             inspector_kinds: HashMap::new(),
-            diagnostics_signature: String::new(),
             tabs_signature: String::new(),
             status: "Ready".to_string(),
             visible: true,
             toggle_was_pressed: false,
+            shortcut_was_pressed: [false; 5],
             saved_camera: None,
             saved_camera_aspect: None,
             debug_docked: false,
@@ -172,19 +170,17 @@ impl Module for EditorAppModule {
         shell.push_diagnostic(Diagnostic::info(ui_status.clone()));
         ecs.insert_resource(shell);
 
-        let debug_docked = self.settings.manage_debug_ui
-            && self.settings.start_visible
-            && debug_panels_present(ecs);
+        let debug_docked = self.settings.manage_debug_ui && debug_panels_present(ecs);
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
             dock.enabled = self.settings.start_visible;
-            dock.layout = default_layout(debug_docked);
+            dock.layout = default_layout();
             dock.host = Some(ROOT.into());
             dock.top_inset = 44.0;
             let layout_path = self
                 .settings
                 .layout_path
                 .as_deref()
-                .map(|path| mode_layout_path(path, debug_docked));
+                .map(|path| mode_layout_path(path, self.settings.start_visible));
             dock.persist_path = layout_path.clone();
             if let Some(path) = &layout_path {
                 dock.restore(path);
@@ -215,6 +211,9 @@ impl Module for EditorAppModule {
         if debug_docked {
             adopt_debug_panels(ecs);
             install_docked_debug_state(ecs);
+            if let Some(mut debug) = ecs.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
+                debug.next_panels = [false; 5];
+            }
         }
 
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
@@ -317,6 +316,7 @@ impl UiSystem for EditorAppSystem {
         }
         if state.debug_docked {
             hide_debug_root(world);
+            handle_panel_shortcuts(world, &mut state);
         } else {
             let debug_visible = world
                 .get_resource::<ignit_debug_ui::state::DebugUiState>()
@@ -331,7 +331,6 @@ impl UiSystem for EditorAppSystem {
         sync_center(world, &mut state);
         rebuild_outliner(world, &mut state);
         rebuild_inspector(world, &mut state);
-        rebuild_diagnostics(world, &mut state);
         update_tabs(world, &mut state);
         update_toolbar(world, &state);
 
@@ -368,6 +367,12 @@ fn notify(
     message: impl Into<String>,
     key: &str,
 ) {
+    let message = message.into();
+    match severity {
+        UiNotificationSeverity::Warning => log::warn!("{title}: {message}"),
+        UiNotificationSeverity::Critical => log::error!("{title}: {message}"),
+        _ => {}
+    }
     let Some(mut notifications) = world.get_resource_mut::<UiNotifications>() else {
         return;
     };
@@ -421,11 +426,80 @@ fn adopt_debug_panels(world: &mut World) {
     }
 }
 
+fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState) {
+    const KEYS: [KeyCode; 5] = [
+        KeyCode::F2,
+        KeyCode::F3,
+        KeyCode::F4,
+        KeyCode::F5,
+        KeyCode::F6,
+    ];
+    let pressed: [bool; 5] = {
+        let Some(input) = world.get_resource::<InputSnapshot>() else {
+            return;
+        };
+        std::array::from_fn(|index| {
+            input
+                .0
+                .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(KEYS[index])))
+                .map(|(_, pressed)| pressed)
+                .unwrap_or(false)
+        })
+    };
+    for (index, pressed) in pressed.into_iter().enumerate() {
+        if pressed && !state.shortcut_was_pressed[index] {
+            show_debug_panel(world, state, index);
+        }
+        state.shortcut_was_pressed[index] = pressed;
+    }
+}
+
+fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize) {
+    let Some(panel) = ignit_debug_ui::EDITOR_PANEL_IDS.get(index) else {
+        return;
+    };
+    let window = UiId::from(*panel);
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    let mut layout = dock.layout.clone();
+    if !layout.contains(&window) {
+        let debug_ids: HashSet<UiId> = ignit_debug_ui::EDITOR_PANEL_IDS
+            .iter()
+            .map(|id| UiId::from(*id))
+            .collect();
+        let anchor = dock
+            .regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.tabs.iter().any(|tab| debug_ids.contains(tab)))
+            .map(|leaf| leaf.path.clone());
+        let added = match anchor {
+            Some(path) => layout.add_tab(&path, window.clone()).is_ok(),
+            None => layout
+                .dock_into_viewport(window.clone(), UiDockSide::Bottom)
+                .is_ok(),
+        };
+        if !added {
+            return;
+        }
+    }
+    layout.focus_window(&window);
+    dock.set_layout(layout);
+    drop(dock);
+    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
+        debug.next_visible = true;
+        debug.visible = true;
+        debug.next_panels[index] = true;
+    }
+    hide_debug_root(world);
+    state.status = format!("Opened {panel}");
+}
+
 fn install_docked_debug_state(world: &mut World) {
     if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
         debug.next_visible = true;
         debug.visible = true;
-        debug.next_panels = [true; 5];
         debug.help_visible = false;
     }
     hide_debug_root(world);
@@ -433,36 +507,6 @@ fn install_docked_debug_state(world: &mut World) {
 
 fn hide_debug_root(world: &mut World) {
     set_node_visible(world, DEBUG_ROOT, false);
-}
-
-fn focus_debug_tab(world: &mut World) {
-    let Some(performance) = ignit_debug_ui::EDITOR_PANEL_IDS.first() else {
-        return;
-    };
-    let target = world.get_resource::<UiDockState>().and_then(|state| {
-        let leaf = state
-            .regions
-            .leaves
-            .iter()
-            .find(|leaf| leaf.tabs.iter().any(|id| id.as_str() == *performance))?;
-        let index = leaf
-            .tabs
-            .iter()
-            .position(|id| id.as_str() == *performance)?;
-        Some((leaf.path.clone(), index))
-    });
-    let Some((path, index)) = target else {
-        return;
-    };
-    let mut layout = world
-        .get_resource::<UiDockState>()
-        .map(|state| state.layout.clone())
-        .unwrap_or_default();
-    if layout.set_active(&path, index)
-        && let Some(mut state) = world.get_resource_mut::<UiDockState>()
-    {
-        state.set_layout(layout);
-    }
 }
 
 fn load_scene(ecs: &mut World, path: Option<&str>) -> (SceneEditorDocument, String) {
@@ -512,10 +556,7 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
 }
 
 fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
-    let mut keep: HashSet<UiId> = [OUTLINER, INSPECTOR, DIAGNOSTICS]
-        .into_iter()
-        .map(UiId::from)
-        .collect();
+    let mut keep: HashSet<UiId> = [OUTLINER, INSPECTOR].into_iter().map(UiId::from).collect();
     if debug_docked {
         keep.extend(
             ignit_debug_ui::EDITOR_PANEL_IDS
@@ -526,19 +567,15 @@ fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
     keep
 }
 
-fn mode_layout_path(base: &str, debug_docked: bool) -> String {
-    let suffix = if debug_docked { "docked" } else { "overlay" };
+fn mode_layout_path(base: &str, standalone: bool) -> String {
+    let suffix = if standalone { "standalone" } else { "overlay" };
     match base.rsplit_once('.') {
         Some((stem, extension)) => format!("{stem}.{suffix}.{extension}"),
         None => format!("{base}.{suffix}"),
     }
 }
 
-fn default_layout(debug: bool) -> UiDockLayout {
-    let mut bottom = vec![DIAGNOSTICS];
-    if debug {
-        bottom.extend(ignit_debug_ui::EDITOR_PANEL_IDS);
-    }
+fn default_layout() -> UiDockLayout {
     UiDockLayout::new(UiDockNode::split_with(
         UiDockAxis::Horizontal,
         0.2,
@@ -546,12 +583,7 @@ fn default_layout(debug: bool) -> UiDockLayout {
         UiDockNode::split_with(
             UiDockAxis::Horizontal,
             0.78,
-            UiDockNode::split_with(
-                UiDockAxis::Vertical,
-                0.75,
-                UiDockNode::viewport(),
-                UiDockNode::tabs(bottom),
-            ),
+            UiDockNode::viewport(),
             UiDockNode::tabs([INSPECTOR]),
         ),
     ))
@@ -614,12 +646,6 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             UiDocumentNode::new(INSPECTOR_LIST)
                 .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
         );
-    let diagnostics_body = UiDocumentNode::new(DIAGNOSTICS_BODY)
-        .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0))
-        .child(
-            UiDocumentNode::new(DIAGNOSTICS_LIST)
-                .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
-        );
     let marker = UiDocumentNode::new(SELECTION_MARKER)
         .layout(
             UiLayout::default()
@@ -661,14 +687,6 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             inspector_body,
             340.0,
             520.0,
-        ))
-        .child(chrome::panel(
-            DIAGNOSTICS,
-            "Diagnostics",
-            DIAGNOSTICS_BODY,
-            diagnostics_body,
-            640.0,
-            220.0,
         ));
     root.view = Some(UiView {
         size: UiSize::new(view_width.max(1.0), view_height.max(1.0)),
@@ -952,9 +970,7 @@ fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCom
 
 fn toggle_debug_panels(world: &mut World, state: &mut EditorAppState) {
     if state.debug_docked {
-        install_docked_debug_state(world);
-        focus_debug_tab(world);
-        state.status = "Debug panel shown".to_string();
+        show_debug_panel(world, state, 0);
         return;
     }
     let next = {
@@ -994,7 +1010,6 @@ fn save_document(world: &mut World, state: &mut EditorAppState) {
             error
         }
     };
-    rebuild_diagnostics(world, state);
 }
 
 fn save_all(world: &mut World, state: &mut EditorAppState) {
@@ -1015,7 +1030,6 @@ fn save_all(world: &mut World, state: &mut EditorAppState) {
             error
         }
     };
-    rebuild_diagnostics(world, state);
 }
 
 fn undo(world: &mut World, state: &mut EditorAppState) {
@@ -1422,58 +1436,6 @@ fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
     }
 }
 
-fn rebuild_diagnostics(world: &mut World, state: &mut EditorAppState) {
-    let (active, diagnostics) = world
-        .get_resource::<EditorShell>()
-        .map(|shell| (shell.active_id(), shell.diagnostics()))
-        .unwrap_or_default();
-    let signature = format!(
-        "{}|{}|{}",
-        active.map(|id| id.0).unwrap_or(0),
-        state.status,
-        diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic.message.as_str())
-            .collect::<Vec<_>>()
-            .join("|")
-    );
-    if signature == state.diagnostics_signature {
-        return;
-    }
-    state.diagnostics_signature = signature;
-    let Some(list) = ui_entity(world, DIAGNOSTICS_LIST) else {
-        return;
-    };
-    clear_children(world, list);
-    if diagnostics.is_empty() {
-        let row = chrome::list_row("editor_app_diagnostics_ok", "No diagnostics", false);
-        ignit_ui::spawn_subtree(world, &row, list);
-        return;
-    }
-    for (index, diagnostic) in diagnostics.iter().enumerate() {
-        let color = match diagnostic.severity {
-            DiagnosticSeverity::Error => "danger",
-            DiagnosticSeverity::Warning => "warning",
-            DiagnosticSeverity::Info => "text_muted",
-        };
-        let node = UiDocumentNode::new(format!("editor_app_diagnostics_line_{index}"))
-            .layout(
-                UiLayout::row()
-                    .width_full()
-                    .height(22.0)
-                    .padding(4.0)
-                    .shrink(0.0),
-            )
-            .text(diagnostic.message.clone())
-            .style(UiStyle::default().padding_text(UiTextStyle {
-                size: 12.0,
-                color: UiColor::token(color),
-                ..Default::default()
-            }));
-        ignit_ui::spawn_subtree(world, &node, list);
-    }
-}
-
 fn update_tabs(world: &mut World, state: &mut EditorAppState) {
     let (documents, active) = world
         .get_resource::<EditorShell>()
@@ -1736,7 +1698,7 @@ mod tests {
         ignit_ui::init(&mut world);
         let mut dock = UiDockState::default();
         dock.enabled = true;
-        dock.layout = default_layout(false);
+        dock.layout = default_layout();
         dock.host = Some(ROOT.into());
         dock.top_inset = 44.0;
         world.insert_resource(dock);
@@ -1745,7 +1707,7 @@ mod tests {
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);
         let forest = world.get_resource::<UiForest>().unwrap();
-        for id in [OUTLINER, INSPECTOR, DIAGNOSTICS] {
+        for id in [OUTLINER, INSPECTOR] {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
         }
         let viewport = world.get_resource::<UiViewportRect>().unwrap();
@@ -1756,7 +1718,10 @@ mod tests {
 
     #[test]
     fn overlay_layouts_drop_debug_windows() {
-        assert_eq!(mode_layout_path("layout.ron", true), "layout.docked.ron");
+        assert_eq!(
+            mode_layout_path("layout.ron", true),
+            "layout.standalone.ron"
+        );
         assert_eq!(mode_layout_path("layout.ron", false), "layout.overlay.ron");
         let keep = editor_window_ids(false);
         assert!(!keep.contains(&UiId::from("debug_next_perf_window")));
@@ -1812,7 +1777,22 @@ mod tests {
         ignit_ui::init(&mut world);
         let mut dock = UiDockState::default();
         dock.enabled = true;
-        dock.layout = default_layout(true);
+        dock.layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.2,
+            UiDockNode::tabs([OUTLINER]),
+            UiDockNode::split_with(
+                UiDockAxis::Horizontal,
+                0.78,
+                UiDockNode::split_with(
+                    UiDockAxis::Vertical,
+                    0.75,
+                    UiDockNode::viewport(),
+                    UiDockNode::tabs(ignit_debug_ui::EDITOR_PANEL_IDS),
+                ),
+                UiDockNode::tabs([INSPECTOR]),
+            ),
+        ));
         dock.host = Some(ROOT.into());
         dock.top_inset = 44.0;
         world.insert_resource(dock);

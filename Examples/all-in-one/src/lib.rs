@@ -927,17 +927,17 @@ pub fn entrypoint(
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
-        // F1 toggles the debug UI; F2-F6 open panels; Shift+F1/F2 drive the
-        // debug renderer.
-        .add_module(ignit::debug_ui::DebugUiModule::new())
-        // F8 toggles the in-game editor overlay. It opens the AIO scene and
+        // F1 toggles the editor overlay; F2-F6 open its panel windows;
+        // Shift+F1/F2 drive the debug renderer.
+        .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
+        // F1 toggles the in-game editor overlay. It opens the AIO scene and
         // shares the debug panels.
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
                 title: NAME.to_string(),
                 scene_path: Some("Assets/Scenes/procgeo_demo.ron".to_string()),
                 ui_path: None,
-                toggle_key: Some(ignit::winit::keyboard::KeyCode::F8),
+                toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
                 start_visible: false,
                 manage_debug_ui: true,
                 ..Default::default()

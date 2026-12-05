@@ -169,6 +169,23 @@ impl UiDockNode {
         }
     }
 
+    fn focus_window(&mut self, window: &UiId) -> bool {
+        match self {
+            Self::Leaf { window: current } => current.as_ref() == Some(window),
+            Self::Tabs { active, tabs } => {
+                if let Some(index) = tabs.iter().position(|tab| tab == window) {
+                    *active = index;
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Split { first, second, .. } => {
+                first.focus_window(window) || second.focus_window(window)
+            }
+        }
+    }
+
     fn prune_windows(self, keep: &HashSet<UiId>) -> Option<Self> {
         match self {
             Self::Leaf { window: None } => Some(Self::viewport()),
@@ -681,6 +698,11 @@ impl UiDockLayout {
     /// Whether the layout still contains the scene viewport leaf.
     pub fn has_viewport(&self) -> bool {
         self.root.has_viewport()
+    }
+
+    /// Activates the tab containing `window` and returns whether it was found.
+    pub fn focus_window(&mut self, window: &UiId) -> bool {
+        self.root.focus_window(window)
     }
 
     /// Removes windows that are not in `keep` and collapses empty nodes.
