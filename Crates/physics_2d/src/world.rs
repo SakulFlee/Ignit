@@ -14,12 +14,15 @@ use rapier2d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier2d::parry::query::ShapeCastOptions;
 use rapier2d::parry::shape::Shape;
 use rapier2d::prelude::{
-    ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups, InteractionTestMode,
-    PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle,
-    Rotation, SharedShape, Vector,
+    ActiveCollisionTypes, ActiveEvents, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
+    InteractionTestMode, PhysicsWorld, Pose, QueryFilter as RapierQueryFilter, Ray,
+    RigidBodyBuilder, RigidBodyHandle, SharedShape, Vector,
 };
 
 use crate::components::{CharacterController2D, CharacterState2D, Collider2D, RigidBody2D};
+use crate::convert::{
+    from_rapier_point, from_rapier_rotation, to_rapier_point, to_rapier_rotation,
+};
 use crate::events::{CollisionEvent2D, CollisionEventCollector, ContactEvent2D};
 use crate::queries::{Hit2D, Intersection2D, PointProjection2D};
 
@@ -334,7 +337,7 @@ impl PhysicsWorld2D {
             BodyKind::Kinematic => RigidBodyBuilder::kinematic_position_based(),
             BodyKind::Static => RigidBodyBuilder::fixed(),
         }
-        .translation(Vector::new(pose.position.x, pose.position.y))
+        .translation(to_rapier_point(pose.position))
         .rotation(pose.rotation)
         .gravity_scale(body.gravity_scale)
         .linear_damping(body.linear_damping)
@@ -475,8 +478,8 @@ impl PhysicsWorld2D {
         let body = self.world.bodies.get(record.body)?;
 
         Some(PhysicsPose2D::new(
-            Point2::new(body.translation().x, body.translation().y),
-            body.rotation().angle(),
+            from_rapier_point(body.translation()),
+            from_rapier_rotation(*body.rotation()),
         ))
     }
 
@@ -504,8 +507,8 @@ impl PhysicsWorld2D {
             return false;
         };
 
-        body.set_translation(Vector::new(pose.position.x, pose.position.y), true);
-        body.set_rotation(Rotation::new(pose.rotation), true);
+        body.set_translation(to_rapier_point(pose.position), true);
+        body.set_rotation(to_rapier_rotation(pose.rotation), true);
         body.set_linvel(Vector::new(0.0, 0.0), true);
         body.set_angvel(0.0, true);
 
@@ -555,10 +558,7 @@ impl PhysicsWorld2D {
             return false;
         }
 
-        body.set_next_kinematic_position(Pose::new(
-            Vector::new(pose.position.x, pose.position.y),
-            pose.rotation,
-        ));
+        body.set_next_kinematic_position(Pose::new(to_rapier_point(pose.position), pose.rotation));
         true
     }
 
@@ -1031,7 +1031,7 @@ fn body_kind(body: &rapier2d::prelude::RigidBody) -> BodyKind {
 
 /// Converts a Rapier translation and rotation into an engine pose.
 fn engine_pose(translation: Vector, rotation: f32) -> PhysicsPose2D {
-    PhysicsPose2D::new(Point2::new(translation.x, translation.y), rotation)
+    PhysicsPose2D::new(from_rapier_point(translation), rotation)
 }
 
 /// Rotates a 2D vector counter-clockwise by `rotation` radians.
@@ -1130,6 +1130,10 @@ fn collider_builder(collider: &Collider2D) -> Option<ColliderBuilder> {
             .sensor(collider.sensor)
             .friction(collider.friction.max(0.0))
             .restitution(collider.restitution.clamp(0.0, 1.0))
+            // Detect sensors against every body kind. Rapier's default omits
+            // kinematic-fixed pairs, which would hide a fixed trigger from a
+            // kinematic character controller.
+            .active_collision_types(ActiveCollisionTypes::all())
             .active_events(active_events)
             .contact_force_event_threshold(contact_force_threshold),
     )

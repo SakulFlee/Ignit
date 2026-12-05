@@ -204,3 +204,36 @@ impl Renderer2D {
         &self.vertex_buffer
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ignit_2d::Vertex2D;
+
+    #[test]
+    fn uploads_grow_the_vertex_buffer() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer2D::new(&device, wgpu::TextureFormat::Bgra8UnormSrgb);
+
+        let initial = renderer.vertex_capacity;
+        let vertex_bytes = Vertex2D::byte_size() as u64;
+        let count = (initial / vertex_bytes + 32) as usize;
+        let vertices = vec![Vertex2D::new([0.0, 0.0], [1.0; 4]); count];
+
+        renderer.upload(&device, &queue, &vertices);
+
+        assert!(renderer.vertex_capacity > initial);
+        assert!(renderer.vertex_capacity >= vertices.len() as u64 * vertex_bytes);
+    }
+
+    #[test]
+    fn an_empty_upload_keeps_the_buffer() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer2D::new(&device, wgpu::TextureFormat::Bgra8UnormSrgb);
+        let initial = renderer.vertex_capacity;
+
+        renderer.upload(&device, &queue, &[]);
+
+        assert_eq!(renderer.vertex_capacity, initial);
+    }
+}

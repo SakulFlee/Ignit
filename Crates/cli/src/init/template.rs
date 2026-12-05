@@ -138,12 +138,13 @@ fn write_all_in_one_assets(project_dir: &Path) -> Result<()> {
 fn cargo_toml(config: &ProjectConfig) -> String {
     let lib_name = config.project_name.replace('-', "_").to_lowercase();
 
-    // The all-in-one template runs the Rapier 3D exhibit in its physics room,
-    // so its generated project needs the opt-in backend feature.
-    let features = if config.template == "all-in-one" {
-        r#", features = ["physics3d"]"#
-    } else {
-        ""
+    // The all-in-one template runs the Rapier 3D exhibit in its physics room
+    // and minimal-2d showcases the Rapier 2D backend, so both generated
+    // projects need their opt-in backend feature.
+    let features = match config.template.as_str() {
+        "all-in-one" => r#", features = ["physics3d"]"#,
+        "minimal-2d" => r#", features = ["physics2d"]"#,
+        _ => "",
     };
 
     let ignit_dep = match &config.engine_source {
@@ -320,15 +321,21 @@ mod tests {
     }
 
     #[test]
-    fn only_all_in_one_enables_the_physics_backend() {
+    fn templates_enable_their_physics_backend() {
         let mut all_in_one = project_config(EngineSource::Path("/tmp/Ignit".to_string()));
         all_in_one.template = "all-in-one".to_string();
         let content = cargo_toml(&all_in_one);
         assert!(content.contains(r#"features = ["physics3d"]"#));
 
+        let mut minimal_2d = project_config(EngineSource::Path("/tmp/Ignit".to_string()));
+        minimal_2d.template = "minimal-2d".to_string();
+        let content = cargo_toml(&minimal_2d);
+        assert!(content.contains(r#"features = ["physics2d"]"#));
+
         let minimal = cargo_toml(&project_config(EngineSource::Path(
             "/tmp/Ignit".to_string(),
         )));
+        assert!(!minimal.contains("physics2d"));
         assert!(!minimal.contains("physics3d"));
     }
 
