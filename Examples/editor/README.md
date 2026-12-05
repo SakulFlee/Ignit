@@ -22,3 +22,5 @@ cargo run
   standalone editor, or toggles the floating debug panels in overlay mode.
 - The standalone editor docks all five debug panels (Performance, Console,
   Rendering, Animation, ECS) as bottom tabs next to Diagnostics.
+- On Android and iOS the hidden editor shows a touch `Editor` button; the
+  templates use the same toggle path as `F8` on desktop.

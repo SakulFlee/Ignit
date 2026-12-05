@@ -42,6 +42,8 @@ const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
 const DEBUG_ROOT: &str = "debug_next_root";
+const MOBILE_ROOT: &str = "editor_app_mobile_root";
+const MOBILE_TOGGLE: &str = "editor_app_mobile_toggle";
 
 /// Configuration for the unified editor application.
 #[derive(Clone, Debug)]
@@ -193,10 +195,17 @@ impl Module for EditorAppModule {
             self.settings.view_width.max(1.0),
             self.settings.view_height.max(1.0),
         );
-        UiBuilder::new()
-            .root(root)
-            .build(ecs)
-            .expect("editor chrome should build");
+        let mobile = is_mobile().then(|| {
+            build_mobile_root(
+                self.settings.view_width.max(1.0),
+                self.settings.view_height.max(1.0),
+            )
+        });
+        let mut builder = UiBuilder::new().root(root);
+        if let Some(mobile) = mobile {
+            builder = builder.root(mobile);
+        }
+        builder.build(ecs).expect("editor chrome should build");
 
         if debug_docked {
             adopt_debug_panels(ecs);
@@ -207,6 +216,7 @@ impl Module for EditorAppModule {
         let mut debug_was_visible = None;
         if !self.settings.start_visible {
             set_node_visible(ecs, ROOT, false);
+            set_node_visible(ecs, MOBILE_ROOT, true);
             ecs.insert_resource(UiViewportRect::default());
         } else if !debug_docked
             && self.settings.manage_debug_ui
@@ -287,8 +297,15 @@ impl UiSystem for EditorAppSystem {
             state.toggle_was_pressed = pressed;
         }
         if !state.visible {
-            world.insert_resource(state);
-            return;
+            let mobile_requested = events.iter().any(
+                |event| matches!(event, UiEvent::Click { id, .. } if id.as_str() == MOBILE_TOGGLE),
+            );
+            if mobile_requested {
+                set_editor_visible(world, &mut state, true, self.manage_debug_ui);
+            } else {
+                world.insert_resource(state);
+                return;
+            }
         }
         if state.debug_docked {
             hide_debug_root(world);
@@ -620,6 +637,35 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
     root.view = Some(UiView {
         size: UiSize::new(view_width.max(1.0), view_height.max(1.0)),
         order: 10,
+        ..Default::default()
+    });
+    root
+}
+
+fn is_mobile() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+/// Touch-friendly button shown while the editor overlay is hidden on mobile.
+fn build_mobile_root(view_width: f32, view_height: f32) -> UiDocumentNode {
+    let mut root = UiDocumentNode::new(MOBILE_ROOT)
+        .layout(UiLayout::row().width_full().height_full())
+        .style(UiStyle::default().visible(false))
+        .child(
+            UiDocumentNode::new("editor_app_mobile_bar")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height_full()
+                        .padding(12.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Start),
+                )
+                .child(chrome::button(MOBILE_TOGGLE, "Editor")),
+        );
+    root.view = Some(UiView {
+        size: UiSize::new(view_width.max(1.0), view_height.max(1.0)),
+        order: 30,
         ..Default::default()
     });
     root
@@ -1485,6 +1531,7 @@ fn set_editor_visible(
 ) {
     state.visible = visible;
     set_node_visible(world, ROOT, visible);
+    set_node_visible(world, MOBILE_ROOT, !visible);
     if let Some(mut dock) = world.get_resource_mut::<UiDockState>() {
         dock.enabled = visible;
     }
