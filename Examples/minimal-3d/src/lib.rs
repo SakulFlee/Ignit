@@ -44,13 +44,13 @@ pub fn entrypoint(
     match App::new()
         .add_module(ignit::ui_render::UiRenderModule::new(ui_text))
         .add_module(GameModule)
-        .add_module(ignit::debug_ui::DebugUiModule::new())
+        .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
                 title: NAME.to_string(),
                 scene_path: None,
                 ui_path: None,
-                toggle_key: Some(ignit::winit::keyboard::KeyCode::F8),
+                toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
                 start_visible: false,
                 manage_debug_ui: true,
                 ..Default::default()

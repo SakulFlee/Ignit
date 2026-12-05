@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 cgmath = { workspace = true }
+log = { workspace = true }
 winit = { workspace = true }
 wgpu = { workspace = true }
 

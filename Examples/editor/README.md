@@ -10,17 +10,16 @@ cargo run
 ```
 
 - The document tabs at the top switch the active document.
-- The outliner, inspector, and diagnostics are shared across both types.
+- The outliner and inspector are shared across both types.
 - Scene documents render in the central 3D viewport: click to pick, left-drag
   to pan, right-drag to orbit, press `F` to focus the selected object, and use
   the wheel to zoom.
 - UI documents render in the same viewport: click to select, drag to move or
   resize, alt-drag to pan, and use the wheel to zoom the canvas.
 - Undo/redo history is per document, so switching tabs never mixes histories.
-- `F8` toggles the editor overlay in the editor example and in the templates.
-  The toolbar `Debug` button shows the debug panels on demand; overlay mode no
-  longer opens them automatically.
-- The standalone editor docks all five debug panels (Performance, Console,
-  Rendering, Animation, ECS) as bottom tabs next to Diagnostics.
-- On Android and iOS the hidden editor shows a touch `Editor` button; the
-  templates use the same toggle path as `F8` on desktop.
+- `F1` toggles the editor overlay in the editor example and in the templates.
+- `F2`–`F6` open the optional Performance, Console, Rendering, Animation, and
+  ECS windows. They start closed and dock next to the Outliner and Inspector.
+- There is no separate Diagnostics panel; load/save failures post notifications
+  and are written to the Console log.
+- On Android and iOS the hidden editor shows a touch `Editor` button.

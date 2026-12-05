@@ -92,6 +92,7 @@ const CHART_STYLES: [UiGraphStyle; 4] = [
 pub struct DebugUiModule {
     toggle_key: KeyCode,
     allow_in_release: bool,
+    toggle_enabled: bool,
 }
 
 impl Default for DebugUiModule {
@@ -105,11 +106,20 @@ impl DebugUiModule {
         Self {
             toggle_key: KeyCode::F1,
             allow_in_release: false,
+            toggle_enabled: true,
         }
     }
 
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = key;
+        self
+    }
+
+    /// Disables the debug overlay's own toggle and F1-F7 shortcuts.
+    ///
+    /// Use when a host (for example the editor) owns panel visibility.
+    pub fn without_toggle(mut self) -> Self {
+        self.toggle_enabled = false;
         self
     }
 
@@ -182,11 +192,13 @@ impl Module for DebugUiModule {
             mobile,
         });
 
-        vec![
-            Box::new(crate::DebugUiToggleSystem::new()),
-            Box::new(crate::DebugUiCursorSync::new()),
-            crate::sys_sync_timings_history.into_system(),
-        ]
+        let mut systems: Vec<Box<dyn System>> = Vec::new();
+        if self.toggle_enabled {
+            systems.push(Box::new(crate::DebugUiToggleSystem::new()));
+        }
+        systems.push(Box::new(crate::DebugUiCursorSync::new()));
+        systems.push(crate::sys_sync_timings_history.into_system());
+        systems
     }
 
     fn ui_systems(&self, ecs: &mut World) -> Vec<Box<dyn UiSystem>> {

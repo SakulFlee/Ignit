@@ -2047,6 +2047,7 @@ dependencies = [
  "ignit_scene_editor",
  "ignit_ui",
  "ignit_ui_editor",
+ "log",
  "wgpu",
 ]
 
