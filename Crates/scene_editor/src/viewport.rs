@@ -130,10 +130,19 @@ impl SceneViewport {
             let material_spec = scene.materials.get(&entity.material).cloned();
             if let Some(index) = previous.iter().position(|model| {
                 model.id == entity.id
-                    && model.descriptor == *entity
+                    && model.descriptor.shape == entity.shape
                     && model.material == material_spec
             }) {
-                next.push(previous.remove(index));
+                // Transform-only edits keep the existing realization and just
+                // move its instance. This avoids entity churn while dragging a
+                // position field and keeps picking/selection stable.
+                let mut model = previous.remove(index);
+                let mut instances = ModelInstances::new();
+                instances.add_instance(transform);
+                let _ = world.attach_component(&model.entity, instances);
+                let _ = world.attach_component(&model.entity, ModelDirty(true));
+                model.descriptor = entity.clone();
+                next.push(model);
                 continue;
             }
             if let Some(index) = previous.iter().position(|model| model.id == entity.id) {
@@ -823,6 +832,44 @@ mod tests {
         for entity in &models {
             assert!(next_models.contains(entity));
         }
+        assert_eq!(
+            world
+                .get_component_store::<LightDescriptor>()
+                .unwrap()
+                .dense,
+            lights.as_slice()
+        );
+    }
+
+    #[test]
+    fn moving_an_entity_updates_its_preview_instance() {
+        let mut world = World::new();
+        let mut viewport = SceneViewport::default();
+        let scene = test_scene("a");
+        viewport.sync(&mut world, &scene, 1);
+        let before = world
+            .get_component_store::<ModelDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+        let lights = world
+            .get_component_store::<LightDescriptor>()
+            .unwrap()
+            .dense
+            .clone();
+
+        let mut moved = scene.clone();
+        moved.entities[0].transform.position[0] = 3.0;
+        viewport.sync(&mut world, &moved, 2);
+
+        let store = world.get_component_store::<ModelDescriptor>().unwrap();
+        let after = store.dense.clone();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after, before);
+        let instances_store = world.get_component_store::<ModelInstances>().unwrap();
+        let instances = instances_store.get_component(after[0]).unwrap();
+        let x = instances.0.values().next().unwrap().position.x;
+        assert!((x - 3.0).abs() < 1.0e-5);
         assert_eq!(
             world
                 .get_component_store::<LightDescriptor>()

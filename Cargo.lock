@@ -2035,6 +2035,7 @@ dependencies = [
 name = "ignit_editor_app"
 version = "1.7.0"
 dependencies = [
+ "cgmath",
  "ignit-winit",
  "ignit_app",
  "ignit_debug_ui",

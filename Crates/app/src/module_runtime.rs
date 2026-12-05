@@ -316,6 +316,9 @@ pub struct ModuleRuntime {
     /// Last render scale applied to the renderer, used to detect manual or
     /// adaptive changes between rows.
     last_applied_render_scale: Option<f32>,
+    /// Camera aspect overridden by an inset scene viewport, restored when the
+    /// viewport returns to the full surface.
+    scene_viewport_saved_aspect: Option<(ignit_ecs::Entity, f32)>,
     /// GPU timestamp generation seen at the previous CSV row, used to mark
     /// stalled timestamp readbacks.
     last_window_gpu_timestamp_generation: Option<u64>,
@@ -422,6 +425,7 @@ impl ModuleRuntime {
             overlay_detail: Vec::new(),
             capture_changes: CaptureChanges::default(),
             last_applied_render_scale: None,
+            scene_viewport_saved_aspect: None,
             // Start at generation zero so a capture that never receives a
             // sample marks its first window as stale instead of assuming the
             // zeroed GPU columns are real measurements.
@@ -678,12 +682,12 @@ impl ModuleRuntime {
             .get_resource::<SceneViewport>()
             .map(|viewport| *viewport)
             .unwrap_or_default();
+        let inset = viewport.valid
+            && !viewport.is_full(surface_width, surface_height)
+            && viewport.width > 0.0
+            && viewport.height > 0.0;
 
         if let Some(renderer) = self.renderer.as_mut() {
-            let inset = viewport.valid
-                && !viewport.is_full(surface_width, surface_height)
-                && viewport.width > 0.0
-                && viewport.height > 0.0;
             renderer.set_scene_viewport(inset.then(|| {
                 ignit_renderer::SceneViewportRect::new(
                     viewport.x.round().max(0.0) as u32,
@@ -695,13 +699,35 @@ impl ModuleRuntime {
             renderer.set_viewport_background(viewport.background);
         }
 
-        if viewport.valid
-            && !viewport.is_full(surface_width, surface_height)
-            && let Some(aspect) = viewport.aspect()
-            && let Some(active) = self.ecs_world.get_resource::<ActiveCamera>().map(|a| a.0)
+        if inset {
+            let Some(aspect) = viewport.aspect() else {
+                return;
+            };
+            let Some(active) = self.ecs_world.get_resource::<ActiveCamera>().map(|a| a.0) else {
+                return;
+            };
+            if self
+                .scene_viewport_saved_aspect
+                .is_none_or(|(saved, _)| saved != active)
+            {
+                let store = self.ecs_world.get_component_store::<CameraDescriptor>();
+                let current = store
+                    .as_ref()
+                    .and_then(|store| store.get_component(active.index))
+                    .map(|descriptor| descriptor.aspect);
+                if let Some(current) = current {
+                    self.scene_viewport_saved_aspect = Some((active, current));
+                }
+            }
+            if let Some(store) = self.ecs_world.get_component_store_mut::<CameraDescriptor>()
+                && let Some(descriptor) = store.get_mut_store().get_component_mut(active.index)
+                && (descriptor.aspect - aspect).abs() > 1.0e-4
+            {
+                descriptor.aspect = aspect;
+            }
+        } else if let Some((entity, aspect)) = self.scene_viewport_saved_aspect.take()
             && let Some(store) = self.ecs_world.get_component_store_mut::<CameraDescriptor>()
-            && let Some(descriptor) = store.get_mut_store().get_component_mut(active.index)
-            && (descriptor.aspect - aspect).abs() > 1.0e-4
+            && let Some(descriptor) = store.get_mut_store().get_component_mut(entity.index)
         {
             descriptor.aspect = aspect;
         }

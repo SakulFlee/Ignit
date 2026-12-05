@@ -18,8 +18,8 @@ cargo run
   resize, alt-drag to pan, and use the wheel to zoom the canvas.
 - Undo/redo history is per document, so switching tabs never mixes histories.
 - `F8` toggles the editor overlay in the editor example and in the templates.
-  The toolbar `Debug` button selects the docked Performance tab in the
-  standalone editor, or toggles the floating debug panels in overlay mode.
+  The toolbar `Debug` button shows the debug panels on demand; overlay mode no
+  longer opens them automatically.
 - The standalone editor docks all five debug panels (Performance, Console,
   Rendering, Animation, ECS) as bottom tabs next to Diagnostics.
 - On Android and iOS the hidden editor shows a touch `Editor` button; the

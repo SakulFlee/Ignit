@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use ignit_app::input::InputButton;
-use ignit_app::{Module, UiSystem};
+use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::{ActiveCamera, InputSnapshot};
+use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents, InputSnapshot};
 use ignit_editor::{
     Diagnostic, DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument, EditorProject,
     EditorShell, PropertyDescriptor, PropertyKind, Selection,
@@ -101,8 +101,10 @@ pub struct EditorAppState {
     pub visible: bool,
     toggle_was_pressed: bool,
     saved_camera: Option<Entity>,
-    debug_was_visible: Option<bool>,
+    saved_camera_aspect: Option<f32>,
     debug_docked: bool,
+    restore_grab: Option<bool>,
+    saved_render: Option<(f32, bool)>,
 }
 
 impl Default for EditorAppState {
@@ -127,8 +129,10 @@ impl Default for EditorAppState {
             visible: true,
             toggle_was_pressed: false,
             saved_camera: None,
-            debug_was_visible: None,
+            saved_camera_aspect: None,
             debug_docked: false,
+            restore_grab: None,
+            saved_render: None,
         }
     }
 }
@@ -213,21 +217,11 @@ impl Module for EditorAppModule {
         }
 
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
-        let mut debug_was_visible = None;
+        let saved_camera_aspect = saved_camera.and_then(|camera| camera_aspect(ecs, camera));
         if !self.settings.start_visible {
             set_node_visible(ecs, ROOT, false);
             set_node_visible(ecs, MOBILE_ROOT, true);
             ecs.insert_resource(UiViewportRect::default());
-        } else if !debug_docked
-            && self.settings.manage_debug_ui
-            && let Some(mut debug) = ecs.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
-        {
-            debug_was_visible = Some(debug.next_visible);
-            debug.next_visible = true;
-            debug.visible = true;
-        }
-        if self.settings.start_visible && !debug_docked {
-            set_debug_layer(ecs, true);
         }
 
         ecs.insert_resource(EditorAppState {
@@ -237,23 +231,29 @@ impl Module for EditorAppModule {
             visible: self.settings.start_visible,
             debug_docked,
             saved_camera,
-            debug_was_visible,
+            saved_camera_aspect,
             ..Default::default()
         });
+        if self.settings.start_visible {
+            let mut state = ecs
+                .get_resource::<EditorAppState>()
+                .map(|state| (*state).clone())
+                .unwrap_or_default();
+            set_editor_visible(ecs, &mut state, true);
+            ecs.insert_resource(state);
+        }
         Vec::new()
     }
 
     fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
         vec![Box::new(EditorAppSystem {
             toggle_key: self.settings.toggle_key,
-            manage_debug_ui: self.settings.manage_debug_ui,
         })]
     }
 }
 
 struct EditorAppSystem {
     toggle_key: Option<KeyCode>,
-    manage_debug_ui: bool,
 }
 
 impl UiSystem for EditorAppSystem {
@@ -292,7 +292,7 @@ impl UiSystem for EditorAppSystem {
                 .unwrap_or(false);
             if pressed && !state.toggle_was_pressed {
                 let next = !state.visible;
-                set_editor_visible(world, &mut state, next, self.manage_debug_ui);
+                set_editor_visible(world, &mut state, next);
             }
             state.toggle_was_pressed = pressed;
         }
@@ -301,14 +301,26 @@ impl UiSystem for EditorAppSystem {
                 |event| matches!(event, UiEvent::Click { id, .. } if id.as_str() == MOBILE_TOGGLE),
             );
             if mobile_requested {
-                set_editor_visible(world, &mut state, true, self.manage_debug_ui);
+                set_editor_visible(world, &mut state, true);
             } else {
+                if let Some(mut dock) = world.get_resource_mut::<UiDockState>() {
+                    dock.enabled = false;
+                }
+                set_node_visible(world, ROOT, false);
+                set_node_visible(world, MOBILE_ROOT, true);
+                set_debug_layer(world, false);
+                world.insert_resource(UiViewportRect::default());
                 world.insert_resource(state);
                 return;
             }
         }
         if state.debug_docked {
             hide_debug_root(world);
+        } else {
+            let debug_visible = world
+                .get_resource::<ignit_debug_ui::state::DebugUiState>()
+                .is_some_and(|debug| debug.visible || debug.next_visible);
+            set_debug_layer(world, debug_visible);
         }
 
         handle_shortcuts(world, &mut state, &input);
@@ -1523,12 +1535,7 @@ fn ui_entity(world: &World, id: &str) -> Option<Entity> {
 }
 
 /// Shows or hides the editor overlay and restores the game camera when hidden.
-fn set_editor_visible(
-    world: &mut World,
-    state: &mut EditorAppState,
-    visible: bool,
-    manage_debug_ui: bool,
-) {
+fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bool) {
     state.visible = visible;
     set_node_visible(world, ROOT, visible);
     set_node_visible(world, MOBILE_ROOT, !visible);
@@ -1539,22 +1546,42 @@ fn set_editor_visible(
         if state.saved_camera.is_none() {
             state.saved_camera = world.get_resource::<ActiveCamera>().map(|active| active.0);
         }
+        if let Some(camera) = state.saved_camera
+            && state.saved_camera_aspect.is_none()
+        {
+            state.saved_camera_aspect = camera_aspect(world, camera);
+        }
+        if state.restore_grab.is_none() {
+            state.restore_grab = world.get_resource::<CursorGrabState>().map(|state| state.0);
+        }
+        if state.saved_render.is_none()
+            && let Some(settings) = world.get_resource::<RenderSettings>()
+        {
+            state.saved_render = Some((settings.render_scale, settings.adaptive_render_scale));
+        }
+        if let Some(mut settings) = world.get_resource_mut::<RenderSettings>() {
+            settings.adaptive_render_scale = false;
+        }
+        set_cursor_grabbed(world, false);
         state.scene_view.activate_camera(world);
         if state.debug_docked {
             install_docked_debug_state(world);
-        } else if manage_debug_ui
-            && let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
-        {
-            if state.debug_was_visible.is_none() {
-                state.debug_was_visible = Some(debug.next_visible);
-            }
-            debug.next_visible = true;
-            debug.visible = true;
         }
-        set_debug_layer(world, manage_debug_ui && !state.debug_docked);
     } else {
         if let Some(camera) = state.saved_camera {
             world.insert_resource(ActiveCamera(camera));
+            if let Some(aspect) = state.saved_camera_aspect {
+                set_camera_aspect(world, camera, aspect);
+            }
+        }
+        if state.restore_grab.take().is_some_and(|grabbed| grabbed) {
+            set_cursor_grabbed(world, true);
+        }
+        if let Some((scale, adaptive)) = state.saved_render.take()
+            && let Some(mut settings) = world.get_resource_mut::<RenderSettings>()
+        {
+            settings.render_scale = scale;
+            settings.adaptive_render_scale = adaptive;
         }
         world.insert_resource(UiViewportRect::default());
         if state.debug_docked {
@@ -1564,14 +1591,37 @@ fn set_editor_visible(
                 debug.visible = false;
             }
             hide_debug_root(world);
-        } else if let Some(previous) = state.debug_was_visible.take()
-            && let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>()
-        {
-            debug.next_visible = previous;
-            debug.visible = previous;
         }
-        set_debug_layer(world, false);
     }
+}
+
+fn set_cursor_grabbed(world: &mut World, grabbed: bool) {
+    if let Some(mut state) = world.get_resource_mut::<CursorGrabState>() {
+        state.0 = grabbed;
+    }
+    if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
+        events.0.push(EngineEvent::CursorGrabbed(grabbed));
+        events.0.push(EngineEvent::CursorVisible(!grabbed));
+    }
+}
+
+fn camera_aspect(world: &World, entity: Entity) -> Option<f32> {
+    world
+        .get_component_store::<ignit_ecs_bridge::CameraDescriptor>()
+        .and_then(|store| {
+            store
+                .get_component(entity.index)
+                .map(|descriptor| descriptor.aspect)
+        })
+}
+
+fn set_camera_aspect(world: &mut World, entity: Entity, aspect: f32) {
+    if let Some(store) = world.get_component_store_mut::<ignit_ecs_bridge::CameraDescriptor>()
+        && let Some(descriptor) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        descriptor.aspect = aspect;
+    }
+    let _ = world.attach_component(&entity, ignit_ecs_bridge::CameraDirty(true));
 }
 
 fn set_node_visible(world: &mut World, id: &str, visible: bool) {
@@ -1608,6 +1658,7 @@ fn set_debug_layer(world: &mut World, active: bool) {
         && let Some(view) = store.get_mut_store().get_component_mut(entity.index)
     {
         view.order = if active { 20 } else { 0 };
+        view.offset.y = if active { 44.0 } else { 0.0 };
     }
 }
 
@@ -1679,6 +1730,91 @@ mod tests {
         assert!(viewport.valid);
         assert!(viewport.width > 0.0);
         assert!(viewport.height > 0.0);
+    }
+
+    #[test]
+    fn hide_restores_the_game_camera_aspect() {
+        use ignit_ecs_bridge::CameraDescriptor;
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let camera = world.spawn_entity();
+        world
+            .attach_component(
+                &camera,
+                CameraDescriptor {
+                    label: "game".into(),
+                    aspect: 1.5,
+                    fovy: cgmath::Rad(45_f32.to_radians()),
+                    projection_mode: Default::default(),
+                    ortho_height: 10.0,
+                    near: 0.1,
+                    far: 100.0,
+                    global_gamma: 2.2,
+                },
+            )
+            .unwrap();
+        world.insert_resource(ActiveCamera(camera));
+        let mut state = EditorAppState {
+            saved_camera: Some(camera),
+            saved_camera_aspect: Some(1.5),
+            ..Default::default()
+        };
+
+        set_editor_visible(&mut world, &mut state, true);
+        set_editor_visible(&mut world, &mut state, false);
+
+        assert_eq!(world.get_resource::<ActiveCamera>().unwrap().0, camera);
+        let aspect = world
+            .get_component_store::<CameraDescriptor>()
+            .unwrap()
+            .get_component(camera.index)
+            .unwrap()
+            .aspect;
+        assert!((aspect - 1.5).abs() < 1.0e-6);
+        assert!(!world.get_resource::<UiViewportRect>().unwrap().valid);
+    }
+
+    #[test]
+    fn debug_panels_join_the_bottom_tab_group() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout(true);
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+
+        let mut root = build_root(1440.0, 900.0);
+        for id in ignit_debug_ui::EDITOR_PANEL_IDS {
+            root.children.push(
+                UiDocumentNode::new(id)
+                    .layout(UiLayout::default().absolute().size(200.0, 150.0))
+                    .widget(ignit_ui::UiWidgetSpec::FloatingWindow {
+                        title: id.to_string(),
+                        open: true,
+                    })
+                    .style(UiStyle::default().class("panel")),
+            );
+        }
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let docked = world.get_component_store::<ignit_ui::UiDocked>().unwrap();
+        for id in ignit_debug_ui::EDITOR_PANEL_IDS {
+            let entity = forest
+                .find(&id.into())
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(
+                docked.get_component(entity.index).is_some(),
+                "{id} was not docked"
+            );
+        }
+        let viewport = world.get_resource::<UiViewportRect>().unwrap();
+        assert!(viewport.valid && viewport.height < 900.0);
     }
 
     #[test]
