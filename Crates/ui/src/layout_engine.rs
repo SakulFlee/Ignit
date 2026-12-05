@@ -497,6 +497,7 @@ impl UiLayoutEngine {
                     z_index.saturating_mul(1000) + 100_000 + widget.raise
                 }
                 crate::widgets::UiWidgetSpec::Modal { .. } => z_index + 1_000_000,
+                crate::widgets::UiWidgetSpec::Menu { open: true } => z_index + 300_000,
                 crate::widgets::UiWidgetSpec::Dropdown { open: true, .. } => z_index + 200,
                 // Tab labels sit directly above their content panels. Keep
                 // them above panel shadows/borders that could paint over the
