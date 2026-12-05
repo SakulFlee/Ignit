@@ -96,8 +96,7 @@ release:windows:aarch64:
         - .cargo/registry/index
         - .cargo/registry/cache
         - .cargo/git/db
-    - key:
-        prefix: xwin
+    - key: xwin
       paths:
         - .xwin-cache
   script:
@@ -189,8 +188,7 @@ release:android:
         - .cargo/registry/index
         - .cargo/registry/cache
         - .cargo/git/db
-    - key:
-        prefix: android-sdk
+    - key: android-sdk
       paths:
         - .cache/Ignit/android-sdk
         - .gradle
