@@ -470,6 +470,67 @@ impl UiTheme {
                 ..Default::default()
             },
         );
+        classes.insert(
+            "menu_bar_button".into(),
+            UiStyleClass {
+                style: UiStylePatch {
+                    radius: Some(UiCorners::all(6.0)),
+                    ..Default::default()
+                },
+                states: UiStateStyles {
+                    hovered: Some(UiStylePatch {
+                        background: Some(UiColor::token("surface_alt")),
+                        ..Default::default()
+                    }),
+                    pressed: Some(UiStylePatch {
+                        background: Some(UiColor::token("accent")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            },
+        );
+        classes.insert(
+            "menu_bar_button_open".into(),
+            UiStyleClass {
+                style: UiStylePatch {
+                    background: Some(UiColor::token("surface_alt")),
+                    radius: Some(UiCorners::all(6.0)),
+                    ..Default::default()
+                },
+                states: UiStateStyles {
+                    hovered: Some(UiStylePatch {
+                        background: Some(UiColor::token("accent_hover")),
+                        ..Default::default()
+                    }),
+                    pressed: Some(UiStylePatch {
+                        background: Some(UiColor::token("accent")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            },
+        );
+        classes.insert(
+            "menu_item".into(),
+            UiStyleClass {
+                style: UiStylePatch {
+                    radius: Some(UiCorners::all(5.0)),
+                    ..Default::default()
+                },
+                states: UiStateStyles {
+                    hovered: Some(UiStylePatch {
+                        background: Some(UiColor::token("surface_alt")),
+                        ..Default::default()
+                    }),
+                    pressed: Some(UiStylePatch {
+                        background: Some(UiColor::token("accent")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            },
+        );
 
         Self {
             name: "dark".into(),

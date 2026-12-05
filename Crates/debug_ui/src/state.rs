@@ -392,6 +392,12 @@ pub struct DebugUiState {
     shortcut_was_pressed: [bool; 7],
     /// Whether the shortcut help window is open.
     pub help_visible: bool,
+    /// Whether a host owns the overlay root's visibility.
+    ///
+    /// The editor adopts the panel windows into its own dock and keeps the
+    /// overlay toolbar hidden, so the debug system must not show the root just
+    /// because `next_visible` is set for panel refreshes.
+    pub root_managed: bool,
 }
 
 impl DebugUiState {
@@ -424,6 +430,7 @@ impl DebugUiState {
             next_toggle_was_pressed: false,
             shortcut_was_pressed: [false; 7],
             help_visible: false,
+            root_managed: false,
         }
     }
 

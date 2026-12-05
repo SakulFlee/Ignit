@@ -143,6 +143,7 @@ pub fn update(world: &mut World) {
         bar.synced_revision = bar.revision;
         bar.open_synced = None;
     }
+    apply_bar_styles(world, &bar);
     if bar.open != bar.open_synced {
         clear_popups(world, &mut bar);
         bar.open_synced = bar.open.clone();
@@ -151,6 +152,49 @@ pub fn update(world: &mut World) {
         build_popups(world, &mut bar);
     }
     world.insert_resource(bar);
+}
+
+/// Applies the open/closed state to the bar buttons without rebuilding them.
+///
+/// Rebuilding would drop the computed rectangles `build_popups` reads for its
+/// anchor, so only the class list changes here.
+fn apply_bar_styles(world: &mut World, bar: &UiMenuBar) {
+    let open = bar.open.as_ref().and_then(|path| path.first().copied());
+    for (index, entity) in bar.bar_buttons.iter().enumerate() {
+        let class = if open == Some(index) {
+            "menu_bar_button_open"
+        } else {
+            "menu_bar_button"
+        };
+        set_class(world, *entity, class);
+    }
+}
+
+fn set_class(world: &mut World, entity: Entity, class: &str) {
+    let changed = {
+        let Some(store) = world.get_component_store_mut::<UiStyle>() else {
+            return;
+        };
+        let Some(style) = store.get_mut_store().get_component_mut(entity.index) else {
+            return;
+        };
+        if style.classes.len() == 1 && style.classes[0] == class {
+            false
+        } else {
+            style.classes.clear();
+            style.classes.push(class.to_string());
+            true
+        }
+    };
+    if changed && let Some(store) = world.get_component_store_mut::<crate::node::UiDirty>() {
+        let store = store.get_mut_store();
+        let next = store
+            .get_component(entity.index)
+            .copied()
+            .unwrap_or_default()
+            | crate::node::UiDirty::PAINT;
+        store.attach(entity.index, next);
+    }
 }
 
 fn interact(world: &World, bar: &mut UiMenuBar, input: &UiInputState, events: &[UiEvent]) {
@@ -191,6 +235,18 @@ fn interact(world: &World, bar: &mut UiMenuBar, input: &UiInputState, events: &[
             }
             _ => {}
         }
+    }
+    // Submenus expand as soon as the pointer rests on their row. Top-level
+    // menus do not switch on hover; only the open popup's rows react.
+    if bar.open.is_some()
+        && let Some(hit) = crate::input::hit_test(world, input.pointer)
+        && let Some(path) = item_path(hit.id.as_str())
+        && let Some(open) = bar.open.as_ref()
+        && path.len() > open.len()
+        && path.starts_with(open)
+        && item_at(&bar.menus, &path).is_some_and(UiMenuItem::is_submenu)
+    {
+        bar.open = Some(path);
     }
     if input.key_pressed(crate::input::UiKey::Escape) {
         bar.open = None;
@@ -267,7 +323,7 @@ fn rebuild_bar(world: &mut World, bar: &mut UiMenuBar) {
                 label: menu.title.clone(),
             })
             .focusable()
-            .style(UiStyle::default().class("panel"))
+            .style(UiStyle::default().class("menu_bar_button"))
             .child(
                 UiDocumentNode::new(format!("{id}_label"))
                     .text(menu.title.clone())
@@ -348,7 +404,7 @@ fn build_popups(world: &mut World, bar: &mut UiMenuBar) {
                 )
                 .focusable()
                 .style(if item.enabled {
-                    UiStyle::default().class("panel")
+                    UiStyle::default().class("menu_item")
                 } else {
                     UiStyle::default().padding_text(UiTextStyle {
                         color: UiColor::token("text_muted"),
@@ -520,6 +576,38 @@ mod tests {
         let forest = world.get_resource::<UiForest>().unwrap();
         assert!(forest.find(&"__ui_menu_popup_0".into()).is_some());
         assert!(forest.find(&"__ui_menu_item_0_0".into()).is_some());
+    }
+
+    #[test]
+    fn hovering_a_submenu_row_expands_it() {
+        let mut world = menu_world();
+        world
+            .get_resource_mut::<ignit_ecs::Events<UiEvent>>()
+            .unwrap()
+            .send(UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UiId::from("__ui_menu_button_0"),
+            });
+        update(&mut world);
+        let mut text = UiFallbackTextMeasure;
+        crate::update(&mut world, &mut text);
+
+        let (point, rect) = {
+            let forest = world.get_resource::<UiForest>().unwrap();
+            let entity = forest.find(&"__ui_menu_item_0_1".into()).unwrap();
+            let computed = world.get_component_store::<UiComputed>().unwrap();
+            let rect = computed.get_component(entity.index).unwrap().rect;
+            (
+                UiPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
+                rect,
+            )
+        };
+        assert!(rect.width > 0.0 && rect.height > 0.0);
+        world.get_resource_mut::<UiInputState>().unwrap().pointer = point;
+        update(&mut world);
+
+        let forest = world.get_resource::<UiForest>().unwrap();
+        assert!(forest.find(&"__ui_menu_popup_0_1".into()).is_some());
     }
 
     #[test]
