@@ -20,7 +20,7 @@ jobs:
   desktop:
     runs-on: ubuntu-latest
     container:
-      image: forgejo.sakul-flee.de/sakulflee/ignit-ci-build-image:latest
+      image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
     strategy:
       fail-fast: false
       matrix:
@@ -39,9 +39,8 @@ jobs:
       CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
       AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
     steps:
-      - name: Checkout (GitHub)
-        uses: actions/checkout@v7
-      - name: Cache cargo registry (GitHub)
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry
         uses: actions/cache@v6
         with:
           path: |
@@ -51,7 +50,7 @@ jobs:
           key: cargo-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             cargo-${{ matrix.target }}-
-      - name: Cache sccache (GitHub)
+      - name: Cache sccache
         uses: actions/cache@v6
         with:
           path: /root/.cache/sccache
@@ -180,9 +179,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # This workflow only runs on GitHub; Forgejo uses release-shared.yml.
   ios:
-    if: github.server_url == 'https://github.com'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -207,14 +204,13 @@ jobs:
   android:
     runs-on: ubuntu-latest
     container:
-      image: forgejo.sakul-flee.de/sakulflee/ignit-ci-build-image:latest
+      image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
     env:
       RUSTC_WRAPPER: sccache
       CARGO_INCREMENTAL: "0"
       SCCACHE_CACHE_SIZE: 10G
     steps:
-      - name: Checkout (GitHub)
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
       - name: Ensure Android build prerequisites
         run: |
           if ! command -v javac >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
@@ -335,7 +331,7 @@ jobs:
       - android
     runs-on: ubuntu-latest
     container:
-      image: forgejo.sakul-flee.de/sakulflee/ignit-ci-build-image:latest
+      image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
     steps:
       - uses: actions/checkout@v7
       - name: Download artifacts

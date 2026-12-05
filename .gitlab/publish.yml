@@ -1,0 +1,46 @@
+# Dry-run the crates.io publish for the whole workspace. This gates the
+# release: no GitLab release is created if packaging or verification fails.
+release:crates-verify:
+  stage: build
+  extends: .linux-medium
+  timeout: 90m
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+    - if: $CI_PIPELINE_SOURCE == "web" && $RELEASE_VERSION != ""
+  needs:
+    - job: release:validate
+      artifacts: true
+  cache:
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-registry
+      paths:
+        - .cargo/registry/index
+        - .cargo/registry/cache
+        - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-target-publish
+      paths:
+        - target
+  script:
+    - DRY_RUN=1 bash .ci/publish-crates.sh
+
+# Publish after the GitLab release was created. Publishing is permanent, so
+# this only runs on tags, with the protected CARGO_REGISTRY_TOKEN, and never
+# concurrently. A failed or rate-limited run resumes by skipping versions that
+# are already on crates.io.
+publish:crates:
+  stage: publish
+  extends: .linux-medium
+  timeout: 3h
+  interruptible: false
+  resource_group: crates-io
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+  needs:
+    - job: release:gitlab
+  script:
+    - DRY_RUN=0 bash .ci/publish-crates.sh

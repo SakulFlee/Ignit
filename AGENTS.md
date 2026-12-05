@@ -41,7 +41,7 @@ cargo clippy -- -D warnings
 cargo test --no-fail-fast
 ```
 
-- GitLab is canonical but has no CI pipelines yet (see section 7). Run the strict commands locally; treat legacy Forgejo/GitHub results as supporting evidence, not proof.
+- GitLab is canonical and runs the merge-request and release pipelines (see section 7). GitHub keeps its mirror workflows; treat GitHub results as supporting evidence, not proof.
 - Run the affected example(s) from the table in section 6.
 - For changes to `Crates/cli` or its templates, test the CLI end to end: build it, scaffold a throwaway project, and exercise the affected `ignit build`/`ignit run` path.
 - Review `git diff` yourself: no debug leftovers, secrets, generated assets, or unrelated files.
@@ -65,8 +65,8 @@ cargo test --no-fail-fast
 It renders PBR scenes (glTF import, image-based lighting, shadows) with **WGPU** and **WGSL** shaders.
 
 - **Canonical repository:** [GitLab](https://gitlab.com/ignit-gfx/Ignit). Open merge requests there.
-- **Mirrors:** [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) and [GitHub](https://github.com/SakulFlee/Ignit) are legacy mirrors. Do not open pull requests on them; port any existing proposal to a GitLab merge request first.
-- **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); `forgejo` is the old origin and still works read/write during the migration. SSH is the supported push path.
+- **Mirrors:** [GitHub](https://github.com/SakulFlee/Ignit) is the legacy mirror. The former [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) mirror is discontinued. Do not open pull requests on the mirrors; port any existing proposal to a GitLab merge request first.
+- **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); the `forgejo` remote is retained for read-only history. SSH is the supported push path.
 - **Scope:** 52 engine crates in `Crates/` plus 5 example apps in `Examples/` — 57 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
 - **Release state:** `v1.7.0` is tagged and the workspace version is `1.7.0`, but `docs/editor/README.md` and `docs/ui/README.md` already describe unreleased v1.8 editor work.
 - **Branching:** `main` is protected (Maintainers push/merge). Every change goes through a merge request.
@@ -305,13 +305,13 @@ uses `F1` to toggle. `F2`–`F6` open the optional debug panel windows.
 
 The template app sources are canonical in `Examples/`. The publishable
 `ignit-cli` crate carries copies under `Crates/cli/src/template/app/`, and
-`.forgejo/ci/test-templates.sh` checks that they stay in sync.
+`.ci/test-templates.sh` checks that they stay in sync.
 `Crates/cli/src/template/` also contains platform scaffolding such as Gradle
 and Xcode files.
 
 The `ignit` and `ignit-cli` crate READMEs are generated from the root
-`README.md` plus `.forgejo/ci/readme-headers/{ignit,cli}.md` by
-`.forgejo/ci/generate-crate-readmes.sh`. Run it after editing the root README;
+`README.md` plus `.ci/readme-headers/{ignit,cli}.md` by
+`.ci/generate-crate-readmes.sh`. Run it after editing the root README;
 the lint workflow checks that the generated files are current.
 
 ---
@@ -378,29 +378,30 @@ Keep the flake minimal. If the pinned git dependencies or toolchain drift, prefe
 
 ### CI
 
-**GitLab does not run CI yet.** There is no `.gitlab-ci.yml` and the project has no pipelines. Every merge request merged today is verified by the author locally; do not describe it as CI-verified. The workflows below are the legacy setup and still target the Forgejo registry image, the Forgejo/GitHub APIs, and their secrets.
+GitLab runs CI for merge requests and releases. The Forgejo workflows are removed; GitHub keeps its mirror workflows. Do not add branch-push pipelines: `main` is protected and feature branches are checked by their merge-request pipeline.
 
-| System | Files | Lint/test behavior |
-|--------|-------|--------------------|
-| GitLab (canonical) | none | **No pipelines.** Add `.gitlab-ci.yml` and mirror the gates below before relying on GitLab checks. |
-| Forgejo (legacy) | `.forgejo/workflows/` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings` on PRs and pushes to `main`; PRs may auto-fix and push a `[ci]` commit. Tests run through `.forgejo/ci/smart-test.mjs` with `cargo-nextest`: directly changed crates only on PRs, full suite for `main`, `release/**`, and manual runs. Release tags use `.forgejo/workflows/release.yml`, which calls `.github/workflows/release-shared.yml` and builds Linux/Windows/Android artifacts only. |
+| System | Files | Behavior |
+|--------|-------|----------|
+| GitLab (canonical) | `.gitlab-ci.yml`, `.gitlab/*.yml` | MR pipelines run `lint:quick` (README check, UI F16, fmt), `lint:clippy` (clippy, physics feature matrix, optional auto-fix commit), `lint:templates` when relevant, and `test:smart` (nextest + doctests, scoped to directly changed crates). Tag pipelines build the full desktop matrix (Linux x86_64/aarch64, Windows x86_64/aarch64, macOS aarch64), the Android APKs, and the iOS simulator check; they package artifacts, create the GitLab Release, rebuild the CLI container image, and publish to crates.io after the release succeeds. |
 | GitHub (mirror) | `.github/workflows/main.yml`, `.github/workflows/release.yml`, `.github/workflows/release-github.yml` | `main.yml` runs fmt, clippy, the UI `F16` check, UI example smoke builds, and the physics feature matrix. Tests run on pushes and `release/*` pull requests only (`if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')`). The macOS iOS simulator check runs on a `macos-latest` runner. Release tags use `release.yml` → `release-github.yml`. |
 | TeamCity (legacy) | `.teamcity/settings.kts` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings`, `cargo test --no-fail-fast`. |
 
-All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup. The extra gates that are easy to miss locally are `bash .forgejo/ci/check-ui-f16.sh`, `bash .forgejo/ci/test-templates.sh`, `bash .forgejo/ci/generate-crate-readmes.sh --check`, the UI example `cargo check` set, and the `ignit` physics feature matrix.
+All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup. The extra gates that are easy to miss locally are `bash .ci/check-ui-f16.sh`, `bash .ci/test-templates.sh`, `bash .ci/generate-crate-readmes.sh --check`, the `ignit` physics feature matrix, and `.ci/smart-test.mjs --dry-run`.
+
+The Linux jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-build:latest`. The image is rebuilt manually from a web pipeline (`.gitlab/image.yml`) so a merge request cannot replace the tag other jobs run from; rebuild it before merging a `.ci/Dockerfile` change, then retry the jobs that pulled the old image. macOS jobs use `saas-macos-medium-m1` with `macos-26-xcode-26` and install Rust themselves. Windows x86_64 runs on `saas-windows-medium-amd64` with MSVC and a static CRT; Windows ARM64 cross-compiles with `cargo-xwin` on the Linux image.
 
 ### Release artifacts
 
-Release tags (`v*`) run `.github/workflows/release-github.yml` on GitHub and `.github/workflows/release-shared.yml` from Forgejo. Release builds do not run lint or tests; those stay in the PR/`main` pipelines. GitHub also builds the desktop macOS targets and validates an iOS simulator build, while Forgejo skips those jobs because it has no macOS runners. A release publishes:
+Release tags (`v*`) run the GitLab release pipeline (`.gitlab/release.yml`) and the GitHub mirror workflow (`.github/workflows/release-github.yml`). Release builds do not run lint or tests; those stay in the merge-request pipelines. A release publishes:
 
 - raw `ignit-cli-<version>-<target>` binaries
 - one `ignit-examples-<version>-<target>.tar.gz` (Unix) or `.zip` (Windows) per desktop target containing every example; only `template_all_in_one` carries its runtime assets
 - universal `ignit-template-<name>-<version>-universal.apk` files for the Android templates
 - `SHA256SUMS`
 
-GitHub additionally builds macOS. iOS is not part of the release matrix yet.
+The GitLab release covers Linux x86_64/aarch64, Windows x86_64/aarch64, macOS aarch64, and the Android templates. The iOS simulator build is a check, not a release artifact. The GitHub mirror keeps its existing desktop matrix (including Intel macOS) and publishes its own release.
 
-Release automation has **not** been ported to GitLab. Pushing a `v*` tag to GitLab triggers nothing today; releases are still cut through the legacy Forgejo/GitHub workflows.
+GitLab releases are created with `glab` and stored in the generic package registry. Tag pushes to GitLab also rebuild the `ignit-cli` container image in the project registry.
 
 Dependencies are auto-updated by Renovate (`renovate.json`). Whether the GitLab project is onboarded to Renovate is unverified; do not assume dependency-bot merge requests appear there.
 
@@ -415,18 +416,22 @@ The release also publishes to crates.io:
 
 `Examples/*` are `publish = false`. The CLI templates are vendored under
 `Crates/cli/src/template/app` so the `ignit-cli` crate is self-contained;
-`.forgejo/ci/test-templates.sh` keeps the copies in sync with `Examples/`.
+`.ci/test-templates.sh` keeps the copies in sync with `Examples/`.
 
 Publish in dependency order. crates.io limits new crate names to a small burst
 and then one every ten minutes, returning HTTP `429` with a retry timestamp;
 retry after that timestamp rather than restarting the release. Use the
-`CARGO_REGISTRY_TOKEN` secret with `publish-new` and `publish-update` scopes.
+`CARGO_REGISTRY_TOKEN` CI/CD variable with `publish-new` and `publish-update`
+scopes. Mark it protected and masked, and protect the `v*` tag pattern.
 
-The `Publish Crates` Forgejo workflow is manual-only. It defaults to a dry run;
-branch refs are always dry-run, and tag refs may publish only when the tag
-(`v<version>`) matches the workspace version. Cargo publishes workspace packages
-in dependency order; the workflow skips versions already present on crates.io so
-a rate-limit stop can be resumed. It publishes only this workspace; the fork
+The tag pipeline first runs `release:crates-verify`: a workspace-wide
+`cargo publish --workspace --dry-run` that packages and verifies every crate
+(Cargo 1.100 resolves unpublished workspace siblings through a temporary local
+registry, so a version bump does not break the dry run). The GitLab release is
+only created if that passes. After the release succeeds, `publish:crates` runs
+automatically with `--no-verify` (the dry run already verified the builds) and
+skips versions that are already on crates.io, so a rate-limited or interrupted
+run resumes by retrying the job. It publishes only this workspace; the fork
 repositories have their own release process.
 
 ### WASM
@@ -455,7 +460,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **The shadow depth shader is embedded.** It lives in `Crates/shadow/src/shadow_depth.wgsl`.
 - **iOS is simulator-only.** `ignit build ios` builds for the iOS Simulator, and `ignit run ios --device` takes a simulator UDID, not a physical device. Device builds and code signing are not wired up; macOS with Xcode is required and engine rendering on iOS is not verified yet. iOS app crates need `staticlib` in `[lib] crate-type`.
 - **`App` state hooks.** `CombinedModule` forwards `setup` and `register_overlays`, but not per-module `save_state`/`restore_state`/`clear_state`.
-- **CI coverage is uneven — and currently absent on GitLab.** Linux is the primary target; Windows/macOS/Android/iOS paths exist but are not equally covered. GitHub runs the macOS desktop and iOS simulator checks; Forgejo has no macOS or Windows runners; GitLab has no pipelines at all yet.
+- **CI coverage is uneven.** Linux is the primary target; Windows/macOS/Android/iOS paths exist but are not equally covered. GitLab builds and tests the full desktop/Android matrix plus an iOS simulator check; GitHub keeps its own lint/test and release workflows.
 - **`core.1479326` is tracked.** A 0-byte core-dump placeholder was committed in `89bfde32`; remove it in a dedicated cleanup, not inside a feature change.
 
 ---
@@ -515,11 +520,17 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/physics_3d/src/module.rs` | 3D frame system and selected-instance model writeback. |
 | `Crates/physics_3d/src/debug.rs` | 3D collider/contact overlay through `DebugLineSegments`. |
 | `docs/physics/2d.md`, `docs/physics/3d.md` | Physics component, query, character, and example guides. |
-| `.forgejo/workflows/lint.yml` | Strict Forgejo fmt/clippy. |
-| `.forgejo/workflows/release.yml` | Forgejo release entry point (calls `.github/workflows/release-shared.yml`). |
+| `.gitlab-ci.yml` | GitLab pipeline triggers, stages, and shared Linux templates. |
+| `.gitlab/image.yml` | Manual CI image rebuild job. |
+| `.gitlab/lint.yml` | MR lint jobs: quick checks, clippy with optional auto-fix, template sync. |
+| `.gitlab/test.yml` | Smart nextest/doctest job. |
+| `.gitlab/release.yml` | Tag/web release matrix, packaging, GitLab Release, and container image. |
+| `.gitlab/publish.yml` | crates.io dry-run gate and automatic publish. |
+| `.ci/smart-test.mjs` | Changed-crate test selection, JUnit report, and MR summary. |
+| `.ci/publish-crates.sh` | Workspace dry-run and resumable crates.io publishing. |
+| `.ci/release/` | Desktop staging, archiving, Android, iOS, and release validation scripts. |
 | `.github/workflows/release.yml` | GitHub release entry point (calls `release-github.yml`). |
 | `.github/workflows/release-github.yml` | GitHub release build, packaging, macOS desktop build, iOS simulator check, and publish workflow. |
-| `.github/workflows/release-shared.yml` | Forgejo release build, packaging, and publish workflow. |
 | `.github/workflows/main.yml` | GitHub lint/test. |
 | `.teamcity/settings.kts` | TeamCity configuration. |
 | `Examples/all-in-one/Assets/Scenes/procgeo_demo.ron` | Procedural scene used by the all-in-one example. |
@@ -552,13 +563,13 @@ Pushes go over SSH. Everything else — assignee, milestone, labels, pipeline st
 - Conventional commit subjects with a scope: `feat(editor): …`, `fix(physics): …`, `perf(renderer): …`, `chore(cli): …`, `docs(ui): …`.
 - No `Co-authored-by`, `Signed-off-by`, or "Generated with …" trailers for AI.
 - Keep generated files out unless the change is specifically about them (crate READMEs, vendored templates, `Cargo.lock`).
-- If a change affects `Examples/` template sources, update the vendored copies under `Crates/cli/src/template/app/` and run `bash .forgejo/ci/test-templates.sh`.
+- If a change affects `Examples/` template sources, update the vendored copies under `Crates/cli/src/template/app/` and run `bash .ci/test-templates.sh`.
 
 ---
 
 ## 11. Repository state and known gaps
 
-Audited 2026-12-05 at `b879fe40`. Re-run the checks below before trusting this section.
+Audited 2026-12-05 at `b879fe40`. CI migrated to GitLab on 2026-12-06; re-run the checks below before trusting this section.
 
 ### Verified baseline
 
@@ -572,11 +583,13 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 
 ### Migration gaps
 
-- No `.gitlab-ci.yml`; GitLab has zero pipelines. The lint/test/release logic still lives in `.forgejo/` and `.github/`.
-- Forgejo URLs remain in `README.md`, `Cargo.toml` (`workspace.package.repository`), `Ignit.toml` (`engine_repo`), `.github/PULL_REQUEST_TEMPLATE.md`, `.forgejo/ci/generate-crate-readmes.sh`, the CLI engine-source menu, and the release workflows.
-- `Crates/{ignit,cli}/README.md` are generated with hardcoded Forgejo URL rewriting; regenerate them after the URL move.
-- The Ignit CI build image is hosted on the Forgejo registry (`forgejo.sakul-flee.de/sakulflee/ignit-ci-build-image`). A GitLab runner needs an equivalent image and cache strategy.
-- Tag pushes to GitLab do not publish releases or crates.
+- The GitLab pipeline is new. Run a full web dry-run release (`RELEASE_VERSION=v1.8.0-dev`) before cutting the next tag; it exercises every platform job without creating a release or publishing crates.
+- Forgejo URLs remain in `README.md`, `Cargo.toml` (`workspace.package.repository`), `Ignit.toml` (`engine_repo`), `.github/PULL_REQUEST_TEMPLATE.md`, the crate README boilerplate, the CLI engine-source menu, and `docs/physics/platforms.md`. Only the links this CI change needs (the container image, the CI helper paths, and the two generated crate READMEs) were moved to GitLab.
+- `Crates/{ignit,cli}/README.md` are generated from the root README; `generate-crate-readmes.sh` now rewrites links to GitLab, but the root README itself still links to Forgejo until the URL cleanup.
+- Windows ARM64 is new and cross-compiled with `cargo-xwin`; verify the produced executables on Windows ARM64 hardware.
+- Hosted macOS and Windows runners are beta. Expect occasional queuing, five-minute Windows provisioning, and retries.
+- The `CARGO_REGISTRY_TOKEN` variable must be protected and masked, and the `v*` tag pattern must be protected, or `publish:crates` cannot read the token.
+- The `GITLAB_BOT_TOKEN` project access token (`api` and `write_repository`) enables MR test summaries and the optional lint auto-fix; without it, those steps log and continue.
 
 ### Hygiene backlog
 

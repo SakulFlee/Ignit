@@ -279,7 +279,7 @@ fn generate_main_rs(project_dir: &Path, config: &ProjectConfig) -> Result<()> {
 
 // The canonical template sources are workspace examples. Copies live under
 // `src/template/app` so the published CLI crate is self-contained;
-// `.forgejo/ci/test-templates.sh` checks that the copies stay in sync.
+// `.ci/test-templates.sh` checks that the copies stay in sync.
 const MINIMAL_3D_TEMPLATE: &str = include_str!("../template/app/minimal-3d.rs");
 
 const ALL_IN_ONE_TEMPLATE: &str = include_str!("../template/app/all-in-one.rs");

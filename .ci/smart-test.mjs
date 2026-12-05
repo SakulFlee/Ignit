@@ -11,9 +11,10 @@ const MARKER = '<!-- ignit-ci-test-results -->';
 const REPORT_DIR = path.join(ROOT, 'target', 'ci');
 const LOG_PATH = path.join(REPORT_DIR, 'test-output.log');
 const JUNIT_PATH = path.join(ROOT, 'target', 'nextest', 'ci', 'junit.xml');
-const API_URL = (process.env.GITHUB_API_URL || 'https://forgejo.sakul-flee.de/api/v1').replace(/\/+$/, '');
-const REPOSITORY = process.env.GITHUB_REPOSITORY || '';
-const TOKEN = process.env.FORGEJO_TOKEN || process.env.GITHUB_TOKEN || '';
+const API_URL = (process.env.CI_API_V4_URL || 'https://gitlab.com/api/v4').replace(/\/+$/, '');
+const PROJECT_ID = process.env.CI_PROJECT_ID || '';
+const MERGE_REQUEST_IID = process.env.CI_MERGE_REQUEST_IID || '';
+const TOKEN = process.env.GITLAB_BOT_TOKEN || '';
 
 const FULL_PATHS = new Set([
   'Cargo.toml',
@@ -27,12 +28,11 @@ const FULL_PATHS = new Set([
 const FULL_PREFIXES = [
   '.cargo/',
   '.config/',
-  '.forgejo/',
+  '.ci/',
+  '.gitlab/',
   '.github/',
   'target/',
 ];
-
-const PUBLIC_SERVER_URL = process.env.PUBLIC_SERVER_URL || 'https://forgejo.sakul-flee.de';
 
 function parseArgs(argv) {
   const options = {
@@ -61,7 +61,7 @@ function parseArgs(argv) {
     }
 
     if (argument === '--help' || argument === '-h') {
-      console.log('Usage: node .forgejo/ci/smart-test.mjs [--dry-run] [--force-full] [--changed-files-file FILE]');
+      console.log('Usage: node .ci/smart-test.mjs [--dry-run] [--force-full] [--changed-files-file FILE]');
       process.exit(0);
     }
 
@@ -69,20 +69,6 @@ function parseArgs(argv) {
   }
 
   return options;
-}
-
-function readEvent() {
-  const eventPath = process.env.GITHUB_EVENT_PATH;
-
-  if (!eventPath || !fs.existsSync(eventPath)) {
-    return {};
-  }
-
-  try {
-    return JSON.parse(fs.readFileSync(eventPath, 'utf8'));
-  } catch {
-    return {};
-  }
 }
 
 function readChangedFiles(file) {
@@ -150,20 +136,17 @@ function packageForFile(packages, file) {
   return packages.find((entry) => file === entry.dirRel || file.startsWith(`${entry.dirRel}/`)) || null;
 }
 
-function selectTests({ forceFull, changedFiles, event, packages }) {
-  const baseRef = event.pull_request?.base?.ref || process.env.GITHUB_BASE_REF || '';
-  const prNumber = event.pull_request?.number;
-
+function selectTests({ forceFull, changedFiles, isMergeRequest, targetBranch, packages }) {
   if (forceFull) {
     return { mode: 'full', reason: 'full test run requested' };
   }
 
-  if (prNumber && baseRef.startsWith('release/')) {
-    return { mode: 'full', reason: `pull request targets ${baseRef}` };
+  if (targetBranch && targetBranch.startsWith('release/')) {
+    return { mode: 'full', reason: `merge request targets ${targetBranch}` };
   }
 
-  if (!prNumber && changedFiles == null) {
-    return { mode: 'full', reason: 'not a pull request' };
+  if (!isMergeRequest && changedFiles == null) {
+    return { mode: 'full', reason: 'not a merge request' };
   }
 
   if (changedFiles == null) {
@@ -221,6 +204,49 @@ function selectTests({ forceFull, changedFiles, event, packages }) {
   };
 }
 
+function git(args) {
+  return spawnSync('git', args, {
+    cwd: ROOT,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+function changedFilesFromGit() {
+  const targetBranch = process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME || '';
+  const baseSha = process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA || '';
+  const candidates = [];
+
+  if (targetBranch) {
+    const fetched = git(['fetch', '--no-tags', 'origin', targetBranch]);
+
+    if (fetched.status === 0) {
+      candidates.push(`origin/${targetBranch}`);
+    }
+  }
+
+  if (baseSha) {
+    const fetched = git(['fetch', '--no-tags', 'origin', baseSha]);
+
+    if (fetched.status === 0) {
+      candidates.push(baseSha);
+    }
+  }
+
+  for (const base of candidates) {
+    const diff = git(['diff', '--name-only', `${base}...HEAD`]);
+
+    if (diff.status === 0) {
+      return diff.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+  }
+
+  return null;
+}
+
 async function apiRequest(endpoint, options = {}) {
   const headers = {
     Accept: 'application/json',
@@ -228,7 +254,7 @@ async function apiRequest(endpoint, options = {}) {
   };
 
   if (TOKEN) {
-    headers.Authorization = `token ${TOKEN}`;
+    headers['PRIVATE-TOKEN'] = TOKEN;
   }
 
   const response = await fetch(`${API_URL}${endpoint}`, {
@@ -245,36 +271,47 @@ async function apiRequest(endpoint, options = {}) {
   return response;
 }
 
-async function fetchPullFiles(prNumber) {
-  const files = [];
-  const limit = 50;
+async function upsertNote(markdown) {
+  if (!TOKEN || !PROJECT_ID || !MERGE_REQUEST_IID) {
+    console.log('[smart-test] Skipping merge request note: missing token, project, or merge request');
+    return;
+  }
+
+  let existing = null;
 
   for (let page = 1; page <= 100; page += 1) {
     const response = await apiRequest(
-      `/repos/${REPOSITORY}/pulls/${prNumber}/files?limit=${limit}&page=${page}`,
+      `/projects/${PROJECT_ID}/merge_requests/${MERGE_REQUEST_IID}/notes?per_page=100&page=${page}`,
     );
-    const batch = await response.json();
+    const notes = await response.json();
 
-    if (!Array.isArray(batch) || batch.length === 0) {
+    if (!Array.isArray(notes) || notes.length === 0) {
       break;
     }
 
-    for (const entry of batch) {
-      if (entry.filename) {
-        files.push(entry.filename);
-      }
+    existing = notes.find((note) => note.body?.includes(MARKER)) || null;
 
-      if (entry.previous_filename) {
-        files.push(entry.previous_filename);
-      }
-    }
-
-    if (batch.length < limit) {
+    if (existing || notes.length < 100) {
       break;
     }
   }
 
-  return [...new Set(files)];
+  const body = JSON.stringify({ body: markdown });
+
+  if (existing) {
+    await apiRequest(`/projects/${PROJECT_ID}/merge_requests/${MERGE_REQUEST_IID}/notes/${existing.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    return;
+  }
+
+  await apiRequest(`/projects/${PROJECT_ID}/merge_requests/${MERGE_REQUEST_IID}/notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+  });
 }
 
 function decodeXml(value) {
@@ -555,8 +592,7 @@ function buildMarkdown({
   const doctestCommandFailed = doctestCode !== 0;
   const failedRun = nextestCommandFailed || doctestCommandFailed;
   const verdict = failedRun ? 'FAIL' : 'PASS';
-  const runNumber = process.env.GITHUB_RUN_NUMBER;
-  const runUrl = runNumber && REPOSITORY ? `${PUBLIC_SERVER_URL}/${REPOSITORY}/actions/runs/${runNumber}` : null;
+  const jobUrl = process.env.CI_JOB_URL || null;
   const lines = [];
 
   lines.push(MARKER);
@@ -582,8 +618,8 @@ function buildMarkdown({
   lines.push(`**Elapsed:** ${formatDuration(elapsedMs)}`);
   lines.push('');
 
-  if (runUrl) {
-    lines.push(`[Workflow run](${runUrl})`);
+  if (jobUrl) {
+    lines.push(`[Job log](${jobUrl})`);
     lines.push('');
   }
 
@@ -813,63 +849,6 @@ function tailLines(text, count = 120) {
   return text.split(/\r?\n/).slice(-count).join('\n');
 }
 
-function writeStepSummary(markdown) {
-  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-
-  if (!summaryPath) {
-    return;
-  }
-
-  try {
-    fs.appendFileSync(summaryPath, `${markdown}\n`);
-  } catch {
-    return;
-  }
-}
-
-async function upsertComment(markdown, prNumber) {
-  if (!TOKEN || !REPOSITORY || !prNumber) {
-    console.log('[smart-test] Skipping PR comment: missing token, repository, or pull request number');
-    return;
-  }
-
-  let existing = null;
-
-  for (let page = 1; page <= 100; page += 1) {
-    const response = await apiRequest(
-      `/repos/${REPOSITORY}/issues/${prNumber}/comments?limit=50&page=${page}`,
-    );
-    const comments = await response.json();
-
-    if (!Array.isArray(comments) || comments.length === 0) {
-      break;
-    }
-
-    existing = comments.find((comment) => comment.body?.includes(MARKER)) || null;
-
-    if (existing || comments.length < 50) {
-      break;
-    }
-  }
-
-  const body = JSON.stringify({ body: markdown });
-
-  if (existing) {
-    await apiRequest(`/repos/${REPOSITORY}/issues/comments/${existing.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body,
-    });
-    return;
-  }
-
-  await apiRequest(`/repos/${REPOSITORY}/issues/${prNumber}/comments`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body,
-  });
-}
-
 function runStreaming(command, args, append) {
   return new Promise((resolve) => {
     const commandLine = `\n$ ${command} ${args.join(' ')}\n`;
@@ -915,25 +894,22 @@ function runStreaming(command, args, append) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const event = readEvent();
-  const prNumber = event.pull_request?.number;
+  const isMergeRequest = Boolean(MERGE_REQUEST_IID);
+  const targetBranch = process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME || '';
   const packages = loadWorkspace();
   let changedFiles = null;
 
   if (options.changedFilesFile) {
     changedFiles = readChangedFiles(options.changedFilesFile);
-  } else if (prNumber && REPOSITORY) {
-    try {
-      changedFiles = await fetchPullFiles(prNumber);
-    } catch (error) {
-      console.warn(`[smart-test] Could not fetch pull request files: ${error.message}`);
-    }
+  } else if (isMergeRequest) {
+    changedFiles = changedFilesFromGit();
   }
 
   const selection = selectTests({
     forceFull: options.forceFull,
     changedFiles,
-    event,
+    isMergeRequest,
+    targetBranch,
     packages,
   });
 
@@ -955,7 +931,6 @@ async function main() {
     const text = `Skipping tests: ${selection.reason}\n`;
     fs.writeFileSync(LOG_PATH, text);
     process.stdout.write(text);
-    writeStepSummary(text);
     return;
   }
 
@@ -1030,16 +1005,13 @@ async function main() {
   });
 
   fs.writeFileSync(path.join(REPORT_DIR, 'summary.md'), markdown);
-  writeStepSummary(markdown);
   console.log(`\n${markdown}`);
 
-  if (prNumber) {
-    try {
-      await upsertComment(markdown, prNumber);
-      console.log('[smart-test] Pull request comment updated');
-    } catch (error) {
-      console.warn(`[smart-test] Could not publish pull request comment: ${error.message}`);
-    }
+  try {
+    await upsertNote(markdown);
+    console.log('[smart-test] Merge request note updated');
+  } catch (error) {
+    console.warn(`[smart-test] Could not publish merge request note: ${error.message}`);
   }
 
   if (nextest.code !== 0 || doctest.code !== 0) {

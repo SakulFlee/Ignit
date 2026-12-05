@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if rg -n --glob '*.rs' --glob '*.wgsl' 'enable f16|SHADER_F16' \
     "$ROOT/Crates/ui" "$ROOT/Crates/ui_text" "$ROOT/Crates/ui_render"; then

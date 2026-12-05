@@ -2,7 +2,8 @@
 
 .git
 .github
-.forgejo
+.gitlab
+.ci
 
 # Cargo build output
 target

@@ -9,8 +9,8 @@ set -euo pipefail
 #   ./generate-crate-readmes.sh          # write the README files
 #   ./generate-crate-readmes.sh --check  # fail if they are out of date
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-FORGEJO="https://forgejo.sakul-flee.de/SakulFlee/Ignit"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GITLAB="https://gitlab.com/ignit-gfx/Ignit"
 
 render() {
     local header="$1"
@@ -20,18 +20,18 @@ render() {
         cat "$header"
         printf '\n'
         sed -E \
-            -e "s|src=\"\\.github/|src=\"$FORGEJO/raw/branch/main/.github/|g" \
-            -e "s|\\]\\(\\.github/|]($FORGEJO/raw/branch/main/.github/|g" \
-            -e "s|\\]\\(Images/|]($FORGEJO/raw/branch/main/Images/|g" \
-            -e "s|\\]\\(PERFORMANCE_REPORTING\\.md\\)|]($FORGEJO/src/branch/main/PERFORMANCE_REPORTING.md)|g" \
-            -e "s|\\]\\(AGENTS\\.md\\)|]($FORGEJO/src/branch/main/AGENTS.md)|g" \
+            -e "s|src=\"\\.github/|src=\"$GITLAB/-/raw/main/.github/|g" \
+            -e "s|\\]\\(\\.github/|]($GITLAB/-/raw/main/.github/|g" \
+            -e "s|\\]\\(Images/|]($GITLAB/-/raw/main/Images/|g" \
+            -e "s|\\]\\(PERFORMANCE_REPORTING\\.md\\)|]($GITLAB/-/blob/main/PERFORMANCE_REPORTING.md)|g" \
+            -e "s|\\]\\(AGENTS\\.md\\)|]($GITLAB/-/blob/main/AGENTS.md)|g" \
             "$ROOT/README.md"
     } > "$target"
 }
 
 pairs=(
-    "$ROOT/.forgejo/ci/readme-headers/ignit.md:$ROOT/Crates/ignit/README.md"
-    "$ROOT/.forgejo/ci/readme-headers/cli.md:$ROOT/Crates/cli/README.md"
+    "$ROOT/.ci/readme-headers/ignit.md:$ROOT/Crates/ignit/README.md"
+    "$ROOT/.ci/readme-headers/cli.md:$ROOT/Crates/cli/README.md"
 )
 
 if [ "${1:-}" = "--check" ]; then

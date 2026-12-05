@@ -19,7 +19,7 @@ jobs:
       - name: 🧹 RustFmt
         run: cargo fmt --all -- --check
       - name: 🚫 UI F16 check
-        run: bash .forgejo/ci/check-ui-f16.sh
+        run: bash .ci/check-ui-f16.sh
       - name: 🧱 UI example smoke builds
         run: cargo check -p template_ui -p template_all_in_one -p template_minimal_3d -p template_minimal_2d
       - name: 🧲 Physics feature combinations
@@ -38,9 +38,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y pkg-config libudev-dev libwayland-dev libxkbcommon-dev libvulkan-dev mesa-vulkan-drivers
       - name: 🧪 Test
         run: cargo test --no-fail-fast
-  # GitHub-only: Forgejo has no macOS runners.
   ios:
-    if: github.server_url == 'https://github.com'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:

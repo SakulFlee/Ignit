@@ -1,0 +1,98 @@
+lint:quick:
+  stage: lint
+  extends: .linux-small
+  interruptible: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - bash .ci/generate-crate-readmes.sh --check
+    - bash .ci/check-ui-f16.sh
+    - cargo fmt --all -- --check
+
+lint:clippy:
+  stage: lint
+  extends: .linux-medium
+  # This job may push a fix commit when it runs on a merge request, so it
+  # must not be interrupted by the auto-cancel of the pipeline that push
+  # starts.
+  interruptible: false
+  timeout: 45m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - |
+      status=0
+      cargo fmt --all -- --check || status=1
+      cargo clippy -- -D warnings || status=1
+
+      if [ "$status" -ne 0 ]; then
+        if [ -n "${GITLAB_BOT_TOKEN:-}" ] \
+          && [ "${CI_MERGE_REQUEST_SOURCE_PROJECT_ID:-}" = "$CI_PROJECT_ID" ] \
+          && ! git log -1 --pretty=%s | grep -q '^\[ci\]'; then
+          echo "Attempting to auto-fix formatting and clippy issues..."
+          cargo fmt --all || true
+          cargo clippy --fix --allow-dirty --allow-staged -- -D warnings || true
+          git config user.name "Ignit-CI"
+          git config user.email "ignit-ci@sakul-flee.de"
+          git add -A
+          if ! git diff --cached --quiet; then
+            GIT_TERMINAL_PROMPT=0 git push \
+              "https://oauth2:${GITLAB_BOT_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
+              "HEAD:${CI_MERGE_REQUEST_SOURCE_BRANCH_NAME}"
+            echo "Pushed fixes; the new pipeline will verify them."
+          fi
+        fi
+        exit 1
+      fi
+    - cargo check -p ignit --no-default-features
+    - cargo check -p ignit --features physics2d
+    - cargo check -p ignit --features physics3d
+    - cargo check -p ignit --features "physics2d physics3d"
+  cache:
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-registry
+      paths:
+        - .cargo/registry/index
+        - .cargo/registry/cache
+        - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-target-lint
+      paths:
+        - target
+
+lint:templates:
+  stage: lint
+  extends: .linux-medium
+  timeout: 45m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - Examples/**/*
+        - Crates/cli/**/*
+        - Cargo.toml
+        - Cargo.lock
+        - .ci/test-templates.sh
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    - bash .ci/test-templates.sh
+  cache:
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-registry
+      paths:
+        - .cargo/registry/index
+        - .cargo/registry/cache
+        - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-target-templates
+      paths:
+        - target

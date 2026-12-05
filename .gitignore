@@ -6,6 +6,9 @@ target/
 
 # Release packaging scratch output
 /dist/
+/release/
+/release-notes.md
+/.xwin-cache/
 
 # Logs
 *.log
