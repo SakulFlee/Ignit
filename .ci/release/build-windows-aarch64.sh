@@ -12,6 +12,32 @@ cd "$root"
 export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$root/.xwin-cache}"
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
 
+# ring's build script forces plain `clang` for aarch64 Windows, but cargo-xwin
+# passes MSVC-style `/imsvc` include flags. Translate them so the assembly and
+# C sources build with the clang driver.
+wrapper_dir="$(mktemp -d)"
+trap 'rm -rf "$wrapper_dir"' EXIT
+
+cat > "$wrapper_dir/clang" <<'WRAPPER'
+#!/usr/bin/env bash
+args=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        /imsvc)
+            args+=("-I")
+            shift
+            ;;
+        *)
+            args+=("$1")
+            shift
+            ;;
+    esac
+done
+exec /usr/bin/clang "${args[@]}"
+WRAPPER
+chmod +x "$wrapper_dir/clang"
+export PATH="$wrapper_dir:$PATH"
+
 rustup target add aarch64-pc-windows-msvc
 
 cargo xwin build --release --target aarch64-pc-windows-msvc -j 4
