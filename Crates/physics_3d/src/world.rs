@@ -3,12 +3,14 @@
 //! All Rapier types stay inside this module. Callers work with
 //! [`PhysicsHandle`], [`PhysicsPose3D`], and [`Collider3D`].
 
+use std::time::{Duration, Instant};
+
 use cgmath::{InnerSpace, Point3, Quaternion, Vector3};
 use hashbrown::HashMap;
 use ignit_ecs::Entity;
 use ignit_physics::{
     BodyKind, FixedStep, HandleRegistry, PhysicsDiagnostics, PhysicsHandle, PhysicsPose3D,
-    QueryFilter,
+    PhysicsStageTimings, QueryFilter,
 };
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::parry::query::ShapeCastOptions;
@@ -56,6 +58,16 @@ struct BodyRecord {
     character: Option<CharacterRecord>,
 }
 
+/// Per-frame accumulators for the performance diagnostics.
+#[derive(Debug, Clone, Copy, Default)]
+struct StepStats {
+    step_ms: f32,
+    stages: PhysicsStageTimings,
+    contact_pairs: usize,
+    contacts: usize,
+    constraints: usize,
+}
+
 /// A 3D physics world: bodies, colliders, gravity, and a fixed-step clock.
 ///
 /// One collider per entity is supported. Re-spawn the entity to change a
@@ -67,7 +79,7 @@ pub struct PhysicsWorld3D {
     records: HashMap<PhysicsHandle, BodyRecord>,
     collider_owners: HashMap<ColliderHandle, PhysicsHandle>,
     events: CollisionEventCollector,
-    last_step_ms: f32,
+    step_stats: StepStats,
 }
 
 /// A body's confirmed state, for debug drawing.
@@ -116,7 +128,7 @@ impl PhysicsWorld3D {
             records: HashMap::new(),
             collider_owners: HashMap::new(),
             events: CollisionEventCollector::new(),
-            last_step_ms: 0.0,
+            step_stats: StepStats::default(),
         }
     }
 
@@ -190,7 +202,15 @@ impl PhysicsWorld3D {
         self.entities.len()
     }
 
-    /// Body counts, step cost, and gravity for the debug panel.
+    /// Clears the per-frame step accumulators.
+    ///
+    /// Call this once per frame before stepping. [`diagnostics`](Self::diagnostics)
+    /// reports the accumulated cost of every step since the last reset.
+    pub fn begin_frame(&mut self) {
+        self.step_stats = StepStats::default();
+    }
+
+    /// Body counts, step cost, and solver workload for the debug panels.
     pub fn diagnostics(&self) -> PhysicsDiagnostics {
         let mut awake = 0;
         let mut sleeping = 0;
@@ -202,15 +222,32 @@ impl PhysicsWorld3D {
             }
         }
 
+        let collider_count = self
+            .records
+            .values()
+            .filter(|record| record.collider.is_some())
+            .count();
+        let character_count = self
+            .records
+            .values()
+            .filter(|record| record.character.is_some())
+            .count();
+
         PhysicsDiagnostics {
             body_count: self.entities.len(),
             awake,
             sleeping,
-            step_ms: self.last_step_ms,
+            collider_count,
+            character_count,
+            substeps: self.clock.last_substeps(),
+            step_ms: self.step_stats.step_ms,
+            stage: self.step_stats.stages,
             gravity: self.gravity(),
             three_dimensional: true,
-            writebacks: 0,
-            skipped_writebacks: 0,
+            contact_pairs: self.step_stats.contact_pairs,
+            contacts: self.step_stats.contacts,
+            constraints: self.step_stats.constraints,
+            ..PhysicsDiagnostics::default()
         }
     }
 
@@ -764,16 +801,35 @@ impl PhysicsWorld3D {
 
     /// Advances the simulation by exactly one fixed step.
     pub fn step(&mut self) {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let dt = self.clock.step();
         self.world.integration_parameters.dt = dt;
         self.move_characters(dt);
         self.world.step_with_events(&(), &self.events);
-        self.last_step_ms = started.elapsed().as_secs_f32() * 1000.0;
+        self.record_step(started.elapsed());
     }
 
     pub fn step_with_events(&mut self, events: &dyn rapier3d::prelude::EventHandler) {
+        let started = Instant::now();
         self.world.step_with_events(&(), events);
+        self.record_step(started.elapsed());
+    }
+
+    /// Accumulates the cost of one completed step into the frame diagnostics.
+    fn record_step(&mut self, elapsed: Duration) {
+        let counters = &self.world.physics_pipeline.counters;
+
+        self.step_stats.step_ms += elapsed.as_secs_f32() * 1000.0;
+        self.step_stats.stages.update_ms += counters.stages.update_time.time_ms() as f32;
+        self.step_stats.stages.broad_phase_ms += counters.cd.broad_phase_time.time_ms() as f32;
+        self.step_stats.stages.narrow_phase_ms += counters.cd.narrow_phase_time.time_ms() as f32;
+        self.step_stats.stages.island_ms +=
+            counters.stages.island_construction_time.time_ms() as f32;
+        self.step_stats.stages.solver_ms += counters.stages.solver_time.time_ms() as f32;
+        self.step_stats.stages.ccd_ms += counters.stages.ccd_time.time_ms() as f32;
+        self.step_stats.contact_pairs += counters.cd.ncontact_pairs;
+        self.step_stats.contacts += counters.solver.ncontacts;
+        self.step_stats.constraints += counters.solver.nconstraints;
     }
 
     fn move_characters(&mut self, dt: f32) {

@@ -3,12 +3,15 @@
 //! All Rapier types stay inside this module. Callers work with
 //! [`PhysicsHandle`], [`PhysicsPose2D`], and [`Collider2D`].
 
-use cgmath::{InnerSpace, Point2, Vector2};
+use std::time::{Duration, Instant};
+
+use cgmath::{InnerSpace, Point2, Vector2, Vector3};
 use hashbrown::HashMap;
 use ignit_2d::ColliderShape;
 use ignit_ecs::Entity;
 use ignit_physics::{
-    BodyKind, FixedStep, HandleRegistry, PhysicsHandle, PhysicsPose2D, QueryFilter,
+    BodyKind, FixedStep, HandleRegistry, PhysicsDiagnostics, PhysicsHandle, PhysicsPose2D,
+    PhysicsStageTimings, QueryFilter,
 };
 use rapier2d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier2d::parry::query::ShapeCastOptions;
@@ -25,6 +28,16 @@ use crate::convert::{
 };
 use crate::events::{CollisionEvent2D, CollisionEventCollector, ContactEvent2D};
 use crate::queries::{Hit2D, Intersection2D, PointProjection2D};
+
+/// Per-frame accumulators for the performance diagnostics.
+#[derive(Debug, Clone, Copy, Default)]
+struct StepStats {
+    step_ms: f32,
+    stages: PhysicsStageTimings,
+    contact_pairs: usize,
+    contacts: usize,
+    constraints: usize,
+}
 
 /// Per-body bookkeeping: the Rapier handles behind a [`PhysicsHandle`].
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +130,7 @@ pub struct PhysicsWorld2D {
     /// Raw Rapier events collected while stepping, resolved on drain.
     events: CollisionEventCollector,
     pixels_per_meter: f32,
+    step_stats: StepStats,
 }
 
 /// Default world scale for 2D: 100 screen pixels per metre.
@@ -139,6 +153,7 @@ impl PhysicsWorld2D {
             collider_owners: HashMap::new(),
             events: CollisionEventCollector::new(),
             pixels_per_meter: DEFAULT_PIXELS_PER_METER,
+            step_stats: StepStats::default(),
         }
     }
 
@@ -209,6 +224,56 @@ impl PhysicsWorld2D {
 
     pub fn body_count(&self) -> usize {
         self.entities.len()
+    }
+
+    /// Clears the per-frame step accumulators.
+    ///
+    /// Call this once per frame before stepping. [`diagnostics`](Self::diagnostics)
+    /// reports the accumulated cost of every step since the last reset.
+    pub fn begin_frame(&mut self) {
+        self.step_stats = StepStats::default();
+    }
+
+    /// Body counts, step cost, and solver workload for the debug panels.
+    pub fn diagnostics(&self) -> PhysicsDiagnostics {
+        let mut awake = 0;
+        let mut sleeping = 0;
+        for (_, body) in self.world.bodies.iter() {
+            if body.is_sleeping() {
+                sleeping += 1;
+            } else {
+                awake += 1;
+            }
+        }
+
+        let collider_count = self
+            .records
+            .values()
+            .filter(|record| record.collider.is_some())
+            .count();
+        let character_count = self
+            .records
+            .values()
+            .filter(|record| record.character.is_some())
+            .count();
+        let gravity = self.gravity();
+
+        PhysicsDiagnostics {
+            body_count: self.entities.len(),
+            awake,
+            sleeping,
+            collider_count,
+            character_count,
+            substeps: self.clock.last_substeps(),
+            step_ms: self.step_stats.step_ms,
+            stage: self.step_stats.stages,
+            gravity: Vector3::new(gravity.x, gravity.y, 0.0),
+            three_dimensional: false,
+            contact_pairs: self.step_stats.contact_pairs,
+            contacts: self.step_stats.contacts,
+            constraints: self.step_stats.constraints,
+            ..PhysicsDiagnostics::default()
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -826,6 +891,7 @@ impl PhysicsWorld2D {
     /// [`drain_contact_events`](Self::drain_contact_events) to read them once
     /// the step is done.
     pub fn step(&mut self) {
+        let started = Instant::now();
         let dt = self.clock.step();
         // Keep integration in lockstep with the fixed-step clock; otherwise a
         // custom rate would still simulate at Rapier's own default timestep.
@@ -833,6 +899,24 @@ impl PhysicsWorld2D {
 
         self.move_characters(dt);
         self.world.step_with_events(&(), &self.events);
+        self.record_step(started.elapsed());
+    }
+
+    /// Accumulates the cost of one completed step into the frame diagnostics.
+    fn record_step(&mut self, elapsed: Duration) {
+        let counters = &self.world.physics_pipeline.counters;
+
+        self.step_stats.step_ms += elapsed.as_secs_f32() * 1000.0;
+        self.step_stats.stages.update_ms += counters.stages.update_time.time_ms() as f32;
+        self.step_stats.stages.broad_phase_ms += counters.cd.broad_phase_time.time_ms() as f32;
+        self.step_stats.stages.narrow_phase_ms += counters.cd.narrow_phase_time.time_ms() as f32;
+        self.step_stats.stages.island_ms +=
+            counters.stages.island_construction_time.time_ms() as f32;
+        self.step_stats.stages.solver_ms += counters.stages.solver_time.time_ms() as f32;
+        self.step_stats.stages.ccd_ms += counters.stages.ccd_time.time_ms() as f32;
+        self.step_stats.contact_pairs += counters.cd.ncontact_pairs;
+        self.step_stats.contacts += counters.solver.ncontacts;
+        self.step_stats.constraints += counters.solver.nconstraints;
     }
 
     fn move_characters(&mut self, dt: f32) {

@@ -4,6 +4,7 @@ use cgmath::Point3;
 use cgmath::Vector3;
 use ignit_ecs::{Commands, System, World};
 use ignit_ecs_bridge::{DeltaTime, Position, Rotation};
+use ignit_physics::PhysicsDiagnostics3D;
 use ignit_physics_3d::components::{Collider3D, ColliderShape3D, TeleportRequest3D};
 use ignit_physics_3d::{PhysicsPose3DComponent, PhysicsSystem3D, PhysicsWorld3D, RigidBody3D};
 
@@ -13,6 +14,7 @@ fn physics_world() -> World {
     let mut world = World::new();
     world.insert_resource(PhysicsWorld3D::new());
     world.insert_resource(DeltaTime(FRAME));
+    world.insert_resource(PhysicsDiagnostics3D::default());
     world
 }
 
@@ -48,6 +50,35 @@ fn a_dynamic_body_falls_and_writes_back() {
         .get_component_store::<PhysicsPose3DComponent>()
         .expect("pose store");
     assert!(poses.get_component(entity.index).is_some());
+}
+
+#[test]
+fn diagnostics_report_body_counts_and_frame_timings() {
+    let mut world = physics_world();
+    world.spawn_bundle((
+        Position(Point3::new(0.0, 10.0, 0.0)),
+        Rotation::identity(),
+        RigidBody3D::dynamic(),
+        Collider3D::new(ColliderShape3D::ball(0.5)),
+    ));
+
+    run_frames(&mut world, 2);
+
+    let diagnostics = world
+        .get_resource::<PhysicsDiagnostics3D>()
+        .expect("diagnostics resource");
+    assert_eq!(diagnostics.body_count, 1);
+    assert_eq!(diagnostics.collider_count, 1);
+    assert_eq!(diagnostics.character_count, 0);
+    assert_eq!(diagnostics.substeps, 1);
+    assert!(diagnostics.frame_ms > 0.0);
+    assert!(diagnostics.frame_ms >= diagnostics.step_ms);
+    assert!(diagnostics.step_ms > 0.0);
+    assert_eq!(diagnostics.writebacks + diagnostics.skipped_writebacks, 1);
+    assert!(
+        diagnostics.stage.total_ms() > 0.0,
+        "Rapier stage timings should be populated"
+    );
 }
 
 #[test]

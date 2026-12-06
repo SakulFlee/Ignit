@@ -14,7 +14,7 @@ use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, ShadowCubeFaceCount, ShadowLayerCount, ShadowPcf,
     ShadowSettings, SkyClock, VolumetricQuality, VolumetricSettings,
 };
-use ignit_physics::PhysicsDiagnostics;
+use ignit_physics::{PhysicsDiagnostics2D, PhysicsDiagnostics3D};
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
 use ignit_ui::{
     UiColor, UiDebugSettings, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiStats, UiStyle,
@@ -608,14 +608,22 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         },
     ));
 
-    content = content.child(heading("3D physics"));
-    let diagnostics = world.get_resource::<PhysicsDiagnostics>();
+    content = content.child(heading("Physics"));
+    let diagnostics_2d = world.get_resource::<PhysicsDiagnostics2D>();
     content = content.child(note_with_id(
-        "debug_render_physics_stats",
-        &match diagnostics {
-            Some(diagnostics) => format!("{} (F9 toggles collider debug)", diagnostics.summary()),
-            None => "PhysicsModule3D is not installed.".to_string(),
-        },
+        "debug_render_physics_2d",
+        &diagnostics_2d.as_ref().map_or_else(
+            || "PhysicsModule2D is not installed.".to_string(),
+            |diagnostics| format!("2D: {} (F8 toggles collider debug)", diagnostics.summary()),
+        ),
+    ));
+    let diagnostics_3d = world.get_resource::<PhysicsDiagnostics3D>();
+    content = content.child(note_with_id(
+        "debug_render_physics_3d",
+        &diagnostics_3d.as_ref().map_or_else(
+            || "PhysicsModule3D is not installed.".to_string(),
+            |diagnostics| format!("3D: {} (F9 toggles collider debug)", diagnostics.summary()),
+        ),
     ));
 
     UiDocumentNode::new(WINDOW_ID)
@@ -1399,13 +1407,22 @@ pub(super) fn refresh(world: &mut World) {
         scene_2d_stats.unwrap_or_else(|| "Scene2DModule is not installed.".to_string()),
     );
 
-    let physics_stats = world
-        .get_resource::<PhysicsDiagnostics>()
-        .map(|diagnostics| format!("{} (F9 toggles collider debug)", diagnostics.summary()));
+    let physics_2d = world
+        .get_resource::<PhysicsDiagnostics2D>()
+        .map(|diagnostics| format!("2D: {} (F8 toggles collider debug)", diagnostics.summary()));
     super::set_text(
         world,
-        "debug_render_physics_stats",
-        physics_stats.unwrap_or_else(|| "PhysicsModule3D is not installed.".to_string()),
+        "debug_render_physics_2d",
+        physics_2d.unwrap_or_else(|| "PhysicsModule2D is not installed.".to_string()),
+    );
+
+    let physics_3d = world
+        .get_resource::<PhysicsDiagnostics3D>()
+        .map(|diagnostics| format!("3D: {} (F9 toggles collider debug)", diagnostics.summary()));
+    super::set_text(
+        world,
+        "debug_render_physics_3d",
+        physics_3d.unwrap_or_else(|| "PhysicsModule3D is not installed.".to_string()),
     );
 
     let open = world

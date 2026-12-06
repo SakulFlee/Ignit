@@ -10,6 +10,7 @@ use ignit_ecs::{Entity, IntoSystem, System, World};
 use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
 };
+use ignit_physics::{PhysicsDiagnostics, PhysicsDiagnostics2D, PhysicsDiagnostics3D};
 use ignit_ui::{
     UiAction, UiBuilder, UiDimension, UiDirty, UiDocumentNode, UiEdges, UiEvent, UiGraphSeries,
     UiGraphStyle, UiInteraction, UiLayout, UiStyle, UiText, UiTextStyle, UiView, UiWidget,
@@ -771,6 +772,33 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
     }
 
     content = content
+        .child(UiDocumentNode::new("debug_perf_physics_divider").widget(UiWidgetSpec::Divider))
+        .child(
+            UiDocumentNode::new("debug_perf_physics_header")
+                .text("Physics")
+                .style(UiStyle::default().padding_text(ignit_ui::UiTextStyle {
+                    size: 12.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
+        );
+
+    for backend in ["2d", "3d"] {
+        for (part, visible, text) in [
+            ("summary", true, "Physics module is not installed."),
+            ("timing", false, ""),
+            ("stages", false, ""),
+            ("work", false, ""),
+        ] {
+            content = content.child(physics_note(
+                &format!("debug_perf_physics_{backend}_{part}"),
+                text,
+                visible,
+            ));
+        }
+    }
+
+    content = content
         .child(UiDocumentNode::new("debug_perf_divider").widget(UiWidgetSpec::Divider))
         .child(
             UiDocumentNode::new("debug_perf_console_row")
@@ -1357,6 +1385,20 @@ fn small_style(muted: bool) -> UiStyle {
     })
 }
 
+fn physics_note(id: &str, text: &str, visible: bool) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .text(text)
+        .style(
+            UiStyle::default()
+                .visible(visible)
+                .padding_text(ignit_ui::UiTextStyle {
+                    size: 10.0,
+                    color: ignit_ui::UiColor::token("text_muted"),
+                    ..Default::default()
+                }),
+        )
+}
+
 fn toolbar() -> UiDocumentNode {
     let mut row = UiDocumentNode::new("debug_next_toolbar")
         .layout(
@@ -1599,6 +1641,15 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
         set_row_highlight(world, &format!("debug_perf_stage_row_{index}"), pinned);
     }
 
+    let physics_2d = world
+        .get_resource::<PhysicsDiagnostics2D>()
+        .map(|diagnostics| diagnostics.0);
+    refresh_physics_backend(world, "2d", "PhysicsModule2D", physics_2d);
+    let physics_3d = world
+        .get_resource::<PhysicsDiagnostics3D>()
+        .map(|diagnostics| diagnostics.0);
+    refresh_physics_backend(world, "3d", "PhysicsModule3D", physics_3d);
+
     let config = world
         .get_resource::<PerformanceLogConfig>()
         .map(|config| *config)
@@ -1613,6 +1664,41 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
     let root = world.get_resource::<DebugUiRoot>().map(|root| *root);
     if let Some(root) = root {
         set_panel_open(world, root.panel, panel_open);
+    }
+}
+
+fn refresh_physics_backend(
+    world: &mut World,
+    key: &str,
+    module: &str,
+    diagnostics: Option<PhysicsDiagnostics>,
+) {
+    let id = |part: &str| format!("debug_perf_physics_{key}_{part}");
+
+    match diagnostics {
+        Some(diagnostics) => {
+            set_text(
+                world,
+                &id("summary"),
+                format!(
+                    "{} · {}",
+                    diagnostics.backend_label(),
+                    diagnostics.summary()
+                ),
+            );
+            set_text(world, &id("timing"), diagnostics.timing_summary());
+            set_text(world, &id("stages"), diagnostics.stage_summary());
+            set_text(world, &id("work"), diagnostics.work_summary());
+            for part in ["summary", "timing", "stages", "work"] {
+                set_visible_by_id(world, &id(part), true);
+            }
+        }
+        None => {
+            set_text(world, &id("summary"), format!("{module} is not installed."));
+            for part in ["timing", "stages", "work"] {
+                set_visible_by_id(world, &id(part), false);
+            }
+        }
     }
 }
 
@@ -2053,6 +2139,51 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn performance_panel_refreshes_physics_rows() {
+        let mut world = World::new();
+        let _ = build_document(&mut world).expect("document");
+        world.insert_resource(PhysicsDiagnostics2D(PhysicsDiagnostics {
+            body_count: 3,
+            collider_count: 4,
+            substeps: 1,
+            step_ms: 0.5,
+            frame_ms: 0.8,
+            ..Default::default()
+        }));
+
+        refresh_performance(&mut world, false);
+
+        let forest = world.get_resource::<ignit_ui::UiForest>().unwrap();
+        let summary = forest
+            .find(&"debug_perf_physics_2d_summary".into())
+            .expect("2D physics summary");
+        let text = world
+            .get_component_store::<UiText>()
+            .and_then(|store| store.get_component(summary.index).cloned())
+            .expect("summary text");
+        assert!(text.value.contains("3 bodies"));
+        assert!(text.value.contains("4 colliders"));
+
+        let timing = forest
+            .find(&"debug_perf_physics_2d_timing".into())
+            .expect("2D physics timing");
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(timing.index).cloned())
+            .expect("timing style");
+        assert_eq!(style.visible, Some(true));
+
+        let missing = forest
+            .find(&"debug_perf_physics_3d_summary".into())
+            .expect("3D physics summary");
+        let text = world
+            .get_component_store::<UiText>()
+            .and_then(|store| store.get_component(missing.index).cloned())
+            .expect("3D summary text");
+        assert!(text.value.contains("PhysicsModule3D is not installed"));
     }
 
     #[test]
