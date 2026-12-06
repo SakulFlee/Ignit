@@ -759,6 +759,7 @@ fn editor_menus() -> Vec<UiMenu> {
             title: "View".to_string(),
             items: vec![
                 UiMenuItem::action("Viewport", "view.viewport"),
+                UiMenuItem::action("Float Viewport", "view.viewport_float"),
                 UiMenuItem::action("Outliner", "view.outliner"),
                 UiMenuItem::action("Inspector", "view.inspector"),
                 UiMenuItem::submenu(
@@ -1240,6 +1241,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
             }
         }
         "view.viewport" => toggle_viewport(world, state),
+        "view.viewport_float" => toggle_floating_viewport(world, state),
         "view.outliner" => focus_dock_window(world, OUTLINER),
         "view.inspector" => focus_dock_window(world, INSPECTOR),
         "view.performance" => toggle_debug_panel(world, state, 0),
@@ -1265,6 +1267,24 @@ fn toggle_viewport(world: &mut World, state: &mut EditorAppState) {
         (false, _) => "Closed Viewport".to_string(),
         (true, true) => "Floating Viewport".to_string(),
         (true, false) => "Opened Viewport".to_string(),
+    };
+}
+
+fn toggle_floating_viewport(world: &mut World, state: &mut EditorAppState) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    let rect = dock
+        .viewport
+        .rect()
+        .unwrap_or(UiRect::new(80.0, 80.0, 720.0, 480.0));
+    dock.toggle_floating_viewport(rect);
+    let floating = dock.viewport_floating();
+    drop(dock);
+    state.status = if floating {
+        "Floating Viewport".to_string()
+    } else {
+        "Docked Viewport".to_string()
     };
 }
 
@@ -2415,6 +2435,31 @@ mod tests {
         assert!(view.items.iter().any(
             |item| item.label == "Viewport" && item.action.as_deref() == Some("view.viewport")
         ));
+        assert!(view.items.iter().any(|item| item.label == "Float Viewport"
+            && item.action.as_deref() == Some("view.viewport_float")));
+    }
+
+    #[test]
+    fn floating_the_viewport_toggles_docked_and_floating() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.floating_viewport = true;
+        dock.layout = default_layout();
+        world.insert_resource(dock);
+        let mut state = EditorAppState::default();
+
+        toggle_floating_viewport(&mut world, &mut state);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(dock.viewport_floating());
+        assert!(!dock.layout.has_viewport());
+        drop(dock);
+
+        toggle_floating_viewport(&mut world, &mut state);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(!dock.viewport_floating());
+        assert!(dock.layout.has_viewport());
     }
 
     #[test]

@@ -464,7 +464,14 @@ impl UiDockNode {
                     viewport_active: is_viewport,
                 };
                 if is_viewport {
-                    out.viewport = Some(rect);
+                    // The viewport always carries a tab strip so it can be
+                    // dragged and undocked like a panel.
+                    out.viewport = Some(UiRect::new(
+                        rect.x,
+                        rect.y + TAB_STRIP_HEIGHT,
+                        rect.width,
+                        (rect.height - TAB_STRIP_HEIGHT).max(0.0),
+                    ));
                     out.viewport_path = Some(path.clone());
                 }
                 out.leaves.push(region);
@@ -476,10 +483,12 @@ impl UiDockNode {
                     .get(active)
                     .or_else(|| tabs.first())
                     .is_some_and(is_viewport_window);
+                let is_viewport = tabs.len() == 1 && contains_viewport;
+                let strip = tabs.len() > 1 || is_viewport;
                 if contains_viewport {
                     out.viewport_path = Some(path.clone());
                     if viewport_active {
-                        out.viewport = Some(if tabs.len() > 1 {
+                        out.viewport = Some(if strip {
                             UiRect::new(
                                 rect.x,
                                 rect.y + TAB_STRIP_HEIGHT,
@@ -496,7 +505,7 @@ impl UiDockNode {
                     rect,
                     tabs: tabs.clone(),
                     active,
-                    is_viewport: tabs.len() == 1 && contains_viewport,
+                    is_viewport,
                     viewport_active,
                 });
             }
@@ -1504,6 +1513,31 @@ impl UiDockState {
         false
     }
 
+    /// Docks the viewport back at its saved placement.
+    pub fn dock_viewport(&mut self) {
+        let placement = self
+            .saved_viewport
+            .clone()
+            .unwrap_or(UiDockViewportPlacement {
+                anchor: None,
+                side: UiDockSide::Right,
+            });
+        if self.layout.restore_viewport(&placement).is_ok() {
+            self.saved_viewport = None;
+        }
+        self.floating_rect_applied = false;
+        self.layout_dirty = true;
+    }
+
+    /// Toggles between the docked/free and floating viewport.
+    pub fn toggle_floating_viewport(&mut self, rect: UiRect) {
+        if matches!(self.layout.viewport_mode, UiViewportMode::Floating { .. }) {
+            self.dock_viewport();
+        } else {
+            self.float_viewport(rect);
+        }
+    }
+
     /// Title and reserved ID of the floating viewport window.
     pub fn floating_viewport_window(&self) -> Option<UiId> {
         (self.floating_viewport && self.enabled).then(|| UiId::from(FLOATING_VIEWPORT_WINDOW))
@@ -2146,7 +2180,7 @@ pub fn apply(world: &mut World) {
         let wanted: HashSet<String> = regions
             .leaves
             .iter()
-            .filter(|leaf| leaf.tabs.len() > 1)
+            .filter(|leaf| leaf.tabs.len() > 1 || leaf.is_viewport)
             .map(|leaf| path_key(&leaf.path))
             .collect();
         let stale = state
@@ -2191,10 +2225,7 @@ pub fn apply(world: &mut World) {
     }
 
     for leaf in &regions.leaves {
-        if leaf.is_viewport {
-            continue;
-        }
-        let has_tabs = leaf.tabs.len() > 1;
+        let has_tabs = leaf.tabs.len() > 1 || leaf.is_viewport;
         let panel_rect = if has_tabs {
             UiRect::new(
                 leaf.rect.x,
@@ -2524,7 +2555,8 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
     // Tab strip interactions: ctrl-click closes, drag reorders.
     let tab_hit = world.get_resource::<UiDockState>().and_then(|state| {
         state.regions.leaves.iter().find_map(|leaf| {
-            if leaf.tabs.len() < 2 {
+            let has_strip = leaf.tabs.len() > 1 || leaf.is_viewport;
+            if !has_strip {
                 return None;
             }
             let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
@@ -2964,12 +2996,10 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
         if let Some(side) = side {
             return DropTarget::Viewport(side);
         }
-        return regions
-            .leaves
-            .iter()
-            .find(|leaf| leaf.viewport_active)
-            .map(|leaf| DropTarget::Leaf(leaf.path.clone()))
-            .unwrap_or(DropTarget::Float);
+        // The viewport centre is the detach/drop-out zone; dropping a window
+        // here leaves it floating. Tabbing into the viewport group targets the
+        // strip below.
+        return DropTarget::Float;
     }
     if let Some(leaf) = regions
         .leaves
@@ -3311,7 +3341,7 @@ mod tests {
 
     fn strip_tabs(world: &World) -> Vec<Vec<String>> {
         let widgets = world.get_component_store::<UiWidget>().unwrap();
-        world
+        let mut strips: Vec<Vec<String>> = world
             .get_resource::<UiDockState>()
             .unwrap()
             .strips
@@ -3326,7 +3356,10 @@ mod tests {
                         _ => None,
                     })
             })
-            .collect()
+            .filter(|tabs: &Vec<String>| !(tabs.len() == 1 && tabs[0] == VIEWPORT_WINDOW))
+            .collect();
+        strips.sort();
+        strips
     }
 
     #[test]
@@ -3437,7 +3470,15 @@ mod tests {
     fn default_layout_is_a_full_viewport() {
         let layout = UiDockLayout::default();
         let regions = layout.regions(bounds());
-        assert_eq!(regions.viewport, Some(bounds()));
+        assert_eq!(
+            regions.viewport,
+            Some(UiRect::new(
+                0.0,
+                TAB_STRIP_HEIGHT,
+                bounds().width,
+                bounds().height - TAB_STRIP_HEIGHT
+            ))
+        );
         assert_eq!(regions.leaves.len(), 1);
         assert!(regions.splitters.is_empty());
     }

@@ -198,9 +198,10 @@ dock.host = Some("editor_root".into());
 Drag a floating-window title onto the viewport edge or another dock panel to
 dock it, drag splitters to resize, Ctrl-click a tab to close it, and drag tabs
 to reorder. Layouts serialize with `to_ron`/`from_ron`; `restore`/`save_if_dirty`
-persist them through the file manager. Closing the viewport tab keeps its last
-placement, and **View > Viewport** (or the standalone toolbar button) restores
-it.
+persist them through the file manager. The viewport carries a tab strip, so its
+“Viewport” tab can be dragged to another leaf or off the dock to float it;
+**View > Viewport** and **View > Float Viewport** (or the standalone toolbar
+button) close, reopen, and float it without dragging.
 
 ## Known limits
 
