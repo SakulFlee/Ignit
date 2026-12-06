@@ -1,10 +1,12 @@
 //! The 2D physics module and its frame system.
 
+use std::time::Instant;
+
 use cgmath::{Point2, Vector2};
 use ignit_app::Module;
 use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
-use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
-use ignit_physics::{FixedStep, PhysicsPose2D};
+use ignit_ecs_bridge::{DeltaTime, Shape2D, TimingsHistoryConfig, TotalTime, Transform2D};
+use ignit_physics::{FixedStep, PhysicsDiagnostics2D, PhysicsPose2D};
 use wgpu::{Device, Queue};
 
 use crate::components::{
@@ -70,6 +72,7 @@ impl Module for PhysicsModule2D {
         ecs.insert_resource(physics);
         ecs.insert_resource(Events::<CollisionEvent2D>::new());
         ecs.insert_resource(Events::<ContactEvent2D>::new());
+        ecs.insert_resource(PhysicsDiagnostics2D::default());
 
         vec![Box::new(PhysicsSystem2D::new())]
     }
@@ -93,7 +96,8 @@ impl PhysicsSystem2D {
                 .writes::<PhysicsPose2DComponent>()
                 .writes::<CharacterState2D>()
                 .writes::<Events<CollisionEvent2D>>()
-                .writes::<Events<ContactEvent2D>>(),
+                .writes::<Events<ContactEvent2D>>()
+                .writes::<PhysicsDiagnostics2D>(),
         }
     }
 }
@@ -113,23 +117,58 @@ impl System for PhysicsSystem2D {
         };
         let physics = &mut *physics;
 
-        register_bodies(world, physics, commands);
+        let frame_started = Instant::now();
+        physics.begin_frame();
 
+        let phase_started = Instant::now();
+        register_bodies(world, physics, commands);
+        let register_ms = elapsed_ms(phase_started);
+
+        let phase_started = Instant::now();
         let frame_time = world
             .get_resource::<DeltaTime>()
             .map_or(0.0, |delta| delta.0 as f32);
         let steps = physics.clock_mut().advance(frame_time);
-
         prepare_bodies(world, physics, commands, steps);
+        let prepare_ms = elapsed_ms(phase_started);
+
         for _ in 0..steps {
             physics.step();
         }
 
-        publish_events(world, physics);
+        let phase_started = Instant::now();
+        let (collision_events, contact_events) = publish_events(world, physics);
+        let events_ms = elapsed_ms(phase_started);
 
-        writeback_poses(world, physics);
+        let phase_started = Instant::now();
+        let (written, skipped) = writeback_poses(world, physics);
         writeback_characters(world, physics);
+        let writeback_ms = elapsed_ms(phase_started);
+
+        let mut snapshot = physics.diagnostics();
+        snapshot.frame_ms = elapsed_ms(frame_started);
+        snapshot.register_ms = register_ms;
+        snapshot.prepare_ms = prepare_ms;
+        snapshot.writeback_ms = writeback_ms;
+        snapshot.events_ms = events_ms;
+        snapshot.writebacks = written;
+        snapshot.skipped_writebacks = skipped;
+        snapshot.collision_events = collision_events;
+        snapshot.contact_events = contact_events;
+
+        let elapsed = world.get_resource::<TotalTime>().map_or(0.0, |time| time.0);
+        let window_secs = world
+            .get_resource::<TimingsHistoryConfig>()
+            .and_then(|config| config.enabled.then_some(config.window_secs));
+        if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics2D>() {
+            diagnostics.last = snapshot;
+            diagnostics.history.record(&snapshot, elapsed, window_secs);
+        }
     }
+}
+
+fn elapsed_ms(started: Instant) -> f32 {
+    started.elapsed().as_secs_f32() * 1000.0
 }
 
 /// Publishes the frame's collision and contact events into the ECS queues.
@@ -137,9 +176,13 @@ impl System for PhysicsSystem2D {
 /// The queues are cleared first, so consumers see exactly the events emitted by
 /// the physics work of the current frame. Draining the backend here also means
 /// a substep-heavy frame reports all of its steps at once.
-fn publish_events(world: &World, physics: &PhysicsWorld2D) {
+///
+/// Returns the collision and contact event counts that were published.
+fn publish_events(world: &World, physics: &PhysicsWorld2D) -> (usize, usize) {
     let collisions = physics.drain_collision_events();
     let contacts = physics.drain_contact_events();
+    let collision_count = collisions.len();
+    let contact_count = contacts.len();
 
     if let Some(mut events) = world.get_resource_mut::<Events<CollisionEvent2D>>() {
         events.clear();
@@ -154,6 +197,8 @@ fn publish_events(world: &World, physics: &PhysicsWorld2D) {
             events.send(event);
         }
     }
+
+    (collision_count, contact_count)
 }
 
 /// Ensures every entity with a [`RigidBody2D`] has a backend body and collider.
@@ -348,13 +393,19 @@ fn writeback_characters(world: &World, physics: &PhysicsWorld2D) {
 }
 
 /// Pushes confirmed poses into the ECS and writes the interpolated render pose.
-fn writeback_poses(world: &World, physics: &PhysicsWorld2D) {
+///
+/// Returns `(written, skipped)`. A transform that already matches the
+/// interpolated pose is skipped, so a sleeping stack does not rewrite
+/// `Transform2D` every frame.
+fn writeback_poses(world: &World, physics: &PhysicsWorld2D) -> (usize, usize) {
     let alpha = physics.clock().alpha();
     let entities: Vec<_> = world.entities().collect();
+    let mut written = 0;
+    let mut skipped = 0;
 
     let mut poses = match world.get_component_store_mut::<PhysicsPose2DComponent>() {
         Some(store) => store,
-        None => return,
+        None => return (0, 0),
     };
     let mut transforms = world.get_component_store_mut::<Transform2D>();
 
@@ -377,12 +428,25 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld2D) {
         }
         let render = history.0.interpolated(alpha);
 
+        let mut changed = false;
         if let Some(transform) = transforms
             .as_mut()
             .and_then(|store| store.get_component_mut(entity.index))
         {
-            transform.position = Vector2::new(render.position.x, render.position.y);
-            transform.rotation = render.rotation;
+            let position = Vector2::new(render.position.x, render.position.y);
+            if transform.position != position || transform.rotation != render.rotation {
+                transform.position = position;
+                transform.rotation = render.rotation;
+                changed = true;
+            }
+        }
+
+        if changed {
+            written += 1;
+        } else {
+            skipped += 1;
         }
     }
+
+    (written, skipped)
 }

@@ -20,6 +20,6 @@ ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.6.3" }
 ignit_math = { path = "../math", version = "1.6.3" }
 ignit_physics = { path = "../physics", version = "1.6.3" }
 ignit_renderer = { path = "../renderer", version = "1.6.3" }
-rapier2d = { workspace = true }
+rapier2d = { workspace = true, features = ["profiler"] }
 wgpu = { workspace = true }
 winit = { workspace = true }

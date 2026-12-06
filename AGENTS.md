@@ -216,7 +216,7 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
 - One ordered system per backend runs register → prepare → step → publish events → writeback. Characters move before the solver and push dynamic bodies.
 - 2D and 3D queries return ECS entities. Collision start/stop events are always published; contact-force events are opt-in per collider. Colliders enable all Rapier collision types so fixed sensors see kinematic characters.
 - 3D model entities render from `ModelInstances`. `PhysicsSystem3D` writes the selected instance (lowest ULID by default, or `ModelInstanceSelector3D`) and only sets `ModelDirty` when the pose changed.
-- Debug overlays are opt-in: `PhysicsDebug2D` (F8) uses `Renderer2D`; `PhysicsDebug3D` (F9) contributes lines to `DebugModule` through `DebugLineSegments`. `PhysicsDiagnostics` feeds the debug UI.
+- Debug overlays are opt-in: `PhysicsDebug2D` (F8) uses `Renderer2D`; `PhysicsDebug3D` (F9) contributes lines to `DebugModule` through `DebugLineSegments`. `PhysicsDiagnostics2D` and `PhysicsDiagnostics3D` feed the debug UI's Physics sections.
 - Examples: `minimal-2d` is the 2D reference; the all-in-one **Physics** room is the 3D reference. Both are mirrored into the CLI templates.
 
 ### Shaders and rendering

@@ -5,8 +5,8 @@
 
 use cgmath::{Point2, Vector2};
 use ignit_ecs::{Commands, Events, System, World};
-use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
-use ignit_physics::{CollisionPhase, QueryFilter};
+use ignit_ecs_bridge::{DeltaTime, Shape2D, TimingsHistoryConfig, Transform2D};
+use ignit_physics::{CollisionPhase, PhysicsDiagnostics2D, QueryFilter};
 use ignit_physics_2d::components::{
     CharacterController2D, CharacterState2D, Collider2D, JumpRequest2D, PhysicsPose2DComponent,
     RigidBody2D, TeleportRequest2D,
@@ -21,6 +21,11 @@ fn physics_world() -> World {
     world.insert_resource(DeltaTime(FRAME));
     world.insert_resource(Events::<CollisionEvent2D>::new());
     world.insert_resource(Events::<ContactEvent2D>::new());
+    world.insert_resource(PhysicsDiagnostics2D::default());
+    world.insert_resource(TimingsHistoryConfig {
+        enabled: true,
+        window_secs: 10.0,
+    });
     world
 }
 
@@ -59,6 +64,37 @@ fn a_dynamic_body_falls_and_writes_back_to_the_transform() {
         .get_component_store::<PhysicsPose2DComponent>()
         .expect("pose store");
     assert!(poses.get_component(entity.index).is_some());
+}
+
+#[test]
+fn diagnostics_report_body_counts_and_frame_timings() {
+    let mut world = physics_world();
+    world.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 10.0)),
+        RigidBody2D::dynamic(),
+        Shape2D::quad(Vector2::new(1.0, 1.0), [1.0; 4]),
+    ));
+
+    run_frames(&mut world, 2);
+
+    let diagnostics = world
+        .get_resource::<PhysicsDiagnostics2D>()
+        .expect("diagnostics resource");
+    assert_eq!(diagnostics.body_count, 1);
+    assert_eq!(diagnostics.collider_count, 1);
+    assert_eq!(diagnostics.character_count, 0);
+    assert_eq!(diagnostics.substeps, 1);
+    assert!(diagnostics.frame_ms > 0.0);
+    assert!(diagnostics.frame_ms >= diagnostics.step_ms);
+    assert!(diagnostics.step_ms > 0.0);
+    assert_eq!(diagnostics.writebacks + diagnostics.skipped_writebacks, 1);
+    assert!(
+        diagnostics.stage.total_ms() > 0.0,
+        "Rapier stage timings should be populated"
+    );
+    assert_eq!(diagnostics.history.frame_count(), 2);
+    assert_eq!(diagnostics.history.history().len(), 2);
+    assert!(diagnostics.history.samples()[0].last_ms > 0.0);
 }
 
 #[test]

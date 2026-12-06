@@ -11,6 +11,7 @@
 //! - [`layers`] — collision membership and filter masks
 //! - [`events`] — collision and contact event payloads
 //! - [`queries`] — query filters and hits
+//! - [`diagnostics`] — frame counts, timings, and solver workload
 //! - [`debug`] — a runtime-switchable debug line collector
 //! - [`spring_bone`] — synthetic secondary-motion chains for VRM-style rigs
 //!
@@ -41,7 +42,10 @@ pub mod queries;
 pub mod spring_bone;
 
 pub use debug::{DebugLine2D, DebugLine3D, DebugLines};
-pub use diagnostics::PhysicsDiagnostics;
+pub use diagnostics::{
+    PhysicsDiagnostics, PhysicsDiagnostics2D, PhysicsDiagnostics3D, PhysicsStageTimings,
+    PhysicsTimingHistory, PhysicsTimingMetric, PhysicsTimingSample,
+};
 pub use events::{CollisionPhase, PhysicsCollisionEvent, PhysicsContactEvent};
 pub use fixed_step::FixedStep;
 pub use handles::{HandleRegistry, PhysicsHandle};

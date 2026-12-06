@@ -1,12 +1,15 @@
 //! The 3D physics module and its frame system.
 
+use std::time::Instant;
+
 use cgmath::{Point3, Vector3};
 use ignit_app::Module;
 use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit_ecs_bridge::{
     DeltaTime, ModelDirty, ModelInstanceSelector3D, ModelInstances, Position, Rotation,
+    TimingsHistoryConfig, TotalTime,
 };
-use ignit_physics::{FixedStep, PhysicsDiagnostics, PhysicsPose3D};
+use ignit_physics::{FixedStep, PhysicsDiagnostics3D, PhysicsPose3D};
 use wgpu::{Device, Queue};
 
 use crate::components::{
@@ -58,7 +61,7 @@ impl Module for PhysicsModule3D {
         ecs.insert_resource(physics);
         ecs.insert_resource(Events::<CollisionEvent3D>::new());
         ecs.insert_resource(Events::<ContactEvent3D>::new());
-        ecs.insert_resource(PhysicsDiagnostics::default());
+        ecs.insert_resource(PhysicsDiagnostics3D::default());
 
         vec![Box::new(PhysicsSystem3D::new())]
     }
@@ -81,7 +84,7 @@ impl PhysicsSystem3D {
                 .writes::<CharacterState3D>()
                 .writes::<ModelInstances>()
                 .writes::<ModelDirty>()
-                .writes::<PhysicsDiagnostics>()
+                .writes::<PhysicsDiagnostics3D>()
                 .writes::<Events<CollisionEvent3D>>()
                 .writes::<Events<ContactEvent3D>>(),
         }
@@ -103,34 +106,62 @@ impl System for PhysicsSystem3D {
         };
         let physics = &mut *physics;
 
-        register_bodies(world, physics, commands);
+        let frame_started = Instant::now();
+        physics.begin_frame();
 
+        let phase_started = Instant::now();
+        register_bodies(world, physics, commands);
+        let register_ms = elapsed_ms(phase_started);
+
+        let phase_started = Instant::now();
         let frame_time = world
             .get_resource::<DeltaTime>()
             .map_or(0.0, |delta| delta.0 as f32);
         let steps = physics.clock_mut().advance(frame_time);
-
         prepare_bodies(world, physics, commands, steps);
+        let prepare_ms = elapsed_ms(phase_started);
+
         for _ in 0..steps {
             physics.step();
         }
 
-        publish_events(world, physics);
+        let phase_started = Instant::now();
+        let (collision_events, contact_events) = publish_events(world, physics);
+        let events_ms = elapsed_ms(phase_started);
+
+        let phase_started = Instant::now();
         let (written, skipped) = writeback_poses(world, physics);
         writeback_characters(world, physics);
+        let writeback_ms = elapsed_ms(phase_started);
 
-        if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics>() {
-            let mut snapshot = physics.diagnostics();
-            snapshot.writebacks = written;
-            snapshot.skipped_writebacks = skipped;
-            *diagnostics = snapshot;
+        let mut snapshot = physics.diagnostics();
+        snapshot.frame_ms = elapsed_ms(frame_started);
+        snapshot.register_ms = register_ms;
+        snapshot.prepare_ms = prepare_ms;
+        snapshot.writeback_ms = writeback_ms;
+        snapshot.events_ms = events_ms;
+        snapshot.writebacks = written;
+        snapshot.skipped_writebacks = skipped;
+        snapshot.collision_events = collision_events;
+        snapshot.contact_events = contact_events;
+
+        let elapsed = world.get_resource::<TotalTime>().map_or(0.0, |time| time.0);
+        let window_secs = world
+            .get_resource::<TimingsHistoryConfig>()
+            .and_then(|config| config.enabled.then_some(config.window_secs));
+        if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics3D>() {
+            diagnostics.last = snapshot;
+            diagnostics.history.record(&snapshot, elapsed, window_secs);
         }
     }
 }
 
-fn publish_events(world: &World, physics: &PhysicsWorld3D) {
+/// Returns the collision and contact event counts that were published.
+fn publish_events(world: &World, physics: &PhysicsWorld3D) -> (usize, usize) {
     let collisions = physics.drain_collision_events();
     let contacts = physics.drain_contact_events();
+    let collision_count = collisions.len();
+    let contact_count = contacts.len();
 
     if let Some(mut events) = world.get_resource_mut::<Events<CollisionEvent3D>>() {
         events.clear();
@@ -145,6 +176,12 @@ fn publish_events(world: &World, physics: &PhysicsWorld3D) {
             events.send(event);
         }
     }
+
+    (collision_count, contact_count)
+}
+
+fn elapsed_ms(started: Instant) -> f32 {
+    started.elapsed().as_secs_f32() * 1000.0
 }
 
 fn register_bodies(world: &World, physics: &mut PhysicsWorld3D, commands: &mut Commands) {
