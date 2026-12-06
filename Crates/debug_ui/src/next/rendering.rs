@@ -314,6 +314,15 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         .style(UiStyle::default().visible(star_shape_visible)),
     );
 
+    content = content.child(toggle_row(
+        "Gradient dither",
+        "debug_render_dither",
+        render.dither,
+    ));
+    content = content.child(note(
+        "Adds sub-LSB noise to the tonemap so smooth sky, fog and IBL gradients do not band at 8-bit.",
+    ));
+
     content = content.child(heading("Projection"));
     content = content.child(labelled_radio_row(
         "Mode",
@@ -896,6 +905,7 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 "debug_render_shadow_layer" => parse_f32(value)
                     .map(|layer| DebugMessage::SetDebugShadowLayer(layer.round() as u32)),
                 "debug_render_deferred" => parse_bool(value).map(DebugMessage::SetDeferredEnabled),
+                "debug_render_dither" => parse_bool(value).map(DebugMessage::SetDither),
                 "debug_render_exposure" => parse_f32(value).map(DebugMessage::SetExposure),
                 "debug_render_contrast" => parse_f32(value).map(DebugMessage::SetContrast),
                 "debug_render_bloom" => parse_bool(value).map(DebugMessage::SetBloomEnabled),
@@ -1121,6 +1131,7 @@ pub(super) fn refresh(world: &mut World) {
         "",
     );
     set_toggle(world, "debug_render_deferred", settings.deferred_enabled);
+    set_toggle(world, "debug_render_dither", settings.dither);
 
     sync_slider(
         world,
@@ -1811,6 +1822,7 @@ mod tests {
             "debug_render_shadow_pcf",
             "debug_render_shadow_layer",
             "debug_render_deferred",
+            "debug_render_dither",
             "debug_render_exposure",
             "debug_render_contrast",
             "debug_render_bloom",

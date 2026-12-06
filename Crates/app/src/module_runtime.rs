@@ -873,6 +873,7 @@ impl ModuleRuntime {
             renderer.set_light_glare(settings.light_glare);
             renderer.set_contrast(settings.contrast);
             renderer.set_deferred_enabled(settings.deferred_enabled);
+            renderer.set_dither(settings.dither);
             if renderer.debug_view() != settings.debug_view {
                 renderer.set_debug_view(settings.debug_view);
             }
@@ -2058,6 +2059,7 @@ impl ApplicationHandler for ModuleRuntime {
                     light_glare: self.settings.light_glare,
                     contrast: self.settings.contrast,
                     deferred_enabled: self.settings.deferred_enabled,
+                    dither: self.settings.dither,
                     glare_stars: self.settings.glare_stars,
                     glare_star_arms: self.settings.glare_star_arms,
                     glare_star_inner: self.settings.glare_star_inner,

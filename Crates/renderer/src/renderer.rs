@@ -49,6 +49,11 @@ pub enum AntiAliasing {
 ///
 /// [`preferred_scene_color_format`] switches to `Rg11b10Ufloat` when the
 /// adapter can render it, which cuts the scene-color bandwidth in half.
+///
+/// Bloom and glare keep this full-precision format regardless: they are
+/// half-resolution and carry the smoothest gradients in the frame, so the
+/// 6-bit mantissa of `Rg11b10Ufloat` shows up as contour rings around bright
+/// lights at sunset.
 pub const SCENE_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 /// Scene color format to use for an adapter with `features`.
@@ -657,6 +662,7 @@ pub struct Renderer {
     bloom_intensity: f32,
     light_glare: bool,
     contrast: f32,
+    dither: bool,
     glare_stars: bool,
     glare_star_arms: u32,
     glare_star_inner: f32,
@@ -862,6 +868,15 @@ impl Renderer {
         self.contrast
     }
 
+    /// Enable or disable the sub-LSB output dither in the tonemap.
+    pub fn set_dither(&mut self, dither: bool) {
+        self.dither = dither;
+    }
+
+    pub fn dither(&self) -> bool {
+        self.dither
+    }
+
     /// Configure the diffraction stars inside positional-light glare.
     pub fn set_glare_stars(
         &mut self,
@@ -1001,12 +1016,13 @@ impl Renderer {
             bloom_intensity: 0.65,
             light_glare: false,
             contrast: 1.0,
+            dither: true,
             glare_stars: true,
             glare_star_arms: 8,
             glare_star_inner: 0.05,
             glare_star_outer: 0.0,
             glare_star_length: 10.0,
-            tonemap: Tonemap::new(device, surface_texture_format, scene_color_format),
+            tonemap: Tonemap::new(device, surface_texture_format, SCENE_COLOR_FORMAT),
             fxaa: Fxaa::new(device, queue, surface_texture_format, resolution),
             smaa: None,
             taa: None,
@@ -1060,7 +1076,7 @@ impl Renderer {
         queue: &Queue,
     ) {
         self.surface_texture_format = surface_texture_format;
-        self.tonemap = Tonemap::new(device, surface_texture_format, self.scene_color_format);
+        self.tonemap = Tonemap::new(device, surface_texture_format, SCENE_COLOR_FORMAT);
         self.fxaa = Fxaa::new(device, queue, surface_texture_format, self.resolution);
         self.debug_view_renderer = DebugViewRenderer::new(device, surface_texture_format);
         self.smaa = None;
@@ -1441,6 +1457,7 @@ impl Renderer {
                 glare_star_outer: self.glare_star_outer,
                 glare_star_length: self.glare_star_length,
                 volumetric_range,
+                dither: self.dither,
             },
         );
         let (glare_view_projection, glare_camera_position, glare_near, glare_far) = scene
@@ -1698,7 +1715,7 @@ impl Renderer {
                         );
                         let descriptor = gbuffer_texture_descriptor(
                             resolution,
-                            self.scene_color_format,
+                            SCENE_COLOR_FORMAT,
                             "Ignit::Bloom",
                         );
                         self.texture_pool.acquire(device, &descriptor)
@@ -1715,7 +1732,7 @@ impl Renderer {
                 (tonemap_resolution.y / 2).max(1),
             );
             let descriptor =
-                gbuffer_texture_descriptor(resolution, self.scene_color_format, "Ignit::Glare");
+                gbuffer_texture_descriptor(resolution, SCENE_COLOR_FORMAT, "Ignit::Glare");
             Some(self.texture_pool.acquire(device, &descriptor))
         } else {
             None

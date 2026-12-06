@@ -403,6 +403,10 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
             update_render_settings(world, |settings| settings.deferred_enabled = enabled);
             return;
         }
+        DebugMessage::SetDither(enabled) => {
+            update_render_settings(world, |settings| settings.dither = enabled);
+            return;
+        }
         DebugMessage::SetPerformanceLogging(enabled) => {
             let mut config = world
                 .get_resource::<PerformanceLogConfig>()

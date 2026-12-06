@@ -11,7 +11,10 @@ struct TonemapParams {
     glare_star_length: f32,
     volumetric_enabled: u32,
     volumetric_range: f32,
-    _padding: vec2<f32>,
+    // Output dither strength, in 8-bit codes peak-to-peak. 0 disables it.
+    dither: f32,
+    // Non-zero when the render target applies the sRGB transfer in hardware.
+    srgb_target: u32,
 };
 
 @group(0) @binding(0) var hdr_texture: texture_2d<f32>;
@@ -75,6 +78,44 @@ fn scene_depth_at(pixel: vec2<i32>) -> f32 {
     return textureLoad(scene_depth, depth_coordinate(pixel), 0);
 }
 
+/// Interleaved-gradient noise in `[0, 1)`.
+///
+/// The pattern is fixed in screen space so the dither does not shimmer, and
+/// its per-pixel distribution is already even enough to break smooth
+/// gradients into noise at 8-bit output.
+fn interleaved_gradient_noise(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+/// Adds a sub-LSB dither to a fully tonemapped pixel.
+///
+/// Gamma-encoded targets receive the offset in display space directly. sRGB
+/// targets have their transfer function applied by hardware after this
+/// shader, so the display-space offset is converted through the sRGB slope to
+/// land on the same final 8-bit code.
+fn apply_output_dither(
+    corrected: vec3<f32>,
+    pixel: vec2<f32>,
+    amount: f32,
+    srgb_target: bool,
+) -> vec3<f32> {
+    if (amount <= 0.0) {
+        return corrected;
+    }
+
+    let noise = interleaved_gradient_noise(pixel) - 0.5;
+    let offset = noise * (amount / 255.0);
+    if (srgb_target) {
+        // Inverse of the sRGB slope, (1.055 / 2.4) * x^(1/2.4 - 1), in the
+        // power segment. Below the linear toe the clamp only changes the
+        // offset by a fraction of a code.
+        let toe = max(corrected, vec3<f32>(0.0031308));
+        let linear_offset = offset * 2.2748 * pow(toe, vec3<f32>(0.5833));
+        return clamp(corrected + linear_offset, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return clamp(corrected + offset, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(in.position.xy);
@@ -135,6 +176,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Linear targets need the transfer function here; sRGB targets apply it
     // in hardware, so gamma is 1.0 in that case.
-    let corrected = pow(contrasted, vec3<f32>(params.gamma));
+    let corrected = apply_output_dither(
+        pow(contrasted, vec3<f32>(params.gamma)),
+        in.position.xy,
+        params.dither,
+        params.srgb_target != 0u,
+    );
     return vec4<f32>(corrected, 1.0);
 }
