@@ -190,15 +190,27 @@ impl System for CameraControllerSystem {
     }
 }
 
-/// Entities the controller may move: those with a [`CameraDescriptor`].
+/// Entities the controller may move: cameras not owned by an editor viewport.
 ///
 /// Physics bodies also own `Position`/`Rotation`, so pivoting on the raw
 /// transform stores would drag and rotate them with WASD and mouse look.
+/// [`EditorCamera`](ignit_ecs_bridge::EditorCamera) entities keep their own
+/// orbit/free-flight controls.
 fn camera_entities(world: &World) -> Vec<usize> {
-    world
-        .get_component_store::<CameraDescriptor>()
-        .map(|cameras| cameras.dense.as_slice().to_vec())
-        .unwrap_or_default()
+    let Some(cameras) = world.get_component_store::<CameraDescriptor>() else {
+        return Vec::new();
+    };
+    let editor = world.get_component_store::<ignit_ecs_bridge::EditorCamera>();
+    cameras
+        .dense
+        .iter()
+        .copied()
+        .filter(|index| {
+            editor
+                .as_ref()
+                .is_none_or(|store| store.get_component(*index).is_none())
+        })
+        .collect()
 }
 
 fn smooth(current: f32, target: f32, dt: f32, smoothing: f32) -> f32 {
@@ -681,5 +693,28 @@ mod tests {
         let targets = camera_entities(&world);
         assert_eq!(targets, vec![camera.index]);
         assert!(!targets.contains(&body.index));
+    }
+
+    #[test]
+    fn the_controller_skips_editor_cameras() {
+        let mut world = World::new();
+        let editor_camera = world.spawn_bundle((
+            CameraDescriptor {
+                label: "Scene editor camera".into(),
+                aspect: 16.0 / 9.0,
+                fovy: Rad(std::f32::consts::FRAC_PI_4),
+                projection_mode: Default::default(),
+                ortho_height: 10.0,
+                near: 0.1,
+                far: 100.0,
+                global_gamma: 2.2,
+            },
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation::identity(),
+            ignit_ecs_bridge::EditorCamera,
+        ));
+
+        assert!(camera_entities(&world).is_empty());
+        assert!(!camera_entities(&world).contains(&editor_camera.index));
     }
 }

@@ -36,6 +36,19 @@ pub enum UiKey {
     Character(char),
 }
 
+impl UiKey {
+    /// The identity used for held-key tracking.
+    ///
+    /// Winit reports the shifted glyph for character keys, so holding Shift
+    /// while a key is down would otherwise make the release miss the entry.
+    fn held(self) -> Self {
+        match self {
+            Self::Character(character) => Self::Character(character.to_ascii_lowercase()),
+            other => other,
+        }
+    }
+}
+
 /// Aggregated pointer/keyboard state for one frame.
 #[derive(Clone, Debug)]
 pub struct UiInputState {
@@ -49,6 +62,11 @@ pub struct UiInputState {
     pub secondary_released: bool,
     pub wheel: UiPoint,
     pub keys_pressed: Vec<UiKey>,
+    /// Keys currently held down. Unlike [`keys_pressed`](Self::keys_pressed) this
+    /// survives across frames, so UIs can implement continuous input such as
+    /// camera movement. Character keys are stored lowercased so a modifier
+    /// change between press and release cannot strand a held key.
+    pub keys_down: Vec<UiKey>,
     pub text: String,
     pub modifiers: UiModifiers,
     pub pressed_entity: Option<Entity>,
@@ -76,6 +94,7 @@ impl Default for UiInputState {
             secondary_released: false,
             wheel: UiPoint::ZERO,
             keys_pressed: Vec::new(),
+            keys_down: Vec::new(),
             text: String::new(),
             modifiers: UiModifiers::default(),
             pressed_entity: None,
@@ -85,7 +104,7 @@ impl Default for UiInputState {
 
 impl UiInputState {
     /// Clears one-frame edges after routing. Persistent state (pointer,
-    /// button-down, modifiers) is kept for the next frame.
+    /// button-down, modifiers, held keys) is kept for the next frame.
     pub fn end_frame(&mut self) {
         self.pointer_delta = UiPoint::ZERO;
         self.primary_pressed = false;
@@ -99,6 +118,28 @@ impl UiInputState {
 
     pub fn key_pressed(&self, key: UiKey) -> bool {
         self.keys_pressed.contains(&key)
+    }
+
+    /// Whether `key` is currently held down.
+    pub fn key_down(&self, key: UiKey) -> bool {
+        self.keys_down.contains(&key.held())
+    }
+
+    /// Records a key press edge and adds the key to the held set.
+    ///
+    /// Auto-repeat presses are fine; the held set does not grow.
+    pub fn press_key(&mut self, key: UiKey) {
+        let held = key.held();
+        if !self.keys_down.contains(&held) {
+            self.keys_down.push(held);
+        }
+        self.keys_pressed.push(key);
+    }
+
+    /// Records a key release and removes the key from the held set.
+    pub fn release_key(&mut self, key: UiKey) {
+        let held = key.held();
+        self.keys_down.retain(|down| *down != held);
     }
 }
 
@@ -338,4 +379,42 @@ pub fn process_pointer(
     }
 
     hit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_keys_survive_end_frame() {
+        let mut input = UiInputState::default();
+        input.press_key(UiKey::Character('w'));
+        assert!(input.key_down(UiKey::Character('w')));
+        assert!(input.key_pressed(UiKey::Character('w')));
+
+        input.end_frame();
+        assert!(input.key_down(UiKey::Character('w')));
+        assert!(!input.key_pressed(UiKey::Character('w')));
+
+        input.release_key(UiKey::Character('w'));
+        assert!(!input.key_down(UiKey::Character('w')));
+    }
+
+    #[test]
+    fn held_keys_ignore_the_shift_case() {
+        let mut input = UiInputState::default();
+        input.press_key(UiKey::Character('W'));
+        assert!(input.key_down(UiKey::Character('w')));
+        input.release_key(UiKey::Character('W'));
+        assert!(!input.key_down(UiKey::Character('w')));
+    }
+
+    #[test]
+    fn repeated_presses_do_not_duplicate_held_keys() {
+        let mut input = UiInputState::default();
+        input.press_key(UiKey::Character('a'));
+        input.press_key(UiKey::Character('a'));
+        assert_eq!(input.keys_down, vec![UiKey::Character('a')]);
+        assert_eq!(input.keys_pressed.len(), 2);
+    }
 }
