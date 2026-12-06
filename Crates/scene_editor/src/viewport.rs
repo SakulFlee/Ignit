@@ -14,8 +14,8 @@ use ignit_editor::EditorShell;
 use ignit_light::LightType;
 use ignit_procgeo::scene::{SceneBuilder, SceneShape};
 use ignit_ui::{
-    UiDimension, UiEdges, UiHandle, UiId, UiInputState, UiLayout, UiPoint, UiRect, UiStyle,
-    UiViewportRect,
+    FLOATING_VIEWPORT_BODY, UiDimension, UiDockState, UiEdges, UiHandle, UiId, UiInputState,
+    UiLayout, UiPoint, UiRect, UiStyle, UiViewportRect,
 };
 
 use crate::document::SceneEditorDocument;
@@ -358,8 +358,13 @@ impl SceneViewport {
             .get_resource::<UiViewportRect>()
             .map(|viewport| *viewport)
             .unwrap_or_default()
-            .rect()
-            .unwrap_or_default();
+            .rect();
+        let Some(viewport) = viewport else {
+            self.press_start = None;
+            self.pan_drag = None;
+            self.orbit_drag = None;
+            return None;
+        };
         let over_window = ignit_ui::window_at(world, input.pointer).is_some();
         if input.wheel.y.abs() > 0.01 && !over_window && viewport.contains(input.pointer) {
             // Positive wheel is scroll-down on the platforms winit reports,
@@ -423,8 +428,24 @@ impl SceneViewport {
             .get_resource::<UiViewportRect>()
             .map(|viewport| *viewport)
             .unwrap_or_default()
-            .rect()
-            .unwrap_or_default();
+            .rect();
+        let Some(viewport) = viewport else {
+            set_marker_visible(world, &handle, false);
+            return;
+        };
+        let floating = world
+            .get_resource::<UiDockState>()
+            .is_some_and(|dock| dock.viewport_floating());
+        let parent = if floating {
+            Some(UiId::from(FLOATING_VIEWPORT_BODY))
+        } else {
+            world
+                .get_resource::<UiDockState>()
+                .and_then(|dock| dock.host.clone())
+        };
+        if let Some(parent) = parent {
+            ignit_ui::reparent(world, &handle.id, &parent);
+        }
         let Some(camera) = ({
             world.get_resource::<ActiveCamera>().and_then(|active| {
                 let store = world.get_resource::<CameraStore>()?;
@@ -446,8 +467,12 @@ impl SceneViewport {
             return;
         }
         let ndc = Vector3::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
-        let x = viewport.x + (ndc.x * 0.5 + 0.5) * viewport.width;
-        let y = viewport.y + (0.5 - ndc.y * 0.5) * viewport.height;
+        let mut x = viewport.x + (ndc.x * 0.5 + 0.5) * viewport.width;
+        let mut y = viewport.y + (0.5 - ndc.y * 0.5) * viewport.height;
+        if floating {
+            x -= viewport.x;
+            y -= viewport.y;
+        }
         let target = UiLayout::default()
             .absolute()
             .inset(UiEdges {

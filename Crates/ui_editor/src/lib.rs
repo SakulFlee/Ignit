@@ -61,6 +61,7 @@ pub fn default_dock_layout() -> UiDockLayout {
 /// Installs the default editor layout and persistence path.
 pub fn install_dock_state(state: &mut UiDockState, persist_path: Option<String>) {
     state.enabled = true;
+    state.floating_viewport = true;
     state.layout = default_dock_layout();
     state.host = Some("editor_root".into());
     state.top_inset = 44.0;

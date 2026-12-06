@@ -29,6 +29,8 @@ use crate::style::{
 pub const MIN_FLOATING_WINDOW_WIDTH: f32 = 240.0;
 /// Smallest height a floating window may be resized to, in logical pixels.
 pub const MIN_FLOATING_WINDOW_HEIGHT: f32 = 160.0;
+/// Height of a floating window's title bar, in logical pixels.
+pub const FLOATING_WINDOW_TITLE_HEIGHT: f32 = 32.0;
 
 /// How a [`UiWidgetSpec::Graph`] series is painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -796,7 +798,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 if !docked {
                     set_entity_visible(world, entity, *open);
                 }
-                let title_bar = 32.0;
+                let title_bar = FLOATING_WINDOW_TITLE_HEIGHT;
                 let grip = 18.0;
                 let on_grip = input.pointer.x >= rect.rect.x + rect.rect.width - grip
                     && input.pointer.y >= rect.rect.y + rect.rect.height - grip;

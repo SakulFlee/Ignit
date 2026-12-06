@@ -811,6 +811,9 @@ pub struct SceneViewport {
     pub width: f32,
     pub height: f32,
     pub valid: bool,
+    /// Whether the 3D scene should be drawn at all. `false` keeps the surface
+    /// cleared to [`Self::background`] while UI and overlays still render.
+    pub visible: bool,
     /// Linear RGBA colour used for the surface outside the viewport.
     pub background: [f32; 4],
 }
@@ -823,6 +826,7 @@ impl Default for SceneViewport {
             width: 0.0,
             height: 0.0,
             valid: false,
+            visible: true,
             background: [0.045, 0.052, 0.075, 1.0],
         }
     }
@@ -836,6 +840,20 @@ impl SceneViewport {
             width,
             height,
             valid: true,
+            visible: true,
+            background,
+        }
+    }
+
+    /// A viewport whose scene is hidden but whose background still clears.
+    pub fn hidden(background: [f32; 4]) -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            valid: false,
+            visible: false,
             background,
         }
     }
@@ -851,6 +869,42 @@ impl SceneViewport {
     pub fn aspect(&self) -> Option<f32> {
         (self.valid && self.height > 0.0).then_some(self.width / self.height)
     }
+}
+
+/// How the scene reaches the surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScenePresentation {
+    /// The scene renders directly into the swapchain surface.
+    #[default]
+    Surface,
+    /// The scene renders into an offscreen texture that the UI samples.
+    Texture,
+}
+
+/// Requests either direct or offscreen scene presentation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScenePresentationMode(pub ScenePresentation);
+
+impl ScenePresentationMode {
+    pub fn is_texture(&self) -> bool {
+        self.0 == ScenePresentation::Texture
+    }
+}
+
+/// Offscreen scene colour target published for the UI layer.
+///
+/// The runtime fills this while the viewport is floating. `source` is the
+/// physical rectangle the scene was rendered into; the UI samples it as a
+/// sub-rectangle of `view`.
+#[derive(Clone, Debug, Default)]
+pub struct SceneTargetSurface {
+    pub view: Option<wgpu::TextureView>,
+    pub width: u32,
+    pub height: u32,
+    /// Physical `[x, y, width, height]` scene rectangle.
+    pub source: [f32; 4],
+    /// Bumped whenever `view` changes so the UI can re-register its bind group.
+    pub revision: u64,
 }
 
 /// Controls whether the mouse cursor is grabbed and hidden on startup.

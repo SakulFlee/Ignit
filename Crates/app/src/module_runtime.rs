@@ -48,9 +48,10 @@ use ignit_ecs_bridge::{
     STAGE_REALIZE_LIGHTS, STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL, STAGE_SCENE_ENCODE,
     STAGE_SCENE_SUBMIT, STAGE_STAGGER, STAGE_SURFACE_ACQ, STAGE_SURFACE_ACQUIRE,
     STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK, STAGE_UI_EVENTS,
-    STAGE_UPDATE, STAGE_VOLUMETRICS, SceneViewport, ShadowCubeFaceCount, ShadowDebugData,
-    ShadowLayerCount, ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig,
-    TotalTime, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize, gpu_stage_ms,
+    STAGE_UPDATE, STAGE_VOLUMETRICS, ScenePresentationMode, SceneTargetSurface, SceneViewport,
+    ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount, ShadowSettings, SurfaceFormatResource,
+    TIMING_STAGES, TimingsHistoryConfig, TotalTime, VolumetricSettings, WindowEventQueue,
+    WindowScaleFactor, WindowSize, gpu_stage_ms,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -298,6 +299,15 @@ fn effective_dpi(scale_factor: f64) -> u32 {
     (scale_factor * BASE_DPI).round().max(1.0) as u32
 }
 
+/// Offscreen colour target the scene renders into while the viewport floats.
+struct SceneTargetTexture {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+}
+
 pub struct ModuleRuntime {
     module: Box<dyn Module>,
     settings: AppSettings,
@@ -330,6 +340,10 @@ pub struct ModuleRuntime {
     /// Camera aspect overridden by an inset scene viewport, restored when the
     /// viewport returns to the full surface.
     scene_viewport_saved_aspect: Option<(ignit_ecs::Entity, f32)>,
+    /// Offscreen scene colour target used while the viewport floats.
+    scene_target: Option<SceneTargetTexture>,
+    /// Revision exposed to the UI when the scene target changes.
+    scene_target_revision: u64,
     /// GPU timestamp generation seen at the previous CSV row, used to mark
     /// stalled timestamp readbacks.
     last_window_gpu_timestamp_generation: Option<u64>,
@@ -437,6 +451,8 @@ impl ModuleRuntime {
             capture_changes: CaptureChanges::default(),
             last_applied_render_scale: None,
             scene_viewport_saved_aspect: None,
+            scene_target: None,
+            scene_target_revision: 0,
             // Start at generation zero so a capture that never receives a
             // sample marks its first window as stale instead of assuming the
             // zeroed GPU columns are real measurements.
@@ -694,11 +710,13 @@ impl ModuleRuntime {
             .map(|viewport| *viewport)
             .unwrap_or_default();
         let inset = viewport.valid
+            && viewport.visible
             && !viewport.is_full(surface_width, surface_height)
             && viewport.width > 0.0
             && viewport.height > 0.0;
 
         if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_scene_visible(viewport.visible);
             renderer.set_scene_viewport(inset.then(|| {
                 ignit_renderer::SceneViewportRect::new(
                     viewport.x.round().max(0.0) as u32,
@@ -742,6 +760,81 @@ impl ModuleRuntime {
         {
             descriptor.aspect = aspect;
         }
+    }
+
+    /// Creates or reuses the offscreen scene target for the floating viewport.
+    ///
+    /// Returns the view the scene should render into, and publishes the target
+    /// for the UI layer. Returns `None` while the scene renders directly into
+    /// the surface.
+    fn sync_scene_target(&mut self, device: &wgpu::Device) -> Option<wgpu::TextureView> {
+        let texture_mode = self
+            .ecs_world
+            .get_resource::<ScenePresentationMode>()
+            .is_some_and(|mode| mode.is_texture());
+        let viewport = self
+            .ecs_world
+            .get_resource::<SceneViewport>()
+            .map(|viewport| *viewport)
+            .unwrap_or_default();
+        let size = self.surface_size;
+        if !texture_mode || !viewport.visible || size.x == 0 || size.y == 0 {
+            if self.scene_target.take().is_some() {
+                self.scene_target_revision = self.scene_target_revision.wrapping_add(1);
+            }
+            self.ecs_world.insert_resource(SceneTargetSurface {
+                view: None,
+                width: 0,
+                height: 0,
+                source: [0.0; 4],
+                revision: self.scene_target_revision,
+            });
+            return None;
+        }
+        let format = self
+            .ecs_world
+            .get_resource::<SurfaceFormatResource>()
+            .map(|format| format.0)
+            .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
+        let recreate = self.scene_target.as_ref().is_none_or(|target| {
+            target.width != size.x || target.height != size.y || target.format != format
+        });
+        if recreate {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Ignit::SceneTarget"),
+                size: wgpu::Extent3d {
+                    width: size.x,
+                    height: size.y,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.scene_target = Some(SceneTargetTexture {
+                _texture: texture,
+                view,
+                width: size.x,
+                height: size.y,
+                format,
+            });
+            self.scene_target_revision = self.scene_target_revision.wrapping_add(1);
+        }
+        let target = self.scene_target.as_ref()?;
+        let view = target.view.clone();
+        self.ecs_world.insert_resource(SceneTargetSurface {
+            view: Some(view.clone()),
+            width: target.width,
+            height: target.height,
+            source: [viewport.x, viewport.y, viewport.width, viewport.height],
+            revision: self.scene_target_revision,
+        });
+        Some(view)
     }
 
     fn redraw(&mut self) {
@@ -1112,6 +1205,10 @@ impl ModuleRuntime {
                 .insert_resource(ShadowCubeFaceCount(shadow.cube_face_views().len() as u32));
         }
 
+        // Decide where the scene renders before borrowing the cull resource:
+        // the floating viewport uses an offscreen target published to the UI.
+        let scene_target = self.sync_scene_target(device);
+
         // Keep a borrow of the cull resource for the render call below.
         // This borrows self.ecs_world immutably — OK because all subsequent
         // accesses of ecs_world are also immutable.
@@ -1147,6 +1244,7 @@ impl ModuleRuntime {
 
         let d_overlay_main = std::cell::Cell::new(std::time::Duration::ZERO);
         let d_overlay_submit = std::cell::Cell::new(std::time::Duration::ZERO);
+        let main_target = scene_target.as_ref().unwrap_or(&view);
         if let (Some(renderer), Some(camera_buffer)) = (&mut self.renderer, camera_buffer.as_ref())
         {
             let cull = cull_res.as_ref().and_then(|r| r.0.as_ref());
@@ -1173,7 +1271,7 @@ impl ModuleRuntime {
                         continue;
                     }
                     let ctx = crate::RenderOverlayContext {
-                        target_view: &view,
+                        target_view: main_target,
                         camera_buffer,
                         device,
                         queue,
@@ -1217,16 +1315,30 @@ impl ModuleRuntime {
                 None
             };
 
-            renderer.render_with_compute(
-                &view,
-                &scene,
-                device,
-                queue,
-                cull,
-                &dirty_set,
-                Some(&mut overlay_callback),
-                compute_arg,
-            );
+            if let Some(target) = scene_target.as_ref() {
+                renderer.render_with_compute_to(
+                    target,
+                    Some(&view),
+                    &scene,
+                    device,
+                    queue,
+                    cull,
+                    &dirty_set,
+                    Some(&mut overlay_callback),
+                    compute_arg,
+                );
+            } else {
+                renderer.render_with_compute(
+                    &view,
+                    &scene,
+                    device,
+                    queue,
+                    cull,
+                    &dirty_set,
+                    Some(&mut overlay_callback),
+                    compute_arg,
+                );
+            }
             drop(overlay_callback);
         }
         drop(cull_res);

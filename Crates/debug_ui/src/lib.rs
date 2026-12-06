@@ -917,7 +917,7 @@ mod tests {
 
         let dock = world.get_resource::<UiDockState>().unwrap();
         assert!(!dock.layout.contains(&window));
-        assert!(dock.layout.has_viewport());
+        assert!(!dock.layout.has_viewport());
     }
 
     #[test]

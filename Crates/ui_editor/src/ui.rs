@@ -266,6 +266,7 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(button("toolbar_save", "Save"))
         .child(button("toolbar_open", "Open"))
         .child(button("toolbar_close", "Close"))
+        .child(button("toolbar_viewport", "Viewport"))
         .child(button("toolbar_undo", "Undo"))
         .child(button("toolbar_redo", "Redo"))
         .child(button("toolbar_play", "Play"))

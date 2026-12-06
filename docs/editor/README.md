@@ -11,10 +11,12 @@ plugins.
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 
-The scene editor uses the docked 3D viewport from `UiViewportRect` rather than
-an offscreen render texture. The active camera aspect and renderer viewport are
-updated by the engine runtime; this keeps AA, bloom, glare, volumetrics, and
-resize behaviour on the normal render path.
+The scene editor uses the docked 3D viewport from `UiViewportRect`. The active
+camera aspect and renderer viewport are updated by the engine runtime; this
+keeps AA, bloom, glare, volumetrics, and resize behaviour on the normal render
+path. The viewport tab can be closed, tabbed with panels, or floated: the
+floating window renders the scene into an offscreen target that the UI samples,
+while 3D debug overlays keep compositing into that target.
 
 `ignit_editor_app` composes the document-specific crates into one application.
 It opens both document types in one `EditorShell`, keeps a
@@ -56,7 +58,9 @@ valid because these fields are serde-defaulted.
 
 ## Current limitations
 
-- The scene viewport does not yet use an offscreen UI texture widget.
+- The floating viewport body is rectangular; the scene image is not masked to
+  the window's rounded corners. 2D and owned-submission overlays stay on the
+  surface rather than inside the offscreen scene texture.
 - Picking selects entities with a rotated/scaled ray-AABB test against their
   shape extents, not the rendered triangles.
 - The selection gizmo is a screen-space marker, not a draggable translation

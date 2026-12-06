@@ -149,6 +149,7 @@ impl Module for SceneEditorModule {
 
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
             dock.enabled = true;
+            dock.floating_viewport = true;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
             dock.top_inset = 44.0;
@@ -278,6 +279,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .style(UiStyle::default().class("panel"))
         .child(chrome::button("scene_save", "Save"))
+        .child(chrome::button("scene_viewport", "Viewport"))
         .child(chrome::button("scene_undo", "Undo"))
         .child(chrome::button("scene_redo", "Redo"))
         .child(chrome::button("scene_add", "+ Entity"))
@@ -553,9 +555,22 @@ fn handle_events(world: &mut World, state: &mut SceneEditorState, events: &[UiEv
     }
 }
 
+fn toggle_viewport(world: &mut World, state: &mut SceneEditorState) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    dock.toggle_viewport();
+    state.status = if dock.viewport_open() {
+        "Viewport opened".to_string()
+    } else {
+        "Viewport closed".to_string()
+    };
+}
+
 fn handle_toolbar(world: &mut World, state: &mut SceneEditorState, id: &str) {
     match id {
         "scene_save" => save_document(world, state),
+        "scene_viewport" => toggle_viewport(world, state),
         "scene_undo" => undo(world, state),
         "scene_redo" => redo(world, state),
         "scene_add" => run_command(world, state, EditorCommand::AddItem),

@@ -19,8 +19,56 @@ use crate::id::UiId;
 use crate::input::UiInputState;
 use crate::layout::{UiDimension, UiEdges, UiLayout};
 use crate::node::{UiDirty, UiInteraction, UiNode, UiView};
-use crate::style::{UiColor, UiStyle};
-use crate::widgets::{UiWidget, UiWidgetSpec};
+use crate::style::{UiColor, UiImage, UiImageStyle, UiStyle};
+use crate::widgets::{FLOATING_WINDOW_TITLE_HEIGHT, UiWidget, UiWidgetSpec};
+
+/// Reserved dock-window ID that addresses the scene/game viewport.
+///
+/// The viewport is a normal dock item: it can share a tab group with panels,
+/// be dragged between leaves, and be closed and reopened. Application UI IDs
+/// must not use this value.
+pub const VIEWPORT_WINDOW: &str = "__ignit_viewport";
+
+/// Reserved UI ID of the optional floating viewport window.
+pub const FLOATING_VIEWPORT_WINDOW: &str = "__ignit_viewport_window";
+
+/// Reserved UI ID of the scene image inside the floating viewport window.
+pub const FLOATING_VIEWPORT_BODY: &str = "__ignit_viewport_body";
+
+/// Reserved texture name sampled by [`FLOATING_VIEWPORT_BODY`].
+///
+/// `ignit_ui_render` registers the offscreen scene target under this name.
+pub const SCENE_VIEWPORT_TEXTURE: &str = "__ignit_scene_viewport";
+
+/// Whether `window` addresses the scene/game viewport.
+pub fn is_viewport_window(window: &UiId) -> bool {
+    window.as_str() == VIEWPORT_WINDOW
+}
+
+fn viewport_id() -> UiId {
+    UiId::from(VIEWPORT_WINDOW)
+}
+
+/// Where the viewport currently lives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum UiViewportMode {
+    /// The viewport is a dock item in the tree.
+    #[default]
+    Docked,
+    /// The viewport is shown in a floating window at this logical rectangle.
+    Floating { rect: UiRect },
+    /// The viewport is closed.
+    Closed,
+}
+
+/// Anchor used to restore a closed docked viewport next to its old panel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiDockViewportPlacement {
+    /// Window whose current leaf receives the viewport again.
+    pub anchor: Option<UiId>,
+    /// Side of the anchor leaf, or [`UiDockSide::Center`] to rejoin its tabs.
+    pub side: UiDockSide,
+}
 
 /// Axis split by a [`UiDockNode::Split`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +87,7 @@ impl UiDockAxis {
 }
 
 /// Side used when docking a window next to a leaf.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiDockSide {
     Left,
     Right,
@@ -77,14 +125,17 @@ pub enum UiDockNode {
         tabs: Vec<UiId>,
     },
     Leaf {
-        /// `None` is the scene/game viewport.
+        /// `None` is the legacy form of the scene/game viewport.
         window: Option<UiId>,
     },
+    /// No panels and no viewport. The dock still reserves its area, so the
+    /// editor can reopen a window from a menu.
+    Empty,
 }
 
 impl Default for UiDockNode {
     fn default() -> Self {
-        Self::Leaf { window: None }
+        Self::viewport()
     }
 }
 
@@ -93,8 +144,8 @@ impl UiDockNode {
         Self::Split {
             axis,
             ratio,
-            first: Box::new(Self::default()),
-            second: Box::new(Self::default()),
+            first: Box::new(Self::viewport()),
+            second: Box::new(Self::viewport()),
         }
     }
 
@@ -114,7 +165,13 @@ impl UiDockNode {
     }
 
     pub fn viewport() -> Self {
-        Self::Leaf { window: None }
+        Self::Leaf {
+            window: Some(viewport_id()),
+        }
+    }
+
+    pub fn empty() -> Self {
+        Self::Empty
     }
 
     pub fn tabs(tabs: impl IntoIterator<Item = impl Into<UiId>>) -> Self {
@@ -124,8 +181,17 @@ impl UiDockNode {
         }
     }
 
+    fn window_is_viewport(window: Option<&UiId>) -> bool {
+        window.is_none_or(is_viewport_window)
+    }
+
+    /// Whether this node contains only the scene/game viewport.
     pub fn is_viewport(&self) -> bool {
-        matches!(self, Self::Leaf { window: None })
+        match self {
+            Self::Leaf { window } => Self::window_is_viewport(window.as_ref()),
+            Self::Tabs { tabs, .. } => tabs.len() == 1 && is_viewport_window(&tabs[0]),
+            Self::Split { .. } | Self::Empty => false,
+        }
     }
 
     /// Active window for a leaf or tab node.
@@ -133,7 +199,7 @@ impl UiDockNode {
         match self {
             Self::Leaf { window } => window.as_ref(),
             Self::Tabs { active, tabs } => tabs.get(*active).or_else(|| tabs.first()),
-            Self::Split { .. } => None,
+            Self::Split { .. } | Self::Empty => None,
         }
     }
 
@@ -144,6 +210,7 @@ impl UiDockNode {
             Self::Split { first, second, .. } => {
                 first.contains_window(window) || second.contains_window(window)
             }
+            Self::Empty => false,
         }
     }
 
@@ -153,7 +220,7 @@ impl UiDockNode {
                 window: Some(window),
             } => out.push(window.clone()),
             Self::Tabs { tabs, .. } => out.extend(tabs.iter().cloned()),
-            Self::Leaf { window: None } => {}
+            Self::Leaf { window: None } | Self::Empty => {}
             Self::Split { first, second, .. } => {
                 first.windows_into(out);
                 second.windows_into(out);
@@ -163,9 +230,10 @@ impl UiDockNode {
 
     fn has_viewport(&self) -> bool {
         match self {
-            Self::Leaf { window: None } => true,
+            Self::Leaf { window } => Self::window_is_viewport(window.as_ref()),
+            Self::Tabs { tabs, .. } => tabs.iter().any(is_viewport_window),
             Self::Split { first, second, .. } => first.has_viewport() || second.has_viewport(),
-            Self::Leaf { .. } | Self::Tabs { .. } => false,
+            Self::Empty => false,
         }
     }
 
@@ -183,6 +251,7 @@ impl UiDockNode {
             Self::Split { first, second, .. } => {
                 first.focus_window(window) || second.focus_window(window)
             }
+            Self::Empty => false,
         }
     }
 
@@ -191,14 +260,14 @@ impl UiDockNode {
             Self::Leaf { window: None } => Some(Self::viewport()),
             Self::Leaf {
                 window: Some(window),
-            } => keep.contains(&window).then_some(Self::Leaf {
+            } => (keep.contains(&window) || is_viewport_window(&window)).then_some(Self::Leaf {
                 window: Some(window),
             }),
             Self::Tabs { active, tabs } => {
                 let active_window = tabs.get(active).cloned();
                 let tabs: Vec<UiId> = tabs
                     .into_iter()
-                    .filter(|window| keep.contains(window))
+                    .filter(|window| keep.contains(window) || is_viewport_window(window))
                     .collect();
                 match tabs.len() {
                     0 => None,
@@ -228,6 +297,7 @@ impl UiDockNode {
                 (Some(node), None) | (None, Some(node)) => Some(node),
                 (None, None) => None,
             },
+            Self::Empty => Some(Self::Empty),
         }
     }
 
@@ -243,55 +313,89 @@ impl UiDockNode {
             }
         } else {
             match self {
-                Self::Leaf { window: None } => {
-                    if side == UiDockSide::Center {
-                        return Err("cannot tab into the viewport".to_string());
-                    }
-                    let viewport = Self::viewport();
-                    let docked = Self::leaf(window);
-                    *self = match side {
-                        UiDockSide::Left | UiDockSide::Top => Self::split_with(
-                            if side == UiDockSide::Left {
-                                UiDockAxis::Horizontal
-                            } else {
-                                UiDockAxis::Vertical
-                            },
-                            0.24,
-                            docked,
-                            viewport,
-                        ),
-                        UiDockSide::Right | UiDockSide::Bottom => Self::split_with(
-                            if side == UiDockSide::Right {
-                                UiDockAxis::Horizontal
-                            } else {
-                                UiDockAxis::Vertical
-                            },
-                            0.76,
-                            viewport,
-                            docked,
-                        ),
-                        UiDockSide::Center => unreachable!(),
-                    };
+                Self::Empty => {
+                    *self = Self::leaf(window);
                     Ok(())
                 }
-                Self::Leaf {
-                    window: Some(existing),
-                } => {
-                    let existing = existing.clone();
-                    *self = Self::Tabs {
-                        active: 1,
-                        tabs: vec![existing, window],
-                    };
-                    Ok(())
+                Self::Leaf { window: current } => {
+                    let is_viewport = Self::window_is_viewport(current.as_ref());
+                    if side == UiDockSide::Center {
+                        let existing = if is_viewport {
+                            Some(viewport_id())
+                        } else {
+                            current.clone()
+                        };
+                        if let Some(existing) = existing {
+                            if existing == window {
+                                return Ok(());
+                            }
+                            *self = Self::Tabs {
+                                active: 1,
+                                tabs: vec![existing, window],
+                            };
+                            Ok(())
+                        } else {
+                            *self = Self::leaf(window);
+                            Ok(())
+                        }
+                    } else {
+                        let viewport = if is_viewport {
+                            Self::viewport()
+                        } else {
+                            self.clone()
+                        };
+                        let docked = Self::leaf(window);
+                        let first_is_window = matches!(side, UiDockSide::Left | UiDockSide::Top);
+                        *self = Self::split_with(
+                            if matches!(side, UiDockSide::Left | UiDockSide::Right) {
+                                UiDockAxis::Horizontal
+                            } else {
+                                UiDockAxis::Vertical
+                            },
+                            if first_is_window { 0.24 } else { 0.76 },
+                            if first_is_window {
+                                docked.clone()
+                            } else {
+                                viewport.clone()
+                            },
+                            if first_is_window { viewport } else { docked },
+                        );
+                        Ok(())
+                    }
                 }
                 Self::Tabs { tabs, active } => {
-                    if !tabs.contains(&window) {
-                        tabs.push(window);
-                        *active = tabs.len() - 1;
-                    } else if let Some(index) = tabs.iter().position(|tab| *tab == window) {
-                        *active = index;
+                    if side == UiDockSide::Center {
+                        if !tabs.contains(&window) {
+                            tabs.push(window);
+                            *active = tabs.len() - 1;
+                        } else if let Some(index) = tabs.iter().position(|tab| *tab == window) {
+                            *active = index;
+                        }
+                        Ok(())
+                    } else {
+                        // Split around the whole tab group instead of tabbing
+                        // into it. Used when restoring the viewport next to a
+                        // tabbed sibling.
+                        let existing = self.clone();
+                        let docked = Self::leaf(window);
+                        let horizontal = matches!(side, UiDockSide::Left | UiDockSide::Right);
+                        let first_is_window = matches!(side, UiDockSide::Left | UiDockSide::Top);
+                        *self = Self::split_with(
+                            if horizontal {
+                                UiDockAxis::Horizontal
+                            } else {
+                                UiDockAxis::Vertical
+                            },
+                            if first_is_window { 0.24 } else { 0.76 },
+                            if first_is_window {
+                                docked.clone()
+                            } else {
+                                existing.clone()
+                            },
+                            if first_is_window { existing } else { docked },
+                        );
+                        Ok(())
                     }
-                    Ok(())
                 }
                 Self::Split { .. } => Err("dock path does not point at a leaf".to_string()),
             }
@@ -336,6 +440,7 @@ impl UiDockNode {
                     (None, None) => None,
                 }
             }
+            Self::Empty => Some(Self::Empty),
         }
     }
 
@@ -348,28 +453,54 @@ impl UiDockNode {
     ) {
         match self {
             Self::Leaf { window } => {
+                let tabs: Vec<UiId> = window.iter().cloned().collect();
+                let is_viewport = Self::window_is_viewport(window.as_ref());
                 let region = UiDockRegion {
                     path: path.clone(),
                     rect,
-                    tabs: window.iter().cloned().collect(),
+                    tabs,
                     active: 0,
-                    is_viewport: window.is_none(),
+                    is_viewport,
+                    viewport_active: is_viewport,
                 };
-                if window.is_none() {
+                if is_viewport {
                     out.viewport = Some(rect);
                     out.viewport_path = Some(path.clone());
                 }
                 out.leaves.push(region);
             }
             Self::Tabs { active, tabs } => {
+                let active = (*active).min(tabs.len().saturating_sub(1));
+                let contains_viewport = tabs.iter().any(is_viewport_window);
+                let viewport_active = tabs
+                    .get(active)
+                    .or_else(|| tabs.first())
+                    .is_some_and(is_viewport_window);
+                if contains_viewport {
+                    out.viewport_path = Some(path.clone());
+                    if viewport_active {
+                        out.viewport = Some(if tabs.len() > 1 {
+                            UiRect::new(
+                                rect.x,
+                                rect.y + TAB_STRIP_HEIGHT,
+                                rect.width,
+                                (rect.height - TAB_STRIP_HEIGHT).max(0.0),
+                            )
+                        } else {
+                            rect
+                        });
+                    }
+                }
                 out.leaves.push(UiDockRegion {
                     path: path.clone(),
                     rect,
                     tabs: tabs.clone(),
-                    active: (*active).min(tabs.len().saturating_sub(1)),
-                    is_viewport: false,
+                    active,
+                    is_viewport: tabs.len() == 1 && contains_viewport,
+                    viewport_active,
                 });
             }
+            Self::Empty => {}
             Self::Split {
                 axis,
                 ratio,
@@ -580,7 +711,10 @@ pub struct UiDockRegion {
     pub rect: UiRect,
     pub tabs: Vec<UiId>,
     pub active: usize,
+    /// The region shows only the scene/game viewport.
     pub is_viewport: bool,
+    /// The active tab is the scene/game viewport.
+    pub viewport_active: bool,
 }
 
 impl UiDockRegion {
@@ -617,13 +751,17 @@ pub struct UiDockLayout {
     pub root: UiDockNode,
     /// Minimum logical size of a split child.
     pub minimum: f32,
+    /// Where the viewport lives. `Floating` and `Closed` are only valid when
+    /// the tree does not contain the viewport window.
+    pub viewport_mode: UiViewportMode,
 }
 
 impl Default for UiDockLayout {
     fn default() -> Self {
         Self {
-            root: UiDockNode::default(),
+            root: UiDockNode::viewport(),
             minimum: 140.0,
+            viewport_mode: UiViewportMode::Docked,
         }
     }
 }
@@ -640,8 +778,25 @@ impl UiDockLayout {
         Self::default()
     }
 
+    /// Replaces the legacy `Leaf { window: None }` representation and keeps the
+    /// viewport mode consistent with the tree.
+    fn normalize(&mut self) {
+        normalize_node(&mut self.root);
+        let has_viewport = self.root.has_viewport();
+        match self.viewport_mode {
+            UiViewportMode::Docked if !has_viewport => {
+                self.viewport_mode = UiViewportMode::Closed;
+            }
+            UiViewportMode::Floating { .. } | UiViewportMode::Closed if has_viewport => {
+                self.viewport_mode = UiViewportMode::Docked;
+            }
+            _ => {}
+        }
+    }
+
     pub fn from_ron(source: &str) -> Result<Self, String> {
-        let layout: Self = ron::from_str(source).map_err(|error| error.to_string())?;
+        let mut layout: Self = ron::from_str(source).map_err(|error| error.to_string())?;
+        layout.normalize();
         layout.validate()?;
         Ok(layout)
     }
@@ -663,7 +818,7 @@ impl UiDockLayout {
                 return Err(format!("dock layout contains '{window}' more than once"));
             }
         }
-        if self.root.is_viewport() && self.minimum <= 0.0 {
+        if self.minimum <= 0.0 {
             return Err("dock minimum must be positive".to_string());
         }
         Ok(())
@@ -692,12 +847,20 @@ impl UiDockLayout {
     pub fn windows(&self) -> Vec<UiId> {
         let mut windows = Vec::new();
         self.root.windows_into(&mut windows);
+        windows.retain(|window| !is_viewport_window(window));
         windows
     }
 
-    /// Whether the layout still contains the scene viewport leaf.
+    /// Whether the layout still contains the scene viewport.
     pub fn has_viewport(&self) -> bool {
         self.root.has_viewport()
+    }
+
+    /// Whether the docked viewport tab is the active tab of its group.
+    pub fn viewport_active(&self) -> bool {
+        self.regions(UiRect::new(0.0, 0.0, 1000.0, 1000.0))
+            .viewport
+            .is_some()
     }
 
     /// Activates the tab containing `window` and returns whether it was found.
@@ -707,16 +870,13 @@ impl UiDockLayout {
 
     /// Removes windows that are not in `keep` and collapses empty nodes.
     ///
-    /// Viewport leaves are always kept. Returns `true` when the tree changed.
+    /// The viewport is always kept; a layout without a viewport is not
+    /// re-populated, so a closed viewport stays closed across restores.
     pub fn prune_windows(&mut self, keep: &HashSet<UiId>) -> bool {
         let previous = self.root.clone();
         let root = std::mem::take(&mut self.root);
-        self.root = root
-            .prune_windows(keep)
-            .unwrap_or_else(UiDockNode::viewport);
-        if !self.root.has_viewport() {
-            self.root = UiDockNode::viewport();
-        }
+        self.root = root.prune_windows(keep).unwrap_or(UiDockNode::Empty);
+        self.normalize();
         self.root != previous
     }
 
@@ -733,12 +893,13 @@ impl UiDockLayout {
         let anchor = target.as_ref().and_then(|node| match node {
             UiDockNode::Leaf { window } => window.clone(),
             UiDockNode::Tabs { tabs, .. } => tabs.first().cloned(),
-            UiDockNode::Split { .. } => None,
+            UiDockNode::Split { .. } | UiDockNode::Empty => None,
         });
         let target_viewport = target.as_ref().is_some_and(UiDockNode::is_viewport);
         if anchor.as_ref() == Some(&window) {
             return Ok(());
         }
+        let docks_viewport = is_viewport_window(&window);
         if self.root.contains_window(&window) {
             self.remove_window(&window);
         }
@@ -753,7 +914,11 @@ impl UiDockLayout {
         } else {
             path.to_vec()
         };
-        self.root.dock_at(&path, window, side)
+        self.root.dock_at(&path, window, side)?;
+        if docks_viewport {
+            self.viewport_mode = UiViewportMode::Docked;
+        }
+        Ok(())
     }
 
     /// Adds a window to a leaf as a tab.
@@ -762,16 +927,19 @@ impl UiDockLayout {
     }
 
     pub fn remove_window(&mut self, window: &UiId) -> bool {
+        let removing_viewport = is_viewport_window(window);
         match self.root.remove_window(window) {
             Some(root) => {
                 self.root = root;
-                true
             }
             None => {
-                self.root = UiDockNode::default();
-                true
+                self.root = UiDockNode::Empty;
             }
         }
+        if removing_viewport {
+            self.viewport_mode = UiViewportMode::Closed;
+        }
+        true
     }
 
     pub fn undock(&mut self, window: &UiId) -> bool {
@@ -796,14 +964,17 @@ impl UiDockLayout {
         if self.root.is_empty_tabs_at(path) {
             self.remove_window(&window);
         }
+        if is_viewport_window(&window) {
+            self.viewport_mode = UiViewportMode::Closed;
+        }
         Some(window)
     }
 
     /// Splits the viewport on `side` and docks `window` there.
     pub fn dock_into_viewport(&mut self, window: UiId, side: UiDockSide) -> Result<(), String> {
-        let regions = self.regions(UiRect::new(0.0, 0.0, 1000.0, 1000.0));
-        let path = regions
-            .viewport_path
+        let path = self
+            .root
+            .path_of_viewport()
             .ok_or_else(|| "dock layout has no viewport".to_string())?;
         self.dock_window(window, &path, side)
     }
@@ -819,6 +990,10 @@ impl UiDockLayout {
         if self.root.contains_window(&window) {
             self.remove_window(&window);
         }
+        if matches!(self.root, UiDockNode::Empty) {
+            self.root = UiDockNode::leaf(window);
+            return Ok(());
+        }
         let existing = std::mem::take(&mut self.root);
         let docked = UiDockNode::leaf(window);
         let axis = if horizontal {
@@ -832,6 +1007,155 @@ impl UiDockLayout {
             UiDockNode::split_with(axis, 0.76, existing, docked)
         };
         Ok(())
+    }
+
+    /// Removes the viewport from the tree and records where to put it back.
+    ///
+    /// Returns `None` when the layout has no docked viewport.
+    pub fn remove_viewport(&mut self) -> Option<UiDockViewportPlacement> {
+        let path = self.root.path_of_viewport()?;
+        let placement = self.viewport_placement(&path);
+        if let Some(window) = self.root.leaf_at(&path).and_then(|node| match node {
+            UiDockNode::Leaf { window } => window.clone(),
+            UiDockNode::Tabs { active, tabs } => tabs
+                .get((*active).min(tabs.len().saturating_sub(1)))
+                .filter(|tab| is_viewport_window(tab))
+                .cloned()
+                .or_else(|| tabs.iter().find(|tab| is_viewport_window(tab)).cloned()),
+            _ => None,
+        }) {
+            self.remove_window(&window);
+        } else {
+            self.remove_window(&viewport_id());
+        }
+        Some(placement)
+    }
+
+    fn viewport_placement(&self, path: &[usize]) -> UiDockViewportPlacement {
+        if let Some(node) = self.root.leaf_at(path)
+            && let UiDockNode::Tabs { tabs, .. } = node
+            && tabs.len() > 1
+        {
+            let anchor = tabs.iter().find(|tab| !is_viewport_window(tab)).cloned();
+            return UiDockViewportPlacement {
+                anchor,
+                side: UiDockSide::Center,
+            };
+        }
+        if let Some((&branch, rest)) = path.split_last() {
+            let mut sibling = None;
+            let parent_path = rest;
+            if let Some(parent) = self.root.leaf_at(parent_path)
+                && let UiDockNode::Split { first, second, .. } = parent
+            {
+                let node = if branch == 0 { second } else { first };
+                let mut windows = Vec::new();
+                node.windows_into(&mut windows);
+                sibling = windows.first().cloned();
+            }
+            let axis = self
+                .root
+                .leaf_at(parent_path)
+                .and_then(|parent| match parent {
+                    UiDockNode::Split { axis, .. } => Some(*axis),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if let Some(anchor) = sibling {
+                let side = match (axis.is_horizontal(), branch) {
+                    (true, 0) => UiDockSide::Left,
+                    (true, _) => UiDockSide::Right,
+                    (false, 0) => UiDockSide::Top,
+                    (false, _) => UiDockSide::Bottom,
+                };
+                return UiDockViewportPlacement {
+                    anchor: Some(anchor),
+                    side,
+                };
+            }
+        }
+        UiDockViewportPlacement {
+            anchor: None,
+            side: UiDockSide::Right,
+        }
+    }
+
+    /// Puts the viewport back at the recorded placement.
+    pub fn restore_viewport(&mut self, placement: &UiDockViewportPlacement) -> Result<(), String> {
+        if self.root.has_viewport() {
+            self.viewport_mode = UiViewportMode::Docked;
+            return Ok(());
+        }
+        let window = viewport_id();
+        match &placement.anchor {
+            Some(anchor) if self.root.contains_window(anchor) => {
+                let path = self
+                    .root
+                    .path_of_window(anchor)
+                    .ok_or_else(|| format!("dock anchor '{anchor}' disappeared"))?;
+                self.dock_window(window.clone(), &path, placement.side)?;
+            }
+            _ => {
+                self.dock_root(window.clone(), UiDockSide::Right)?;
+            }
+        }
+        self.focus_window(&window);
+        self.viewport_mode = UiViewportMode::Docked;
+        Ok(())
+    }
+
+    /// Moves the docked viewport into the floating window.
+    pub fn float_viewport(&mut self, rect: UiRect) -> Option<UiDockViewportPlacement> {
+        let placement = if self.root.has_viewport() {
+            self.remove_viewport()
+        } else {
+            None
+        };
+        self.viewport_mode = UiViewportMode::Floating { rect };
+        placement
+    }
+
+    /// Docks the floating viewport at `path`.
+    pub fn dock_floating_viewport(
+        &mut self,
+        path: &[usize],
+        side: UiDockSide,
+    ) -> Result<(), String> {
+        self.viewport_mode = UiViewportMode::Docked;
+        self.dock_window(viewport_id(), path, side)
+    }
+
+    /// Closes the viewport from either mode.
+    pub fn close_viewport(&mut self) -> Option<UiDockViewportPlacement> {
+        let placement = if self.root.has_viewport() {
+            self.remove_viewport()
+        } else {
+            None
+        };
+        self.viewport_mode = UiViewportMode::Closed;
+        placement
+    }
+
+    pub fn viewport_mode(&self) -> UiViewportMode {
+        self.viewport_mode
+    }
+}
+
+fn normalize_node(node: &mut UiDockNode) {
+    match node {
+        UiDockNode::Leaf { window: None } => *node = UiDockNode::viewport(),
+        UiDockNode::Split { first, second, .. } => {
+            normalize_node(first);
+            normalize_node(second);
+        }
+        UiDockNode::Tabs { tabs, .. } => {
+            for tab in tabs.iter_mut() {
+                if tab.is_empty() {
+                    *tab = viewport_id();
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -855,7 +1179,7 @@ impl UiDockNode {
         self.path_to(|node| match node {
             Self::Leaf { window: current } => current.as_ref() == Some(window),
             Self::Tabs { tabs, .. } => tabs.contains(window),
-            Self::Split { .. } => false,
+            Self::Split { .. } | Self::Empty => false,
         })
     }
 
@@ -907,7 +1231,8 @@ pub struct UiViewportRect {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    /// False when the dock tree has no viewport leaf.
+    /// False when the viewport tab is not active (closed, inactive, or absent).
+    /// `ignit_ui_render` turns this into visible/hidden scene rendering.
     pub valid: bool,
 }
 
@@ -1024,8 +1349,13 @@ pub struct UiDockState {
     /// out. Editor chrome uses this for a full-width toolbar that sits above
     /// every panel instead of overlapping them.
     pub top_inset: f32,
+    /// Enables the floating viewport window when the viewport is undocked.
+    pub floating_viewport: bool,
     pub viewport: UiViewportRect,
     pub regions: UiDockRegions,
+    saved_viewport: Option<UiDockViewportPlacement>,
+    last_viewport_mode: Option<UiViewportMode>,
+    floating_rect_applied: bool,
     layout_dirty: bool,
     drag: Option<DockDrag>,
     tab_drag: Option<TabDrag>,
@@ -1043,7 +1373,140 @@ impl UiDockState {
 
     pub fn set_layout(&mut self, layout: UiDockLayout) {
         self.layout = layout;
+        self.layout.normalize();
         self.layout_dirty = true;
+    }
+
+    /// Whether the scene/game viewport should be drawn.
+    ///
+    /// With docking disabled the scene keeps the full-window fast path, so the
+    /// answer is `true`. With docking enabled the viewport must be an active
+    /// dock tab or the floating window.
+    pub fn viewport_visible(&self) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        match self.layout.viewport_mode {
+            UiViewportMode::Docked => self.regions.viewport.is_some(),
+            UiViewportMode::Floating { .. } => true,
+            UiViewportMode::Closed => false,
+        }
+    }
+
+    pub fn viewport_floating(&self) -> bool {
+        matches!(self.layout.viewport_mode, UiViewportMode::Floating { .. })
+    }
+
+    /// Whether the viewport is open, regardless of the current frame's layout.
+    pub fn viewport_open(&self) -> bool {
+        match self.layout.viewport_mode {
+            UiViewportMode::Docked => self.layout.has_viewport(),
+            UiViewportMode::Floating { .. } => true,
+            UiViewportMode::Closed => false,
+        }
+    }
+
+    /// Closes the viewport from either mode.
+    pub fn close_viewport(&mut self) {
+        match self.layout.viewport_mode {
+            UiViewportMode::Docked | UiViewportMode::Floating { .. } => {
+                self.last_viewport_mode = Some(self.layout.viewport_mode);
+            }
+            UiViewportMode::Closed => {}
+        }
+        if let Some(placement) = self.layout.close_viewport() {
+            self.saved_viewport = Some(placement);
+        }
+        self.viewport = UiViewportRect::default();
+        self.layout_dirty = true;
+    }
+
+    /// Reopens the viewport in its previous mode.
+    pub fn open_viewport(&mut self) {
+        match self.layout.viewport_mode {
+            UiViewportMode::Docked => {
+                if !self.layout.has_viewport() {
+                    let placement =
+                        self.saved_viewport
+                            .clone()
+                            .unwrap_or(UiDockViewportPlacement {
+                                anchor: None,
+                                side: UiDockSide::Right,
+                            });
+                    if self.layout.restore_viewport(&placement).is_ok() {
+                        self.saved_viewport = None;
+                    }
+                } else if let Some(window) = self
+                    .regions
+                    .leaves
+                    .iter()
+                    .find(|leaf| leaf.viewport_active)
+                    .and_then(|leaf| leaf.active_window().cloned())
+                {
+                    self.layout.focus_window(&window);
+                }
+            }
+            UiViewportMode::Floating { .. } => {
+                // The floating window is shown by `apply`.
+            }
+            UiViewportMode::Closed => {
+                if self.floating_viewport
+                    && let Some(UiViewportMode::Floating { rect }) = self.last_viewport_mode
+                {
+                    self.layout.viewport_mode = UiViewportMode::Floating { rect };
+                    self.floating_rect_applied = false;
+                } else {
+                    let placement =
+                        self.saved_viewport
+                            .clone()
+                            .unwrap_or(UiDockViewportPlacement {
+                                anchor: None,
+                                side: UiDockSide::Right,
+                            });
+                    if self.layout.restore_viewport(&placement).is_ok() {
+                        self.saved_viewport = None;
+                    }
+                }
+            }
+        }
+        self.layout_dirty = true;
+    }
+
+    pub fn toggle_viewport(&mut self) {
+        let visible = match self.layout.viewport_mode {
+            UiViewportMode::Docked => self.layout.has_viewport(),
+            UiViewportMode::Floating { .. } => true,
+            UiViewportMode::Closed => false,
+        };
+        if visible {
+            self.close_viewport();
+        } else {
+            self.open_viewport();
+        }
+    }
+
+    /// Moves the viewport into the floating window.
+    pub fn float_viewport(&mut self, rect: UiRect) {
+        if let Some(placement) = self.layout.float_viewport(rect) {
+            self.saved_viewport = Some(placement);
+        }
+        self.floating_rect_applied = false;
+        self.layout_dirty = true;
+    }
+
+    /// Docks the floating viewport at `path`.
+    pub fn dock_floating_viewport(&mut self, path: &[usize], side: UiDockSide) -> bool {
+        if self.layout.dock_floating_viewport(path, side).is_ok() {
+            self.floating_rect_applied = false;
+            self.layout_dirty = true;
+            return true;
+        }
+        false
+    }
+
+    /// Title and reserved ID of the floating viewport window.
+    pub fn floating_viewport_window(&self) -> Option<UiId> {
+        (self.floating_viewport && self.enabled).then(|| UiId::from(FLOATING_VIEWPORT_WINDOW))
     }
 
     pub fn load_from_ron(&mut self, source: &str) -> Result<(), String> {
@@ -1092,12 +1555,20 @@ impl UiDockState {
     }
 
     pub fn dock(&mut self, window: UiId, path: &[usize], side: UiDockSide) {
+        if is_viewport_window(&window) {
+            self.dock_floating_viewport(path, side);
+            return;
+        }
         if self.layout.dock_window(window.clone(), path, side).is_ok() {
             self.layout_dirty = true;
         }
     }
 
     pub fn undock(&mut self, window: &UiId) {
+        if is_viewport_window(window) {
+            self.close_viewport();
+            return;
+        }
         if self.layout.undock(window) {
             self.layout_dirty = true;
         }
@@ -1165,6 +1636,9 @@ fn dock_bounds(world: &World, state: &UiDockState) -> Option<UiRect> {
 }
 
 fn window_title(world: &World, id: &UiId) -> String {
+    if is_viewport_window(id) {
+        return "Viewport".to_string();
+    }
     let Some(entity) = world
         .get_resource::<UiForest>()
         .and_then(|forest| forest.find(id))
@@ -1360,6 +1834,260 @@ fn mark_dirty(world: &mut World, entity: Entity, dirty: UiDirty) {
     }
 }
 
+/// Creates or updates the dock-owned floating viewport window.
+fn sync_floating_viewport_window(world: &mut World, host: Entity) {
+    let (enabled, mode, rect_applied) = {
+        let Some(state) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        (
+            state.floating_viewport,
+            state.layout.viewport_mode,
+            state.floating_rect_applied,
+        )
+    };
+    if !enabled {
+        return;
+    }
+    let window_id: UiId = FLOATING_VIEWPORT_WINDOW.into();
+    let existing = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(&window_id));
+    if !matches!(mode, UiViewportMode::Floating { .. }) {
+        if let Some(entity) = existing {
+            set_floating_open(world, entity, false);
+        }
+        return;
+    }
+    let entity = existing.unwrap_or_else(|| {
+        let window = world.spawn_entity();
+        let mut node = UiNode::new(window_id.clone());
+        node.parent = Some(host);
+        world
+            .attach_component(&window, node)
+            .expect("floating viewport window");
+        world
+            .attach_component(
+                &window,
+                UiLayout::default()
+                    .absolute()
+                    .size(720.0, 480.0)
+                    .inset(UiEdges {
+                        left: UiDimension::Length(0.0),
+                        right: UiDimension::Auto,
+                        top: UiDimension::Length(0.0),
+                        bottom: UiDimension::Auto,
+                    }),
+            )
+            .expect("floating viewport window");
+        world
+            .attach_component(
+                &window,
+                UiStyle::default()
+                    .class("panel")
+                    .radius(8.0)
+                    .background(UiColor::token("surface")),
+            )
+            .expect("floating viewport window");
+        world
+            .attach_component(&window, UiDirty::ALL)
+            .expect("floating viewport window");
+        world
+            .attach_component(&window, UiInteraction::default())
+            .expect("floating viewport window");
+        world
+            .attach_component(
+                &window,
+                UiWidget::new(UiWidgetSpec::FloatingWindow {
+                    title: "Viewport".to_string(),
+                    open: true,
+                }),
+            )
+            .expect("floating viewport window");
+        let body = world.spawn_entity();
+        let body_id: UiId = FLOATING_VIEWPORT_BODY.into();
+        let mut body_node = UiNode::new(body_id.clone());
+        body_node.parent = Some(window);
+        world
+            .attach_component(&body, body_node)
+            .expect("floating viewport body");
+        world
+            .attach_component(
+                &body,
+                UiLayout::default().absolute().inset(UiEdges {
+                    left: UiDimension::Length(0.0),
+                    right: UiDimension::Length(0.0),
+                    top: UiDimension::Length(FLOATING_WINDOW_TITLE_HEIGHT),
+                    bottom: UiDimension::Length(0.0),
+                }),
+            )
+            .expect("floating viewport body");
+        let style = UiStyle {
+            image: Some(UiImageStyle::default()),
+            ..Default::default()
+        };
+        world
+            .attach_component(&body, style)
+            .expect("floating viewport body");
+        world
+            .attach_component(&body, UiImage::new(SCENE_VIEWPORT_TEXTURE))
+            .expect("floating viewport body");
+        world
+            .attach_component(&body, UiDirty::ALL)
+            .expect("floating viewport body");
+        world
+            .attach_component(
+                &body,
+                UiInteraction {
+                    disabled: true,
+                    ..Default::default()
+                },
+            )
+            .expect("floating viewport body");
+        if let Some(mut forest) = world.get_resource_mut::<UiForest>() {
+            forest.insert(window_id.clone(), window);
+            forest.insert(body_id, body);
+        }
+        if let Some(store) = world.get_component_store_mut::<UiNode>() {
+            let store = store.get_mut_store();
+            if let Some(parent) = store.get_component_mut(host.index)
+                && !parent.children.contains(&window)
+            {
+                parent.children.push(window);
+            }
+            if let Some(window_node) = store.get_component_mut(window.index)
+                && !window_node.children.contains(&body)
+            {
+                window_node.children.push(body);
+            }
+        }
+        window
+    });
+    set_floating_open(world, entity, true);
+    if !rect_applied
+        && let UiViewportMode::Floating { rect } = mode
+        && rect.width > 0.0
+        && rect.height > 0.0
+    {
+        apply_window_layout(world, &window_id, rect, None);
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.floating_rect_applied = true;
+        }
+    }
+}
+
+fn set_floating_open(world: &mut World, entity: Entity, open: bool) {
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::FloatingWindow { open: current, .. } = &mut widget.spec
+        && *current != open
+    {
+        *current = open;
+    }
+}
+
+/// Publishes the floating viewport rectangle after layout.
+///
+/// The dock applies before layout, so the floating body's computed rectangle is
+/// only available after `ignit_ui::update` has laid the UI out. Callers invoke
+/// this from the UI update system, before the scene viewport is published.
+pub fn publish_floating_viewport(world: &mut World) {
+    init(world);
+    let mode = {
+        let Some(state) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        if !state.enabled {
+            return;
+        }
+        state.layout.viewport_mode
+    };
+    if matches!(mode, UiViewportMode::Floating { .. })
+        && !world
+            .get_resource::<UiDockState>()
+            .is_some_and(|state| state.floating_viewport)
+    {
+        let viewport = {
+            let Some(mut state) = world.get_resource_mut::<UiDockState>() else {
+                return;
+            };
+            state.layout.viewport_mode = UiViewportMode::Closed;
+            state.layout_dirty = true;
+            state.viewport = UiViewportRect::default();
+            state.viewport
+        };
+        world.insert_resource(viewport);
+        return;
+    }
+    match mode {
+        UiViewportMode::Floating { .. } => {}
+        UiViewportMode::Docked => return,
+        UiViewportMode::Closed => {
+            let viewport = {
+                let Some(mut state) = world.get_resource_mut::<UiDockState>() else {
+                    return;
+                };
+                state.viewport = UiViewportRect::default();
+                state.viewport
+            };
+            world.insert_resource(viewport);
+            return;
+        }
+    }
+
+    let window_id: UiId = FLOATING_VIEWPORT_WINDOW.into();
+    let body_id: UiId = FLOATING_VIEWPORT_BODY.into();
+    let rects = {
+        let forest = world.get_resource::<UiForest>();
+        let computed = world.get_component_store::<crate::node::UiComputed>();
+        let (Some(forest), Some(computed)) = (forest, computed) else {
+            return;
+        };
+        let Some(window) = forest.find(&window_id) else {
+            return;
+        };
+        let Some(body) = forest.find(&body_id) else {
+            return;
+        };
+        let Some(window_rect) = computed.get_component(window.index).map(|c| c.rect) else {
+            return;
+        };
+        let Some(body_rect) = computed.get_component(body.index).map(|c| c.rect) else {
+            return;
+        };
+        let visible = computed
+            .get_component(window.index)
+            .is_some_and(|computed| computed.visible);
+        (window_rect, body_rect, visible)
+    };
+    let (window_rect, body_rect, visible) = rects;
+    let interacting = world
+        .get_resource::<UiInputState>()
+        .is_some_and(|input| input.primary_down);
+    let viewport = {
+        let Some(mut state) = world.get_resource_mut::<UiDockState>() else {
+            return;
+        };
+        state.viewport = if visible {
+            UiViewportRect::from_rect(body_rect)
+        } else {
+            UiViewportRect::default()
+        };
+        if !interacting {
+            let same = matches!(
+                state.layout.viewport_mode,
+                UiViewportMode::Floating { rect } if rect == window_rect
+            );
+            if !same {
+                state.layout.viewport_mode = UiViewportMode::Floating { rect: window_rect };
+                state.layout_dirty = true;
+            }
+        }
+        state.viewport
+    };
+    world.insert_resource(viewport);
+}
+
 /// Recomputes the dock regions, positions docked windows, builds tab strips,
 /// and publishes [`UiViewportRect`].
 ///
@@ -1404,6 +2132,8 @@ pub fn apply(world: &mut World) {
         return;
     };
 
+    sync_floating_viewport_window(world, host);
+
     let (regions, skip_window, strips_to_remove) = {
         let Some(state) = world.get_resource::<UiDockState>() else {
             return;
@@ -1416,7 +2146,7 @@ pub fn apply(world: &mut World) {
         let wanted: HashSet<String> = regions
             .leaves
             .iter()
-            .filter(|leaf| !leaf.is_viewport && leaf.tabs.len() > 1)
+            .filter(|leaf| leaf.tabs.len() > 1)
             .map(|leaf| path_key(&leaf.path))
             .collect();
         let stale = state
@@ -1487,6 +2217,9 @@ pub fn apply(world: &mut World) {
         }
 
         for (index, window) in leaf.tabs.iter().enumerate() {
+            if is_viewport_window(window) {
+                continue;
+            }
             let rect = if leaf.tabs.len() > 1 {
                 panel_rect
             } else {
@@ -1550,12 +2283,14 @@ pub fn apply(world: &mut World) {
         .leaves
         .iter()
         .flat_map(|leaf| leaf.tabs.iter().cloned())
+        .filter(|window| !is_viewport_window(window))
         .collect();
     let tabbed: HashSet<UiId> = regions
         .leaves
         .iter()
         .filter(|leaf| leaf.tabs.len() > 1)
         .flat_map(|leaf| leaf.tabs.iter().cloned())
+        .filter(|window| !is_viewport_window(window))
         .collect();
     let stale_docked: Vec<Entity> =
         if let Some(docked_store) = world.get_component_store::<UiDocked>() {
@@ -1598,10 +2333,21 @@ pub fn apply(world: &mut World) {
     }
 
     if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-        if let Some(viewport) = regions.viewport {
-            state.viewport = UiViewportRect::from_rect(viewport);
-        } else {
-            state.viewport = UiViewportRect::default();
+        let mode = state.layout.viewport_mode;
+        match mode {
+            UiViewportMode::Docked => {
+                state.viewport = regions
+                    .viewport
+                    .map(UiViewportRect::from_rect)
+                    .unwrap_or_default();
+            }
+            UiViewportMode::Floating { .. } => {
+                // `publish_floating_viewport` runs after layout and owns the
+                // floating rectangle, so keep the last published value here.
+            }
+            UiViewportMode::Closed => {
+                state.viewport = UiViewportRect::default();
+            }
         }
         state.regions = regions;
     }
@@ -1684,7 +2430,14 @@ fn path_key(path: &[usize]) -> String {
 /// Editors use this to keep canvas/scene input from acting through a window
 /// that happens to overlap the viewport.
 pub fn window_at(world: &World, point: UiPoint) -> Option<UiId> {
-    top_floating_at(world, point).map(|(id, _)| id)
+    let skip_floating = world.get_resource::<UiDockState>().and_then(|state| {
+        state
+            .viewport_floating()
+            .then_some(UiId::from(FLOATING_VIEWPORT_WINDOW))
+    });
+    top_floating_at(world, point)
+        .map(|(id, _)| id)
+        .filter(|id| skip_floating.as_ref() != Some(id))
 }
 
 fn top_floating_at(world: &World, point: UiPoint) -> Option<(UiId, UiRect)> {
@@ -1771,7 +2524,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
     // Tab strip interactions: ctrl-click closes, drag reorders.
     let tab_hit = world.get_resource::<UiDockState>().and_then(|state| {
         state.regions.leaves.iter().find_map(|leaf| {
-            if leaf.tabs.len() < 2 || leaf.is_viewport {
+            if leaf.tabs.len() < 2 {
                 return None;
             }
             let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
@@ -1787,7 +2540,11 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
     if let Some((path, index, window)) = tab_hit {
         if input.modifiers.ctrl {
             if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-                state.layout.close_tab(&path, index);
+                if is_viewport_window(&window) {
+                    state.saved_viewport = state.layout.remove_viewport();
+                } else {
+                    state.layout.close_tab(&path, index);
+                }
                 state.layout_dirty = true;
             }
             return;
@@ -1806,7 +2563,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
 
     let floating = top_floating_at(world, point);
     if let Some((window, rect)) = floating
-        && point.y <= rect.y + TAB_STRIP_HEIGHT
+        && point.y <= rect.y + FLOATING_WINDOW_TITLE_HEIGHT
         && !is_tabbed_window(world, &window)
         && let Some(mut state) = world.get_resource_mut::<UiDockState>()
     {
@@ -1912,7 +2669,17 @@ fn update_tab_drag(world: &mut World, input: &UiInputState) {
     if strip.contains(input.pointer) {
         return;
     }
-    if state.layout.close_tab(&tab.path, tab.from).is_some() {
+    let removed = if is_viewport_window(&tab.window) {
+        if let Some(placement) = state.layout.remove_viewport() {
+            state.saved_viewport = Some(placement);
+            true
+        } else {
+            false
+        }
+    } else {
+        state.layout.close_tab(&tab.path, tab.from).is_some()
+    };
+    if removed {
         state.layout_dirty = true;
         state.tab_drag = None;
         state.drag = Some(DockDrag::Window {
@@ -1968,13 +2735,25 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
         } else {
             // Released outside the strip before the frame promoted the drag:
             // remove the tab and dock it at the release point.
-            if let Some(mut state) = world.get_resource_mut::<UiDockState>()
+            let removed = if is_viewport_window(&tab_drag.window) {
+                if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+                    state.saved_viewport = state.layout.remove_viewport();
+                    state.layout_dirty = true;
+                }
+                true
+            } else if let Some(mut state) = world.get_resource_mut::<UiDockState>()
                 && state
                     .layout
                     .close_tab(&tab_drag.path, tab_drag.from)
                     .is_some()
             {
                 state.layout_dirty = true;
+                true
+            } else {
+                false
+            };
+            if !removed {
+                return;
             }
             let (bounds, regions) = {
                 let Some(state) = world.get_resource::<UiDockState>() else {
@@ -1990,6 +2769,7 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
                 &tab_drag.window,
                 drop_target(&regions, bounds, input.pointer),
                 bounds,
+                input.pointer,
             );
         }
     }
@@ -2017,10 +2797,79 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
         &window,
         drop_target(&regions, bounds, input.pointer),
         bounds,
+        input.pointer,
     );
 }
 
-fn apply_drop(world: &mut World, window: &UiId, target: DropTarget, bounds: UiRect) {
+fn floating_viewport_rect(bounds: UiRect, point: UiPoint) -> UiRect {
+    let width = (bounds.width * 0.6)
+        .clamp(320.0, 960.0)
+        .min(bounds.width.max(1.0));
+    let height = (bounds.height * 0.6)
+        .clamp(240.0, 720.0)
+        .min(bounds.height.max(1.0));
+    let max_x = (bounds.x + bounds.width - width).max(bounds.x);
+    let max_y = (bounds.y + bounds.height - FLOATING_WINDOW_TITLE_HEIGHT).max(bounds.y);
+    UiRect::new(
+        (point.x - width * 0.5).clamp(bounds.x, max_x),
+        (point.y - FLOATING_WINDOW_TITLE_HEIGHT * 0.5).clamp(bounds.y, max_y),
+        width,
+        height,
+    )
+}
+
+fn apply_drop(
+    world: &mut World,
+    window: &UiId,
+    target: DropTarget,
+    bounds: UiRect,
+    point: UiPoint,
+) {
+    let floating_id: UiId = FLOATING_VIEWPORT_WINDOW.into();
+    let viewport_drag = is_viewport_window(window) || *window == floating_id;
+    if viewport_drag {
+        let Some(mut state) = world.get_resource_mut::<UiDockState>() else {
+            return;
+        };
+        match target {
+            DropTarget::Float => {
+                if state.floating_viewport {
+                    state.float_viewport(floating_viewport_rect(bounds, point));
+                } else {
+                    state.open_viewport();
+                }
+            }
+            DropTarget::Viewport(side) => {
+                let window = viewport_id();
+                let result = if state.layout.has_viewport() {
+                    state.layout.dock_into_viewport(window, side)
+                } else {
+                    state.layout.dock_root(window, side)
+                };
+                if let Err(error) = result {
+                    log::warn!("Docking the viewport failed: {error}");
+                } else {
+                    state.layout.viewport_mode = UiViewportMode::Docked;
+                    state.layout_dirty = true;
+                }
+            }
+            DropTarget::Root(side) => {
+                let window = viewport_id();
+                if let Err(error) = state.layout.dock_root(window, side) {
+                    log::warn!("Docking the viewport failed: {error}");
+                } else {
+                    state.layout.viewport_mode = UiViewportMode::Docked;
+                    state.layout_dirty = true;
+                }
+            }
+            DropTarget::Leaf(path) => {
+                if !state.dock_floating_viewport(&path, UiDockSide::Center) {
+                    log::warn!("Docking the viewport failed");
+                }
+            }
+        }
+        return;
+    }
     match target {
         DropTarget::Viewport(side) => {
             if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
@@ -2077,7 +2926,7 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
     if let Some(leaf) = regions
         .leaves
         .iter()
-        .find(|leaf| !leaf.is_viewport && leaf.rect.contains(point))
+        .find(|leaf| !leaf.viewport_active && leaf.rect.contains(point))
     {
         return DropTarget::Leaf(leaf.path.clone());
     }
@@ -2112,7 +2961,23 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
         } else {
             None
         };
-        return side.map_or(DropTarget::Float, DropTarget::Viewport);
+        if let Some(side) = side {
+            return DropTarget::Viewport(side);
+        }
+        return regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.viewport_active)
+            .map(|leaf| DropTarget::Leaf(leaf.path.clone()))
+            .unwrap_or(DropTarget::Float);
+    }
+    if let Some(leaf) = regions
+        .leaves
+        .iter()
+        .find(|leaf| leaf.viewport_active && leaf.rect.contains(point))
+    {
+        // Dropping on the viewport tab strip rejoins its tab group.
+        return DropTarget::Leaf(leaf.path.clone());
     }
     DropTarget::Float
 }
@@ -2236,7 +3101,7 @@ fn clamp_floating_window(world: &mut World, window: &UiId, bounds: UiRect) {
         return;
     };
     let max_x = (bounds.x + bounds.width - rect.width.min(bounds.width)).max(bounds.x);
-    let max_y = (bounds.y + bounds.height - 32.0).max(bounds.y);
+    let max_y = (bounds.y + bounds.height - FLOATING_WINDOW_TITLE_HEIGHT).max(bounds.y);
     let x = rect.x.clamp(bounds.x, max_x);
     let y = rect.y.clamp(bounds.y, max_y);
     if (x - rect.x).abs() > 0.01 || (y - rect.y).abs() > 0.01 {
@@ -2493,11 +3358,79 @@ mod tests {
     }
 
     #[test]
-    fn pruning_every_window_leaves_a_viewport() {
+    fn pruning_every_window_leaves_an_empty_layout() {
         let mut layout = UiDockLayout::new(UiDockNode::tabs(["a", "b"]));
         assert!(layout.prune_windows(&HashSet::new()));
-        assert!(layout.is_default_viewport());
+        assert!(!layout.is_default_viewport());
+        assert!(!layout.has_viewport());
+        assert_eq!(layout.viewport_mode, UiViewportMode::Closed);
+    }
+
+    #[test]
+    fn viewport_shares_a_tab_group_with_panels() {
+        let mut layout = UiDockLayout::new(UiDockNode::tabs([
+            UiId::from(VIEWPORT_WINDOW),
+            "outliner".into(),
+        ]));
+        let regions = layout.regions(bounds());
+        assert!(regions.viewport.is_some());
+        assert_eq!(regions.viewport_path, Some(Vec::new()));
+        assert!(regions.leaves[0].viewport_active);
+        assert!(!regions.leaves[0].is_viewport);
+
+        assert!(layout.set_active(&[], 1));
+        let regions = layout.regions(bounds());
+        assert!(regions.viewport.is_none());
+        assert!(!regions.leaves[0].viewport_active);
+        assert_eq!(regions.viewport_path, Some(Vec::new()));
+    }
+
+    #[test]
+    fn legacy_none_leaf_migrates_to_the_viewport_id() {
+        let legacy = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.2,
+            UiDockNode::Leaf { window: None },
+            UiDockNode::leaf("outliner"),
+        ));
+        let source = legacy.to_ron().unwrap();
+        let layout = UiDockLayout::from_ron(&source).unwrap();
         assert!(layout.has_viewport());
+        assert!(layout.contains(&UiId::from(VIEWPORT_WINDOW)));
+        assert_eq!(layout.viewport_mode, UiViewportMode::Docked);
+    }
+
+    #[test]
+    fn closing_and_reopening_the_viewport_restores_its_leaf() {
+        let mut layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.25,
+            UiDockNode::viewport(),
+            UiDockNode::leaf("outliner"),
+        ));
+        let placement = layout.close_viewport().expect("placement");
+        assert!(!layout.has_viewport());
+        assert_eq!(layout.viewport_mode, UiViewportMode::Closed);
+        assert_eq!(placement.side, UiDockSide::Left);
+        assert_eq!(placement.anchor, Some(UiId::from("outliner")));
+
+        layout.restore_viewport(&placement).unwrap();
+        assert!(layout.has_viewport());
+        assert_eq!(layout.viewport_mode, UiViewportMode::Docked);
+        assert!(layout.regions(bounds()).viewport.is_some());
+    }
+
+    #[test]
+    fn floating_viewport_mode_round_trips_through_ron() {
+        let mut layout = UiDockLayout::default();
+        let rect = UiRect::new(80.0, 60.0, 640.0, 480.0);
+        layout.float_viewport(rect);
+        assert!(!layout.has_viewport());
+        assert_eq!(layout.viewport_mode, UiViewportMode::Floating { rect });
+        let source = layout.to_ron().unwrap();
+        let restored = UiDockLayout::from_ron(&source).unwrap();
+        assert_eq!(restored.viewport_mode, UiViewportMode::Floating { rect });
+        assert!(!restored.has_viewport());
     }
 
     #[test]
@@ -2676,6 +3609,78 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_floating_viewport_reopens_it_floating() {
+        let mut state = UiDockState::new(UiDockLayout::default());
+        state.floating_viewport = true;
+        let rect = UiRect::new(100.0, 80.0, 640.0, 480.0);
+        state.float_viewport(rect);
+        assert!(state.viewport_open());
+        state.close_viewport();
+        assert!(!state.viewport_open());
+        assert_eq!(state.layout.viewport_mode, UiViewportMode::Closed);
+        state.open_viewport();
+        assert_eq!(
+            state.layout.viewport_mode,
+            UiViewportMode::Floating { rect }
+        );
+        assert!(state.viewport_open());
+    }
+
+    #[test]
+    fn floating_viewport_window_follows_the_mode() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let root = crate::UiDocumentNode::new("dock_host")
+            .layout(crate::UiLayout::column().size(1200.0, 800.0))
+            .style(crate::UiStyle::default());
+        let mut root = root;
+        root.view = Some(crate::UiView::new(1200.0, 800.0));
+        crate::UiBuilder::new()
+            .root(root)
+            .build(&mut world)
+            .unwrap();
+
+        let mut state = UiDockState::default();
+        state.enabled = true;
+        state.floating_viewport = true;
+        state.host = Some("dock_host".into());
+        state.layout.viewport_mode = UiViewportMode::Floating {
+            rect: UiRect::new(100.0, 80.0, 640.0, 480.0),
+        };
+        world.insert_resource(state);
+
+        apply(&mut world);
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let window = forest
+            .find(&UiId::from(FLOATING_VIEWPORT_WINDOW))
+            .expect("floating viewport window");
+        assert!(forest.find(&UiId::from(FLOATING_VIEWPORT_BODY)).is_some());
+        drop(forest);
+        let widgets = world.get_component_store::<UiWidget>().unwrap();
+        let open = widgets
+            .get_component(window.index)
+            .and_then(|widget| match &widget.spec {
+                UiWidgetSpec::FloatingWindow { open, .. } => Some(*open),
+                _ => None,
+            });
+        drop(widgets);
+        assert_eq!(open, Some(true));
+
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.layout.viewport_mode = UiViewportMode::Closed;
+        }
+        apply(&mut world);
+        let widgets = world.get_component_store::<UiWidget>().unwrap();
+        let open = widgets
+            .get_component(window.index)
+            .and_then(|widget| match &widget.spec {
+                UiWidgetSpec::FloatingWindow { open, .. } => Some(*open),
+                _ => None,
+            });
+        assert_eq!(open, Some(false));
+    }
+
+    #[test]
     fn tab_press_and_release_do_not_deadlock() {
         let mut world = World::new();
         let mut state = UiDockState::default();
@@ -2686,6 +3691,7 @@ mod tests {
             tabs: vec!["first".into(), "second".into()],
             active: 0,
             is_viewport: false,
+            viewport_active: false,
         });
         world.insert_resource(state);
 
