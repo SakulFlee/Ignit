@@ -29,6 +29,9 @@ pub struct TonemapSettings {
     pub glare_star_outer: f32,
     pub glare_star_length: f32,
     pub volumetric_range: f32,
+    /// Add a sub-LSB output dither to hide 8-bit gradient banding. On by
+    /// default; exposed as a toggle for A/B comparisons.
+    pub dither: bool,
 }
 
 impl Default for TonemapSettings {
@@ -44,6 +47,7 @@ impl Default for TonemapSettings {
             glare_star_outer: 0.0,
             glare_star_length: 10.0,
             volumetric_range: 1.0,
+            dither: true,
         }
     }
 }
@@ -69,7 +73,7 @@ impl TonemapParams {
         // An sRGB render target applies the transfer function in hardware.
         let gamma: f32 = if srgb_target { 1.0 } else { 1.0 / 2.2 };
         let settings = TonemapSettings::default();
-        let data = tonemap_params_data(&settings, gamma);
+        let data = tonemap_params_data(&settings, gamma, srgb_target);
         let buffer = device.create_buffer_init(&BufferInitDescriptor {
             label: Some("Ignit::TonemapParams"),
             contents: &data,
@@ -87,7 +91,11 @@ impl TonemapParams {
     }
 }
 
-fn tonemap_params_data(settings: &TonemapSettings, gamma: f32) -> [u8; TONEMAP_PARAMS_BYTES] {
+fn tonemap_params_data(
+    settings: &TonemapSettings,
+    gamma: f32,
+    srgb_target: bool,
+) -> [u8; TONEMAP_PARAMS_BYTES] {
     let mut data = [0u8; TONEMAP_PARAMS_BYTES];
     data[0..4].copy_from_slice(&settings.exposure.to_le_bytes());
     data[4..8].copy_from_slice(&gamma.to_le_bytes());
@@ -101,6 +109,9 @@ fn tonemap_params_data(settings: &TonemapSettings, gamma: f32) -> [u8; TONEMAP_P
     data[36..40].copy_from_slice(&settings.glare_star_length.to_le_bytes());
     // The volumetric flag is written by `record` from the actual bind view.
     data[44..48].copy_from_slice(&settings.volumetric_range.to_le_bytes());
+    // One 8-bit code peak-to-peak. Anything larger reads as visible noise.
+    data[48..52].copy_from_slice(&f32::from(u8::from(settings.dither)).to_le_bytes());
+    data[52..56].copy_from_slice(&u32::from(srgb_target).to_le_bytes());
     data
 }
 
@@ -162,6 +173,7 @@ pub struct Tonemap {
     sampler: wgpu::Sampler,
     params: TonemapParams,
     gamma: f32,
+    srgb_target: bool,
     _volumetric_fallback: wgpu::Texture,
     volumetric_fallback_view: TextureView,
     _bloom_fallback: wgpu::Texture,
@@ -556,6 +568,7 @@ impl Tonemap {
             sampler,
             params,
             gamma,
+            srgb_target: target_format.is_srgb(),
             _volumetric_fallback: volumetric_fallback,
             volumetric_fallback_view,
             _bloom_fallback: bloom_fallback,
@@ -574,7 +587,7 @@ impl Tonemap {
 
     /// Update exposure, bloom, contrast, and glare-star parameters.
     pub fn set_params(&self, queue: &wgpu::Queue, settings: &TonemapSettings) {
-        let data = tonemap_params_data(settings, self.gamma);
+        let data = tonemap_params_data(settings, self.gamma, self.srgb_target);
         queue.write_buffer(&self.params.buffer, 0, &data);
     }
 
@@ -942,8 +955,9 @@ mod tests {
             glare_star_outer: 0.03,
             glare_star_length: 7.5,
             volumetric_range: 24.0,
+            dither: true,
         };
-        let data = tonemap_params_data(&settings, 0.5);
+        let data = tonemap_params_data(&settings, 0.5, true);
 
         assert_eq!(data.len(), TONEMAP_PARAMS_BYTES);
         assert_eq!(f32::from_le_bytes(data[0..4].try_into().unwrap()), 2.0);
@@ -958,7 +972,34 @@ mod tests {
         assert_eq!(f32::from_le_bytes(data[36..40].try_into().unwrap()), 7.5);
         assert_eq!(u32::from_le_bytes(data[40..44].try_into().unwrap()), 0);
         assert_eq!(f32::from_le_bytes(data[44..48].try_into().unwrap()), 24.0);
-        assert!(data[48..].iter().all(|byte| *byte == 0));
+        assert_eq!(f32::from_le_bytes(data[48..52].try_into().unwrap()), 1.0);
+        assert_eq!(u32::from_le_bytes(data[52..56].try_into().unwrap()), 1);
+        assert!(data[56..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn dither_can_be_disabled_and_targets_gamma_encoded_output() {
+        let disabled = TonemapSettings {
+            dither: false,
+            ..TonemapSettings::default()
+        };
+        let data = tonemap_params_data(&disabled, 1.0 / 2.2, false);
+
+        assert_eq!(f32::from_le_bytes(data[48..52].try_into().unwrap()), 0.0);
+        assert_eq!(u32::from_le_bytes(data[52..56].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn tonemap_shader_parses_and_validates() {
+        let module = wgpu::naga::front::wgsl::parse_str(TONEMAP_WGSL)
+            .unwrap_or_else(|error| panic!("tonemap WGSL failed to parse: {error:?}"));
+        let mut validator = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("tonemap WGSL failed validation: {error:?}"));
     }
 
     #[test]

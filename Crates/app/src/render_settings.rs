@@ -68,6 +68,9 @@ pub struct RenderSettings {
     pub contrast: f32,
     /// Use deferred lighting for opaque PBR models.
     pub deferred_enabled: bool,
+    /// Add a sub-LSB output dither to the tonemap so smooth gradients do not
+    /// band at 8-bit.
+    pub dither: bool,
     /// Whether positional light glare gets diffraction stars.
     pub glare_stars: bool,
     /// Number of points on the star.
@@ -101,6 +104,7 @@ impl Default for RenderSettings {
             light_glare: false,
             contrast: 1.0,
             deferred_enabled: true,
+            dither: true,
             glare_stars: true,
             glare_star_arms: 8,
             glare_star_inner: 0.05,

@@ -4,12 +4,23 @@
 //! resolved values into a staging buffer, and maps that buffer asynchronously.
 //! This module tracks which staging slots are still waiting for their map and
 //! which completed generation is the newest, without touching `wgpu` objects.
+//!
+//! A completed sample is only accepted when it can describe one frame's GPU
+//! work: every query was written, the timestamps are non-decreasing, and the
+//! total span is plausible. A rejected sample keeps the previous values, which
+//! keeps a counter reset or a mismatched begin/end pair out of the timings.
 
 /// Number of timestamp queries recorded per frame.
 pub(crate) const TS_COUNT: u32 = 14;
 
 /// Number of staging buffers available for in-flight readbacks.
 pub(crate) const STAGING_SLOTS: usize = 4;
+
+/// Upper bound on the GPU timeline span of one frame, in nanoseconds.
+///
+/// A span beyond this cannot be a single frame's work. The cutoff matches the
+/// timing display's sanity bound, so every accepted sample is printable.
+const MAX_FRAME_SPAN_NS: f64 = ignit_ecs_bridge::MAX_GPU_STAGE_MS * 1_000_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlotState {
@@ -104,7 +115,7 @@ impl GpuTimestampHistory {
     }
 
     /// Accepts a completed sample if it is newer than the current one and
-    /// contains at least one non-zero timestamp.
+    /// describes a plausible frame.
     ///
     /// Returns whether the sample was accepted.
     pub(crate) fn accept(
@@ -113,14 +124,33 @@ impl GpuTimestampHistory {
         raw: [f64; TS_COUNT as usize],
         period_ns: f32,
     ) -> bool {
-        if generation <= self.generation || raw.iter().all(|value| *value == 0.0) {
+        if generation <= self.generation {
+            return false;
+        }
+
+        let ns = raw.map(|value| value * period_ns as f64);
+        if !is_plausible_sample(&ns) {
             return false;
         }
 
         self.generation = generation;
-        self.ns = raw.map(|value| value * period_ns as f64);
+        self.ns = ns;
         true
     }
+}
+
+/// Whether a resolved timestamp sample can describe one frame.
+///
+/// A zero means the query was never written and the value belongs to an
+/// earlier frame. A value that goes backwards means the counter reset between
+/// the begin and end writes. Either way the stage deltas would be meaningless,
+/// so the whole sample is rejected instead of publishing a bogus pair.
+fn is_plausible_sample(ns: &[f64; TS_COUNT as usize]) -> bool {
+    let every_query_written = ns.iter().all(|value| *value != 0.0 && value.is_finite());
+    let monotonic = ns.windows(2).all(|pair| pair[0] <= pair[1]);
+    let span = ns[TS_COUNT as usize - 1] - ns[0];
+
+    every_query_written && monotonic && span <= MAX_FRAME_SPAN_NS
 }
 
 #[cfg(test)]
@@ -172,6 +202,51 @@ mod tests {
         assert!(!history.accept(3, [0.0; TS_COUNT as usize], 1.0));
         assert_eq!(history.generation(), 2);
         assert_eq!(history.ns(), sample(2));
+    }
+
+    #[test]
+    fn history_rejects_a_sample_with_a_missing_query() {
+        let mut history = GpuTimestampHistory::new();
+        assert!(history.accept(1, sample(1), 1.0));
+
+        let mut raw = sample(2);
+        raw[6] = 0.0;
+        assert!(
+            !history.accept(2, raw, 1.0),
+            "an unwritten query comes from an earlier frame"
+        );
+        assert_eq!(history.generation(), 1);
+        assert_eq!(history.ns(), sample(1));
+    }
+
+    #[test]
+    fn history_rejects_a_counter_reset() {
+        let mut history = GpuTimestampHistory::new();
+        assert!(history.accept(1, sample(2), 1.0));
+
+        let mut raw = sample(3);
+        raw[7] = raw[2];
+        assert!(
+            !history.accept(2, raw, 1.0),
+            "an end timestamp cannot precede its begin"
+        );
+        assert_eq!(history.generation(), 1);
+        assert_eq!(history.ns(), sample(2));
+    }
+
+    #[test]
+    fn history_rejects_a_span_beyond_one_frame() {
+        let mut history = GpuTimestampHistory::new();
+        assert!(history.accept(1, sample(1), 1.0));
+
+        let step = MAX_FRAME_SPAN_NS / 10.0;
+        let raw: [f64; TS_COUNT as usize] = std::array::from_fn(|index| (index + 1) as f64 * step);
+        assert!(
+            !history.accept(2, raw, 1.0),
+            "a frame cannot span more than the budget"
+        );
+        assert_eq!(history.generation(), 1);
+        assert_eq!(history.ns(), sample(1));
     }
 
     #[test]

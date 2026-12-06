@@ -50,7 +50,7 @@ use ignit_ecs_bridge::{
     STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK, STAGE_UI_EVENTS,
     STAGE_UPDATE, STAGE_VOLUMETRICS, SceneViewport, ShadowCubeFaceCount, ShadowDebugData,
     ShadowLayerCount, ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig,
-    TotalTime, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize,
+    TotalTime, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize, gpu_stage_ms,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -99,27 +99,38 @@ impl FrameStageScratch {
     }
 
     fn set_gpu(&mut self, gpu_ns: [f64; GPU_TIMESTAMP_COUNT]) {
-        // gpu_ns: [shadow_start, after shadow, after sky, after G-buffer,
+        // gpu_ns: [shadow start, after shadow, after sky, after G-buffer,
         // after light culling, after deferred lighting, after forward models,
-        // after transparent/models, after volumetric inject, after volumetric
-        // accumulate, after volumetric composite, after tonemap, after AA].
-        const NS_TO_MS: f64 = 1.0 / 1_000_000.0;
+        // after transparent, after volumetric inject, after volumetric
+        // accumulate, after volumetric integrate, after volumetric composite,
+        // after tonemap, after AA].
+        //
+        // A pair that is reversed or beyond the frame budget keeps the
+        // previous stage value. The renderer rejects such samples before they
+        // reach here, so this is only a guard for direct callers.
+        const PAIRS: [(usize, usize, usize); 15] = [
+            (STAGE_GPU_SHADOW, 1, 0),
+            (STAGE_GPU_SKYBOX, 2, 1),
+            (STAGE_GPU_GBUFFER, 3, 2),
+            (STAGE_GPU_LIGHT_CULLING, 4, 3),
+            (STAGE_GPU_DEFERRED, 5, 4),
+            (STAGE_GPU_MODELS, 6, 5),
+            (STAGE_GPU_TRANSPARENT, 7, 6),
+            (STAGE_GPU_SCENE_TOTAL, 7, 0),
+            (STAGE_GPU_VOLUMETRIC_INJECT, 8, 7),
+            (STAGE_GPU_VOLUMETRIC_ACCUMULATE, 9, 8),
+            (STAGE_GPU_VOLUMETRIC_INTEGRATE, 10, 9),
+            (STAGE_GPU_VOLUMETRIC_COMPOSITE, 11, 10),
+            (STAGE_GPU_VOLUMETRICS, 11, 7),
+            (STAGE_GPU_TONEMAP, 12, 11),
+            (STAGE_GPU_AA, 13, 12),
+        ];
 
-        self.durations[STAGE_GPU_SHADOW] = (gpu_ns[1] - gpu_ns[0]) * NS_TO_MS;
-        self.durations[STAGE_GPU_SKYBOX] = (gpu_ns[2] - gpu_ns[1]) * NS_TO_MS;
-        self.durations[STAGE_GPU_GBUFFER] = (gpu_ns[3] - gpu_ns[2]) * NS_TO_MS;
-        self.durations[STAGE_GPU_LIGHT_CULLING] = (gpu_ns[4] - gpu_ns[3]) * NS_TO_MS;
-        self.durations[STAGE_GPU_DEFERRED] = (gpu_ns[5] - gpu_ns[4]) * NS_TO_MS;
-        self.durations[STAGE_GPU_MODELS] = (gpu_ns[6] - gpu_ns[5]) * NS_TO_MS;
-        self.durations[STAGE_GPU_TRANSPARENT] = (gpu_ns[7] - gpu_ns[6]) * NS_TO_MS;
-        self.durations[STAGE_GPU_SCENE_TOTAL] = (gpu_ns[7] - gpu_ns[0]) * NS_TO_MS;
-        self.durations[STAGE_GPU_VOLUMETRIC_INJECT] = (gpu_ns[8] - gpu_ns[7]) * NS_TO_MS;
-        self.durations[STAGE_GPU_VOLUMETRIC_ACCUMULATE] = (gpu_ns[9] - gpu_ns[8]) * NS_TO_MS;
-        self.durations[STAGE_GPU_VOLUMETRIC_INTEGRATE] = (gpu_ns[10] - gpu_ns[9]) * NS_TO_MS;
-        self.durations[STAGE_GPU_VOLUMETRIC_COMPOSITE] = (gpu_ns[11] - gpu_ns[10]) * NS_TO_MS;
-        self.durations[STAGE_GPU_VOLUMETRICS] = (gpu_ns[11] - gpu_ns[7]) * NS_TO_MS;
-        self.durations[STAGE_GPU_TONEMAP] = (gpu_ns[12] - gpu_ns[11]) * NS_TO_MS;
-        self.durations[STAGE_GPU_AA] = (gpu_ns[13] - gpu_ns[12]) * NS_TO_MS;
+        for (stage, end, begin) in PAIRS {
+            if let Some(ms) = gpu_stage_ms(gpu_ns[begin], gpu_ns[end]) {
+                self.durations[stage] = ms;
+            }
+        }
     }
 }
 
@@ -873,6 +884,7 @@ impl ModuleRuntime {
             renderer.set_light_glare(settings.light_glare);
             renderer.set_contrast(settings.contrast);
             renderer.set_deferred_enabled(settings.deferred_enabled);
+            renderer.set_dither(settings.dither);
             if renderer.debug_view() != settings.debug_view {
                 renderer.set_debug_view(settings.debug_view);
             }
@@ -2058,6 +2070,7 @@ impl ApplicationHandler for ModuleRuntime {
                     light_glare: self.settings.light_glare,
                     contrast: self.settings.contrast,
                     deferred_enabled: self.settings.deferred_enabled,
+                    dither: self.settings.dither,
                     glare_stars: self.settings.glare_stars,
                     glare_star_arms: self.settings.glare_star_arms,
                     glare_star_inner: self.settings.glare_star_inner,
@@ -2596,5 +2609,53 @@ impl ApplicationHandler for ModuleRuntime {
         if let Some(input_event) = InputEvent::convert_device_event(device_id, device_event) {
             self.input_state.handle_event(input_event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(step: f64) -> [f64; GPU_TIMESTAMP_COUNT] {
+        std::array::from_fn(|index| index as f64 * step)
+    }
+
+    #[test]
+    fn gpu_stages_are_built_from_timestamp_pairs() {
+        let mut scratch = FrameStageScratch::new();
+        scratch.set_gpu(sample(1_000_000.0));
+
+        assert_eq!(scratch.durations[STAGE_GPU_SHADOW], 1.0);
+        assert_eq!(scratch.durations[STAGE_GPU_MODELS], 1.0);
+        assert_eq!(scratch.durations[STAGE_GPU_SCENE_TOTAL], 7.0);
+        assert_eq!(scratch.durations[STAGE_GPU_AA], 1.0);
+    }
+
+    #[test]
+    fn reversed_timestamp_pairs_keep_the_previous_stage_values() {
+        let mut scratch = FrameStageScratch::new();
+        scratch.set_gpu(sample(1_000_000.0));
+        let before = scratch.durations[STAGE_GPU_MODELS];
+
+        let mut reversed = sample(1_000_000.0);
+        reversed.reverse();
+        scratch.set_gpu(reversed);
+
+        assert_eq!(scratch.durations[STAGE_GPU_MODELS], before);
+        assert_eq!(scratch.durations[STAGE_GPU_SHADOW], before);
+        assert!(
+            scratch.durations[STAGE_GPU_SHADOW..]
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0)
+        );
+    }
+
+    #[test]
+    fn oversized_timestamp_pairs_do_not_overwrite_stage_values() {
+        let mut scratch = FrameStageScratch::new();
+        scratch.set_gpu(std::array::from_fn(|index| index as f64 * 1.0e12));
+
+        assert_eq!(scratch.durations[STAGE_GPU_SHADOW], 0.0);
+        assert_eq!(scratch.durations[STAGE_GPU_SCENE_TOTAL], 0.0);
     }
 }
