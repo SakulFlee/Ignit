@@ -1130,8 +1130,9 @@ impl UiDockLayout {
         path: &[usize],
         side: UiDockSide,
     ) -> Result<(), String> {
+        self.dock_window(viewport_id(), path, side)?;
         self.viewport_mode = UiViewportMode::Docked;
-        self.dock_window(viewport_id(), path, side)
+        Ok(())
     }
 
     /// Closes the viewport from either mode.
@@ -2701,16 +2702,12 @@ fn update_tab_drag(world: &mut World, input: &UiInputState) {
     if strip.contains(input.pointer) {
         return;
     }
-    let removed = if is_viewport_window(&tab.window) {
-        if let Some(placement) = state.layout.remove_viewport() {
-            state.saved_viewport = Some(placement);
-            true
-        } else {
-            false
-        }
-    } else {
-        state.layout.close_tab(&tab.path, tab.from).is_some()
-    };
+    if is_viewport_window(&tab.window) {
+        // Keep the viewport in the tree while dragging so drop target paths
+        // stay valid; `apply_drop` removes it when the tab is released.
+        return;
+    }
+    let removed = state.layout.close_tab(&tab.path, tab.from).is_some();
     if removed {
         state.layout_dirty = true;
         state.tab_drag = None;
@@ -2766,12 +2763,11 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
             }
         } else {
             // Released outside the strip before the frame promoted the drag:
-            // remove the tab and dock it at the release point.
-            let removed = if is_viewport_window(&tab_drag.window) {
-                if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-                    state.saved_viewport = state.layout.remove_viewport();
-                    state.layout_dirty = true;
-                }
+            // remove the tab and dock it at the release point. The viewport
+            // stays in the tree until `apply_drop` docks or floats it, so the
+            // target path is resolved against the current tree.
+            let viewport = is_viewport_window(&tab_drag.window);
+            let removed = if viewport {
                 true
             } else if let Some(mut state) = world.get_resource_mut::<UiDockState>()
                 && state
@@ -2896,7 +2892,14 @@ fn apply_drop(
             }
             DropTarget::Leaf(path) => {
                 if !state.dock_floating_viewport(&path, UiDockSide::Center) {
-                    log::warn!("Docking the viewport failed");
+                    // The target path can be stale because removing the
+                    // viewport collapses the tree. Keep the viewport usable
+                    // instead of losing it.
+                    if state.floating_viewport {
+                        state.float_viewport(floating_viewport_rect(bounds, point));
+                    } else {
+                        state.open_viewport();
+                    }
                 }
             }
         }
@@ -3301,6 +3304,14 @@ mod tests {
         assert_eq!(
             strip_tabs(&world),
             vec![vec!["outliner".to_string(), "themes".to_string()]]
+        );
+        assert!(
+            world
+                .get_resource::<UiForest>()
+                .unwrap()
+                .find(&"__dock_tabs:1".into())
+                .is_some(),
+            "the lone viewport should have a draggable tab strip"
         );
 
         let mut state = world.get_resource_mut::<UiDockState>().unwrap();
