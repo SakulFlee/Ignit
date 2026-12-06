@@ -53,6 +53,7 @@ release:linux:aarch64:
 
 release:windows:x86_64:
   stage: build
+  timeout: 2h
   extends: .release-rules
   tags:
     - saas-windows-medium-amd64
@@ -87,6 +88,7 @@ release:windows:x86_64:
 
 release:windows:aarch64:
   stage: build
+  timeout: 2h
   extends:
     - .linux-release
     - .release-rules
@@ -189,6 +191,7 @@ release:ios:simulator:
 
 release:android:
   stage: build
+  timeout: 2h
   extends:
     - .linux-release
     - .release-rules
