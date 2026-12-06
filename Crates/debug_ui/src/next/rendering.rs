@@ -17,13 +17,14 @@ use ignit_ecs_bridge::{
 use ignit_physics::{PhysicsDiagnostics2D, PhysicsDiagnostics3D};
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
 use ignit_ui::{
-    UiColor, UiDebugSettings, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiStats, UiStyle,
-    UiTextStats, UiTextStyle, UiTextWrap, UiWidget, UiWidgetSpec,
+    UiColor, UiDebugSettings, UiDimension, UiDirty, UiDocumentNode, UiEvent, UiLayout, UiStats,
+    UiStyle, UiTextStats, UiTextStyle, UiTextWrap, UiWidget, UiWidgetSpec,
 };
 
 use crate::state::{DebugMessage, DebugUiState, PanelId};
 
 pub(super) const WINDOW_ID: &str = "debug_render_window";
+const LIGHT_CAMERA_OFF: &str = "Off";
 const LABEL_WIDTH: f32 = 142.0;
 const RADIO_LABEL_WIDTH: f32 = 112.0;
 const ROW_HEIGHT: f32 = 24.0;
@@ -98,6 +99,20 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         .map(|stats| *stats)
         .unwrap_or_default();
     let shadow_layers = shadow_layer_limit(world, render.debug_view);
+    let light_camera_lights = crate::light_camera::light_options(world);
+    let light_camera_selected = crate::light_camera::selected_light(world)
+        .and_then(|entity| {
+            light_camera_lights
+                .iter()
+                .position(|(candidate, _)| *candidate == entity)
+        })
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let mut light_camera_options = Vec::with_capacity(light_camera_lights.len() + 1);
+    light_camera_options.push(LIGHT_CAMERA_OFF.to_string());
+    light_camera_options.extend(light_camera_lights.iter().map(|(_, label)| label.clone()));
+    let light_camera_option_refs: Vec<&str> =
+        light_camera_options.iter().map(String::as_str).collect();
 
     let mut content = UiDocumentNode::new("debug_render_scroll").layout(
         UiLayout::column()
@@ -195,6 +210,15 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             .iter()
             .position(|view| *view == render.debug_view)
             .unwrap_or(0),
+    ));
+    content = content.child(heading("Light camera"));
+    content = content.child(dropdown(
+        "debug_render_light_camera",
+        &light_camera_option_refs,
+        light_camera_selected,
+    ));
+    content = content.child(note(
+        "Moves the active camera to the selected light. Directional lights keep the current position and align the view.",
     ));
 
     content = content.child(heading("Shadows"));
@@ -1116,6 +1140,40 @@ pub(super) fn refresh(world: &mut World) {
         Some(DebugMessage::SetDebugView(DebugView::ALL[index]))
     });
 
+    let current_light = crate::light_camera::selected_light(world);
+    let lights = crate::light_camera::light_options(world);
+    poll_dropdown_label(world, "debug_render_light_camera", |label| {
+        let next = if label == LIGHT_CAMERA_OFF {
+            None
+        } else {
+            lights
+                .iter()
+                .find(|(_, text)| text == label)
+                .map(|(entity, _)| *entity)
+        };
+        (next != current_light).then_some(DebugMessage::SetLightCamera(next))
+    });
+    let selected_light = crate::light_camera::selected_light(world);
+    let mut light_camera_options = Vec::with_capacity(lights.len() + 1);
+    light_camera_options.push(LIGHT_CAMERA_OFF.to_string());
+    light_camera_options.extend(lights.iter().map(|(_, label)| label.clone()));
+    let light_camera_option_refs: Vec<&str> =
+        light_camera_options.iter().map(String::as_str).collect();
+    let light_camera_selected = selected_light
+        .and_then(|entity| {
+            lights
+                .iter()
+                .position(|(candidate, _)| *candidate == entity)
+        })
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    sync_dropdown(
+        world,
+        "debug_render_light_camera",
+        &light_camera_option_refs,
+        light_camera_selected,
+    );
+
     set_radio(
         world,
         "debug_render_shadow_pcf",
@@ -1562,6 +1620,63 @@ fn poll_dropdown(
     }
 }
 
+/// Dispatches from the selected label instead of its index.
+///
+/// The light list can change while the panel is open; labels embed the entity
+/// index, so they stay stable when unrelated lights are added or removed.
+fn poll_dropdown_label(
+    world: &mut World,
+    id: &str,
+    message: impl Fn(&str) -> Option<DebugMessage>,
+) {
+    let Some(entity) = find(world, id) else {
+        return;
+    };
+    let selected = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .and_then(|widget| match widget.spec {
+            UiWidgetSpec::Dropdown {
+                options, selected, ..
+            } => options.get(selected).cloned(),
+            _ => None,
+        });
+    if let Some(label) = selected
+        && let Some(message) = message(&label)
+    {
+        crate::handle_debug_message_world(message, world);
+    }
+}
+
+/// Replaces a dropdown's options and selection in place.
+fn sync_dropdown(world: &mut World, id: &str, options: &[&str], selected: usize) {
+    let Some(entity) = find(world, id) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::Dropdown {
+            options: current,
+            selected: current_selected,
+            ..
+        } = &mut widget.spec
+    {
+        let next: Vec<String> = options.iter().map(|option| (*option).to_string()).collect();
+        if *current != next {
+            *current = next;
+            changed = true;
+        }
+        if *current_selected != selected {
+            *current_selected = selected;
+            changed = true;
+        }
+    }
+    if changed {
+        super::mark_dirty(world, entity, UiDirty::PAINT | UiDirty::TEXT);
+    }
+}
+
 fn active_projection(world: &World) -> Option<ProjectionMode> {
     let active = world.get_resource::<ActiveCamera>()?.0;
     world
@@ -1836,6 +1951,7 @@ mod tests {
             "debug_render_smaa_label",
             "debug_render_smaa",
             "debug_render_view",
+            "debug_render_light_camera",
             "debug_render_shadow_pcf",
             "debug_render_shadow_layer",
             "debug_render_deferred",
@@ -1997,6 +2113,76 @@ mod tests {
             .and_then(|store| store.get_component(active.index).cloned())
             .expect("camera descriptor");
         assert_eq!(camera.projection_mode, ProjectionMode::Perspective);
+    }
+
+    fn set_dropdown_selected(world: &mut World, id: &str, index: usize) {
+        let entity = find(world, id).unwrap_or_else(|| panic!("{id} exists"));
+        if let Some(store) = world.get_component_store_mut::<UiWidget>()
+            && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+            && let UiWidgetSpec::Dropdown { selected, .. } = &mut widget.spec
+        {
+            *selected = index;
+        }
+    }
+
+    #[test]
+    fn light_camera_dropdown_views_a_light_and_restores_the_camera() {
+        use cgmath::{Point3, Vector3};
+        use ignit_ecs_bridge::{LightDescriptor, Position, Rotation};
+
+        let mut world = test_world();
+        let camera = world.get_resource::<ActiveCamera>().unwrap().0;
+        let original = Point3::new(1.0, 2.0, 3.0);
+        world
+            .attach_component(&camera, Position(original))
+            .expect("camera position");
+        world
+            .attach_component(&camera, Rotation::identity())
+            .expect("camera rotation");
+        world.insert_resource(crate::light_camera::DebugLightCamera::default());
+
+        let light = world.spawn_bundle((
+            LightDescriptor::new_point(Vector3::new(1.0, 1.0, 1.0), 1.0).with_range(20.0),
+            Position(Point3::new(6.0, 7.0, 8.0)),
+        ));
+        let _ = build_document(&mut world).expect("document");
+        refresh(&mut world);
+
+        let options = match widget(&world, "debug_render_light_camera").spec {
+            UiWidgetSpec::Dropdown { options, .. } => options,
+            other => panic!("light camera is a dropdown, got {other:?}"),
+        };
+        assert_eq!(options.first().map(String::as_str), Some(LIGHT_CAMERA_OFF));
+        let light_index = options
+            .iter()
+            .position(|label| label == &format!("Point light #{}", light.index))
+            .expect("light option");
+
+        set_dropdown_selected(&mut world, "debug_render_light_camera", light_index);
+        refresh(&mut world);
+
+        assert_eq!(crate::light_camera::selected_light(&world), Some(light));
+        assert_eq!(
+            world
+                .get_component_store::<Position>()
+                .and_then(|store| store.get_component(camera.index).copied())
+                .expect("camera position")
+                .0,
+            Point3::new(6.0, 7.0, 8.0)
+        );
+
+        set_dropdown_selected(&mut world, "debug_render_light_camera", 0);
+        refresh(&mut world);
+
+        assert_eq!(crate::light_camera::selected_light(&world), None);
+        assert_eq!(
+            world
+                .get_component_store::<Position>()
+                .and_then(|store| store.get_component(camera.index).copied())
+                .expect("camera position")
+                .0,
+            original
+        );
     }
 
     #[test]

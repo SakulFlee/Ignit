@@ -92,6 +92,8 @@ pub enum DebugMessage {
     SetAntiAliasing(AntiAliasing),
     /// Display a raw render-stage buffer.
     SetDebugView(DebugView),
+    /// View the scene from a light, or restore the previous camera with `None`.
+    SetLightCamera(Option<Entity>),
     /// Select the SMAA quality preset.
     SetSmaaQuality(SmaaQuality),
     /// Set the internal 3D render scale and switch to fixed scaling.
@@ -770,7 +772,8 @@ impl DebugUiState {
             | DebugMessage::SetAnimationSpeed { .. }
             | DebugMessage::SetAnimationTime { .. }
             | DebugMessage::PlayAnimationClip { .. }
-            | DebugMessage::SetDebugView(_) => {
+            | DebugMessage::SetDebugView(_)
+            | DebugMessage::SetLightCamera(_) => {
                 // Applied in `handle_debug_message`, which has the world.
                 self.dirty = true;
             }
