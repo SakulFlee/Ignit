@@ -869,7 +869,8 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
 /// Keep the table readable instead of printing huge or non-finite values.
 fn sane_ms(value: f64) -> Option<f32> {
     let value = value as f32;
-    (value.is_finite() && value.abs() <= 10_000.0).then_some(value.max(0.0))
+    (value.is_finite() && value.abs() <= ignit_ecs_bridge::MAX_GPU_STAGE_MS as f32)
+        .then_some(value.max(0.0))
 }
 
 /// Parses `debug_perf_series_<index>` into the stage index it toggles.

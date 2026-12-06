@@ -10,6 +10,7 @@ mod scene;
 mod smaa;
 mod taa;
 mod timestamp_readback;
+mod timestamp_writes;
 mod tonemap;
 mod volumetric;
 

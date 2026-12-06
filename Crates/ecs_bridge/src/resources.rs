@@ -227,6 +227,25 @@ pub const RENDER_TOTAL_STAGE_INDEX: usize = STAGE_RENDER_TOTAL;
 /// backend does not support timestamp queries.
 pub const GPU_STAGE_START: usize = STAGE_GPU_SHADOW;
 
+/// Upper bound on a plausible duration for one timing stage, in milliseconds.
+///
+/// GPU timestamp results that exceed this, or that are negative or non-finite,
+/// cannot describe real work: they come from a timestamp counter reset or from
+/// pairing a begin and end timestamp recorded in different frames. Such values
+/// are rejected instead of being recorded, so one bad sample cannot poison the
+/// accumulated statistics or the graphs.
+pub const MAX_GPU_STAGE_MS: f64 = 10_000.0;
+
+/// Converts one GPU timestamp pair into a stage duration in milliseconds.
+///
+/// Returns `None` when the pair is not a plausible stage duration: the end
+/// precedes the begin (a counter reset or a pair from different frames), the
+/// result is not finite, or the span exceeds [`MAX_GPU_STAGE_MS`].
+pub fn gpu_stage_ms(begin_ns: f64, end_ns: f64) -> Option<f64> {
+    let ms = (end_ns - begin_ns) / 1_000_000.0;
+    (ms.is_finite() && (0.0..=MAX_GPU_STAGE_MS).contains(&ms)).then_some(ms)
+}
+
 impl TimingSample {
     /// A zeroed sample for `index` into [`TIMING_STAGES`].
     ///
@@ -541,6 +560,9 @@ impl FrameTimings {
         let first_overall = self.count == 1;
 
         for (index, &duration) in durations.iter().enumerate() {
+            // A non-finite or negative sample (a rejected GPU timestamp pair
+            // that slipped through) must not poison the running totals.
+            let duration = duration.max(0.0);
             self.totals[index] += duration;
             self.window_totals[index] += duration;
             self.window_values[index].push(duration);
@@ -1155,6 +1177,42 @@ mod tests {
 
         assert_eq!(timings.frame_count(), 0);
         assert!(timings.history().is_empty());
+    }
+
+    #[test]
+    fn frame_timings_sanitizes_unusable_durations() {
+        let mut timings = FrameTimings::new();
+        let mut durations = frame(2.0);
+        durations[STAGE_UPDATE] = f64::NAN;
+        durations[STAGE_INPUT] = -4.0;
+
+        timings.record(&durations);
+
+        let update = timings.samples()[STAGE_UPDATE];
+        let input = timings.samples()[STAGE_INPUT];
+        assert_eq!(update.last_ms, 0.0, "a NaN duration records as zero");
+        assert_eq!(input.last_ms, 0.0, "a negative duration records as zero");
+        assert!(update.avg_ms.is_finite());
+        assert!(input.avg_ms.is_finite());
+    }
+
+    #[test]
+    fn gpu_stage_duration_rejects_implausible_pairs() {
+        assert_eq!(gpu_stage_ms(0.0, 1_000_000.0), Some(1.0));
+        assert_eq!(gpu_stage_ms(1_000_000.0, 1_000_000.0), Some(0.0));
+        assert_eq!(gpu_stage_ms(2_000.0, 1_000.0), None, "reversed pair");
+        assert_eq!(gpu_stage_ms(f64::NAN, 0.0), None, "non-finite pair");
+        assert_eq!(gpu_stage_ms(0.0, f64::INFINITY), None, "infinite pair");
+        assert_eq!(
+            gpu_stage_ms(0.0, MAX_GPU_STAGE_MS * 1_000_000.0),
+            Some(MAX_GPU_STAGE_MS),
+            "the budget itself is still plausible"
+        );
+        assert_eq!(
+            gpu_stage_ms(0.0, (MAX_GPU_STAGE_MS + 1.0) * 1_000_000.0),
+            None,
+            "a pair beyond the budget is rejected"
+        );
     }
 
     #[test]

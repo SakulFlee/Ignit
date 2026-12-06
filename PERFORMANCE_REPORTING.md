@@ -327,6 +327,15 @@ elapsed_s,fps,cdt_ms,<timing stage means>,<cache counters>,<surface counters>,vi
   `gpu_aa` cover the post/scene GPU work that the older scene timestamps did
   not include. `gpu_volumetric_integrate` is the per-column depth
   pre-integration that lets the composite use one fetch per pixel.
+  GPU stages come from a query set that is reused every frame, so the renderer
+  writes every query exactly once per frame in timeline order; a skipped pass
+  closes its slots at the next recorded point and reports a zero-length stage.
+  A completed readback is rejected when a query is missing, the timestamps are
+  not monotonic, or the sample spans more than ten seconds. The rejected
+  sample is discarded rather than published, so the GPU columns keep their
+  previous valid value until a new readback is accepted; `gpu_timestamps_stale`
+  flags that the values did not advance. The Performance panel prints `--`
+  for any stage value that is still non-finite or outside the sanity bound.
 - Cache counters — `shader_modules_delta`, `pipelines_delta`, `unique_wgsl`,
   `material_hits_delta`, `material_misses_delta`, `sky_updates_delta`.
   `unique_wgsl` is cumulative; the others are deltas for the window.
