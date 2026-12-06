@@ -1972,6 +1972,7 @@ dependencies = [
  "ignit_debug_render",
  "ignit_ecs",
  "ignit_ecs_bridge",
+ "ignit_light",
  "ignit_material_shader",
  "ignit_math",
  "ignit_mesh",

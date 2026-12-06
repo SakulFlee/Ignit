@@ -14,6 +14,7 @@
 //! data and there is no snapshot to keep in sync.
 
 pub mod editable;
+pub mod light_camera;
 pub mod next;
 pub mod panels;
 pub mod state;
@@ -335,6 +336,11 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         }
         DebugMessage::SetDebugView(view) => {
             update_render_settings(world, |settings| settings.debug_view = view);
+            return;
+        }
+        DebugMessage::SetLightCamera(light) => {
+            crate::light_camera::set_light(world, light);
+            mark_debug_dirty(world);
             return;
         }
         DebugMessage::SetSmaaQuality(quality) => {

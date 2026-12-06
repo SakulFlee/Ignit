@@ -171,6 +171,12 @@ impl Module for DebugUiModule {
             ecs.insert_resource(state);
         }
         ecs.insert_resource(DebugSelectedEntity::default());
+        if ecs
+            .get_resource::<crate::light_camera::DebugLightCamera>()
+            .is_none()
+        {
+            ecs.insert_resource(crate::light_camera::DebugLightCamera::default());
+        }
         if ecs.get_resource::<TimingsHistoryConfig>().is_none() {
             ecs.insert_resource(TimingsHistoryConfig::default());
         }
@@ -251,6 +257,10 @@ impl UiSystem for DebugUiSystem {
     }
 
     fn run(&mut self, world: &mut World) {
+        // Keep the light-source camera tracking even while the overlay is
+        // hidden, and restore it if its light or camera disappeared.
+        crate::light_camera::update(world);
+
         let (visible, root_managed) = world
             .get_resource::<DebugUiState>()
             .map(|state| (state.next_visible, state.root_managed))
