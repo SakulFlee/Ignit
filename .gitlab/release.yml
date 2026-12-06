@@ -339,9 +339,9 @@ release:gitlab:
 
 release:container:
   stage: release
-  image: docker:27-cli
+  image: docker:29-cli
   services:
-    - name: docker:27-dind
+    - name: docker:29-dind
   variables:
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"

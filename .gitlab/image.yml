@@ -6,11 +6,11 @@
 # the jobs that pulled the old images. Tag pipelines can refresh them as well.
 image:ci-build:
   stage: .pre
-  image: docker:27-cli
+  image: docker:29-cli
   tags:
     - saas-linux-medium-amd64
   services:
-    - name: docker:27-dind
+    - name: docker:29-dind
   variables:
     DOCKER_HOST: tcp://docker:2376
     DOCKER_TLS_CERTDIR: "/certs"
