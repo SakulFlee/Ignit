@@ -1,0 +1,38 @@
+test:smart:
+  stage: test
+  extends: .linux-medium
+  timeout: 60m
+  variables:
+    # Changed-file detection needs the merge base of the target branch.
+    GIT_DEPTH: "0"
+  cache:
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-registry
+      paths:
+        - .cargo/registry/index
+        - .cargo/registry/cache
+        - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-target-test
+      paths:
+        - target
+  script:
+    - node .ci/smart-test.mjs
+  artifacts:
+    when: always
+    expire_in: 1 week
+    reports:
+      junit: target/nextest/ci/junit.xml
+    paths:
+      - target/ci/summary.md
+      - target/ci/test-output.log
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+    - if: $CI_PIPELINE_SOURCE == "web" && $RELEASE_VERSION != ""
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "web"

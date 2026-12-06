@@ -1,0 +1,49 @@
+# Rebuild the shared Linux CI images.
+#
+# The images are rebuilt manually so a malicious merge request cannot replace
+# the tags that every other job runs from. Run this job from a web pipeline on
+# the branch that changes .ci/Dockerfile or .ci/Dockerfile.release, then retry
+# the jobs that pulled the old images. Tag pipelines can refresh them as well.
+image:ci-build:
+  stage: .pre
+  image: docker:27-cli
+  tags:
+    - saas-linux-medium-amd64
+  services:
+    - name: docker:27-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: "/certs/client"
+  interruptible: false
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+      allow_failure: true
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]/
+      when: manual
+      allow_failure: true
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - .ci/Dockerfile
+        - .ci/Dockerfile.release
+        - .gitlab/image.yml
+        - rust-toolchain.toml
+      when: manual
+      allow_failure: true
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build --pull
+        --tag "$CI_REGISTRY_IMAGE/ci-build:latest"
+        --tag "$CI_REGISTRY_IMAGE/ci-build:$CI_COMMIT_SHORT_SHA"
+        --file .ci/Dockerfile .
+    - docker push "$CI_REGISTRY_IMAGE/ci-build:$CI_COMMIT_SHORT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE/ci-build:latest"
+    - docker build --pull
+        --build-arg "BASE_IMAGE=$CI_REGISTRY_IMAGE/ci-build:$CI_COMMIT_SHORT_SHA"
+        --tag "$CI_REGISTRY_IMAGE/ci-release:latest"
+        --tag "$CI_REGISTRY_IMAGE/ci-release:$CI_COMMIT_SHORT_SHA"
+        --file .ci/Dockerfile.release .
+    - docker push "$CI_REGISTRY_IMAGE/ci-release:$CI_COMMIT_SHORT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE/ci-release:latest"

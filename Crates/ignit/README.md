@@ -3,7 +3,7 @@
 
 <div align="center">
 
-<img src="https://forgejo.sakul-flee.de/SakulFlee/Ignit/raw/branch/main/.github/logo/Orbital_Logo.svg" alt="Ignit Engine Logo" width="200"/>
+<img src="https://gitlab.com/ignit-gfx/Ignit/-/raw/main/.github/logo/Orbital_Logo.svg" alt="Ignit Engine Logo" width="200"/>
 
 # 🛰️ Ignit Engine & Framework
 
@@ -20,9 +20,9 @@ The goal of this project is to bridge well established industry-standard techniq
 
 | glTF demo: Damaged Helmet| |
 | - | - |
-| ![A](https://forgejo.sakul-flee.de/SakulFlee/Ignit/raw/branch/main/Images/DamagedHelmet.png) | |
+| ![A](https://gitlab.com/ignit-gfx/Ignit/-/raw/main/Images/DamagedHelmet.png) | |
 | PBR Grid: Spheres | PBR Grid: Cubes |
-| ![A](https://forgejo.sakul-flee.de/SakulFlee/Ignit/raw/branch/main/Images/PBRGridSpheres.png) | ![A](https://forgejo.sakul-flee.de/SakulFlee/Ignit/raw/branch/main/Images/PBRGridCubes.png) |
+| ![A](https://gitlab.com/ignit-gfx/Ignit/-/raw/main/Images/PBRGridSpheres.png) | ![A](https://gitlab.com/ignit-gfx/Ignit/-/raw/main/Images/PBRGridCubes.png) |
 
 ## Core Features 
 
@@ -237,20 +237,20 @@ dependencies needed by generated projects. Release workflows publish the image
 to both registries:
 
 ```shell
-docker pull forgejo.sakul-flee.de/sakulflee/ignit-cli:latest
+docker pull registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest
 docker pull ghcr.io/sakulflee/ignit-cli:latest
 ```
 
 Images are tagged with the release version (for example `1.6.3`) and with
-`latest`. The examples below use the Forgejo image; substitute the GitHub image
+`latest`. The examples below use the GitLab image; substitute the GitHub image
 if you prefer:
 
 ```shell
 docker run --rm -it -v "$PWD:/workspace" \
-  forgejo.sakul-flee.de/sakulflee/ignit-cli:latest \
+  registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest \
   init my-game --template all-in-one
 docker run --rm -it -v "$PWD/my-game:/workspace" \
-  forgejo.sakul-flee.de/sakulflee/ignit-cli:latest build
+  registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest build
 ```
 
 To build the image locally, use `docker build -f Containerfile -t ignit-cli .`
@@ -278,7 +278,7 @@ between runs.
 
 The debug UI can write FPS, frame-stage timings and cache counters to
 `Logs/performance.csv`. See
-[PERFORMANCE_REPORTING.md](https://forgejo.sakul-flee.de/SakulFlee/Ignit/src/branch/main/PERFORMANCE_REPORTING.md) for enabling capture and
+[PERFORMANCE_REPORTING.md](https://gitlab.com/ignit-gfx/Ignit/-/blob/main/PERFORMANCE_REPORTING.md) for enabling capture and
 retrieving the file on desktop, Android and iOS, plus the bundled analysis
 notebook.
 
@@ -321,7 +321,7 @@ AI tools are welcome, but the contributor owns the result:
 - Do not add AI/model attribution to code, commits, documentation, or pull-request metadata. AI tools are not authors, co-authors, owners, or contributors.
 - The person opening the pull request is responsible for correctness, licensing, security, and follow-up maintenance.
 
-See [AGENTS.md](https://forgejo.sakul-flee.de/SakulFlee/Ignit/src/branch/main/AGENTS.md) for the full contribution contract, architecture map, tooling, and pre-PR checklist.
+See [AGENTS.md](https://gitlab.com/ignit-gfx/Ignit/-/blob/main/AGENTS.md) for the full contribution contract, architecture map, tooling, and pre-PR checklist.
 
 ## License
 

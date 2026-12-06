@@ -234,20 +234,20 @@ dependencies needed by generated projects. Release workflows publish the image
 to both registries:
 
 ```shell
-docker pull forgejo.sakul-flee.de/sakulflee/ignit-cli:latest
+docker pull registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest
 docker pull ghcr.io/sakulflee/ignit-cli:latest
 ```
 
 Images are tagged with the release version (for example `1.6.3`) and with
-`latest`. The examples below use the Forgejo image; substitute the GitHub image
+`latest`. The examples below use the GitLab image; substitute the GitHub image
 if you prefer:
 
 ```shell
 docker run --rm -it -v "$PWD:/workspace" \
-  forgejo.sakul-flee.de/sakulflee/ignit-cli:latest \
+  registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest \
   init my-game --template all-in-one
 docker run --rm -it -v "$PWD/my-game:/workspace" \
-  forgejo.sakul-flee.de/sakulflee/ignit-cli:latest build
+  registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest build
 ```
 
 To build the image locally, use `docker build -f Containerfile -t ignit-cli .`

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CARGO_TARGET_ROOT="${CARGO_TARGET_DIR:-$ROOT/target}"
 CLI="$CARGO_TARGET_ROOT/debug/ignit"
 TEMPLATE_TARGET_DIR="$CARGO_TARGET_ROOT/template-check"
