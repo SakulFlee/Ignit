@@ -12,6 +12,10 @@ cd "$root"
 export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$root/.xwin-cache}"
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
 
+# Only the CRT/SDK is cached; clear the clang shims cargo-xwin creates so a
+# restored cache cannot collide with them.
+rm -f "$XWIN_CACHE_DIR/clang" "$XWIN_CACHE_DIR/clang++" "$XWIN_CACHE_DIR/clang-cl"
+
 # zstd's aarch64 NEON intrinsics lower to compiler-rt builtins that cargo-xwin
 # does not link for aarch64-windows. Use zstd's scalar paths for the cross
 # build; xxhash is disabled for the same reason.

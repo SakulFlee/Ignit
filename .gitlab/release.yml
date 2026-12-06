@@ -100,7 +100,7 @@ release:windows:aarch64:
         - target
     - key: xwin
       paths:
-        - .xwin-cache
+        - .xwin-cache/xwin
   script:
     - bash .ci/release/build-windows-aarch64.sh "$VERSION"
   artifacts:
