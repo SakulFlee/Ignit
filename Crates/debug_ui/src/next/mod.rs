@@ -11,9 +11,9 @@ use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
 };
 use ignit_ui::{
-    UiAction, UiBuilder, UiDimension, UiDirty, UiDocumentNode, UiEdges, UiEvent, UiGraphSeries,
-    UiGraphStyle, UiInteraction, UiLayout, UiStyle, UiText, UiTextStyle, UiView, UiWidget,
-    UiWidgetSpec,
+    UiAction, UiBuilder, UiDimension, UiDirty, UiDockState, UiDocumentNode, UiEdges, UiEvent,
+    UiGraphSeries, UiGraphStyle, UiId, UiInteraction, UiLayout, UiStyle, UiText, UiTextStyle,
+    UiView, UiWidget, UiWidgetSpec,
 };
 use ignit_ui_render::UiTextResource;
 use log::{debug, warn};
@@ -204,6 +204,7 @@ impl Module for DebugUiModule {
         }
         systems.push(Box::new(crate::DebugUiCursorSync::new()));
         systems.push(crate::sys_sync_timings_history.into_system());
+        systems.push(Box::new(crate::light_camera::DebugLightCameraSystem::new()));
         systems
     }
 
@@ -257,10 +258,6 @@ impl UiSystem for DebugUiSystem {
     }
 
     fn run(&mut self, world: &mut World) {
-        // Keep the light-source camera tracking even while the overlay is
-        // hidden, and restore it if its light or camera disappeared.
-        crate::light_camera::update(world);
-
         let (visible, root_managed) = world
             .get_resource::<DebugUiState>()
             .map(|state| (state.next_visible, state.root_managed))
@@ -299,18 +296,22 @@ impl UiSystem for DebugUiSystem {
         if graph_due {
             self.last_graph_refresh = Instant::now();
         }
-        let panels = world
-            .get_resource::<DebugUiState>()
-            .map(|state| {
-                (
-                    state.is_next_panel_visible(PanelId::Performance),
-                    state.is_next_panel_visible(PanelId::Console),
-                    state.is_next_panel_visible(PanelId::Rendering),
-                    state.is_next_panel_visible(PanelId::Animation),
-                    state.is_next_panel_visible(PanelId::Ecs),
-                )
-            })
-            .unwrap_or_default();
+        let panels = {
+            let dock = world.get_resource::<UiDockState>();
+            let dock = dock.as_deref();
+            world
+                .get_resource::<DebugUiState>()
+                .map(|state| {
+                    (
+                        panel_needs_refresh(&state, dock, PanelId::Performance),
+                        panel_needs_refresh(&state, dock, PanelId::Console),
+                        panel_needs_refresh(&state, dock, PanelId::Rendering),
+                        panel_needs_refresh(&state, dock, PanelId::Animation),
+                        panel_needs_refresh(&state, dock, PanelId::Ecs),
+                    )
+                })
+                .unwrap_or_default()
+        };
         if panels.0 {
             refresh_performance(world, graph_due);
         }
@@ -1824,6 +1825,31 @@ fn set_visible_by_id(world: &mut World, id: &str, visible: bool) {
     }
 }
 
+/// Whether a panel should refresh this frame.
+///
+/// A docked panel can be visible without its overlay flag being set, for
+/// example when an editor restores a saved layout that already contains it.
+/// Refresh from the host dock in that case so its controls stay live.
+fn panel_needs_refresh(state: &DebugUiState, dock: Option<&UiDockState>, panel: PanelId) -> bool {
+    if state.is_next_panel_visible(panel) {
+        return true;
+    }
+    let Some(dock) = dock.filter(|dock| dock.enabled) else {
+        return false;
+    };
+    dock.layout.contains(&UiId::from(panel_window_id(panel)))
+}
+
+pub(crate) fn panel_window_id(panel: PanelId) -> &'static str {
+    match panel {
+        PanelId::Performance => EDITOR_PANEL_IDS[0],
+        PanelId::Console => EDITOR_PANEL_IDS[1],
+        PanelId::Rendering => EDITOR_PANEL_IDS[2],
+        PanelId::Animation => EDITOR_PANEL_IDS[3],
+        PanelId::Ecs => EDITOR_PANEL_IDS[4],
+    }
+}
+
 /// Keeps every panel window aligned with the new overlay's panel flags.
 ///
 /// Content refreshes are skipped for disabled panels, so window open/close
@@ -1994,6 +2020,32 @@ mod tests {
             raise(animation) > raise(performance),
             "a newly opened panel must be raised above the existing window"
         );
+    }
+
+    #[test]
+    fn docked_panels_refresh_even_without_the_overlay_flag() {
+        let mut world = World::new();
+        let mut state = DebugUiState::new(KeyCode::F1);
+        state.next_visible = false;
+        state.next_panels = [false; crate::state::PANEL_COUNT];
+        world.insert_resource(state);
+
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = ignit_ui::UiDockLayout::new(ignit_ui::UiDockNode::tabs([UiId::from(
+            rendering::WINDOW_ID,
+        )]));
+        world.insert_resource(dock);
+
+        let state = world.get_resource::<DebugUiState>().unwrap();
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(panel_needs_refresh(
+            &state,
+            Some(&*dock),
+            PanelId::Rendering
+        ));
+        assert!(!panel_needs_refresh(&state, Some(&*dock), PanelId::Ecs));
+        assert!(!panel_needs_refresh(&state, None, PanelId::Rendering));
     }
 
     #[test]
