@@ -8,7 +8,7 @@ set -euo pipefail
 
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 
-if ! command -v cargo >/dev/null 2>&1; then
+if ! command -v rustup >/dev/null 2>&1; then
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --profile minimal --default-toolchain none
 fi
@@ -24,6 +24,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 rustup toolchain install --profile minimal
 rustup component add rustfmt clippy
+rustup default 1.100.1
 
 rustc --version
 cargo --version

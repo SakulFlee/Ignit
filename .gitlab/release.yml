@@ -141,7 +141,7 @@ release:macos:aarch64:
         - .cargo/registry/cache
         - .cargo/git/db
   before_script:
-    - bash .ci/install-rust.sh
+    - . .ci/install-rust.sh
   script:
     - cargo build --release --target aarch64-apple-darwin -j 3
     - bash .ci/release/stage-desktop.sh aarch64-apple-darwin "$VERSION"
@@ -168,10 +168,11 @@ release:ios:simulator:
   allow_failure: true
   timeout: 60m
   variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
     RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
     HOMEBREW_NO_AUTO_UPDATE: "1"
   before_script:
-    - bash .ci/install-rust.sh
+    - . .ci/install-rust.sh
   script:
     - cargo build --release -p ignit-cli
     - |
