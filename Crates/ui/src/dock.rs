@@ -1303,6 +1303,7 @@ struct TabDrag {
     from: usize,
     window: UiId,
     start: UiPoint,
+    current: UiPoint,
     moved: bool,
 }
 
@@ -2193,8 +2194,8 @@ pub fn apply(world: &mut World) {
         (regions, skip, stale)
     };
 
-    // Highlight the region a dragged window would dock into.
-    let overlay_rect = world
+    // Highlight the region a dragged window or tab would dock into.
+    let overlay_point = world
         .get_resource::<UiDockState>()
         .and_then(|state| match &state.drag {
             Some(DockDrag::Window {
@@ -2202,8 +2203,12 @@ pub fn apply(world: &mut World) {
                 moved: true,
                 ..
             }) => Some(*current),
-            _ => None,
-        })
+            _ => match &state.tab_drag {
+                Some(tab) if tab.moved => Some(tab.current),
+                _ => None,
+            },
+        });
+    let overlay_rect = overlay_point
         .and_then(|point| drop_rect(&drop_target(&regions, bounds, point), &regions, bounds));
     update_drop_overlay(world, host, overlay_rect);
 
@@ -2588,6 +2593,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
                 from: index,
                 window,
                 start: point,
+                current: point,
                 moved: false,
             });
         }
@@ -2680,6 +2686,9 @@ fn update_tab_drag(world: &mut World, input: &UiInputState) {
     }
     let dx = input.pointer.x - tab.start.x;
     let dy = input.pointer.y - tab.start.y;
+    if let Some(current) = state.tab_drag.as_mut() {
+        current.current = input.pointer;
+    }
     if dx.abs() + dy.abs() > 6.0 {
         tab.moved = true;
         if let Some(current) = state.tab_drag.as_mut() {
@@ -3676,6 +3685,57 @@ mod tests {
             UiViewportMode::Floating { rect }
         );
         assert!(state.viewport_open());
+    }
+
+    #[test]
+    fn tab_drags_highlight_the_drop_target() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let mut root = crate::UiDocumentNode::new("dock_host")
+            .layout(crate::UiLayout::column().size(1200.0, 800.0))
+            .style(crate::UiStyle::default());
+        root.view = Some(crate::UiView::new(1200.0, 800.0));
+        crate::UiBuilder::new()
+            .root(root)
+            .build(&mut world)
+            .unwrap();
+
+        let mut state = UiDockState::default();
+        state.enabled = true;
+        state.host = Some("dock_host".into());
+        state.top_inset = 0.0;
+        state.layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.5,
+            UiDockNode::tabs(["outliner"]),
+            UiDockNode::viewport(),
+        ));
+        world.insert_resource(state);
+        apply(&mut world);
+
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.tab_drag = Some(TabDrag {
+                path: vec![0],
+                from: 0,
+                window: "outliner".into(),
+                start: UiPoint::new(10.0, 10.0),
+                current: UiPoint::new(1196.0, 400.0),
+                moved: true,
+            });
+        }
+        apply(&mut world);
+
+        let overlay = world
+            .get_resource::<UiForest>()
+            .unwrap()
+            .find(&"__dock_drop_overlay".into())
+            .expect("drop overlay");
+        let visible = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(overlay.index)
+                .and_then(|style| style.visible)
+        });
+        assert_eq!(visible, Some(true));
     }
 
     #[test]

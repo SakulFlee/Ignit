@@ -8,11 +8,18 @@
         second: Split(
             axis: Horizontal,
             ratio: 0.77100205,
-            first: Leaf(
-                window: Some("__ignit_viewport"),
+            first: Tabs(
+                active: 1,
+                tabs: [
+                    "debug_next_perf_window",
+                    "__ignit_viewport",
+                ],
             ),
-            second: Leaf(
-                window: Some("editor_app_inspector"),
+            second: Tabs(
+                active: 0,
+                tabs: [
+                    "editor_app_inspector",
+                ],
             ),
         ),
     ),
