@@ -6,4 +6,6 @@ pub mod viewport;
 
 pub use document::SceneEditorDocument;
 pub use module::{SceneEditorModule, SceneEditorSettings, SceneEditorState};
-pub use viewport::{OrbitCamera, SceneViewport, ViewportPick};
+pub use viewport::{
+    FlyCamera, OrbitCamera, SceneViewport, ViewportCameraControls, ViewportCameraMode, ViewportPick,
+};

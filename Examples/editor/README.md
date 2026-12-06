@@ -13,7 +13,9 @@ cargo run
 - The outliner and inspector are shared across both types.
 - Scene documents render in the central 3D viewport: click to pick, left-drag
   to pan, right-drag to orbit, press `F` to focus the selected object, and use
-  the wheel to zoom.
+  the wheel to zoom. Press `G` (or View → Free-flight Camera) for a continuous
+  WASD/QE free-flight camera: Shift boosts, the wheel changes speed, and `Esc`
+  returns to orbit. `F` still frames the selection while flying.
 - UI documents render in the same viewport: click to select, drag to move or
   resize, alt-drag to pan, and use the wheel to zoom the canvas.
 - Undo/redo history is per document, so switching tabs never mixes histories.

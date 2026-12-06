@@ -232,7 +232,10 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
     for event in events {
         match event {
             WindowEvent::CursorMoved { position } => {
-                input.pointer = UiPoint::new(position.x as f32, position.y as f32);
+                let next = UiPoint::new(position.x as f32, position.y as f32);
+                input.pointer_delta.x += next.x - input.pointer.x;
+                input.pointer_delta.y += next.y - input.pointer.y;
+                input.pointer = next;
             }
             WindowEvent::MouseInput { state, button } => {
                 let target = match button {
@@ -272,10 +275,11 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 input.wheel.y += y;
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state == ElementState::Pressed
-                    && let Some(key) = ui_key(&event.logical_key)
-                {
-                    input.keys_pressed.push(key);
+                if let Some(key) = ui_key(&event.logical_key) {
+                    match event.state {
+                        ElementState::Pressed => input.press_key(key),
+                        ElementState::Released => input.release_key(key),
+                    }
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -299,6 +303,8 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 if !focused {
                     input.primary_down = false;
                     input.keys_pressed.clear();
+                    // A blurred window never delivers the matching releases.
+                    input.keys_down.clear();
                 }
             }
             WindowEvent::Touch(touch_event) => {
@@ -433,6 +439,68 @@ mod tests {
         assert!(input.primary_down);
         assert!(input.primary_pressed);
         assert_eq!(input.wheel.y, -40.0);
+    }
+
+    #[test]
+    fn cursor_movement_accumulates_and_resets_pointer_delta() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowEventQueue::default());
+        world.insert_resource(WindowScaleFactor(1.0));
+        world.insert_resource(InputCapture::default());
+        world.insert_resource(UiInputState {
+            pointer: UiPoint::new(10.0, 10.0),
+            ..Default::default()
+        });
+
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::CursorMoved {
+                position: winit::dpi::PhysicalPosition::new(20.0, 15.0),
+            });
+            queue.push(WindowEvent::CursorMoved {
+                position: winit::dpi::PhysicalPosition::new(25.0, 25.0),
+            });
+        }
+        let mut touch = None;
+        apply_window_events(&mut world, &mut touch);
+        {
+            let input = world.get_resource::<UiInputState>().unwrap();
+            assert_eq!(input.pointer, UiPoint::new(25.0, 25.0));
+            assert_eq!(input.pointer_delta, UiPoint::new(15.0, 15.0));
+        }
+
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .end_frame();
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::CursorMoved {
+                position: winit::dpi::PhysicalPosition::new(30.0, 25.0),
+            });
+        }
+        apply_window_events(&mut world, &mut touch);
+        let input = world.get_resource::<UiInputState>().unwrap();
+        assert_eq!(input.pointer_delta, UiPoint::new(5.0, 0.0));
+    }
+
+    #[test]
+    fn losing_focus_clears_held_keys() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowEventQueue::default());
+        world.insert_resource(WindowScaleFactor(1.0));
+        world.insert_resource(InputCapture::default());
+        world.insert_resource(UiInputState {
+            keys_down: vec![UiKey::Character('w'), UiKey::Character('d')],
+            ..Default::default()
+        });
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::Focused(false));
+        }
+        let mut touch = None;
+        apply_window_events(&mut world, &mut touch);
+        let input = world.get_resource::<UiInputState>().unwrap();
+        assert!(input.keys_down.is_empty());
     }
 
     #[test]
