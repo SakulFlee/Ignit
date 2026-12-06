@@ -7,6 +7,7 @@
 //! modules publish it inside [`PhysicsDiagnostics2D`] and
 //! [`PhysicsDiagnostics3D`] so both backends can be registered at the same time.
 
+use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 
 use cgmath::Vector3;
@@ -137,6 +138,19 @@ impl PhysicsDiagnostics {
     }
 
     /// A one-line summary of the body and collider counts.
+    pub fn counts_summary(&self) -> String {
+        format!(
+            "{} bodies ({} awake, {} sleeping), {} colliders, {} characters, {} substeps",
+            self.body_count,
+            self.awake,
+            self.sleeping,
+            self.collider_count,
+            self.character_count,
+            self.substeps,
+        )
+    }
+
+    /// A one-line summary of the body and collider counts plus frame timings.
     pub fn summary(&self) -> String {
         format!(
             "{} bodies ({} awake, {} sleeping), {} colliders, {} characters, {} substeps, {:.2} ms step / {:.2} ms frame",
@@ -192,29 +206,270 @@ impl PhysicsDiagnostics {
     }
 }
 
-/// The diagnostics resource published by the 2D physics module.
+/// One timing metric the Performance panel shows as a physics row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PhysicsTimingMetric {
+    /// Whole-system frame duration.
+    Frame,
+    /// Body and collider registration.
+    Register,
+    /// Gameplay-intent preparation.
+    Prepare,
+    /// All fixed substeps.
+    Step,
+    /// Pose writeback.
+    Writeback,
+    /// Event draining and publishing.
+    Events,
+    /// Rapier body update.
+    Update,
+    /// Rapier broad phase.
+    BroadPhase,
+    /// Rapier narrow phase.
+    NarrowPhase,
+    /// Rapier island construction.
+    Island,
+    /// Rapier constraint solving.
+    Solver,
+    /// Rapier continuous collision detection.
+    Ccd,
+}
+
+impl PhysicsTimingMetric {
+    /// Every metric, in the order the panel shows them.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Frame,
+        Self::Register,
+        Self::Prepare,
+        Self::Step,
+        Self::Writeback,
+        Self::Events,
+        Self::Update,
+        Self::BroadPhase,
+        Self::NarrowPhase,
+        Self::Island,
+        Self::Solver,
+        Self::Ccd,
+    ];
+
+    /// Number of metrics in [`Self::ALL`].
+    pub const COUNT: usize = 12;
+
+    /// The row and graph label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Frame => "frame",
+            Self::Register => "register",
+            Self::Prepare => "prepare",
+            Self::Step => "step",
+            Self::Writeback => "writeback",
+            Self::Events => "events",
+            Self::Update => "update",
+            Self::BroadPhase => "broad",
+            Self::NarrowPhase => "narrow",
+            Self::Island => "island",
+            Self::Solver => "solver",
+            Self::Ccd => "ccd",
+        }
+    }
+
+    /// Reads this metric from a diagnostics snapshot.
+    pub fn value(self, diagnostics: &PhysicsDiagnostics) -> f32 {
+        match self {
+            Self::Frame => diagnostics.frame_ms,
+            Self::Register => diagnostics.register_ms,
+            Self::Prepare => diagnostics.prepare_ms,
+            Self::Step => diagnostics.step_ms,
+            Self::Writeback => diagnostics.writeback_ms,
+            Self::Events => diagnostics.events_ms,
+            Self::Update => diagnostics.stage.update_ms,
+            Self::BroadPhase => diagnostics.stage.broad_phase_ms,
+            Self::NarrowPhase => diagnostics.stage.narrow_phase_ms,
+            Self::Island => diagnostics.stage.island_ms,
+            Self::Solver => diagnostics.stage.solver_ms,
+            Self::Ccd => diagnostics.stage.ccd_ms,
+        }
+    }
+}
+
+/// One metric's rolling statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct PhysicsDiagnostics2D(pub PhysicsDiagnostics);
+pub struct PhysicsTimingSample {
+    /// The most recent frame's duration, in milliseconds.
+    pub last_ms: f32,
+    /// Mean duration since the last reset.
+    pub avg_ms: f32,
+    /// Smallest duration since the last reset.
+    pub min_ms: f32,
+    /// Largest duration since the last reset.
+    pub max_ms: f32,
+}
+
+/// Per-frame physics timing history for the Performance panel.
+///
+/// The module records this every frame. Graph history only grows while the
+/// debug overlay requests it through `TimingsHistoryConfig`; cumulative
+/// last/avg/min/max statistics always update.
+#[derive(Debug, Clone, Default)]
+pub struct PhysicsTimingHistory {
+    samples: [PhysicsTimingSample; PhysicsTimingMetric::COUNT],
+    totals: [f64; PhysicsTimingMetric::COUNT],
+    count: u64,
+    /// Per-frame metric values, oldest first.
+    history: VecDeque<Vec<f32>>,
+    /// Time of each retained graph frame, oldest first.
+    history_times: VecDeque<f64>,
+}
+
+impl PhysicsTimingHistory {
+    /// Hard cap on retained graph frames, matching `FrameTimings`.
+    pub const HISTORY_LEN: usize = 16_384;
+
+    /// Records one frame's diagnostics.
+    ///
+    /// `window_secs` is `Some` while graph history should be retained and
+    /// `None` while it should be cleared.
+    pub fn record(
+        &mut self,
+        diagnostics: &PhysicsDiagnostics,
+        elapsed: f64,
+        window_secs: Option<f64>,
+    ) {
+        self.count += 1;
+
+        let mut values = Vec::with_capacity(PhysicsTimingMetric::COUNT);
+        for (index, metric) in PhysicsTimingMetric::ALL.iter().enumerate() {
+            let value = metric.value(diagnostics);
+            values.push(value);
+
+            self.totals[index] += value as f64;
+            let sample = &mut self.samples[index];
+            sample.last_ms = value;
+            sample.avg_ms = (self.totals[index] / self.count as f64) as f32;
+            if self.count == 1 {
+                sample.min_ms = value;
+                sample.max_ms = value;
+            } else {
+                sample.min_ms = sample.min_ms.min(value);
+                sample.max_ms = sample.max_ms.max(value);
+            }
+        }
+
+        let Some(window_secs) = window_secs else {
+            if !self.history.is_empty() {
+                self.history.clear();
+                self.history_times.clear();
+            }
+            return;
+        };
+
+        self.history.push_back(values);
+        self.history_times.push_back(elapsed);
+
+        while self.history.len() > Self::HISTORY_LEN {
+            self.history.pop_front();
+            self.history_times.pop_front();
+        }
+
+        if window_secs.is_finite() {
+            let cutoff = elapsed - window_secs.max(0.0);
+            while self
+                .history_times
+                .front()
+                .is_some_and(|time| *time < cutoff)
+            {
+                self.history.pop_front();
+                self.history_times.pop_front();
+            }
+        }
+    }
+
+    /// The per-metric rolling statistics.
+    pub fn samples(&self) -> &[PhysicsTimingSample] {
+        &self.samples
+    }
+
+    /// Per-frame metric values, oldest first.
+    pub fn history(&self) -> &VecDeque<Vec<f32>> {
+        &self.history
+    }
+
+    /// Timestamps of the retained graph frames, oldest first.
+    pub fn history_times(&self) -> &VecDeque<f64> {
+        &self.history_times
+    }
+
+    /// Number of frames accumulated since the last reset.
+    pub fn frame_count(&self) -> u64 {
+        self.count
+    }
+
+    /// The first retained frame that falls within the last `seconds` seconds.
+    pub fn window_start(&self, seconds: f64) -> usize {
+        let Some(latest) = self.history_times.back().copied() else {
+            return 0;
+        };
+
+        if !seconds.is_finite() {
+            return 0;
+        }
+
+        let cutoff = latest - seconds.max(0.0);
+
+        self.history_times
+            .iter()
+            .position(|time| *time >= cutoff)
+            .unwrap_or(self.history_times.len())
+    }
+
+    /// Resets the cumulative statistics, keeping the retained graph history.
+    pub fn clear(&mut self) {
+        self.totals.iter_mut().for_each(|total| *total = 0.0);
+        self.count = 0;
+        self.samples.iter_mut().for_each(|sample| {
+            sample.avg_ms = 0.0;
+            sample.min_ms = 0.0;
+            sample.max_ms = 0.0;
+        });
+    }
+}
+
+/// The diagnostics resource published by the 2D physics module.
+#[derive(Debug, Clone, Default)]
+pub struct PhysicsDiagnostics2D {
+    /// The latest frame's snapshot.
+    pub last: PhysicsDiagnostics,
+    /// Per-frame timing history for the Performance panel.
+    pub history: PhysicsTimingHistory,
+}
 
 /// The diagnostics resource published by the 3D physics module.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PhysicsDiagnostics3D(pub PhysicsDiagnostics);
+#[derive(Debug, Clone)]
+pub struct PhysicsDiagnostics3D {
+    /// The latest frame's snapshot.
+    pub last: PhysicsDiagnostics,
+    /// Per-frame timing history for the Performance panel.
+    pub history: PhysicsTimingHistory,
+}
 
 impl Default for PhysicsDiagnostics3D {
     fn default() -> Self {
-        Self(PhysicsDiagnostics {
-            three_dimensional: true,
-            ..Default::default()
-        })
+        Self {
+            last: PhysicsDiagnostics {
+                three_dimensional: true,
+                ..Default::default()
+            },
+            history: PhysicsTimingHistory::default(),
+        }
     }
 }
 
 macro_rules! impl_diagnostics_resource {
     ($name:ident) => {
         impl $name {
-            /// The wrapped snapshot.
+            /// The latest frame's snapshot.
             pub fn get(&self) -> &PhysicsDiagnostics {
-                &self.0
+                &self.last
             }
         }
 
@@ -222,19 +477,22 @@ macro_rules! impl_diagnostics_resource {
             type Target = PhysicsDiagnostics;
 
             fn deref(&self) -> &Self::Target {
-                &self.0
+                &self.last
             }
         }
 
         impl DerefMut for $name {
             fn deref_mut(&mut self) -> &mut Self::Target {
-                &mut self.0
+                &mut self.last
             }
         }
 
         impl From<PhysicsDiagnostics> for $name {
             fn from(diagnostics: PhysicsDiagnostics) -> Self {
-                Self(diagnostics)
+                Self {
+                    last: diagnostics,
+                    history: PhysicsTimingHistory::default(),
+                }
             }
         }
     };
@@ -336,5 +594,42 @@ mod tests {
 
         assert_eq!(PhysicsDiagnostics2D::default().get().backend_label(), "2D");
         assert_eq!(PhysicsDiagnostics3D::default().get().backend_label(), "3D");
+    }
+
+    #[test]
+    fn timing_metrics_map_to_diagnostics_fields() {
+        let diagnostics = sample();
+        assert_eq!(PhysicsTimingMetric::Frame.value(&diagnostics), 0.71);
+        assert_eq!(PhysicsTimingMetric::Register.value(&diagnostics), 0.02);
+        assert_eq!(PhysicsTimingMetric::Step.value(&diagnostics), 0.42);
+        assert_eq!(PhysicsTimingMetric::BroadPhase.value(&diagnostics), 0.05);
+        assert_eq!(PhysicsTimingMetric::Solver.value(&diagnostics), 0.2);
+        assert_eq!(PhysicsTimingMetric::ALL.len(), PhysicsTimingMetric::COUNT);
+    }
+
+    #[test]
+    fn timing_history_tracks_rolling_stats_and_window() {
+        let mut history = PhysicsTimingHistory::default();
+        let mut first = sample();
+        first.frame_ms = 1.0;
+        let mut second = sample();
+        second.frame_ms = 3.0;
+
+        history.record(&first, 0.0, Some(10.0));
+        history.record(&second, 0.5, Some(10.0));
+
+        assert_eq!(PhysicsTimingMetric::ALL[0], PhysicsTimingMetric::Frame);
+        let frame = history.samples()[0];
+        assert_eq!(frame.last_ms, 3.0);
+        assert!((frame.avg_ms - 2.0).abs() < 1.0e-6);
+        assert_eq!(frame.min_ms, 1.0);
+        assert_eq!(frame.max_ms, 3.0);
+        assert_eq!(history.frame_count(), 2);
+        assert_eq!(history.history().len(), 2);
+        assert_eq!(history.window_start(0.1), 1);
+
+        history.record(&second, 0.6, None);
+        assert!(history.history().is_empty());
+        assert_eq!(history.samples()[0].last_ms, 3.0);
     }
 }

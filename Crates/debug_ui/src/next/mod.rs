@@ -2,7 +2,7 @@
 //!
 //! Add [`DebugUiModule`] after `UiRenderModule`, then press its toggle key.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, UiSystem};
@@ -10,7 +10,9 @@ use ignit_ecs::{Entity, IntoSystem, System, World};
 use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
 };
-use ignit_physics::{PhysicsDiagnostics, PhysicsDiagnostics2D, PhysicsDiagnostics3D};
+use ignit_physics::{
+    PhysicsDiagnostics2D, PhysicsDiagnostics3D, PhysicsTimingHistory, PhysicsTimingMetric,
+};
 use ignit_ui::{
     UiAction, UiBuilder, UiDimension, UiDirty, UiDocumentNode, UiEdges, UiEvent, UiGraphSeries,
     UiGraphStyle, UiInteraction, UiLayout, UiStyle, UiText, UiTextStyle, UiView, UiWidget,
@@ -358,6 +360,32 @@ fn handle_events(world: &mut World, panel: Entity) {
                 {
                     crate::handle_debug_message_world(
                         DebugMessage::ToggleGraphSeries(GraphSeries::Stage(index)),
+                        world,
+                    );
+                }
+            }
+            UiEvent::Action { action, .. }
+                if action.name.starts_with("debug_perf_physics_2d_series_") =>
+            {
+                if let Some(index) =
+                    physics_series_action(&action.name, "debug_perf_physics_2d_series_")
+                    && index < PhysicsTimingMetric::COUNT
+                {
+                    crate::handle_debug_message_world(
+                        DebugMessage::ToggleGraphSeries(GraphSeries::Physics2D(index)),
+                        world,
+                    );
+                }
+            }
+            UiEvent::Action { action, .. }
+                if action.name.starts_with("debug_perf_physics_3d_series_") =>
+            {
+                if let Some(index) =
+                    physics_series_action(&action.name, "debug_perf_physics_3d_series_")
+                    && index < PhysicsTimingMetric::COUNT
+                {
+                    crate::handle_debug_message_world(
+                        DebugMessage::ToggleGraphSeries(GraphSeries::Physics3D(index)),
                         world,
                     );
                 }
@@ -712,90 +740,43 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
         );
     }
 
-    content = content.child(
-        UiDocumentNode::new("debug_perf_stage_header")
-            .layout(
-                UiLayout::row()
-                    .width_full()
-                    .height(16.0)
-                    .gap(4.0)
-                    .shrink(0.0),
-            )
-            .child(
-                UiDocumentNode::new("debug_perf_stage_header_name")
-                    .layout(UiLayout::default().width_percent(38.0))
-                    .text("Stage")
-                    .style(small_style(true)),
-            )
-            .child(
-                UiDocumentNode::new("debug_perf_stage_header_values")
-                    .layout(UiLayout {
-                        flex_grow: 1.0,
-                        ..Default::default()
-                    })
-                    .text("last      avg      max")
-                    .style(small_style(true)),
-            ),
-    );
+    content = content
+        .child(UiDocumentNode::new("debug_perf_cpu_divider").widget(UiWidgetSpec::Divider))
+        .child(section_header("debug_perf_cpu_header", "CPU"))
+        .child(timing_header("debug_perf_stage_header"));
 
-    for index in 0..ignit_ecs_bridge::TIMING_STAGES.len() {
-        let action = format!("debug_perf_series_{index}");
-        content = content.child(
-            UiDocumentNode::new(format!("debug_perf_stage_row_{index}"))
-                .layout(
-                    UiLayout::row()
-                        .width_full()
-                        .height(16.0)
-                        .gap(4.0)
-                        .shrink(0.0),
-                )
-                .child(
-                    UiDocumentNode::new(format!("debug_perf_stage_name_{index}"))
-                        .layout(UiLayout::default().width_percent(38.0))
-                        .text("--")
-                        .style(small_style(true))
-                        .action(UiAction::new(action.clone())),
-                )
-                .child(
-                    UiDocumentNode::new(format!("debug_perf_stage_{index}"))
-                        .layout(UiLayout {
-                            flex_grow: 1.0,
-                            ..Default::default()
-                        })
-                        .text("--")
-                        .style(small_style(false))
-                        .action(UiAction::new(action.clone())),
-                )
-                .action(UiAction::new(action))
-                .focusable(),
-        );
+    for index in 0..ignit_ecs_bridge::GPU_STAGE_START {
+        content = content.child(timing_row(
+            "debug_perf_stage",
+            index,
+            &format!("debug_perf_series_{index}"),
+        ));
+    }
+
+    content = content
+        .child(UiDocumentNode::new("debug_perf_gpu_divider").widget(UiWidgetSpec::Divider))
+        .child(section_header("debug_perf_gpu_header", "GPU"))
+        .child(timing_header("debug_perf_gpu_stage_header"));
+
+    for index in ignit_ecs_bridge::GPU_STAGE_START..ignit_ecs_bridge::TIMING_STAGES.len() {
+        content = content.child(timing_row(
+            "debug_perf_stage",
+            index,
+            &format!("debug_perf_series_{index}"),
+        ));
     }
 
     content = content
         .child(UiDocumentNode::new("debug_perf_physics_divider").widget(UiWidgetSpec::Divider))
-        .child(
-            UiDocumentNode::new("debug_perf_physics_header")
-                .text("Physics")
-                .style(UiStyle::default().padding_text(ignit_ui::UiTextStyle {
-                    size: 12.0,
-                    weight: 600,
-                    ..Default::default()
-                })),
-        );
+        .child(section_header("debug_perf_physics_header", "Physics"));
 
-    for backend in ["2d", "3d"] {
-        for (part, visible, text) in [
-            ("summary", true, "Physics module is not installed."),
-            ("timing", false, ""),
-            ("stages", false, ""),
-            ("work", false, ""),
-        ] {
-            content = content.child(physics_note(
-                &format!("debug_perf_physics_{backend}_{part}"),
-                text,
-                visible,
-            ));
-        }
+    for backend in [PhysicsBackend::TwoD, PhysicsBackend::ThreeD] {
+        content = content.child(physics_note(
+            &format!("debug_perf_physics_{}_summary", backend.key()),
+            "Physics module is not installed.",
+            true,
+        ));
+        content = content.child(physics_section(backend));
     }
 
     content = content
@@ -906,6 +887,12 @@ fn stage_series_action(name: &str) -> Option<usize> {
         .and_then(|value| value.parse().ok())
 }
 
+/// Parses `debug_perf_physics_<backend>_series_<index>` into a metric index.
+fn physics_series_action(name: &str, prefix: &str) -> Option<usize> {
+    name.strip_prefix(prefix)
+        .and_then(|value| value.parse().ok())
+}
+
 fn metric_label(metric: GraphMetric) -> &'static str {
     match metric {
         GraphMetric::Last => "last",
@@ -950,6 +937,7 @@ struct GraphPlot {
 /// The graph window comes from [`DebugUiState::graph_window_secs`]. Metrics
 /// use a fixed one-second rolling window per retained frame; `All` draws the
 /// four statistics as separate series.
+#[cfg(test)]
 fn graph_plot(
     timings: &FrameTimings,
     series: GraphSeries,
@@ -957,8 +945,24 @@ fn graph_plot(
     window_secs: f64,
     style: UiGraphStyle,
 ) -> GraphPlot {
-    let start = timings.window_start(window_secs);
-    let pairs = graph_pairs(timings, series, start);
+    graph_plot_view(
+        &TimingView::frame(timings),
+        series,
+        metric,
+        window_secs,
+        style,
+    )
+}
+
+fn graph_plot_view(
+    view: &TimingView,
+    series: GraphSeries,
+    metric: GraphMetric,
+    window_secs: f64,
+    style: UiGraphStyle,
+) -> GraphPlot {
+    let start = view.window_start(series, window_secs);
+    let pairs = view.pairs(series, start);
     let times = pairs.iter().map(|(time, _)| *time).collect::<Vec<_>>();
     let values = pairs.iter().map(|(_, value)| *value).collect::<Vec<_>>();
     let buckets = time_buckets(&times);
@@ -1162,6 +1166,7 @@ fn graph_health_color(series: GraphSeries, value: f32) -> [f32; 4] {
                 (1.0, 2.0, false)
             }
         }
+        GraphSeries::Physics2D(_) | GraphSeries::Physics3D(_) => (2.0, 4.0, false),
     };
 
     if higher_is_better {
@@ -1181,51 +1186,229 @@ fn graph_health_color(series: GraphSeries, value: f32) -> [f32; 4] {
     }
 }
 
-fn series_name(series: GraphSeries) -> &'static str {
+fn series_name(series: GraphSeries) -> String {
     match series {
-        GraphSeries::Fps => "FPS",
-        GraphSeries::Cdt => "Frame time",
+        GraphSeries::Fps => "FPS".to_string(),
+        GraphSeries::Cdt => "Frame time".to_string(),
         GraphSeries::Stage(index) => ignit_ecs_bridge::TIMING_STAGES
             .get(index)
             .copied()
-            .unwrap_or("stage"),
+            .unwrap_or("stage")
+            .to_string(),
+        GraphSeries::Physics2D(index) => {
+            format!("Physics 2D · {}", physics_metric_label(index))
+        }
+        GraphSeries::Physics3D(index) => {
+            format!("Physics 3D · {}", physics_metric_label(index))
+        }
     }
 }
 
-fn graph_pairs(timings: &FrameTimings, series: GraphSeries, start: usize) -> Vec<(f64, f32)> {
-    let times = timings.history_times();
+fn physics_metric_label(index: usize) -> &'static str {
+    PhysicsTimingMetric::ALL
+        .get(index)
+        .copied()
+        .map_or("physics", PhysicsTimingMetric::label)
+}
 
-    match series {
-        GraphSeries::Stage(index) => timings
-            .history()
-            .iter()
-            .zip(times.iter())
-            .skip(start)
-            .filter_map(|(frame, time)| {
-                let value = *frame.get(index)? as f32;
-                sane_graph_value(value).map(|value| (*time, value))
-            })
-            .collect(),
-        GraphSeries::Cdt => timings
-            .cdt_history()
-            .iter()
-            .zip(times.iter())
-            .skip(start)
-            .filter_map(|(value, time)| sane_graph_value(*value).map(|value| (*time, value)))
-            .collect(),
-        GraphSeries::Fps => timings
-            .cdt_history()
-            .iter()
-            .zip(times.iter())
-            .skip(start)
-            .filter_map(|(&cdt, time)| {
-                if cdt > 0.0 && cdt.is_finite() {
-                    sane_graph_value(1000.0 / cdt).map(|value| (*time, value))
-                } else {
-                    None
-                }
-            })
-            .collect(),
+/// A borrowed view of every timing source the Performance panel can plot.
+struct TimingView<'a> {
+    frame: Option<&'a FrameTimings>,
+    physics_2d: Option<&'a PhysicsTimingHistory>,
+    physics_3d: Option<&'a PhysicsTimingHistory>,
+}
+
+impl<'a> TimingView<'a> {
+    #[cfg(test)]
+    fn frame(timings: &'a FrameTimings) -> Self {
+        Self {
+            frame: Some(timings),
+            physics_2d: None,
+            physics_3d: None,
+        }
+    }
+
+    fn window_start(&self, series: GraphSeries, seconds: f64) -> usize {
+        match series {
+            GraphSeries::Stage(_) | GraphSeries::Fps | GraphSeries::Cdt => self
+                .frame
+                .map_or(0, |timings| timings.window_start(seconds)),
+            GraphSeries::Physics2D(_) => self
+                .physics_2d
+                .map_or(0, |history| history.window_start(seconds)),
+            GraphSeries::Physics3D(_) => self
+                .physics_3d
+                .map_or(0, |history| history.window_start(seconds)),
+        }
+    }
+
+    fn pairs(&self, series: GraphSeries, start: usize) -> Vec<(f64, f32)> {
+        match series {
+            GraphSeries::Stage(index) => {
+                let Some(timings) = self.frame else {
+                    return Vec::new();
+                };
+                let times = timings.history_times();
+                timings
+                    .history()
+                    .iter()
+                    .zip(times.iter())
+                    .skip(start)
+                    .filter_map(|(frame, time)| {
+                        let value = *frame.get(index)? as f32;
+                        sane_graph_value(value).map(|value| (*time, value))
+                    })
+                    .collect()
+            }
+            GraphSeries::Cdt => {
+                let Some(timings) = self.frame else {
+                    return Vec::new();
+                };
+                let times = timings.history_times();
+                timings
+                    .cdt_history()
+                    .iter()
+                    .zip(times.iter())
+                    .skip(start)
+                    .filter_map(|(value, time)| {
+                        sane_graph_value(*value).map(|value| (*time, value))
+                    })
+                    .collect()
+            }
+            GraphSeries::Fps => {
+                let Some(timings) = self.frame else {
+                    return Vec::new();
+                };
+                let times = timings.history_times();
+                timings
+                    .cdt_history()
+                    .iter()
+                    .zip(times.iter())
+                    .skip(start)
+                    .filter_map(|(&cdt, time)| {
+                        if cdt > 0.0 && cdt.is_finite() {
+                            sane_graph_value(1000.0 / cdt).map(|value| (*time, value))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            }
+            GraphSeries::Physics2D(index) => physics_pairs(self.physics_2d, index, start),
+            GraphSeries::Physics3D(index) => physics_pairs(self.physics_3d, index, start),
+        }
+    }
+}
+
+fn physics_pairs(
+    history: Option<&PhysicsTimingHistory>,
+    index: usize,
+    start: usize,
+) -> Vec<(f64, f32)> {
+    let Some(history) = history else {
+        return Vec::new();
+    };
+
+    history
+        .history()
+        .iter()
+        .zip(history.history_times().iter())
+        .skip(start)
+        .filter_map(|(values, time)| {
+            let value = *values.get(index)?;
+            sane_graph_value(value).map(|value| (*time, value))
+        })
+        .collect()
+}
+
+type TimingRow = (String, String, [f32; 4], bool);
+
+#[derive(Clone, Copy)]
+enum PhysicsBackend {
+    TwoD,
+    ThreeD,
+}
+
+impl PhysicsBackend {
+    fn key(self) -> &'static str {
+        match self {
+            Self::TwoD => "2d",
+            Self::ThreeD => "3d",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::TwoD => "2D",
+            Self::ThreeD => "3D",
+        }
+    }
+
+    fn series(self, metric: usize) -> GraphSeries {
+        match self {
+            Self::TwoD => GraphSeries::Physics2D(metric),
+            Self::ThreeD => GraphSeries::Physics3D(metric),
+        }
+    }
+}
+
+fn timing_rows_from_frame(
+    timings: &FrameTimings,
+    graph_series: &BTreeSet<GraphSeries>,
+) -> Vec<TimingRow> {
+    timings
+        .samples()
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| {
+            let (value, color) =
+                timing_row_values(sample.last_ms, sample.avg_ms, sample.max_ms, || {
+                    graph_health_color(GraphSeries::Stage(index), sample.last_ms as f32)
+                });
+            let pinned = graph_series.contains(&GraphSeries::Stage(index));
+            (sample.name.to_string(), value, color, pinned)
+        })
+        .collect()
+}
+
+fn timing_rows_from_physics(
+    history: Option<&PhysicsTimingHistory>,
+    backend: PhysicsBackend,
+    graph_series: &BTreeSet<GraphSeries>,
+) -> Vec<TimingRow> {
+    let Some(history) = history else {
+        return Vec::new();
+    };
+
+    PhysicsTimingMetric::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, metric)| {
+            let sample = history.samples().get(index).copied().unwrap_or_default();
+            let series = backend.series(index);
+            let (value, color) = timing_row_values(
+                sample.last_ms as f64,
+                sample.avg_ms as f64,
+                sample.max_ms as f64,
+                || graph_health_color(series, sample.last_ms),
+            );
+            let pinned = graph_series.contains(&series);
+            (metric.label().to_string(), value, color, pinned)
+        })
+        .collect()
+}
+
+fn timing_row_values(
+    last: f64,
+    avg: f64,
+    max: f64,
+    color: impl FnOnce() -> [f32; 4],
+) -> (String, [f32; 4]) {
+    match (sane_ms(last), sane_ms(avg), sane_ms(max)) {
+        (Some(last), Some(avg), Some(max)) => {
+            (format!("{last:>6.2}  {avg:>6.2}  {max:>6.2}"), color())
+        }
+        _ => ("     --      --      --".to_string(), BAD_COLOR),
     }
 }
 
@@ -1399,6 +1582,94 @@ fn physics_note(id: &str, text: &str, visible: bool) -> UiDocumentNode {
         )
 }
 
+fn section_header(id: &str, text: &str) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .text(text)
+        .style(UiStyle::default().padding_text(ignit_ui::UiTextStyle {
+            size: 12.0,
+            weight: 600,
+            ..Default::default()
+        }))
+}
+
+fn timing_header(id: &str) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(16.0)
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .child(
+            UiDocumentNode::new(format!("{id}_name"))
+                .layout(UiLayout::default().width_percent(38.0))
+                .text("Metric")
+                .style(small_style(true)),
+        )
+        .child(
+            UiDocumentNode::new(format!("{id}_values"))
+                .layout(UiLayout {
+                    flex_grow: 1.0,
+                    ..Default::default()
+                })
+                .text("last      avg      max")
+                .style(small_style(true)),
+        )
+}
+
+fn timing_row(prefix: &str, index: usize, action: &str) -> UiDocumentNode {
+    let action = UiAction::new(action);
+    UiDocumentNode::new(format!("{prefix}_row_{index}"))
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(16.0)
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .child(
+            UiDocumentNode::new(format!("{prefix}_name_{index}"))
+                .layout(UiLayout::default().width_percent(38.0))
+                .text("--")
+                .style(small_style(true))
+                .action(action.clone()),
+        )
+        .child(
+            UiDocumentNode::new(format!("{prefix}_value_{index}"))
+                .layout(UiLayout {
+                    flex_grow: 1.0,
+                    ..Default::default()
+                })
+                .text("--")
+                .style(small_style(false))
+                .action(action.clone()),
+        )
+        .action(action)
+        .focusable()
+}
+
+fn physics_section(backend: PhysicsBackend) -> UiDocumentNode {
+    let prefix = format!("debug_perf_physics_{}", backend.key());
+    let mut block = UiDocumentNode::new(format!("{prefix}_table"))
+        .layout(UiLayout::column().width_full().gap(2.0))
+        .style(UiStyle::default().visible(false));
+
+    block = block
+        .child(physics_note(&format!("{prefix}_work"), "", true))
+        .child(timing_header(&format!("{prefix}_header")));
+
+    for index in 0..PhysicsTimingMetric::COUNT {
+        block = block.child(timing_row(
+            &prefix,
+            index,
+            &format!("{prefix}_series_{index}"),
+        ));
+    }
+
+    block
+}
+
 fn toolbar() -> UiDocumentNode {
     let mut row = UiDocumentNode::new("debug_next_toolbar")
         .layout(
@@ -1538,46 +1809,62 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
         chart_style = state.graph_style;
     }
 
-    let (plots, rows) = world.get_resource::<FrameTimings>().map_or_else(
-        || (Vec::new(), Vec::new()),
-        |timings| {
-            let plots = if update_graphs {
-                graph_series
-                    .iter()
-                    .copied()
-                    .filter(|series| match series {
-                        GraphSeries::Stage(index) => *index < ignit_ecs_bridge::TIMING_STAGES.len(),
-                        GraphSeries::Fps | GraphSeries::Cdt => true,
-                    })
-                    .map(|series| graph_plot(&timings, series, metric, window_secs, chart_style))
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
+    let (plots, rows, physics_2d_rows, physics_3d_rows, physics_2d_text, physics_3d_text) = {
+        let timings = world.get_resource::<FrameTimings>();
+        let physics_2d = world.get_resource::<PhysicsDiagnostics2D>();
+        let physics_3d = world.get_resource::<PhysicsDiagnostics3D>();
 
-            let rows = timings
-                .samples()
+        let physics_2d = physics_2d.as_deref();
+        let physics_3d = physics_3d.as_deref();
+        let view = TimingView {
+            frame: timings.as_deref(),
+            physics_2d: physics_2d.map(|diagnostics| &diagnostics.history),
+            physics_3d: physics_3d.map(|diagnostics| &diagnostics.history),
+        };
+
+        let plots = if update_graphs {
+            graph_series
                 .iter()
-                .enumerate()
-                .map(|(index, sample)| {
-                    let (value, color) = match (
-                        sane_ms(sample.last_ms),
-                        sane_ms(sample.avg_ms),
-                        sane_ms(sample.max_ms),
-                    ) {
-                        (Some(last), Some(avg), Some(max)) => (
-                            format!("{last:>6.2}  {avg:>6.2}  {max:>6.2}"),
-                            graph_health_color(GraphSeries::Stage(index), last),
-                        ),
-                        _ => ("     --      --      --".to_string(), BAD_COLOR),
-                    };
-                    let pinned = graph_series.contains(&GraphSeries::Stage(index));
-                    (sample.name.to_string(), value, color, pinned)
+                .copied()
+                .filter(|series| match series {
+                    GraphSeries::Stage(index) => *index < ignit_ecs_bridge::TIMING_STAGES.len(),
+                    GraphSeries::Physics2D(_) => physics_2d.is_some(),
+                    GraphSeries::Physics3D(_) => physics_3d.is_some(),
+                    GraphSeries::Fps | GraphSeries::Cdt => true,
                 })
-                .collect();
-            (plots, rows)
-        },
-    );
+                .map(|series| graph_plot_view(&view, series, metric, window_secs, chart_style))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
+        let rows = timings.as_deref().map_or_else(Vec::new, |timings| {
+            timing_rows_from_frame(timings, &graph_series)
+        });
+        let physics_2d_rows = timing_rows_from_physics(
+            physics_2d.map(|diagnostics| &diagnostics.history),
+            PhysicsBackend::TwoD,
+            &graph_series,
+        );
+        let physics_3d_rows = timing_rows_from_physics(
+            physics_3d.map(|diagnostics| &diagnostics.history),
+            PhysicsBackend::ThreeD,
+            &graph_series,
+        );
+        let physics_2d_text = physics_2d
+            .map(|diagnostics| (diagnostics.counts_summary(), diagnostics.work_summary()));
+        let physics_3d_text = physics_3d
+            .map(|diagnostics| (diagnostics.counts_summary(), diagnostics.work_summary()));
+
+        (
+            plots,
+            rows,
+            physics_2d_rows,
+            physics_3d_rows,
+            physics_2d_text,
+            physics_3d_text,
+        )
+    };
 
     set_slider(world, "debug_perf_window", window_secs as f32);
     set_text(
@@ -1636,19 +1923,25 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
     for (index, (name, value, color, pinned)) in rows.into_iter().enumerate() {
         let name = if pinned { format!("● {name}") } else { name };
         set_text(world, &format!("debug_perf_stage_name_{index}"), name);
-        set_text(world, &format!("debug_perf_stage_{index}"), value);
-        set_text_color(world, &format!("debug_perf_stage_{index}"), color);
+        set_text(world, &format!("debug_perf_stage_value_{index}"), value);
+        set_text_color(world, &format!("debug_perf_stage_value_{index}"), color);
         set_row_highlight(world, &format!("debug_perf_stage_row_{index}"), pinned);
     }
 
-    let physics_2d = world
-        .get_resource::<PhysicsDiagnostics2D>()
-        .map(|diagnostics| diagnostics.0);
-    refresh_physics_backend(world, "2d", "PhysicsModule2D", physics_2d);
-    let physics_3d = world
-        .get_resource::<PhysicsDiagnostics3D>()
-        .map(|diagnostics| diagnostics.0);
-    refresh_physics_backend(world, "3d", "PhysicsModule3D", physics_3d);
+    apply_physics_rows(
+        world,
+        PhysicsBackend::TwoD,
+        "PhysicsModule2D",
+        physics_2d_rows,
+        physics_2d_text,
+    );
+    apply_physics_rows(
+        world,
+        PhysicsBackend::ThreeD,
+        "PhysicsModule3D",
+        physics_3d_rows,
+        physics_3d_text,
+    );
 
     let config = world
         .get_resource::<PerformanceLogConfig>()
@@ -1667,38 +1960,37 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
     }
 }
 
-fn refresh_physics_backend(
+fn apply_physics_rows(
     world: &mut World,
-    key: &str,
+    backend: PhysicsBackend,
     module: &str,
-    diagnostics: Option<PhysicsDiagnostics>,
+    rows: Vec<TimingRow>,
+    text: Option<(String, String)>,
 ) {
-    let id = |part: &str| format!("debug_perf_physics_{key}_{part}");
+    let id = |part: &str| format!("debug_perf_physics_{}_{part}", backend.key());
+    let installed = text.is_some();
 
-    match diagnostics {
-        Some(diagnostics) => {
+    match text {
+        Some((counts, work)) => {
             set_text(
                 world,
                 &id("summary"),
-                format!(
-                    "{} · {}",
-                    diagnostics.backend_label(),
-                    diagnostics.summary()
-                ),
+                format!("{} · {counts}", backend.label()),
             );
-            set_text(world, &id("timing"), diagnostics.timing_summary());
-            set_text(world, &id("stages"), diagnostics.stage_summary());
-            set_text(world, &id("work"), diagnostics.work_summary());
-            for part in ["summary", "timing", "stages", "work"] {
-                set_visible_by_id(world, &id(part), true);
-            }
+            set_text(world, &id("work"), work);
         }
         None => {
             set_text(world, &id("summary"), format!("{module} is not installed."));
-            for part in ["timing", "stages", "work"] {
-                set_visible_by_id(world, &id(part), false);
-            }
         }
+    }
+    set_visible_by_id(world, &id("table"), installed);
+
+    for (index, (name, value, color, pinned)) in rows.into_iter().enumerate() {
+        let name = if pinned { format!("● {name}") } else { name };
+        set_text(world, &id(&format!("name_{index}")), name);
+        set_text(world, &id(&format!("value_{index}")), value);
+        set_text_color(world, &id(&format!("value_{index}")), color);
+        set_row_highlight(world, &id(&format!("row_{index}")), pinned);
     }
 }
 
@@ -2024,6 +2316,7 @@ fn mark_dirty(world: &mut World, entity: Entity, dirty: UiDirty) {
 mod tests {
     use super::*;
     use ignit_ecs_bridge::{FpsStats, PerformanceLogConfig};
+    use ignit_physics::PhysicsDiagnostics;
 
     #[test]
     fn windows_follow_next_panel_flags_and_raise_when_opened() {
@@ -2092,6 +2385,35 @@ mod tests {
     }
 
     #[test]
+    fn performance_panel_splits_engine_and_physics_sections() {
+        let mut world = World::new();
+        let _ = build_document(&mut world).expect("document");
+        let forest = world.get_resource::<ignit_ui::UiForest>().unwrap();
+        for id in [
+            "debug_perf_cpu_header",
+            "debug_perf_gpu_header",
+            "debug_perf_physics_header",
+            "debug_perf_physics_2d_table",
+            "debug_perf_physics_3d_table",
+            "debug_perf_stage_row_0",
+        ] {
+            assert!(forest.find(&id.into()).is_some(), "missing {id}");
+        }
+        assert!(
+            forest
+                .find(&format!("debug_perf_stage_row_{}", ignit_ecs_bridge::GPU_STAGE_START).into())
+                .is_some(),
+            "the GPU section must contain its first stage"
+        );
+        for metric in 0..PhysicsTimingMetric::COUNT {
+            for backend in ["2d", "3d"] {
+                let id = format!("debug_perf_physics_{backend}_row_{metric}");
+                assert!(forest.find(&id.as_str().into()).is_some(), "missing {id}");
+            }
+        }
+    }
+
+    #[test]
     fn performance_panel_exposes_the_persisted_chart_dropdown() {
         let mut world = World::new();
         let mut state = DebugUiState::new(KeyCode::F1);
@@ -2145,45 +2467,56 @@ mod tests {
     fn performance_panel_refreshes_physics_rows() {
         let mut world = World::new();
         let _ = build_document(&mut world).expect("document");
-        world.insert_resource(PhysicsDiagnostics2D(PhysicsDiagnostics {
+
+        let snapshot = PhysicsDiagnostics {
             body_count: 3,
             collider_count: 4,
             substeps: 1,
             step_ms: 0.5,
             frame_ms: 0.8,
             ..Default::default()
-        }));
+        };
+        let mut diagnostics = PhysicsDiagnostics2D::from(snapshot);
+        diagnostics.history.record(&snapshot, 0.0, Some(10.0));
+        world.insert_resource(diagnostics);
 
         refresh_performance(&mut world, false);
 
         let forest = world.get_resource::<ignit_ui::UiForest>().unwrap();
-        let summary = forest
-            .find(&"debug_perf_physics_2d_summary".into())
-            .expect("2D physics summary");
-        let text = world
-            .get_component_store::<UiText>()
-            .and_then(|store| store.get_component(summary.index).cloned())
-            .expect("summary text");
-        assert!(text.value.contains("3 bodies"));
-        assert!(text.value.contains("4 colliders"));
+        let text_of = |id: &str| {
+            let entity = forest.find(&id.into()).expect(id);
+            world
+                .get_component_store::<UiText>()
+                .and_then(|store| store.get_component(entity.index).cloned())
+                .map(|text| text.value)
+                .unwrap_or_default()
+        };
 
-        let timing = forest
-            .find(&"debug_perf_physics_2d_timing".into())
-            .expect("2D physics timing");
+        assert!(text_of("debug_perf_physics_2d_summary").contains("3 bodies"));
+        assert!(text_of("debug_perf_physics_2d_summary").contains("4 colliders"));
+        assert_eq!(text_of("debug_perf_physics_2d_name_0"), "frame");
+        assert!(text_of("debug_perf_physics_2d_value_0").contains("0.80"));
+
+        let table = forest
+            .find(&"debug_perf_physics_2d_table".into())
+            .expect("2D physics table");
         let style = world
             .get_component_store::<UiStyle>()
-            .and_then(|store| store.get_component(timing.index).cloned())
-            .expect("timing style");
+            .and_then(|store| store.get_component(table.index).cloned())
+            .expect("table style");
         assert_eq!(style.visible, Some(true));
 
-        let missing = forest
-            .find(&"debug_perf_physics_3d_summary".into())
-            .expect("3D physics summary");
-        let text = world
-            .get_component_store::<UiText>()
-            .and_then(|store| store.get_component(missing.index).cloned())
-            .expect("3D summary text");
-        assert!(text.value.contains("PhysicsModule3D is not installed"));
+        assert!(
+            text_of("debug_perf_physics_3d_summary").contains("PhysicsModule3D is not installed")
+        );
+        let missing_table = forest
+            .find(&"debug_perf_physics_3d_table".into())
+            .expect("3D physics table");
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(missing_table.index).cloned())
+            .expect("table style");
+        assert_eq!(style.visible, Some(false));
     }
 
     #[test]
@@ -2404,6 +2737,67 @@ mod tests {
     }
 
     #[test]
+    fn physics_series_pin_a_graph_from_history() {
+        let mut world = World::new();
+        let mut state = DebugUiState::new(KeyCode::F1);
+        state.graph_series.insert(GraphSeries::Physics2D(0));
+        world.insert_resource(state);
+        let _ = build_document(&mut world).expect("document");
+
+        let mut history = PhysicsTimingHistory::default();
+        let mut snapshot = PhysicsDiagnostics {
+            frame_ms: 1.0,
+            ..Default::default()
+        };
+        history.record(&snapshot, 0.0, Some(10.0));
+        snapshot.frame_ms = 2.0;
+        history.record(&snapshot, 1.0, Some(10.0));
+
+        let mut diagnostics = PhysicsDiagnostics2D::from(snapshot);
+        diagnostics.history = history;
+        world.insert_resource(diagnostics);
+
+        refresh_performance(&mut world, true);
+
+        let title = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_title_0".into()))
+            .and_then(|entity| {
+                world
+                    .get_component_store::<UiText>()
+                    .and_then(|store| store.get_component(entity.index).cloned())
+            })
+            .expect("graph title");
+        assert!(
+            title.value.contains("Physics 2D · frame"),
+            "{}",
+            title.value
+        );
+
+        let name = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_physics_2d_name_0".into()))
+            .and_then(|entity| {
+                world
+                    .get_component_store::<UiText>()
+                    .and_then(|store| store.get_component(entity.index).cloned())
+            })
+            .expect("physics row name");
+        assert!(name.value.starts_with('●'), "{}", name.value);
+
+        let slot_visible = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_slot_0".into()))
+            .and_then(|entity| {
+                world
+                    .get_component_store::<UiStyle>()
+                    .and_then(|store| store.get_component(entity.index).cloned())
+            })
+            .and_then(|style| style.visible);
+        assert_eq!(slot_visible, Some(true));
+    }
+
+    #[test]
     fn five_selected_series_get_their_own_numbered_slots() {
         let mut world = World::new();
         world.insert_resource(DebugUiState::new(KeyCode::F1));
@@ -2522,7 +2916,7 @@ mod tests {
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);
 
-        let index = 3;
+        let index = 0;
         let row = world
             .get_resource::<ignit_ui::UiForest>()
             .and_then(|forest| forest.find(&format!("debug_perf_stage_row_{index}").into()))

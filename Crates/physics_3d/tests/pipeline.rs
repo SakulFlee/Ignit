@@ -3,7 +3,7 @@
 use cgmath::Point3;
 use cgmath::Vector3;
 use ignit_ecs::{Commands, System, World};
-use ignit_ecs_bridge::{DeltaTime, Position, Rotation};
+use ignit_ecs_bridge::{DeltaTime, Position, Rotation, TimingsHistoryConfig};
 use ignit_physics::PhysicsDiagnostics3D;
 use ignit_physics_3d::components::{Collider3D, ColliderShape3D, TeleportRequest3D};
 use ignit_physics_3d::{PhysicsPose3DComponent, PhysicsSystem3D, PhysicsWorld3D, RigidBody3D};
@@ -15,6 +15,10 @@ fn physics_world() -> World {
     world.insert_resource(PhysicsWorld3D::new());
     world.insert_resource(DeltaTime(FRAME));
     world.insert_resource(PhysicsDiagnostics3D::default());
+    world.insert_resource(TimingsHistoryConfig {
+        enabled: true,
+        window_secs: 10.0,
+    });
     world
 }
 
@@ -79,6 +83,9 @@ fn diagnostics_report_body_counts_and_frame_timings() {
         diagnostics.stage.total_ms() > 0.0,
         "Rapier stage timings should be populated"
     );
+    assert_eq!(diagnostics.history.frame_count(), 2);
+    assert_eq!(diagnostics.history.history().len(), 2);
+    assert!(diagnostics.history.samples()[0].last_ms > 0.0);
 }
 
 #[test]

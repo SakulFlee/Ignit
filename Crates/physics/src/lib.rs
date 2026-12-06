@@ -44,6 +44,7 @@ pub mod spring_bone;
 pub use debug::{DebugLine2D, DebugLine3D, DebugLines};
 pub use diagnostics::{
     PhysicsDiagnostics, PhysicsDiagnostics2D, PhysicsDiagnostics3D, PhysicsStageTimings,
+    PhysicsTimingHistory, PhysicsTimingMetric, PhysicsTimingSample,
 };
 pub use events::{CollisionPhase, PhysicsCollisionEvent, PhysicsContactEvent};
 pub use fixed_step::FixedStep;

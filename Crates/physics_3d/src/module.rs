@@ -7,6 +7,7 @@ use ignit_app::Module;
 use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit_ecs_bridge::{
     DeltaTime, ModelDirty, ModelInstanceSelector3D, ModelInstances, Position, Rotation,
+    TimingsHistoryConfig, TotalTime,
 };
 use ignit_physics::{FixedStep, PhysicsDiagnostics3D, PhysicsPose3D};
 use wgpu::{Device, Queue};
@@ -144,8 +145,13 @@ impl System for PhysicsSystem3D {
         snapshot.collision_events = collision_events;
         snapshot.contact_events = contact_events;
 
+        let elapsed = world.get_resource::<TotalTime>().map_or(0.0, |time| time.0);
+        let window_secs = world
+            .get_resource::<TimingsHistoryConfig>()
+            .and_then(|config| config.enabled.then_some(config.window_secs));
         if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics3D>() {
-            diagnostics.0 = snapshot;
+            diagnostics.last = snapshot;
+            diagnostics.history.record(&snapshot, elapsed, window_secs);
         }
     }
 }

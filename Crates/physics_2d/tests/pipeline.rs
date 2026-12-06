@@ -5,7 +5,7 @@
 
 use cgmath::{Point2, Vector2};
 use ignit_ecs::{Commands, Events, System, World};
-use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
+use ignit_ecs_bridge::{DeltaTime, Shape2D, TimingsHistoryConfig, Transform2D};
 use ignit_physics::{CollisionPhase, PhysicsDiagnostics2D, QueryFilter};
 use ignit_physics_2d::components::{
     CharacterController2D, CharacterState2D, Collider2D, JumpRequest2D, PhysicsPose2DComponent,
@@ -22,6 +22,10 @@ fn physics_world() -> World {
     world.insert_resource(Events::<CollisionEvent2D>::new());
     world.insert_resource(Events::<ContactEvent2D>::new());
     world.insert_resource(PhysicsDiagnostics2D::default());
+    world.insert_resource(TimingsHistoryConfig {
+        enabled: true,
+        window_secs: 10.0,
+    });
     world
 }
 
@@ -88,6 +92,9 @@ fn diagnostics_report_body_counts_and_frame_timings() {
         diagnostics.stage.total_ms() > 0.0,
         "Rapier stage timings should be populated"
     );
+    assert_eq!(diagnostics.history.frame_count(), 2);
+    assert_eq!(diagnostics.history.history().len(), 2);
+    assert!(diagnostics.history.samples()[0].last_ms > 0.0);
 }
 
 #[test]

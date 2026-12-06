@@ -5,7 +5,7 @@ use std::time::Instant;
 use cgmath::{Point2, Vector2};
 use ignit_app::Module;
 use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
-use ignit_ecs_bridge::{DeltaTime, Shape2D, Transform2D};
+use ignit_ecs_bridge::{DeltaTime, Shape2D, TimingsHistoryConfig, TotalTime, Transform2D};
 use ignit_physics::{FixedStep, PhysicsDiagnostics2D, PhysicsPose2D};
 use wgpu::{Device, Queue};
 
@@ -156,8 +156,13 @@ impl System for PhysicsSystem2D {
         snapshot.collision_events = collision_events;
         snapshot.contact_events = contact_events;
 
+        let elapsed = world.get_resource::<TotalTime>().map_or(0.0, |time| time.0);
+        let window_secs = world
+            .get_resource::<TimingsHistoryConfig>()
+            .and_then(|config| config.enabled.then_some(config.window_secs));
         if let Some(mut diagnostics) = world.get_resource_mut::<PhysicsDiagnostics2D>() {
-            diagnostics.0 = snapshot;
+            diagnostics.last = snapshot;
+            diagnostics.history.record(&snapshot, elapsed, window_secs);
         }
     }
 }

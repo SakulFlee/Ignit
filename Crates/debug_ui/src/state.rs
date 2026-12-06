@@ -8,6 +8,7 @@ use ignit_camera::ProjectionMode;
 use ignit_debug_render::BoundsMode;
 use ignit_ecs::Entity;
 use ignit_ecs_bridge::{ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
+use ignit_physics::PhysicsTimingMetric;
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
 use ignit_ui::UiGraphStyle;
 
@@ -227,6 +228,10 @@ pub fn format_seconds(value: f32) -> String {
 pub enum GraphSeries {
     /// One of the per-stage timings.
     Stage(usize),
+    /// One of the 2D physics timing metrics.
+    Physics2D(usize),
+    /// One of the 3D physics timing metrics.
+    Physics3D(usize),
     /// Instantaneous frames per second, derived from frame time.
     Fps,
     /// Wall-clock frame delta in milliseconds.
@@ -595,6 +600,9 @@ impl DebugUiState {
             DebugMessage::ToggleGraphSeries(series) => {
                 let valid = match series {
                     GraphSeries::Stage(stage) => *stage < TIMING_STAGES.len(),
+                    GraphSeries::Physics2D(metric) | GraphSeries::Physics3D(metric) => {
+                        *metric < PhysicsTimingMetric::COUNT
+                    }
                     GraphSeries::Fps | GraphSeries::Cdt => true,
                 };
 
@@ -927,6 +935,25 @@ mod tests {
                 .graph_series
                 .contains(&GraphSeries::Stage(TIMING_STAGES.len())),
             "out-of-range stages are ignored"
+        );
+
+        let last_metric = PhysicsTimingMetric::COUNT - 1;
+        state.apply(&DebugMessage::ToggleGraphSeries(GraphSeries::Physics2D(
+            last_metric,
+        )));
+        assert!(
+            state
+                .graph_series
+                .contains(&GraphSeries::Physics2D(last_metric))
+        );
+        state.apply(&DebugMessage::ToggleGraphSeries(GraphSeries::Physics3D(
+            PhysicsTimingMetric::COUNT,
+        )));
+        assert!(
+            !state
+                .graph_series
+                .contains(&GraphSeries::Physics3D(PhysicsTimingMetric::COUNT)),
+            "out-of-range physics metrics are ignored"
         );
     }
 
