@@ -11,7 +11,7 @@
 use cgmath::{InnerSpace, Matrix3, Point3, Quaternion, Vector3};
 use ignit_app::CameraControlSettings;
 use ignit_camera::ProjectionMode;
-use ignit_ecs::{Entity, World};
+use ignit_ecs::{ComponentAccess, Entity, System, World};
 use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, CameraDirty, LightDescriptor, Position, Rotation,
 };
@@ -43,8 +43,14 @@ pub struct DebugLightCamera {
 }
 
 /// Lights that can be inspected, as `(entity, label)` pairs sorted by index.
+///
+/// Only lights with a `Position` are listed; the camera cannot be placed at a
+/// light that has no world-space location.
 pub fn light_options(world: &World) -> Vec<(Entity, String)> {
     let Some(descriptors) = world.get_component_store::<LightDescriptor>() else {
+        return Vec::new();
+    };
+    let Some(positions) = world.get_component_store::<Position>() else {
         return Vec::new();
     };
 
@@ -53,6 +59,7 @@ pub fn light_options(world: &World) -> Vec<(Entity, String)> {
         .iter()
         .filter_map(|&index| {
             let descriptor = descriptors.get_component(index)?;
+            positions.get_component(index)?;
             Some((
                 Entity::new(index, world.generation(index)),
                 format!("{} light #{index}", descriptor.kind_label()),
@@ -134,9 +141,11 @@ pub fn set_light(world: &mut World, light: Option<Entity>) {
 
 /// Applies the selected light's pose every frame.
 ///
-/// Called from the debug UI system before panels refresh. It also restores the
-/// previous view when the light or the taken-over camera disappears.
-pub fn update(world: &mut World) {
+/// This runs from the game schedule rather than the UI phase so it wins over
+/// hosts that drive their own camera every frame, such as the editor's orbit
+/// viewport. It also restores the previous view when the light or the
+/// taken-over camera disappears.
+pub fn update(world: &World) {
     let active = world.get_resource::<ActiveCamera>().map(|active| active.0);
     let Some((light, camera)) = world.get_resource::<DebugLightCamera>().and_then(|state| {
         state
@@ -159,7 +168,7 @@ pub fn update(world: &mut World) {
 }
 
 /// Restores the saved camera view and clears the selection.
-fn clear(world: &mut World) {
+fn clear(world: &World) {
     let saved = world
         .get_resource_mut::<DebugLightCamera>()
         .and_then(|mut state| {
@@ -228,7 +237,7 @@ fn light_pose(world: &World, light: &Entity) -> Option<(Point3<f32>, LightDescri
     Some((position, descriptor))
 }
 
-fn apply_pose(world: &mut World, light: Entity, camera: Entity) {
+fn apply_pose(world: &World, light: Entity, camera: Entity) {
     let Some((light_position, descriptor)) = light_pose(world, &light) else {
         return;
     };
@@ -318,27 +327,23 @@ fn look_rotation(forward: Vector3<f32>) -> Quaternion<f32> {
     Matrix3::from_cols(forward, up, right).into()
 }
 
-fn set_position(world: &mut World, entity: &Entity, position: Point3<f32>) {
+fn set_position(world: &World, entity: &Entity, position: Point3<f32>) {
     if let Some(mut store) = world.get_component_store_mut::<Position>()
         && let Some(index) = store.sparse.get(entity.index).copied().flatten()
     {
         store.components[index] = Position(position);
-        return;
     }
-    let _ = world.attach_component(entity, Position(position));
 }
 
-fn set_rotation(world: &mut World, entity: &Entity, rotation: Quaternion<f32>) {
+fn set_rotation(world: &World, entity: &Entity, rotation: Quaternion<f32>) {
     if let Some(mut store) = world.get_component_store_mut::<Rotation>()
         && let Some(index) = store.sparse.get(entity.index).copied().flatten()
     {
         store.components[index] = Rotation(rotation);
-        return;
     }
-    let _ = world.attach_component(entity, Rotation(rotation));
 }
 
-fn set_descriptor(world: &mut World, entity: &Entity, mut descriptor: CameraDescriptor) {
+fn set_descriptor(world: &World, entity: &Entity, mut descriptor: CameraDescriptor) {
     // The runtime owns the aspect ratio and updates it on resize. Preserve the
     // live value instead of restoring the activation-time one.
     if let Some(store) = world.get_component_store::<CameraDescriptor>()
@@ -351,19 +356,51 @@ fn set_descriptor(world: &mut World, entity: &Entity, mut descriptor: CameraDesc
         && let Some(index) = store.sparse.get(entity.index).copied().flatten()
     {
         store.components[index] = descriptor;
-        return;
     }
-    let _ = world.attach_component(entity, descriptor);
 }
 
-fn mark_camera_dirty(world: &mut World, entity: &Entity) {
+fn mark_camera_dirty(world: &World, entity: &Entity) {
     if let Some(mut store) = world.get_component_store_mut::<CameraDirty>()
         && let Some(index) = store.sparse.get(entity.index).copied().flatten()
     {
         store.components[index] = CameraDirty(true);
-        return;
     }
-    let _ = world.attach_component(entity, CameraDirty(true));
+}
+
+/// Re-applies the tracked light pose after the rest of the frame has run.
+///
+/// The debug UI phase runs before game systems, and hosts such as the editor
+/// write their orbit camera every frame. Registering this in the game schedule
+/// makes the light view the final authority for the active camera.
+pub(crate) struct DebugLightCameraSystem {
+    access: ComponentAccess,
+}
+
+impl DebugLightCameraSystem {
+    pub fn new() -> Self {
+        Self {
+            access: ComponentAccess::new()
+                .reads::<LightDescriptor>()
+                .writes::<Position>()
+                .writes::<Rotation>()
+                .writes::<CameraDescriptor>()
+                .writes::<CameraDirty>(),
+        }
+    }
+}
+
+impl System for DebugLightCameraSystem {
+    fn name(&self) -> &str {
+        "debug_light_camera"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
+        update(world);
+    }
 }
 
 #[cfg(test)]
@@ -537,7 +574,7 @@ mod tests {
 
         set_light(&mut world, Some(light));
         world.despawn_entity(&light);
-        update(&mut world);
+        update(&world);
 
         assert_eq!(camera_position(&world, camera), original_position);
         assert_eq!(selected_light(&world), None);
@@ -553,11 +590,29 @@ mod tests {
         {
             store.components[index] = Position(Point3::new(11.0, 12.0, 13.0));
         }
-        update(&mut world);
+        update(&world);
 
         assert_eq!(
             camera_position(&world, camera),
             Point3::new(11.0, 12.0, 13.0)
+        );
+    }
+
+    #[test]
+    fn tracking_reclaims_the_camera_after_another_system_moves_it() {
+        let (mut world, camera, light) = camera_world();
+        set_light(&mut world, Some(light));
+
+        // Simulate a host (for example the editor orbit viewport) writing its
+        // own pose during the frame.
+        set_position(&world, &camera, Point3::new(0.0, 0.0, 0.0));
+        set_rotation(&world, &camera, Quaternion::new(1.0, 0.0, 0.0, 0.0));
+        update(&world);
+
+        assert_eq!(camera_position(&world, camera), Point3::new(-4.0, 5.0, 6.0));
+        assert!(
+            forward(&world, camera).dot(Vector3::new(0.0, 0.0, -1.0)) > 0.999,
+            "the tracked light pose must win over the host camera"
         );
     }
 
@@ -572,7 +627,7 @@ mod tests {
             Rotation::identity(),
         ));
         world.insert_resource(ActiveCamera(other));
-        update(&mut world);
+        update(&world);
 
         assert_eq!(selected_light(&world), None);
         assert_eq!(camera_position(&world, camera), Point3::new(1.0, 2.0, 3.0));
@@ -658,6 +713,27 @@ mod tests {
             options
                 .iter()
                 .any(|(entity, label)| { *entity == point && label.starts_with("Point light #") })
+        );
+    }
+
+    #[test]
+    fn lights_without_a_position_are_not_offered() {
+        let (mut world, _camera, light) = camera_world();
+        let orphan = world.spawn_entity();
+        world
+            .attach_component(
+                &orphan,
+                LightDescriptor::new_point(Vector3::new(1.0, 1.0, 1.0), 1.0),
+            )
+            .expect("orphan light");
+
+        let options = light_options(&world);
+
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].0, light);
+        assert!(
+            options.iter().all(|(entity, _)| *entity != orphan),
+            "a light without Position must not appear in the dropdown"
         );
     }
 

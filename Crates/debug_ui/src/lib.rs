@@ -699,13 +699,7 @@ fn sync_docked_panel(world: &mut World, message: &DebugMessage) {
     let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
         return;
     };
-    let window = UiId::from(match panel {
-        PanelId::Performance => EDITOR_PANEL_IDS[0],
-        PanelId::Console => EDITOR_PANEL_IDS[1],
-        PanelId::Rendering => EDITOR_PANEL_IDS[2],
-        PanelId::Animation => EDITOR_PANEL_IDS[3],
-        PanelId::Ecs => EDITOR_PANEL_IDS[4],
-    });
+    let window = UiId::from(crate::next::panel_window_id(panel));
     if !dock.layout.contains(&window) {
         return;
     }
