@@ -20,7 +20,7 @@ release:validate:
 release:linux:x86_64:
   stage: build
   extends:
-    - .linux-medium
+    - .linux-release
     - .release-rules
   needs:
     - job: release:validate
@@ -54,33 +54,15 @@ release:linux:aarch64:
 release:windows:x86_64:
   stage: build
   timeout: 2h
-  extends: .release-rules
-  tags:
-    - saas-windows-medium-amd64
-  retry:
-    max: 2
-    when:
-      - runner_system_failure
-      - stuck_or_timeout_failure
-      - api_failure
+  extends:
+    - .linux-release
+    - .release-rules
   needs:
     - job: release:validate
       artifacts: true
-  variables:
-    CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
-    RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
-    RUSTFLAGS: "-C target-feature=+crt-static"
-  cache:
-    - key:
-        files:
-          - Cargo.lock
-        prefix: cargo-registry-windows
-      paths:
-        - .cargo/registry/index
-        - .cargo/registry/cache
-        - .cargo/git/db
   script:
-    - '& "./.ci/release/windows-build.ps1" -Target x86_64-pc-windows-msvc -Version $env:VERSION'
+    - cargo build --release --target x86_64-pc-windows-gnu -j 4
+    - bash .ci/release/stage-desktop.sh x86_64-pc-windows-gnu "$VERSION"
   artifacts:
     expire_in: 1 day
     paths:
@@ -104,6 +86,18 @@ release:windows:aarch64:
         - .cargo/registry/index
         - .cargo/registry/cache
         - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "sccache-$CI_JOB_NAME_SLUG"
+      paths:
+        - .sccache
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "target-$CI_JOB_NAME_SLUG"
+      paths:
+        - target
     - key: xwin
       paths:
         - .xwin-cache
@@ -133,6 +127,9 @@ release:macos:aarch64:
     CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
     RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
     HOMEBREW_NO_AUTO_UPDATE: "1"
+    RUSTC_WRAPPER: sccache
+    SCCACHE_DIR: "$CI_PROJECT_DIR/.sccache"
+    SCCACHE_CACHE_SIZE: "2G"
   cache:
     - key:
         files:
@@ -142,11 +139,25 @@ release:macos:aarch64:
         - .cargo/registry/index
         - .cargo/registry/cache
         - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "sccache-$CI_JOB_NAME_SLUG"
+      paths:
+        - .sccache
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "target-$CI_JOB_NAME_SLUG"
+      paths:
+        - target
   before_script:
     - . .ci/install-rust.sh
   script:
     - cargo build --release --target aarch64-apple-darwin -j 3
     - bash .ci/release/stage-desktop.sh aarch64-apple-darwin "$VERSION"
+  after_script:
+    - sccache --show-stats || true
   artifacts:
     expire_in: 1 day
     paths:
@@ -173,6 +184,30 @@ release:ios:simulator:
     CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
     RUSTUP_HOME: "$CI_PROJECT_DIR/.rustup"
     HOMEBREW_NO_AUTO_UPDATE: "1"
+    RUSTC_WRAPPER: sccache
+    SCCACHE_DIR: "$CI_PROJECT_DIR/.sccache"
+    SCCACHE_CACHE_SIZE: "2G"
+  cache:
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-registry-macos
+      paths:
+        - .cargo/registry/index
+        - .cargo/registry/cache
+        - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "sccache-$CI_JOB_NAME_SLUG"
+      paths:
+        - .sccache
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "target-$CI_JOB_NAME_SLUG"
+      paths:
+        - target
   before_script:
     - . .ci/install-rust.sh
   script:
@@ -187,7 +222,9 @@ release:ios:simulator:
         --engine-path "$PWD" \
         --ios
       cp Cargo.lock "$work/ios-check/Cargo.lock"
-      (cd "$work/ios-check" && "$cli" build ios)
+      (cd "$work/ios-check" && CARGO_TARGET_DIR="$CI_PROJECT_DIR/target/ios-sim" "$cli" build ios)
+  after_script:
+    - sccache --show-stats || true
 
 release:android:
   stage: build
@@ -210,6 +247,18 @@ release:android:
         - .cargo/registry/index
         - .cargo/registry/cache
         - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "sccache-$CI_JOB_NAME_SLUG"
+      paths:
+        - .sccache
+    - key:
+        files:
+          - Cargo.lock
+        prefix: "target-$CI_JOB_NAME_SLUG"
+      paths:
+        - target
     - key: android-sdk
       paths:
         - .cache/Ignit/android-sdk

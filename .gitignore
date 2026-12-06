@@ -9,6 +9,7 @@ target/
 /release/
 /release-notes.md
 /.xwin-cache/
+/.sccache/
 
 # Logs
 *.log

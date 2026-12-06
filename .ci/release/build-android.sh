@@ -59,7 +59,7 @@ for template in minimal-3d all-in-one minimal-2d; do
 
     (
         cd "$project"
-        "$cli" build android --release
+        CARGO_TARGET_DIR="$root/target/android-templates" "$cli" build android --release
     )
 
     apk="$(find "$project/Android/app/build/outputs/apk/release" -name '*.apk' | head -n1)"

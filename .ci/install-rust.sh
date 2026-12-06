@@ -26,5 +26,20 @@ rustup toolchain install --profile minimal
 rustup component add rustfmt clippy
 rustup default 1.100.1
 
+if ! command -v sccache >/dev/null 2>&1; then
+    if command -v brew >/dev/null 2>&1; then
+        eval "$(brew shellenv)"
+        brew install sccache || true
+    fi
+fi
+
+if ! command -v sccache >/dev/null 2>&1; then
+    echo "sccache is unavailable; continuing without it" >&2
+    unset RUSTC_WRAPPER
+fi
+
 rustc --version
 cargo --version
+if command -v sccache >/dev/null 2>&1; then
+    sccache --version
+fi
