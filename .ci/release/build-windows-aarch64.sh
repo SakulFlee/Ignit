@@ -12,6 +12,11 @@ cd "$root"
 export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-$root/.xwin-cache}"
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
 
+# zstd's aarch64 NEON intrinsics lower to compiler-rt builtins that cargo-xwin
+# does not link for aarch64-windows. Use zstd's scalar paths for the cross
+# build; xxhash is disabled for the same reason.
+export CFLAGS="${CFLAGS:-} -DZSTD_NO_INTRINSICS -DXXH_VECTOR=0"
+
 # ring's build script forces plain `clang` for aarch64 Windows, but cargo-xwin
 # passes MSVC-style `/imsvc` include flags. Translate them so the assembly and
 # C sources build with the clang driver.
