@@ -54,6 +54,29 @@ visible without opening a separate diagnostics panel.
 `lights`, `camera`, and `environment` sections. Existing scene RON remains
 valid because these fields are serde-defaulted.
 
+## Scene camera
+
+Orbit mode is left-drag pan + right-drag orbit + wheel zoom + `F`
+focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
+`View → Free-flight Camera`) switches to free-flight:
+
+- WASD moves along the view, `Q`/`E` descends and rises, and Shift boosts.
+- Entering free-flight grabs and hides the cursor; mouse movement looks.
+  Holding the right button also looks, which covers platforms without cursor
+  constraints. `Esc` returns to orbit and restores the previous grab state.
+- The wheel scales the movement speed while flying.
+- `F` frames the selection without leaving free-flight. The orbit pivot and
+  distance follow it, so toggling back to orbit pivots around the framed
+  object with no camera jump.
+
+`SceneViewport::controls` (`ViewportCameraControls`) holds the movement speed,
+boost multiplier, look sensitivity, pitch limit, and wheel step, so hosts can
+tune them in code.
+
+The preview camera carries `ignit_ecs_bridge::EditorCamera`. The game camera
+controller skips marked cameras, so WASD and mouse look never move the scene
+viewport camera twice while an in-game editor overlay owns the pointer.
+
 ## Current limitations
 
 - The scene viewport does not yet use an offscreen UI texture widget.
@@ -63,6 +86,6 @@ valid because these fields are serde-defaulted.
   handle.
 - The unified editor does not yet implement file open dialogs; it opens the
   scene and UI paths supplied in `EditorAppSettings`.
-- The scene camera is left-drag pan + right-drag orbit + `F` focus-selection.
-  A continuous WASD freecam is not implemented.
+- Free-flight selection needs a visible pointer: while the cursor is grabbed,
+  clicks do not pick a scene entity.
 

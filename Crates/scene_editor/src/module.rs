@@ -216,12 +216,16 @@ impl UiSystem for SceneEditorSystem {
         handle_shortcuts(world, &mut state, &input);
         handle_events(world, &mut state, &events);
         check_hot_reload(world, &mut state);
+        let mode = state.viewport.mode;
         if let Some(pick) = state.viewport.handle_input(world, &input) {
             state.inspector_signature.clear();
             state.status = match pick {
                 ViewportPick::Entity(id) => format!("Selected {id}"),
                 ViewportPick::Empty => "Cleared selection".to_string(),
             };
+        }
+        if state.viewport.mode != mode {
+            state.status = camera_mode_status(&state);
         }
         refresh_preview(world, &mut state);
         state.viewport.update_camera(world);
@@ -285,6 +289,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(chrome::button("scene_up", "Up"))
         .child(chrome::button("scene_down", "Down"))
         .child(chrome::button("scene_duplicate", "Duplicate"))
+        .child(chrome::button("scene_fly", "Fly"))
         .child(
             UiDocumentNode::new(STATUS)
                 .text("Ready")
@@ -563,7 +568,20 @@ fn handle_toolbar(world: &mut World, state: &mut SceneEditorState, id: &str) {
         "scene_up" => run_command(world, state, EditorCommand::MoveUp),
         "scene_down" => run_command(world, state, EditorCommand::MoveDown),
         "scene_duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
+        "scene_fly" => {
+            state.viewport.toggle_camera_mode(world);
+            state.status = camera_mode_status(state);
+        }
         _ => {}
+    }
+}
+
+/// Status line describing the active viewport camera mode.
+fn camera_mode_status(state: &SceneEditorState) -> String {
+    if state.viewport.is_flying() {
+        "Free-flight camera · WASD/QE move · Shift boost · G or Esc to orbit".to_string()
+    } else {
+        "Orbit camera · G for free-flight".to_string()
     }
 }
 
@@ -846,6 +864,15 @@ fn update_toolbar(world: &mut World, state: &SceneEditorState) {
         state.status
     );
     set_label(world, STATUS, &text);
+    set_label(
+        world,
+        "scene_fly_label",
+        if state.viewport.is_flying() {
+            "Orbit"
+        } else {
+            "Fly"
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------

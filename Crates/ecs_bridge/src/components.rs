@@ -160,6 +160,14 @@ pub struct CameraRealization;
 #[derive(Debug, Clone, Copy)]
 pub struct ActiveCamera(pub Entity);
 
+/// Marks a camera owned by an editor viewport.
+///
+/// Editor cameras follow their own orbit/free-flight controls, so the game
+/// camera controller skips them: otherwise WASD and mouse look would move the
+/// editor camera twice while an in-game editor overlay owns the pointer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EditorCamera;
+
 /// Dirty flag — set when position/rotation/camera-descriptor change.
 /// Cleared by the realization system after GPU buffer update.
 #[derive(Debug, Clone, Copy, Default)]

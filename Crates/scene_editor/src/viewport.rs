@@ -7,15 +7,16 @@
 use cgmath::{InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CameraDirty, CameraStore, LightDescriptor, LightDirty,
-    ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation,
+    ActiveCamera, CameraDescriptor, CameraDirty, CameraStore, CursorGrabState, DeltaTime,
+    EditorCamera, EngineEvent, EngineEvents, LightDescriptor, LightDirty, ModelDescriptor,
+    ModelDirty, ModelInstances, Position, Rotation,
 };
 use ignit_editor::EditorShell;
 use ignit_light::LightType;
 use ignit_procgeo::scene::{SceneBuilder, SceneShape};
 use ignit_ui::{
-    UiDimension, UiEdges, UiHandle, UiId, UiInputState, UiLayout, UiPoint, UiRect, UiStyle,
-    UiViewportRect,
+    UiDimension, UiEdges, UiHandle, UiId, UiInputCapture, UiInputState, UiKey, UiLayout, UiPoint,
+    UiRect, UiStyle, UiViewportRect,
 };
 
 use crate::document::SceneEditorDocument;
@@ -51,6 +52,86 @@ impl OrbitCamera {
     }
 }
 
+/// Camera mode used by the editor viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewportCameraMode {
+    /// Orbit around a target with pan, orbit, and wheel zoom.
+    #[default]
+    Orbit,
+    /// Continuous free-flight with WASD/QE movement and mouse look.
+    Fly,
+}
+
+/// Free-flight camera pose.
+///
+/// Yaw and pitch use the same convention as [`OrbitCamera`], so switching
+/// between the two modes does not rotate the view.
+#[derive(Clone, Copy, Debug)]
+pub struct FlyCamera {
+    pub position: Point3<f32>,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl FlyCamera {
+    /// Unit view direction for the current yaw and pitch.
+    pub fn direction(&self) -> Vector3<f32> {
+        let horizontal = self.pitch.cos();
+        Vector3::new(
+            -self.yaw.sin() * horizontal,
+            -self.pitch.sin(),
+            -self.yaw.cos() * horizontal,
+        )
+    }
+
+    fn from_orbit(orbit: &OrbitCamera) -> Self {
+        Self {
+            position: orbit.position(),
+            yaw: orbit.yaw,
+            pitch: orbit.pitch,
+        }
+    }
+
+    /// Points the camera at `target`, keeping its current position.
+    fn look_at(&mut self, target: Point3<f32>, pitch_limit: f32) {
+        let offset = target - self.position;
+        if offset.magnitude2() < 1.0e-8 {
+            return;
+        }
+        let direction = offset.normalize();
+        self.yaw = (-direction.x).atan2(-direction.z);
+        let limit = pitch_limit.abs();
+        self.pitch = (-direction.y).asin().clamp(-limit, limit);
+    }
+}
+
+/// Tunable free-flight controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewportCameraControls {
+    /// Movement speed in world units per second.
+    pub move_speed: f32,
+    /// Movement multiplier while Shift is held.
+    pub boost_multiplier: f32,
+    /// Mouse-look sensitivity in radians per pixel of pointer movement.
+    pub look_sensitivity: f32,
+    /// Maximum absolute free-flight pitch in radians.
+    pub pitch_limit: f32,
+    /// Wheel step that scales [`move_speed`](Self::move_speed) in free-flight.
+    pub speed_step: f32,
+}
+
+impl Default for ViewportCameraControls {
+    fn default() -> Self {
+        Self {
+            move_speed: 6.0,
+            boost_multiplier: 3.0,
+            look_sensitivity: 0.0035,
+            pitch_limit: 1.5,
+            speed_step: 1.15,
+        }
+    }
+}
+
 /// What a viewport click resolved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewportPick {
@@ -81,6 +162,14 @@ pub struct SceneViewport {
     preview: PreviewEntities,
     revision: u64,
     pub orbit: OrbitCamera,
+    pub fly: FlyCamera,
+    pub mode: ViewportCameraMode,
+    pub controls: ViewportCameraControls,
+    /// Grab state to restore when free-flight releases the cursor.
+    grab_restore: Option<bool>,
+    fly_toggle_held: bool,
+    fly_look_active: bool,
+    fly_look_skip: bool,
     press_start: Option<UiPoint>,
     orbit_drag: Option<UiPoint>,
     pan_drag: Option<UiPoint>,
@@ -88,10 +177,18 @@ pub struct SceneViewport {
 
 impl Default for SceneViewport {
     fn default() -> Self {
+        let orbit = OrbitCamera::default();
         Self {
             preview: PreviewEntities::default(),
             revision: u64::MAX,
-            orbit: OrbitCamera::default(),
+            fly: FlyCamera::from_orbit(&orbit),
+            orbit,
+            mode: ViewportCameraMode::default(),
+            controls: ViewportCameraControls::default(),
+            grab_restore: None,
+            fly_toggle_held: false,
+            fly_look_active: false,
+            fly_look_skip: false,
             press_start: None,
             orbit_drag: None,
             pan_drag: None,
@@ -102,6 +199,87 @@ impl Default for SceneViewport {
 impl SceneViewport {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether free-flight is active.
+    pub fn is_flying(&self) -> bool {
+        self.mode == ViewportCameraMode::Fly
+    }
+
+    /// Toggles between orbit and free-flight.
+    ///
+    /// Entering free-flight starts from the current orbit pose and grabs the
+    /// cursor; leaving it restores the pose and the previous grab state.
+    pub fn toggle_camera_mode(&mut self, world: &mut World) {
+        let next = if self.is_flying() {
+            ViewportCameraMode::Orbit
+        } else {
+            ViewportCameraMode::Fly
+        };
+        self.set_camera_mode(world, next);
+    }
+
+    /// Switches the viewport camera mode without moving the camera.
+    pub fn set_camera_mode(&mut self, world: &mut World, mode: ViewportCameraMode) {
+        if mode == self.mode {
+            return;
+        }
+        match mode {
+            ViewportCameraMode::Fly => {
+                self.fly = FlyCamera::from_orbit(&self.orbit);
+                let previous = world
+                    .get_resource::<CursorGrabState>()
+                    .map(|state| state.0)
+                    .unwrap_or(false);
+                self.grab_restore = Some(previous);
+                set_cursor_grabbed(world, true);
+                self.fly_look_active = false;
+                self.fly_look_skip = true;
+            }
+            ViewportCameraMode::Orbit => {
+                self.sync_orbit_from_fly();
+                if let Some(previous) = self.grab_restore.take() {
+                    set_cursor_grabbed(world, previous);
+                }
+                self.fly_look_active = false;
+            }
+        }
+        self.mode = mode;
+        self.press_start = None;
+        self.orbit_drag = None;
+        self.pan_drag = None;
+    }
+
+    /// Returns to orbit mode and releases a cursor grab owned by free-flight.
+    pub fn exit_free_flight(&mut self, world: &mut World) {
+        self.set_camera_mode(world, ViewportCameraMode::Orbit);
+    }
+
+    /// Whether free-flight currently owns the cursor.
+    fn owns_pointer(&self) -> bool {
+        self.is_flying() && self.grab_restore.is_some()
+    }
+
+    /// Moves the orbit pivot in front of the free-flight camera.
+    ///
+    /// Keeps the camera exactly where it is so toggling back to orbit does not
+    /// jump; the pivot becomes the point the camera was looking towards.
+    fn sync_orbit_from_fly(&mut self) {
+        self.orbit.target = self.fly.position + self.fly.direction() * self.orbit.distance;
+        self.orbit.yaw = self.fly.yaw;
+        self.orbit.pitch = self.fly.pitch;
+    }
+
+    /// Current camera position and rotation for the active mode.
+    fn pose(&self) -> (Point3<f32>, cgmath::Quaternion<f32>) {
+        match self.mode {
+            ViewportCameraMode::Orbit => {
+                let position = self.orbit.position();
+                let direction = (self.orbit.target - position).normalize();
+                (position, look_rotation(direction))
+            }
+            ViewportCameraMode::Fly => (self.fly.position, look_rotation(self.fly.direction())),
+        }
     }
 
     /// Marks the preview stale so the next [`sync`](Self::sync) respawns it.
@@ -233,9 +411,7 @@ impl SceneViewport {
             self.update_camera(world);
             return;
         }
-        let camera_position = self.orbit.position();
-        let direction = (self.orbit.target - camera_position).normalize();
-        let rotation = look_rotation(direction);
+        let (camera_position, rotation) = self.pose();
         let camera = world.spawn_entity();
         let _ = world.attach_component(
             &camera,
@@ -253,6 +429,7 @@ impl SceneViewport {
         let _ = world.attach_component(&camera, Position(camera_position));
         let _ = world.attach_component(&camera, Rotation(rotation));
         let _ = world.attach_component(&camera, CameraDirty(true));
+        let _ = world.attach_component(&camera, EditorCamera);
         world.insert_resource(ActiveCamera(camera));
         self.preview.camera = Some(camera);
     }
@@ -264,14 +441,12 @@ impl SceneViewport {
         }
     }
 
-    /// Applies orbit changes to the preview camera.
+    /// Applies orbit or free-flight changes to the preview camera.
     pub fn update_camera(&mut self, world: &mut World) {
         let Some(entity) = self.preview.camera else {
             return;
         };
-        let position = self.orbit.position();
-        let direction = (self.orbit.target - position).normalize();
-        let rotation = look_rotation(direction);
+        let (position, rotation) = self.pose();
         let current = (
             world
                 .get_component_store::<Position>()
@@ -290,26 +465,92 @@ impl SceneViewport {
 
     /// Moves the orbit target to the current outliner selection and frames it.
     ///
+    /// In free-flight the camera also flies to the framed position while
+    /// keeping its current viewing direction.
+    ///
     /// Returns `false` when nothing frameable is selected.
     pub fn focus_selection(&mut self, world: &World) -> bool {
         let Some((position, radius)) = selected_focus(world) else {
             return false;
         };
-        self.orbit.target = position;
-        self.orbit.distance = (radius * 3.0).clamp(1.0, 100.0);
+        self.frame_at(position, radius);
         true
+    }
+
+    /// Frames `target` from the current viewing direction.
+    fn frame_at(&mut self, target: Point3<f32>, radius: f32) {
+        let distance = (radius * 3.0).clamp(1.0, 100.0);
+        self.orbit.target = target;
+        self.orbit.distance = distance;
+        if !self.is_flying() {
+            return;
+        }
+        let mut offset = self.fly.position - target;
+        if offset.magnitude2() < 1.0e-8 {
+            offset = -self.fly.direction();
+        }
+        self.fly.position = target + offset.normalize() * distance;
+        self.fly.look_at(target, self.controls.pitch_limit);
+        self.orbit.yaw = self.fly.yaw;
+        self.orbit.pitch = self.fly.pitch;
+    }
+
+    /// Applies WASD/QE movement relative to the free-flight view.
+    fn fly_move(&mut self, input: &UiInputState, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        let forward = self.fly.direction();
+        let right = horizontal_right(forward);
+        let mut movement = Vector3::new(0.0, 0.0, 0.0);
+        if input.key_down(UiKey::Character('w')) {
+            movement += forward;
+        }
+        if input.key_down(UiKey::Character('s')) {
+            movement -= forward;
+        }
+        if input.key_down(UiKey::Character('d')) {
+            movement += right;
+        }
+        if input.key_down(UiKey::Character('a')) {
+            movement -= right;
+        }
+        if input.key_down(UiKey::Character('e')) {
+            movement.y += 1.0;
+        }
+        if input.key_down(UiKey::Character('q')) {
+            movement.y -= 1.0;
+        }
+        if movement.magnitude2() < 1.0e-6 {
+            return;
+        }
+        self.fly.position += movement.normalize() * self.speed(input.modifiers.shift) * dt;
+    }
+
+    /// Applies mouse look to the free-flight camera.
+    fn fly_look(&mut self, input: &UiInputState) {
+        let sensitivity = self.controls.look_sensitivity.max(0.0);
+        self.fly.yaw = (self.fly.yaw - input.pointer_delta.x * sensitivity) % std::f32::consts::TAU;
+        let limit = self.controls.pitch_limit.abs();
+        self.fly.pitch =
+            (self.fly.pitch + input.pointer_delta.y * sensitivity).clamp(-limit, limit);
+    }
+
+    /// Movement speed in world units per second.
+    fn speed(&self, boost: bool) -> f32 {
+        let multiplier = if boost {
+            self.controls.boost_multiplier.max(1.0)
+        } else {
+            1.0
+        };
+        self.controls.move_speed.max(0.0) * multiplier
     }
 
     /// Pans the orbit target in the camera plane.
     fn pan(&mut self, dx: f32, dy: f32) {
         let position = self.orbit.position();
         let forward = (self.orbit.target - position).normalize();
-        let mut right = forward.cross(Vector3::unit_y());
-        if right.magnitude2() < 1.0e-6 {
-            right = Vector3::unit_z();
-        } else {
-            right = right.normalize();
-        }
+        let right = horizontal_right(forward);
         let up = right.cross(forward).normalize();
         let scale = self.orbit.distance * 0.0015;
         self.orbit.target += (-right * dx + up * dy) * scale;
@@ -319,6 +560,7 @@ impl SceneViewport {
     ///
     /// Used by hosts that show a non-scene document in the same viewport.
     pub fn hide_content(&mut self, world: &mut World) {
+        self.exit_free_flight(world);
         self.despawn_models(world);
         self.despawn_lights(world);
         self.revision = u64::MAX;
@@ -344,11 +586,12 @@ impl SceneViewport {
         }
     }
 
-    /// Handles zoom, orbit, and picking for the active viewport rectangle.
+    /// Handles zoom, orbit, free-flight, and picking for the viewport.
     ///
-    /// A click selects; a left-button drag orbits. This avoids relying on Alt,
-    /// which many window managers reserve for moving the window. Alt-drag also
-    /// still works when the platform delivers it.
+    /// In orbit mode a click selects and a left-button drag pans; a
+    /// right-button drag orbits. In free-flight mode WASD moves, Q/E descend
+    /// and rise, Shift boosts, and the mouse looks while the viewport owns the
+    /// pointer. `G` toggles the modes and `Esc` leaves free-flight.
     pub fn handle_input(
         &mut self,
         world: &mut World,
@@ -361,17 +604,84 @@ impl SceneViewport {
             .rect()
             .unwrap_or_default();
         let over_window = ignit_ui::window_at(world, input.pointer).is_some();
-        if input.wheel.y.abs() > 0.01 && !over_window && viewport.contains(input.pointer) {
+        let inside = viewport.contains(input.pointer) && !over_window;
+        let text_input = world
+            .get_resource::<UiInputCapture>()
+            .is_some_and(|capture| capture.text);
+
+        // Edge-detect the toggle against the held set so key auto-repeat cannot
+        // flip the mode back and forth while G is held.
+        let toggle_held = !text_input && input.key_down(UiKey::Character('g'));
+        if toggle_held && !self.fly_toggle_held && (self.is_flying() || inside) {
+            self.toggle_camera_mode(world);
+        }
+        self.fly_toggle_held = toggle_held;
+
+        if self.is_flying() {
+            if input.key_pressed(UiKey::Escape) {
+                self.exit_free_flight(world);
+                return None;
+            }
+            if input.wheel.y.abs() > 0.01 && (inside || self.owns_pointer()) {
+                // Scrolling up speeds the fly camera up, scrolling down slows
+                // it down. Positive wheel is scroll-down on winit platforms.
+                let step = self.controls.speed_step.max(1.01);
+                let factor = if input.wheel.y > 0.0 {
+                    1.0 / step
+                } else {
+                    step
+                };
+                self.controls.move_speed = (self.controls.move_speed * factor).clamp(0.25, 200.0);
+            }
+            let dt = world
+                .get_resource::<DeltaTime>()
+                .map(|time| (time.0 as f32).clamp(0.0, 0.1))
+                .unwrap_or(0.0);
+            if !text_input && (inside || self.owns_pointer()) {
+                self.fly_move(input, dt);
+            }
+            let looking = self.owns_pointer() || (inside && input.secondary_down);
+            if looking {
+                if !self.fly_look_active {
+                    // Skip the activation frame so a pointer jump from a grab
+                    // or a button press cannot snap the view.
+                    self.fly_look_active = true;
+                    self.fly_look_skip = true;
+                }
+                if self.fly_look_skip {
+                    self.fly_look_skip = false;
+                } else {
+                    self.fly_look(input);
+                }
+            } else {
+                self.fly_look_active = false;
+            }
+            if input.primary_pressed && inside && !self.owns_pointer() {
+                self.press_start = Some(input.pointer);
+            }
+            if input.primary_released {
+                let click = self.press_start.take();
+                if let Some(point) = click {
+                    return Some(select_at(world, &viewport, point));
+                }
+            }
+            if input.secondary_released {
+                self.fly_look_active = false;
+            }
+            return None;
+        }
+
+        if input.wheel.y.abs() > 0.01 && inside {
             // Positive wheel is scroll-down on the platforms winit reports,
             // so scrolling down zooms out.
             self.orbit.distance = (self.orbit.distance
                 * if input.wheel.y > 0.0 { 1.1 } else { 0.9 })
             .clamp(0.5, 200.0);
         }
-        if input.primary_pressed && !over_window && viewport.contains(input.pointer) {
+        if input.primary_pressed && inside {
             self.press_start = Some(input.pointer);
         }
-        if input.secondary_pressed && !over_window && viewport.contains(input.pointer) {
+        if input.secondary_pressed && inside {
             self.orbit_drag = Some(input.pointer);
         }
         if input.primary_down {
@@ -479,6 +789,31 @@ fn select_at(world: &mut World, viewport: &UiRect, point: UiPoint) -> ViewportPi
     }
 }
 
+/// Horizontal right vector for a view direction.
+///
+/// Falls back to world `+Z` when looking straight up or down, where the
+/// cross product degenerates.
+fn horizontal_right(forward: Vector3<f32>) -> Vector3<f32> {
+    let right = forward.cross(Vector3::unit_y());
+    if right.magnitude2() < 1.0e-6 {
+        Vector3::unit_z()
+    } else {
+        right.normalize()
+    }
+}
+
+/// Requests a cursor grab through the engine events and keeps the resource in
+/// sync when the host owns one.
+fn set_cursor_grabbed(world: &mut World, grabbed: bool) {
+    if let Some(mut state) = world.get_resource_mut::<CursorGrabState>() {
+        state.0 = grabbed;
+    }
+    if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
+        events.push(EngineEvent::CursorGrabbed(grabbed));
+        events.push(EngineEvent::CursorVisible(!grabbed));
+    }
+}
+
 /// Builds a roll-free camera rotation for `direction`.
 ///
 /// The engine camera uses local `+X` as forward, `+Y` as up, and `+Z` as right
@@ -486,12 +821,7 @@ fn select_at(world: &mut World, viewport: &UiRect, point: UiPoint) -> ViewportPi
 /// world-up vector keeps the horizon level, unlike a shortest-arc rotation.
 fn look_rotation(direction: Vector3<f32>) -> cgmath::Quaternion<f32> {
     let forward = direction.normalize();
-    let mut right = forward.cross(Vector3::unit_y());
-    if right.magnitude2() < 1.0e-6 {
-        right = Vector3::unit_z();
-    } else {
-        right = right.normalize();
-    }
+    let right = horizontal_right(forward);
     let up = right.cross(forward).normalize();
     cgmath::Quaternion::from(cgmath::Matrix3::from_cols(forward, up, right))
 }
@@ -747,6 +1077,202 @@ mod tests {
         let rotation = look_rotation(direction);
         let forward = rotation * Vector3::unit_x();
         assert!((forward - direction).magnitude() < 1.0e-4);
+    }
+
+    fn viewport_world() -> World {
+        world_with_rect(UiRect::new(0.0, 0.0, 800.0, 600.0))
+    }
+
+    fn world_with_rect(rect: UiRect) -> World {
+        let mut world = World::new();
+        world.insert_resource(UiViewportRect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            valid: true,
+        });
+        world.insert_resource(DeltaTime(0.1));
+        world
+    }
+
+    fn fly_viewport(world: &mut World) -> SceneViewport {
+        let mut viewport = SceneViewport::default();
+        viewport.set_camera_mode(world, ViewportCameraMode::Fly);
+        viewport.fly = FlyCamera {
+            position: Point3::new(0.0, 2.0, 0.0),
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        viewport
+    }
+
+    fn viewport_input(pointer: UiPoint) -> UiInputState {
+        UiInputState {
+            pointer,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn toggling_the_mode_keeps_the_camera_pose() {
+        let mut world = World::new();
+        let mut viewport = SceneViewport::default();
+        let (start, start_rotation) = viewport.pose();
+
+        viewport.toggle_camera_mode(&mut world);
+        assert!(viewport.is_flying());
+        let (flying, flying_rotation) = viewport.pose();
+        assert!((flying - start).magnitude() < 1.0e-4);
+        assert!(
+            (flying_rotation * Vector3::unit_x() - start_rotation * Vector3::unit_x()).magnitude()
+                < 1.0e-4
+        );
+
+        viewport.toggle_camera_mode(&mut world);
+        assert!(!viewport.is_flying());
+        let (orbit, orbit_rotation) = viewport.pose();
+        assert!((orbit - start).magnitude() < 1.0e-4);
+        assert!(
+            (orbit_rotation * Vector3::unit_x() - start_rotation * Vector3::unit_x()).magnitude()
+                < 1.0e-4
+        );
+    }
+
+    #[test]
+    fn g_toggles_once_per_press_and_ignores_outside_hovers() {
+        let mut world = world_with_rect(UiRect::new(100.0, 100.0, 400.0, 300.0));
+        let mut viewport = SceneViewport::default();
+        let outside = viewport_input(UiPoint::new(10.0, 10.0));
+
+        let mut held = outside.clone();
+        held.keys_down = vec![UiKey::Character('g')];
+        viewport.handle_input(&mut world, &held);
+        assert!(!viewport.is_flying(), "outside hover must not enter fly");
+
+        // Release outside before pressing again inside the viewport.
+        viewport.handle_input(&mut world, &outside);
+        let inside = viewport_input(UiPoint::new(300.0, 250.0));
+        let mut held = inside.clone();
+        held.keys_down = vec![UiKey::Character('g')];
+        viewport.handle_input(&mut world, &held);
+        assert!(viewport.is_flying());
+
+        // Auto-repeat from the same held key must not toggle back.
+        viewport.handle_input(&mut world, &held);
+        assert!(viewport.is_flying());
+
+        viewport.handle_input(&mut world, &inside);
+        let mut held = inside;
+        held.keys_down = vec![UiKey::Character('g')];
+        viewport.handle_input(&mut world, &held);
+        assert!(!viewport.is_flying());
+    }
+
+    #[test]
+    fn wasd_moves_along_the_view_and_shift_boosts() {
+        let mut world = viewport_world();
+        let mut viewport = fly_viewport(&mut world);
+        let start = viewport.fly.position;
+
+        let mut input = viewport_input(UiPoint::new(400.0, 300.0));
+        input.keys_down = vec![UiKey::Character('w')];
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.fly.position.z - (start.z - 0.6)).abs() < 1.0e-4);
+        assert!((viewport.fly.position.x - start.x).abs() < 1.0e-4);
+        assert!((viewport.fly.position.y - start.y).abs() < 1.0e-4);
+
+        let after_walk = viewport.fly.position;
+        input.modifiers.shift = true;
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.fly.position.z - (after_walk.z - 1.8)).abs() < 1.0e-4);
+
+        let after_boost = viewport.fly.position;
+        input.keys_down = vec![UiKey::Character('d')];
+        input.modifiers.shift = false;
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.fly.position.x - (after_boost.x + 0.6)).abs() < 1.0e-4);
+
+        let after_strafe = viewport.fly.position;
+        input.keys_down = vec![UiKey::Character('e')];
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.fly.position.y - (after_strafe.y + 0.6)).abs() < 1.0e-4);
+    }
+
+    #[test]
+    fn mouse_look_rotates_the_free_camera() {
+        let mut world = viewport_world();
+        let mut viewport = fly_viewport(&mut world);
+        let start_yaw = viewport.fly.yaw;
+        let start_pitch = viewport.fly.pitch;
+
+        let mut input = viewport_input(UiPoint::new(400.0, 300.0));
+        input.pointer_delta = UiPoint::new(100.0, 20.0);
+        // The first look frame is skipped to absorb pointer jumps.
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.fly.yaw - start_yaw).abs() < 1.0e-6);
+
+        viewport.handle_input(&mut world, &input);
+        let sensitivity = viewport.controls.look_sensitivity;
+        assert!((viewport.fly.yaw - (start_yaw - 100.0 * sensitivity)).abs() < 1.0e-4);
+        assert!((viewport.fly.pitch - (start_pitch + 20.0 * sensitivity)).abs() < 1.0e-4);
+
+        // Pitch stays clamped.
+        input.pointer_delta = UiPoint::new(0.0, 100_000.0);
+        viewport.handle_input(&mut world, &input);
+        assert!(viewport.fly.pitch <= viewport.controls.pitch_limit + 1.0e-4);
+    }
+
+    #[test]
+    fn text_input_blocks_free_flight_movement() {
+        let mut world = viewport_world();
+        world.insert_resource(UiInputCapture {
+            text: true,
+            ..Default::default()
+        });
+        let mut viewport = fly_viewport(&mut world);
+        let start = viewport.fly.position;
+
+        let mut input = viewport_input(UiPoint::new(400.0, 300.0));
+        input.keys_down = vec![UiKey::Character('w'), UiKey::Character('g')];
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.fly.position - start).magnitude() < 1.0e-6);
+    }
+
+    #[test]
+    fn framing_in_free_flight_looks_at_the_target_and_orbits_it() {
+        let mut world = viewport_world();
+        let mut viewport = fly_viewport(&mut world);
+        viewport.fly.position = Point3::new(0.0, 2.0, 10.0);
+        let target = Point3::new(0.0, 1.0, 0.0);
+
+        viewport.frame_at(target, 1.0);
+        assert!((viewport.fly.position - target).magnitude() - 3.0 < 1.0e-4);
+        let expected = (target - viewport.fly.position).normalize();
+        assert!((viewport.fly.direction() - expected).magnitude() < 1.0e-4);
+
+        // The orbit pivot is the framed object, and switching modes keeps the
+        // camera where it is.
+        let framed = viewport.fly.position;
+        viewport.set_camera_mode(&mut world, ViewportCameraMode::Orbit);
+        assert!((viewport.orbit.target - target).magnitude() < 1.0e-4);
+        assert!((viewport.pose().0 - framed).magnitude() < 1.0e-4);
+    }
+
+    #[test]
+    fn wheel_scales_the_free_flight_speed() {
+        let mut world = viewport_world();
+        let mut viewport = fly_viewport(&mut world);
+        let start = viewport.controls.move_speed;
+
+        let mut input = viewport_input(UiPoint::new(400.0, 300.0));
+        input.wheel = UiPoint::new(0.0, 40.0);
+        viewport.handle_input(&mut world, &input);
+        assert!(viewport.controls.move_speed < start);
+
+        input.wheel = UiPoint::new(0.0, -40.0);
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.controls.move_speed - start).abs() < 1.0e-4);
     }
 
     fn test_scene(id: &str) -> SceneBuilder {

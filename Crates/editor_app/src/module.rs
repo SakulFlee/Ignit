@@ -332,7 +332,7 @@ impl UiSystem for EditorAppSystem {
 
         handle_shortcuts(world, &mut state, &input);
         ignit_ui::menu::update(world);
-        if input.key_pressed(UiKey::Escape) {
+        if input.key_pressed(UiKey::Escape) && !state.scene_view.is_flying() {
             set_modal_visible(world, HELP_SHORTCUTS, false);
             set_modal_visible(world, HELP_ABOUT, false);
         }
@@ -759,6 +759,7 @@ fn editor_menus() -> Vec<UiMenu> {
             items: vec![
                 UiMenuItem::action("Outliner", "view.outliner"),
                 UiMenuItem::action("Inspector", "view.inspector"),
+                UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
                 UiMenuItem::submenu(
                     "Debug Panels",
                     vec![
@@ -941,7 +942,11 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
                 ("Delete", "Delete the selected item"),
                 ("F", "Focus the selected scene entity"),
-                ("Esc", "Close menus and dialogs"),
+                (
+                    "G",
+                    "Toggle the free-flight scene camera (WASD/QE, Shift boost)",
+                ),
+                ("Esc", "Leave free-flight, close menus and dialogs"),
             ],
         ))
         .child(help_dialog(
@@ -1239,6 +1244,12 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         }
         "view.outliner" => focus_dock_window(world, OUTLINER),
         "view.inspector" => focus_dock_window(world, INSPECTOR),
+        "view.fly" => {
+            if matches!(active_center(world), CenterDocument::Scene { .. }) {
+                state.scene_view.toggle_camera_mode(world);
+                state.status = camera_mode_status(&state.scene_view);
+            }
+        }
         "view.performance" => toggle_debug_panel(world, state, 0),
         "view.console" => toggle_debug_panel(world, state, 1),
         "view.rendering" => toggle_debug_panel(world, state, 2),
@@ -1608,6 +1619,7 @@ fn viewport_rect(world: &World) -> UiRect {
 fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
     match active_center(world) {
         CenterDocument::Scene { .. } => {
+            let mode = state.scene_view.mode;
             if let Some(pick) = state.scene_view.handle_input(world, input) {
                 state.inspector_signature.clear();
                 state.status = match pick {
@@ -1615,9 +1627,21 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
                     ViewportPick::Empty => "Cleared selection".to_string(),
                 };
             }
+            if state.scene_view.mode != mode {
+                state.status = camera_mode_status(&state.scene_view);
+            }
         }
         CenterDocument::Ui { .. } => handle_ui_input(world, state, input),
         CenterDocument::None => {}
+    }
+}
+
+/// Status line describing the active viewport camera mode.
+fn camera_mode_status(view: &SceneViewport) -> String {
+    if view.is_flying() {
+        "Free-flight camera · WASD/QE move · Shift boost · G or Esc to orbit".to_string()
+    } else {
+        "Orbit camera · G for free-flight".to_string()
     }
 }
 
@@ -1967,6 +1991,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
             install_docked_debug_state(world);
         }
     } else {
+        state.scene_view.exit_free_flight(world);
         if let Some(camera) = state.saved_camera {
             world.insert_resource(ActiveCamera(camera));
             if let Some(aspect) = state.saved_camera_aspect {
