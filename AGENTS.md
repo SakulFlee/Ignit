@@ -388,7 +388,7 @@ GitLab runs CI for merge requests and releases. The Forgejo workflows are remove
 
 All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup. The extra gates that are easy to miss locally are `bash .ci/check-ui-f16.sh`, `bash .ci/test-templates.sh`, `bash .ci/generate-crate-readmes.sh --check`, the `ignit` physics feature matrix, and `.ci/smart-test.mjs --dry-run`.
 
-The Linux merge-request jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-build:latest` (a lean Rust image). Release jobs that need the arm64 sysroot, mingw, the JDK, or LLVM run from `registry.gitlab.com/ignit-gfx/ignit/ci-release:latest`, which is built from the lean image. Both images are rebuilt manually from a web pipeline (`.gitlab/image.yml`) so a merge request cannot replace the tags other jobs run from; rebuild them before merging a `.ci/Dockerfile` change, then retry the jobs that pulled the old images. macOS jobs use `saas-macos-medium-m1` with `macos-26-xcode-26` and install Rust themselves. Windows x86_64 runs on `saas-windows-medium-amd64` with MSVC and a static CRT; Windows ARM64 cross-compiles with `cargo-xwin` on the release image.
+The Linux merge-request jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-build:latest` (a lean Rust image). Release jobs that need the arm64 sysroot, mingw, the JDK, or LLVM run from `registry.gitlab.com/ignit-gfx/ignit/ci-release:latest`, which is built from the lean image. Both images are rebuilt manually from a web pipeline (`.gitlab/image.yml`) so a merge request cannot replace the tags other jobs run from; rebuild them before merging a `.ci/Dockerfile` or `.ci/Dockerfile.release` change, then retry the jobs that pulled the old images. macOS jobs use `saas-macos-medium-m1` with `macos-26-xcode-26` and install Rust themselves. Windows x86_64 runs on `saas-windows-medium-amd64` with MSVC and a static CRT; Windows ARM64 cross-compiles with `cargo-xwin` on the release image.
 
 ### Release artifacts
 
@@ -528,6 +528,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `.gitlab/publish.yml` | crates.io dry-run gate and automatic publish. |
 | `.ci/smart-test.mjs` | Changed-crate test selection, JUnit report, and MR summary. |
 | `.ci/publish-crates.sh` | Workspace dry-run and resumable crates.io publishing. |
+| `.ci/Dockerfile`, `.ci/Dockerfile.release` | Lean merge-request image and the release image built from it. |
 | `.ci/release/` | Desktop staging, archiving, Android, iOS, and release validation scripts. |
 | `.github/workflows/release.yml` | GitHub release entry point (calls `release-github.yml`). |
 | `.github/workflows/release-github.yml` | GitHub release build, packaging, macOS desktop build, iOS simulator check, and publish workflow. |

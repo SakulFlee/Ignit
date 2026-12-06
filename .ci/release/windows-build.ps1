@@ -8,7 +8,12 @@ $ErrorActionPreference = "Stop"
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile "rustup-init.exe"
     .\rustup-init.exe -y --profile minimal --default-toolchain 1.100.1
-    $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+    $cargoBin = if ($env:CARGO_HOME) {
+        Join-Path $env:CARGO_HOME "bin"
+    } else {
+        Join-Path $env:USERPROFILE ".cargo\bin"
+    }
+    $env:Path = "$cargoBin;$env:Path"
 }
 
 rustup target add $Target
