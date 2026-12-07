@@ -38,9 +38,13 @@ test:smart:
       paths:
         - target
   script:
-    - node .ci/smart-test.mjs
-  after_script:
-    - sccache --show-stats || true
+    # Keep the stats in the same shell so they reach the sccache server that
+    # the build used; after_script starts after that server is torn down.
+    - |
+      status=0
+      node .ci/smart-test.mjs || status=$?
+      sccache --show-stats || true
+      exit "$status"
   artifacts:
     when: always
     expire_in: 1 week
