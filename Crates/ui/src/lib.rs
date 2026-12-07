@@ -34,8 +34,10 @@ pub use builder::{UiBuilder, UiHandle};
 pub use clipboard::{UiClipboard, UiClipboardResource, UiMemoryClipboard};
 pub use debug::{UiDebugSettings, UiTextStats};
 pub use dock::{
-    UiDockAxis, UiDockLayout, UiDockNode, UiDockRegion, UiDockRegions, UiDockSide, UiDockSplitter,
-    UiDockState, UiDockTabbed, UiDocked, UiViewportRect, window_at,
+    FLOATING_VIEWPORT_BODY, FLOATING_VIEWPORT_WINDOW, SCENE_VIEWPORT_TEXTURE, UiDockAxis,
+    UiDockLayout, UiDockNode, UiDockRegion, UiDockRegions, UiDockSide, UiDockSplitter, UiDockState,
+    UiDockTabbed, UiDockViewportPlacement, UiDocked, UiViewportMode, UiViewportRect,
+    VIEWPORT_WINDOW, is_viewport_window, publish_floating_viewport, window_at,
 };
 pub use document::{
     UI_DOCUMENT_VERSION, UiDocument, UiDocumentEntry, UiDocumentNode, UiDocumentRegistry,
@@ -77,8 +79,9 @@ pub use style::{
     UiTheme, UiThemes,
 };
 pub use widgets::{
-    MIN_FLOATING_WINDOW_HEIGHT, MIN_FLOATING_WINDOW_WIDTH, UiGraphSeries, UiGraphStyle, UiWidget,
-    UiWidgetSpec, UiWindowOrder, append_widget_commands, update_widgets,
+    FLOATING_WINDOW_TITLE_HEIGHT, MIN_FLOATING_WINDOW_HEIGHT, MIN_FLOATING_WINDOW_WIDTH,
+    UiGraphSeries, UiGraphStyle, UiWidget, UiWidgetSpec, UiWindowOrder, append_widget_commands,
+    update_widgets,
 };
 
 use std::time::Instant;
@@ -303,4 +306,52 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
     world.insert_resource(stats);
     let _ = (style_nodes, draw_ms, start);
     stats
+}
+
+/// Moves a UI node under another node.
+///
+/// Editors use this to keep overlay nodes inside a floating viewport while the
+/// viewport is detached from the dock tree. A missing target leaves the node
+/// where it is.
+pub fn reparent(world: &mut World, id: &UiId, parent: &UiId) {
+    let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(id))
+    else {
+        return;
+    };
+    let Some(new_parent) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(parent))
+    else {
+        return;
+    };
+    let old_parent = world.get_component_store::<UiNode>().and_then(|store| {
+        store
+            .get_component(entity.index)
+            .and_then(|node| node.parent)
+    });
+    if old_parent == Some(new_parent) {
+        return;
+    }
+    if let Some(store) = world.get_component_store_mut::<UiNode>() {
+        let store = store.get_mut_store();
+        if let Some(old) = old_parent
+            && let Some(parent) = store.get_component_mut(old.index)
+        {
+            parent.children.retain(|child| *child != entity);
+        }
+        if let Some(node) = store.get_component_mut(entity.index) {
+            node.parent = Some(new_parent);
+        }
+        if let Some(parent) = store.get_component_mut(new_parent.index)
+            && !parent.children.contains(&entity)
+        {
+            parent.children.push(entity);
+        }
+    }
+    if let Some(store) = world.get_component_store_mut::<UiDirty>() {
+        let store = store.get_mut_store();
+        store.attach(entity.index, UiDirty::LAYOUT | UiDirty::PAINT);
+    }
 }

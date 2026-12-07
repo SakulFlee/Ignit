@@ -1,0 +1,28 @@
+(
+    root: Split(
+        axis: Horizontal,
+        ratio: 0.2,
+        first: Leaf(
+            window: Some("editor_app_outliner"),
+        ),
+        second: Split(
+            axis: Horizontal,
+            ratio: 0.77100205,
+            first: Tabs(
+                active: 1,
+                tabs: [
+                    "debug_next_perf_window",
+                    "__ignit_viewport",
+                ],
+            ),
+            second: Tabs(
+                active: 0,
+                tabs: [
+                    "editor_app_inspector",
+                ],
+            ),
+        ),
+    ),
+    minimum: 140.0,
+    viewport_mode: Docked,
+)

@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 use bytemuck::{Pod, Zeroable};
 use ignit_app::{LayerRenderer, OverlaySubmission, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{Entity, World};
+use ignit_ecs_bridge::SceneTargetSurface;
 use ignit_ui::{
-    UiComputed, UiDebugSettings, UiDrawCommand, UiDrawList, UiFocusState, UiInteraction, UiNode,
-    UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView,
+    SCENE_VIEWPORT_TEXTURE, UiComputed, UiDebugSettings, UiDrawCommand, UiDrawList, UiFocusState,
+    UiInteraction, UiNode, UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView,
 };
 use ignit_ui_text::{GlyphAtlas, TextEngine};
 use wgpu::{
@@ -492,6 +493,19 @@ impl UiRenderer {
             .map(|settings| *settings)
             .unwrap_or_default();
         let mut text_outlines = Vec::new();
+        let scene_uv = world
+            .get_resource::<SceneTargetSurface>()
+            .and_then(|target| {
+                let width = target.width as f32;
+                let height = target.height as f32;
+                let [x, y, w, h] = target.source;
+                (width > 0.0 && height > 0.0 && w > 0.0 && h > 0.0).then_some([
+                    x / width,
+                    y / height,
+                    (x + w) / width,
+                    (y + h) / height,
+                ])
+            });
         for command in &draw.commands {
             self.push_command(
                 &mut vertices,
@@ -501,6 +515,7 @@ impl UiRenderer {
                 world,
                 debug.enabled && debug.text_quads,
                 &mut text_outlines,
+                scene_uv,
             );
         }
         self.push_debug_overlays(&mut vertices, &mut batches, world, debug, &text_outlines);
@@ -679,6 +694,7 @@ impl UiRenderer {
         world: &World,
         collect_text_outlines: bool,
         text_outlines: &mut Vec<UiRect>,
+        scene_uv: Option<[f32; 4]>,
     ) {
         match command {
             UiDrawCommand::Shadow {
@@ -794,12 +810,17 @@ impl UiRenderer {
                     .filter(|id| self.image_bind_groups.contains_key(id))
                     .map(|id| UiTextureRef::Image(*id))
                     .unwrap_or(UiTextureRef::White);
+                let uv = if texture == SCENE_VIEWPORT_TEXTURE {
+                    scene_uv.unwrap_or(*uv)
+                } else {
+                    *uv
+                };
                 push_quad(
                     vertices,
                     batches,
                     rect,
                     *tint,
-                    *uv,
+                    uv,
                     [0.0, 2.0, rect.width, rect.height],
                     [0.0; 2],
                     clip.map(|clip| transform_rect(clip, scale, origin)),
@@ -936,6 +957,8 @@ impl UiRenderer {
 pub struct UiLayerRenderer {
     pub renderer: UiRenderer,
     pub text: Arc<Mutex<TextEngine>>,
+    scene_texture: Option<u64>,
+    scene_revision: u64,
 }
 
 impl UiLayerRenderer {
@@ -953,6 +976,8 @@ impl UiLayerRenderer {
         Self {
             renderer: UiRenderer::new_with_atlas_size(device, queue, format, atlas_page_size),
             text,
+            scene_texture: None,
+            scene_revision: u64::MAX,
         }
     }
 }
@@ -989,6 +1014,7 @@ impl LayerRenderer for UiLayerRenderer {
     }
 
     fn render_main_submit(&mut self, ctx: RenderOverlayContext) -> Vec<wgpu::CommandBuffer> {
+        self.sync_scene_texture(ctx.device, ctx.ecs);
         let Some(draw) = ctx.ecs.get_resource::<UiDrawList>() else {
             return Vec::new();
         };
@@ -1014,6 +1040,27 @@ impl LayerRenderer for UiLayerRenderer {
 }
 
 impl UiLayerRenderer {
+    /// Keeps the reserved scene-viewport texture registered with the UI
+    /// renderer when the runtime publishes (or drops) its offscreen target.
+    fn sync_scene_texture(&mut self, device: &Device, world: &World) {
+        let target = world.get_resource::<SceneTargetSurface>();
+        let revision = target.as_ref().map_or(u64::MAX, |target| target.revision);
+        if revision == self.scene_revision {
+            return;
+        }
+        if let Some(id) = self.scene_texture.take() {
+            self.renderer.unregister_texture(id);
+        }
+        self.scene_texture = target
+            .as_ref()
+            .and_then(|target| target.view.clone())
+            .map(|view| {
+                self.renderer
+                    .register_texture(device, SCENE_VIEWPORT_TEXTURE, view)
+            });
+        self.scene_revision = revision;
+    }
+
     /// Records the UI pass into `encoder`.
     ///
     /// Main-submit overlays record after every main-encoder layer, including

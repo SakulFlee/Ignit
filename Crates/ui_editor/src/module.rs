@@ -17,9 +17,10 @@ use ignit_editor::{
     EditorProject, EditorShell, PropertyDescriptor, PropertyKind, PropertyValue, Selection,
 };
 use ignit_ui::{
-    UiBuilder, UiColor, UiDimension, UiDirty, UiDockState, UiDocument, UiDocumentNode, UiEvent,
-    UiForest, UiHandle, UiInputCapture, UiInputState, UiKey, UiLayout, UiNode, UiPoint, UiRect,
-    UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect, UiWidget, UiWidgetSpec,
+    FLOATING_VIEWPORT_BODY, UiBuilder, UiColor, UiDimension, UiDirty, UiDockState, UiDocument,
+    UiDocumentNode, UiEvent, UiForest, UiHandle, UiId, UiInputCapture, UiInputState, UiKey,
+    UiLayout, UiNode, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView,
+    UiViewportRect, UiWidget, UiWidgetSpec,
 };
 use ignit_world_environment::WorldEnvironmentDescriptor;
 
@@ -284,6 +285,7 @@ impl UiSystem for EditorUiSystem {
         check_hot_reload(world, &mut state);
         handle_canvas(world, &mut state, &input);
 
+        hide_floating_scene_body(world);
         update_preview_view(world, &state);
         refresh_preview(world, &mut state);
         sync_panel_headers(world);
@@ -599,11 +601,24 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
     }
 }
 
+fn toggle_viewport(world: &mut World, state: &mut EditorUiState) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    dock.toggle_viewport();
+    state.status = if dock.viewport_open() {
+        "Viewport opened".to_string()
+    } else {
+        "Viewport closed".to_string()
+    };
+}
+
 fn handle_toolbar(world: &mut World, state: &mut EditorUiState, id: &str) {
     match id {
         "toolbar_save" => save_document(world, state),
         "toolbar_open" => set_open_dialog(world, state, true),
         "toolbar_close" => close_document(world, state),
+        "toolbar_viewport" => toggle_viewport(world, state),
         "toolbar_undo" => undo(world, state),
         "toolbar_redo" => redo(world, state),
         "toolbar_add" => run_command(world, state, EditorCommand::AddItem),
@@ -910,10 +925,11 @@ fn handle_canvas(world: &mut World, state: &mut EditorUiState, input: &UiInputSt
         .get_resource::<UiViewportRect>()
         .map(|viewport| *viewport)
         .unwrap_or_default();
-    let window = window_logical_size(world);
-    let viewport = viewport
-        .rect()
-        .unwrap_or(UiRect::new(0.0, 0.0, window.0, window.1));
+    let Some(viewport) = viewport.rect() else {
+        state.pan_drag = None;
+        state.canvas_drag = None;
+        return;
+    };
     let canvas = canvas_rect(viewport);
     if ignit_ui::window_at(world, input.pointer).is_some() {
         if input.primary_released {
@@ -1047,6 +1063,21 @@ fn refresh_preview(world: &mut World, state: &mut EditorUiState) {
     }
 }
 
+/// The UI editor never renders a 3D scene, so the floating viewport window's
+/// scene image stays hidden while the preview root paints over its body.
+fn hide_floating_scene_body(world: &mut World) {
+    if let Some(handle) = UiHandle::find(world, &UiId::from(FLOATING_VIEWPORT_BODY)) {
+        let current = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(handle.entity.index)
+                .and_then(|style| style.visible)
+        });
+        if current != Some(false) {
+            handle.set_visible(world, false);
+        }
+    }
+}
+
 fn update_preview_view(world: &mut World, state: &EditorUiState) {
     if state.play_mode {
         let (width, height) = window_logical_size(world);
@@ -1079,10 +1110,16 @@ fn update_preview_view(world: &mut World, state: &EditorUiState) {
         .get_resource::<UiViewportRect>()
         .map(|viewport| *viewport)
         .unwrap_or_default();
-    let window = window_logical_size(world);
-    let viewport = viewport
-        .rect()
-        .unwrap_or(UiRect::new(0.0, 0.0, window.0, window.1));
+    let Some(viewport) = viewport.rect() else {
+        for root in &state.preview_roots {
+            if let Some(store) = world.get_component_store_mut::<UiView>()
+                && let Some(view) = store.get_mut_store().get_component_mut(root.index)
+            {
+                view.visible = false;
+            }
+        }
+        return;
+    };
     let canvas = canvas_rect(viewport);
     let next = preview_view(canvas, &preview);
     for root in &state.preview_roots {
@@ -1942,8 +1979,13 @@ mod tests {
     fn preview_materializes_and_hit_tests_use_layout_coordinates() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        install_dock_state(&mut dock, None);
+        world.insert_resource(dock);
         let root = chrome::build_editor_root(1200.0, 800.0);
         UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
 
         let mut shell = EditorShell::new();
         let document = starter_document(None);
@@ -1968,7 +2010,6 @@ mod tests {
             ..Default::default()
         };
         update_preview_view(&mut world, &state);
-        let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);
         ignit_ui::update(&mut world, &mut text);
 

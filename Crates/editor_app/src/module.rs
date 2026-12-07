@@ -14,11 +14,11 @@ use ignit_editor::{
 use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape};
 use ignit_scene_editor::{SceneEditorDocument, SceneViewport, ViewportPick};
 use ignit_ui::{
-    UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode, UiDockSide, UiDockState,
-    UiDocument, UiDocumentNode, UiEdges, UiEvent, UiForest, UiFrameInput, UiHandle, UiId,
-    UiInputCapture, UiInputState, UiKey, UiLayout, UiMenu, UiMenuBar, UiMenuItem, UiNotification,
-    UiNotificationSeverity, UiNotifications, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle,
-    UiThemes, UiView, UiViewportRect,
+    FLOATING_VIEWPORT_BODY, UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode,
+    UiDockSide, UiDockState, UiDocument, UiDocumentNode, UiEdges, UiEvent, UiForest, UiFrameInput,
+    UiHandle, UiId, UiInputCapture, UiInputState, UiKey, UiLayout, UiMenu, UiMenuBar, UiMenuItem,
+    UiNotification, UiNotificationSeverity, UiNotifications, UiPoint, UiRect, UiSize, UiStyle,
+    UiText, UiTextStyle, UiThemes, UiView, UiViewportRect,
 };
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
@@ -176,6 +176,7 @@ impl Module for EditorAppModule {
         let debug_docked = self.settings.manage_debug_ui && debug_panels_present(ecs);
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
             dock.enabled = self.settings.start_visible;
+            dock.floating_viewport = true;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
             dock.top_inset = 44.0;
@@ -757,6 +758,8 @@ fn editor_menus() -> Vec<UiMenu> {
         UiMenu {
             title: "View".to_string(),
             items: vec![
+                UiMenuItem::action("Viewport", "view.viewport"),
+                UiMenuItem::action("Float Viewport", "view.viewport_float"),
                 UiMenuItem::action("Outliner", "view.outliner"),
                 UiMenuItem::action("Inspector", "view.inspector"),
                 UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
@@ -1242,6 +1245,8 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
                 state.status = "Focused selection".to_string();
             }
         }
+        "view.viewport" => toggle_viewport(world, state),
+        "view.viewport_float" => toggle_floating_viewport(world, state),
         "view.outliner" => focus_dock_window(world, OUTLINER),
         "view.inspector" => focus_dock_window(world, INSPECTOR),
         "view.fly" => {
@@ -1259,6 +1264,39 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.help.about" => open_help(world, state, HELP_ABOUT),
         _ => {}
     }
+}
+
+fn toggle_viewport(world: &mut World, state: &mut EditorAppState) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    dock.toggle_viewport();
+    let open = dock.viewport_open();
+    let floating = dock.viewport_floating();
+    drop(dock);
+    state.status = match (open, floating) {
+        (false, _) => "Closed Viewport".to_string(),
+        (true, true) => "Floating Viewport".to_string(),
+        (true, false) => "Opened Viewport".to_string(),
+    };
+}
+
+fn toggle_floating_viewport(world: &mut World, state: &mut EditorAppState) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    let rect = dock
+        .viewport
+        .rect()
+        .unwrap_or(UiRect::new(80.0, 80.0, 720.0, 480.0));
+    dock.toggle_floating_viewport(rect);
+    let floating = dock.viewport_floating();
+    drop(dock);
+    state.status = if floating {
+        "Floating Viewport".to_string()
+    } else {
+        "Docked Viewport".to_string()
+    };
 }
 
 fn focus_dock_window(world: &mut World, window: &str) {
@@ -1535,6 +1573,7 @@ fn active_ui(world: &World) -> Option<UiDocument> {
 fn sync_center(world: &mut World, state: &mut EditorAppState) {
     match active_center(world) {
         CenterDocument::Scene { revision } => {
+            set_floating_scene_visible(world, true);
             clear_ui_preview(world, state);
             if state.scene_view.revision() != revision
                 && let Some(scene) = active_scene(world)
@@ -1545,6 +1584,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             state.scene_view.update_marker(world, SELECTION_MARKER);
         }
         CenterDocument::Ui { revision } => {
+            set_floating_scene_visible(world, false);
             state.scene_view.hide_content(world);
             hide_marker(world);
             if revision != state.ui_revision
@@ -1556,9 +1596,28 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             }
         }
         CenterDocument::None => {
+            set_floating_scene_visible(world, false);
             clear_ui_preview(world, state);
             state.scene_view.clear(world);
             hide_marker(world);
+        }
+    }
+}
+
+/// Shows or hides the offscreen scene image inside the floating viewport.
+///
+/// The floating window is also the UI-document centre, where the preview root
+/// paints over it; hiding the scene image avoids a stale 3D frame behind the
+/// preview.
+fn set_floating_scene_visible(world: &mut World, visible: bool) {
+    if let Some(handle) = UiHandle::find(world, &UiId::from(FLOATING_VIEWPORT_BODY)) {
+        let current = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(handle.entity.index)
+                .and_then(|style| style.visible)
+        });
+        if current != Some(visible) {
+            handle.set_visible(world, visible);
         }
     }
 }
@@ -1584,11 +1643,22 @@ fn apply_ui_views(world: &mut World, state: &EditorAppState) {
     if state.ui_roots.is_empty() {
         return;
     }
+    let Some(viewport) = viewport_rect(world) else {
+        for root in &state.ui_roots {
+            if let Some(store) = world.get_component_store_mut::<UiView>()
+                && let Some(current) = store.get_mut_store().get_component_mut(root.index)
+            {
+                current.visible = false;
+            }
+        }
+        return;
+    };
     let preview = world
         .get_resource::<EditorShell>()
         .map(|shell| *shell.preview())
         .unwrap_or_default();
-    let view = canvas::preview_view(viewport_rect(world), &preview);
+    let mut view = canvas::preview_view(viewport, &preview);
+    view.visible = true;
     for root in &state.ui_roots {
         if let Some(store) = world.get_component_store_mut::<UiView>()
             && let Some(current) = store.get_mut_store().get_component_mut(root.index)
@@ -1607,13 +1677,31 @@ fn clear_ui_preview(world: &mut World, state: &mut EditorAppState) {
     state.ui_revision = u64::MAX;
 }
 
-fn viewport_rect(world: &World) -> UiRect {
-    world
+fn viewport_rect(world: &World) -> Option<UiRect> {
+    let hidden = world.get_resource::<UiDockState>().is_some_and(|dock| {
+        if !dock.enabled {
+            return false;
+        }
+        match dock.layout.viewport_mode {
+            ignit_ui::UiViewportMode::Docked => !dock.layout.viewport_active(),
+            ignit_ui::UiViewportMode::Floating { .. } => false,
+            ignit_ui::UiViewportMode::Closed => true,
+        }
+    });
+    if hidden {
+        return None;
+    }
+    let docking = world
+        .get_resource::<UiDockState>()
+        .is_some_and(|dock| dock.enabled);
+    let rect = world
         .get_resource::<UiViewportRect>()
         .map(|viewport| *viewport)
-        .unwrap_or_default()
-        .rect()
-        .unwrap_or_else(|| UiRect::new(0.0, 0.0, 1440.0, 900.0))
+        .and_then(|viewport| viewport.rect());
+    if rect.is_none() && docking {
+        return None;
+    }
+    rect.or(Some(UiRect::new(0.0, 0.0, 1440.0, 900.0)))
 }
 
 fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
@@ -1646,7 +1734,11 @@ fn camera_mode_status(view: &SceneViewport) -> String {
 }
 
 fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
-    let viewport = viewport_rect(world);
+    let Some(viewport) = viewport_rect(world) else {
+        state.ui_pan = None;
+        state.ui_drag = None;
+        return;
+    };
     if !viewport.contains(input.pointer) {
         if input.primary_released {
             state.ui_pan = None;
@@ -2215,7 +2307,8 @@ mod tests {
 
         let dock = world.get_resource::<UiDockState>().unwrap();
         assert!(!dock.layout.contains(&panel));
-        assert!(dock.layout.has_viewport());
+        assert!(!dock.layout.has_viewport());
+        assert_eq!(dock.layout.viewport_mode, ignit_ui::UiViewportMode::Closed);
         let debug = world
             .get_resource::<ignit_debug_ui::state::DebugUiState>()
             .unwrap();
@@ -2355,6 +2448,87 @@ mod tests {
         let dock = world.get_resource::<UiDockState>().unwrap();
         assert!(!dock.layout.contains(&performance));
         assert!(dock.layout.has_viewport());
+    }
+
+    #[test]
+    fn view_menu_exposes_the_viewport_toggle() {
+        let menus = editor_menus();
+        let view = menus
+            .iter()
+            .find(|menu| menu.title == "View")
+            .expect("View menu");
+        assert!(view.items.iter().any(
+            |item| item.label == "Viewport" && item.action.as_deref() == Some("view.viewport")
+        ));
+        assert!(view.items.iter().any(|item| item.label == "Float Viewport"
+            && item.action.as_deref() == Some("view.viewport_float")));
+    }
+
+    #[test]
+    fn floating_the_viewport_toggles_docked_and_floating() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.floating_viewport = true;
+        dock.layout = default_layout();
+        world.insert_resource(dock);
+        let mut state = EditorAppState::default();
+
+        toggle_floating_viewport(&mut world, &mut state);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(dock.viewport_floating());
+        assert!(!dock.layout.has_viewport());
+        drop(dock);
+
+        toggle_floating_viewport(&mut world, &mut state);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(!dock.viewport_floating());
+        assert!(dock.layout.has_viewport());
+    }
+
+    #[test]
+    fn closing_and_reopening_the_viewport_updates_the_dock_layout() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.floating_viewport = true;
+        dock.layout = default_layout();
+        world.insert_resource(dock);
+        let mut state = EditorAppState::default();
+
+        toggle_viewport(&mut world, &mut state);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(!dock.layout.has_viewport());
+        assert_eq!(dock.layout.viewport_mode, ignit_ui::UiViewportMode::Closed);
+        drop(dock);
+
+        toggle_viewport(&mut world, &mut state);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(dock.layout.has_viewport());
+        assert_eq!(dock.layout.viewport_mode, ignit_ui::UiViewportMode::Docked);
+    }
+
+    #[test]
+    fn a_closed_viewport_has_no_preview_rect() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout.viewport_mode = ignit_ui::UiViewportMode::Closed;
+        dock.regions.leaves.push(ignit_ui::UiDockRegion {
+            path: Vec::new(),
+            rect: UiRect::new(0.0, 0.0, 100.0, 100.0),
+            tabs: Vec::new(),
+            active: 0,
+            is_viewport: false,
+            viewport_active: false,
+        });
+        world.insert_resource(dock);
+        world.insert_resource(UiViewportRect::default());
+
+        assert!(viewport_rect(&world).is_none());
     }
 
     #[test]

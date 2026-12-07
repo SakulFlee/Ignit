@@ -647,6 +647,9 @@ pub struct Renderer {
     resolution: Vector2<u32>,
     /// Surface rectangle reserved for the scene, when docked panels shrink it.
     scene_viewport: Option<SceneViewportRect>,
+    /// Whether the 3D scene passes should run. When false the target is cleared
+    /// to `viewport_background` and only overlays are recorded.
+    scene_visible: bool,
     /// Colour used outside the scene viewport.
     viewport_background: [f32; 4],
     render_graph: RenderGraph<ScenePass>,
@@ -1005,6 +1008,7 @@ impl Renderer {
             surface_resolution: resolution,
             resolution,
             scene_viewport: None,
+            scene_visible: true,
             viewport_background: [0.0, 0.0, 0.0, 1.0],
             render_graph: RenderGraph::default(),
             texture_pool: TexturePool::new(3),
@@ -1129,6 +1133,18 @@ impl Renderer {
 
     pub fn scene_viewport(&self) -> Option<SceneViewportRect> {
         self.scene_viewport
+    }
+
+    /// Enables or disables the 3D scene passes for the next frame.
+    ///
+    /// A hidden scene still clears the target to [`Self::viewport_background`]
+    /// and records overlay callbacks, so UI and debug overlays keep working.
+    pub fn set_scene_visible(&mut self, visible: bool) {
+        self.scene_visible = visible;
+    }
+
+    pub fn scene_visible(&self) -> bool {
+        self.scene_visible
     }
 
     /// Linear RGBA background used outside an inset scene viewport.
@@ -1388,6 +1404,34 @@ impl Renderer {
     ) {
         self.render_internal(
             target_view,
+            None,
+            scene,
+            device,
+            queue,
+            cull,
+            dirty_set,
+            overlay,
+            None,
+        );
+    }
+
+    /// Renders the scene into `scene_target` and clears `output_target` for the
+    /// overlays when the two differ.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to(
+        &mut self,
+        scene_target: &TextureView,
+        output_target: Option<&TextureView>,
+        scene: &RenderScene,
+        device: &Device,
+        queue: &Queue,
+        cull: Option<&CullResources>,
+        dirty_set: &std::collections::HashSet<u32>,
+        overlay: Option<&mut OverlayCallback<'_>>,
+    ) {
+        self.render_internal(
+            scene_target,
+            output_target,
             scene,
             device,
             queue,
@@ -1414,6 +1458,34 @@ impl Renderer {
     ) {
         self.render_internal(
             target_view,
+            None,
+            scene,
+            device,
+            queue,
+            cull,
+            dirty_set,
+            overlay,
+            compute,
+        );
+    }
+
+    /// Offscreen variant of [`Self::render_with_compute`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_compute_to(
+        &mut self,
+        scene_target: &TextureView,
+        output_target: Option<&TextureView>,
+        scene: &RenderScene,
+        device: &Device,
+        queue: &Queue,
+        cull: Option<&CullResources>,
+        dirty_set: &std::collections::HashSet<u32>,
+        overlay: Option<&mut OverlayCallback<'_>>,
+        compute: Option<&mut ComputeCallback<'_>>,
+    ) {
+        self.render_internal(
+            scene_target,
+            output_target,
             scene,
             device,
             queue,
@@ -1428,6 +1500,7 @@ impl Renderer {
     fn render_internal(
         &mut self,
         target_view: &TextureView,
+        output_view: Option<&TextureView>,
         scene: &RenderScene,
         device: &Device,
         queue: &Queue,
@@ -1440,6 +1513,43 @@ impl Renderer {
         let render_start = Instant::now();
 
         self.frame_index = self.frame_index.wrapping_add(1);
+
+        if !self.scene_visible {
+            let clear = SurfaceComposite::new(None, self.viewport_background).clear();
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Ignit::Render::HiddenScene"),
+            });
+            if let Some(compute) = compute {
+                compute(&mut encoder);
+            }
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Ignit::Render::HiddenSceneClear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            let overlay_commands = if let Some(overlay) = overlay {
+                overlay(&mut encoder, None)
+            } else {
+                Vec::new()
+            };
+            self.prev_cpu_timings = RendererCpuTimings::default();
+            queue.submit(std::iter::once(encoder.finish()).chain(overlay_commands));
+            return;
+        }
+
         self.texture_pool.begin_frame(self.frame_index);
         let volumetric_range = scene
             .volumetrics
@@ -2174,6 +2284,25 @@ impl Renderer {
         // Depth is recorded at the internal render resolution, so it can only
         // be attached to the final target when no upscaling is in the way.
         let overlay_depth = (self.resolution == self.surface_resolution).then_some(&depth.view);
+        if let Some(output) = output_view {
+            let clear = SurfaceComposite::new(None, self.viewport_background).clear();
+            let _pass = command_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Ignit::Render::OutputClear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
         let overlay_commands = if let Some(overlay) = overlay {
             overlay(&mut command_encoder, overlay_depth)
         } else {
@@ -2920,6 +3049,59 @@ mod tests {
             &queue,
         );
         renderer.enable_shadows(&device, &queue, 4, 256);
+    }
+
+    #[test]
+    fn renderer_hidden_scene_still_records_overlays() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::new(
+            TextureFormat::Bgra8UnormSrgb,
+            Vector2::new(320, 180),
+            &device,
+            &queue,
+        );
+        let make_view = |label: &str| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: 320,
+                        height: 180,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: TextureFormat::Bgra8UnormSrgb,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let scene_target = make_view("Renderer hidden scene target");
+        let output = make_view("Renderer hidden output");
+        renderer.set_scene_visible(false);
+        assert!(!renderer.scene_visible());
+
+        let called = std::cell::Cell::new(false);
+        let mut overlay = |_encoder: &mut wgpu::CommandEncoder,
+                           _depth: Option<&wgpu::TextureView>| {
+            called.set(true);
+            Vec::new()
+        };
+        let dirty = std::collections::HashSet::new();
+        renderer.render_to(
+            &scene_target,
+            Some(&output),
+            &RenderScene::default(),
+            &device,
+            &queue,
+            None,
+            &dirty,
+            Some(&mut overlay),
+        );
+        assert!(called.get());
     }
 
     #[test]

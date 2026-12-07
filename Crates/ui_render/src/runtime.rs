@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex};
 use ignit_app::{Module, UiSystem};
 use ignit_ecs::{System, World};
 use ignit_ecs_bridge::{
-    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, SceneViewport,
-    SurfaceFormatResource, WindowEvent, WindowEventQueue, WindowScaleFactor, WindowSize,
+    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, ScenePresentation,
+    ScenePresentationMode, SceneViewport, SurfaceFormatResource, WindowEvent, WindowEventQueue,
+    WindowScaleFactor, WindowSize,
 };
 use ignit_ui::{
-    UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint, UiTextStats,
-    UiView, UiViewportRect,
+    UiDockState, UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint,
+    UiTextStats, UiView, UiViewportRect,
 };
 use ignit_ui_text::TextEngine;
 use wgpu::{Device, Queue, TextureFormat};
@@ -108,6 +109,7 @@ impl UiSystem for UiUpdateSystem {
         let mut text = self.text.lock().expect("ui text mutex poisoned");
         text.set_scale(max_ui_scale(world));
         ignit_ui::update(world, &mut *text);
+        ignit_ui::publish_floating_viewport(world);
         let stats = text.stats();
         world.insert_resource(UiTextStats {
             cache_hits: stats.cache_hits,
@@ -152,7 +154,25 @@ fn publish_scene_viewport(world: &mut World) {
         return;
     }
 
-    if viewport.valid && !viewport.is_full(logical_width, logical_height) {
+    let (hidden, texture) = {
+        let dock = world.get_resource::<UiDockState>();
+        let hidden = dock
+            .as_ref()
+            .is_some_and(|dock| dock.enabled && !dock.viewport_visible());
+        let texture = dock.as_ref().is_some_and(|dock| {
+            dock.enabled && dock.viewport_floating() && dock.viewport_visible()
+        });
+        (hidden, texture)
+    };
+    world.insert_resource(ScenePresentationMode(if texture {
+        ScenePresentation::Texture
+    } else {
+        ScenePresentation::Surface
+    }));
+
+    if hidden {
+        world.insert_resource(SceneViewport::hidden(background));
+    } else if viewport.valid && !viewport.is_full(logical_width, logical_height) {
         let x = (viewport.x * scale).clamp(0.0, physical_width);
         let y = (viewport.y * scale).clamp(0.0, physical_height);
         let width = (viewport.width * scale).clamp(0.0, physical_width - x);
@@ -163,6 +183,7 @@ fn publish_scene_viewport(world: &mut World) {
             width,
             height,
             valid: width > 0.0 && height > 0.0,
+            visible: true,
             background,
         });
     } else {
@@ -520,6 +541,53 @@ mod tests {
         publish_scene_viewport(&mut world);
         let viewport = *world.get_resource::<SceneViewport>().unwrap();
         assert!(viewport.is_full(1600.0, 900.0));
+    }
+
+    #[test]
+    fn inactive_viewport_hides_the_scene() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1600, 900)));
+        world.insert_resource(WindowScaleFactor(1.0));
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = ignit_ui::UiDockLayout::new(ignit_ui::UiDockNode::tabs(["outliner"]));
+        dock.layout.viewport_mode = ignit_ui::UiViewportMode::Closed;
+        world.insert_resource(dock);
+        world.insert_resource(UiViewportRect::default());
+
+        publish_scene_viewport(&mut world);
+
+        let viewport = *world.get_resource::<SceneViewport>().unwrap();
+        assert!(!viewport.visible);
+    }
+
+    #[test]
+    fn a_floating_viewport_requests_the_offscreen_target() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1600, 900)));
+        world.insert_resource(WindowScaleFactor(1.0));
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout.viewport_mode = ignit_ui::UiViewportMode::Floating {
+            rect: ignit_ui::UiRect::new(100.0, 50.0, 600.0, 300.0),
+        };
+        world.insert_resource(dock);
+        world.insert_resource(UiViewportRect {
+            x: 100.0,
+            y: 50.0,
+            width: 600.0,
+            height: 300.0,
+            valid: true,
+        });
+
+        publish_scene_viewport(&mut world);
+
+        let viewport = *world.get_resource::<SceneViewport>().unwrap();
+        assert!(viewport.visible);
+        let mode = *world.get_resource::<ScenePresentationMode>().unwrap();
+        assert!(mode.is_texture());
     }
 
     #[test]

@@ -157,14 +157,25 @@ the running game materialize documents through the same path. Register
 `UiRenderModule` before `UiEditorModule`; the unified app lives in
 `Examples/editor`.
 
-Dock layouts are a `UiDockLayout` tree of `Split`, `Tabs`, and `Leaf` nodes.
-`Leaf { window: None }` is the scene viewport. Docking is opt-in: insert or
-enable a `UiDockState`; otherwise floating windows keep the full-window scene
-path and the debug overlay keeps its floating layout. The UI phase publishes
-`UiViewportRect`, `ignit_ui_render` converts it to the physical `SceneViewport`
-resource, and `ignit_app` applies the camera aspect and the renderer viewport.
-The surface outside an inset viewport is cleared to the active theme's `bg`
-colour.
+Dock layouts are a `UiDockLayout` tree of `Split`, `Tabs`, `Leaf`, and `Empty`
+nodes. The scene viewport is the reserved `UiId` `__ignit_viewport`
+(`UiDockNode::viewport()`), so it behaves like any other dock item: it can share
+a tab group with panels, be dragged between leaves, and be closed and reopened.
+`UiDockLayout::viewport_mode` records whether it is `Docked`, `Floating`, or
+`Closed`; persisted v1.7 layouts with `Leaf { window: None }` migrate on load.
+Docking is opt-in: insert or enable a `UiDockState`; otherwise floating windows
+keep the full-window scene path and the debug overlay keeps its floating layout.
+The UI phase publishes `UiViewportRect`, `ignit_ui_render` converts it to the
+physical `SceneViewport` resource, and `ignit_app` applies the camera aspect and
+the renderer viewport. The surface outside an inset viewport is cleared to the
+active theme's `bg` colour; with the viewport tab closed or inactive the scene
+passes are skipped (`SceneViewport::visible` is false) while UI still draws.
+
+When `UiDockState::floating_viewport` is enabled, undocking the viewport opens a
+dock-owned floating window and the scene renders into an offscreen color target
+that the UI samples through the reserved `__ignit_scene_viewport` texture. The
+editor app exposes the toggle as **View > Viewport**; the standalone editors
+add a toolbar button.
 
 ```rust
 use ignit::ui::{UiDockAxis, UiDockLayout, UiDockNode, UiDockState};
@@ -187,7 +198,10 @@ dock.host = Some("editor_root".into());
 Drag a floating-window title onto the viewport edge or another dock panel to
 dock it, drag splitters to resize, Ctrl-click a tab to close it, and drag tabs
 to reorder. Layouts serialize with `to_ron`/`from_ron`; `restore`/`save_if_dirty`
-persist them through the file manager.
+persist them through the file manager. The viewport carries a tab strip, so its
+“Viewport” tab can be dragged to another leaf or off the dock to float it;
+**View > Viewport** and **View > Float Viewport** (or the standalone toolbar
+button) close, reopen, and float it without dragging.
 
 ## Known limits
 
