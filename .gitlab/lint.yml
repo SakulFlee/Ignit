@@ -14,7 +14,9 @@ lint:quick:
 
 lint:clippy:
   stage: lint
-  extends: .linux-medium
+  extends:
+    - .linux-medium
+    - .cache-zstd
   # This job may push a fix commit when it runs on a merge request, so it
   # must not be interrupted by the auto-cancel of the pipeline that push
   # starts.
@@ -58,7 +60,7 @@ lint:clippy:
     - key:
         files:
           - Cargo.lock
-        prefix: cargo-registry
+        prefix: cargo-registry-mr
       paths:
         - .cargo/registry/index
         - .cargo/registry/cache
@@ -66,14 +68,17 @@ lint:clippy:
     - key:
         files:
           - Cargo.lock
-        prefix: cargo-target-lint
+        prefix: cargo-target-lint-v2
       paths:
         - target
 
 lint:templates:
   stage: lint
-  extends: .linux-medium
+  extends:
+    - .linux-medium
+    - .cache-zstd
   timeout: 45m
+  interruptible: true
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
@@ -91,7 +96,7 @@ lint:templates:
     - key:
         files:
           - Cargo.lock
-        prefix: cargo-registry
+        prefix: cargo-registry-mr
       paths:
         - .cargo/registry/index
         - .cargo/registry/cache
@@ -99,6 +104,6 @@ lint:templates:
     - key:
         files:
           - Cargo.lock
-        prefix: cargo-target-templates
+        prefix: cargo-target-templates-v2
       paths:
         - target
