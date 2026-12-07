@@ -28,19 +28,24 @@ const FULL_PATHS = new Set([
 const FULL_PREFIXES = [
   '.cargo/',
   '.config/',
-  '.ci/',
-  '.gitlab/',
-  '.github/',
   'target/',
 ];
 
 // CI tooling has no Rust targets to test. Running the whole workspace for a
 // script or pipeline edit only rebuilds the multi-gigabyte example archives.
+// These files are also ignored when they arrive alongside crate changes: they
+// can change how CI runs, but never what a crate contains.
+const CI_ONLY_PATHS = ['.gitlab-ci.yml'];
+
 const CI_ONLY_PREFIXES = [
   '.ci/',
   '.gitlab/',
   '.github/',
 ];
+
+function isCiOnly(file) {
+  return CI_ONLY_PATHS.includes(file) || CI_ONLY_PREFIXES.some((prefix) => file.startsWith(prefix));
+}
 
 function parseArgs(argv) {
   const options = {
@@ -170,7 +175,7 @@ function selectTests({ forceFull, changedFiles, isMergeRequest, targetBranch, pa
     return { mode: 'skip', reason: 'documentation-only changes' };
   }
 
-  if (effectiveFiles.every((file) => CI_ONLY_PREFIXES.some((prefix) => file.startsWith(prefix)))) {
+  if (effectiveFiles.every((file) => isCiOnly(file))) {
     return { mode: 'skip', reason: 'CI tooling-only changes' };
   }
 
@@ -180,6 +185,10 @@ function selectTests({ forceFull, changedFiles, isMergeRequest, targetBranch, pa
   for (const file of effectiveFiles) {
     if (FULL_PATHS.has(file) || FULL_PREFIXES.some((prefix) => file.startsWith(prefix))) {
       return { mode: 'full', reason: `workspace-level change: ${file}` };
+    }
+
+    if (isCiOnly(file)) {
+      continue;
     }
 
     const entry = packageForFile(packages, file);
@@ -599,6 +608,7 @@ function buildMarkdown({
   nextestCode,
   doctestCode,
   elapsedMs,
+  jobElapsedMs = null,
   nextestLog = '',
   doctestLog = '',
 }) {
@@ -630,7 +640,14 @@ function buildMarkdown({
   lines.push('');
   lines.push(`**Reason:** ${selection.reason}`);
   lines.push('');
-  lines.push(`**Elapsed:** ${formatDuration(elapsedMs)}`);
+  lines.push(`**Test time:** ${formatDuration(elapsedMs)}`);
+
+  if (jobElapsedMs != null && jobElapsedMs > elapsedMs) {
+    lines.push(
+      `**Job time:** ${formatDuration(jobElapsedMs)} (includes checkout and cache restore; excludes the cache upload after the summary)`,
+    );
+  }
+
   lines.push('');
 
   if (jobUrl) {
@@ -909,6 +926,7 @@ function runStreaming(command, args, append) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const jobStartedAt = Date.parse(process.env.CI_JOB_STARTED_AT || '');
   const isMergeRequest = Boolean(MERGE_REQUEST_IID);
   const targetBranch = process.env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME || '';
   const packages = loadWorkspace();
@@ -1010,6 +1028,7 @@ async function main() {
   }
   const doctestLog = doctest.output;
   const elapsedMs = Date.now() - startedAt;
+  const jobElapsedMs = Number.isFinite(jobStartedAt) ? Date.now() - jobStartedAt : null;
 
   fs.writeFileSync(LOG_PATH, logText);
 
@@ -1025,6 +1044,7 @@ async function main() {
     nextestCode: nextest.code,
     doctestCode: doctest.code,
     elapsedMs,
+    jobElapsedMs,
     nextestLog,
     doctestLog,
   });
