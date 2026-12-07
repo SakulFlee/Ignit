@@ -190,6 +190,8 @@ mod tests {
         });
 
         assert!(uses_dds, "DDS showcase must use a .dds texture file");
+        assert_eq!(billboard.position, Point3::new(20.0, 5.0, 20.0));
+        assert_eq!(billboard.mode, BillboardMode::YAxis);
     }
 
     #[test]
@@ -599,14 +601,16 @@ fn build_room_labels() -> Vec<(Text, Billboard)> {
         .collect()
 }
 
-/// A small hallway sign that exercises the block-compressed DDS path.
+/// A hallway sign that exercises the block-compressed DDS path.
 ///
-/// On adapters without `TEXTURE_COMPRESSION_BC` the material realization
-/// substitutes a neutral 1x1 texture, so the sign stays visible instead of
-/// dropping the billboard.
+/// It sits in R10, the unlabelled empty room at the end of the second-row
+/// gallery (next to the Animation Gallery and the Physics room). On adapters
+/// without `TEXTURE_COMPRESSION_BC` the material realization substitutes a
+/// neutral 1x1 texture, so the sign stays visible instead of dropping the
+/// billboard.
 fn dds_showcase_billboard() -> Billboard {
     Billboard::unlit_textured(
-        Vector2::new(1.2, 1.2),
+        Vector2::new(3.0, 3.0),
         TextureDescriptor::File {
             path: OsString::from("Textures/ignit-bc1.dds"),
             usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
@@ -614,8 +618,8 @@ fn dds_showcase_billboard() -> Billboard {
         [1.0, 1.0, 1.0, 1.0],
         AlphaMode::Opaque,
     )
-    .with_position(Point3::new(-2.2, 6.2, HALLWAY_MIRROR_Z - 2.0))
-    .with_mode(BillboardMode::Full)
+    .with_position(Point3::new(20.0, 5.0, 20.0))
+    .with_mode(BillboardMode::YAxis)
 }
 
 fn spawn_scene_model(
