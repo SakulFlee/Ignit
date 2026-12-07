@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::forest::UiForest;
 use crate::geometry::{UiPoint, UiRect};
 use crate::id::UiId;
-use crate::input::UiInputState;
+use crate::input::{UiInputState, UiModifiers};
 use crate::layout::{UiDimension, UiEdges, UiLayout};
 use crate::node::{UiDirty, UiInteraction, UiNode, UiView};
 use crate::style::{UiColor, UiImage, UiImageStyle, UiStyle};
@@ -713,6 +713,26 @@ impl UiDockNode {
 const SPLITTER_HALF: f32 = 3.0;
 const TAB_STRIP_HEIGHT: f32 = 30.0;
 
+/// Edge length of the dock-lock toggle in a floating window's title bar.
+const DOCK_LOCK_SIZE: f32 = 20.0;
+/// Inset from the window's right edge to the dock-lock toggle.
+///
+/// The toggle sits left of the title-bar close buttons, which start 6 pixels
+/// from the right edge and are 20 pixels wide.
+const DOCK_LOCK_RIGHT_INSET: f32 = 30.0;
+/// Inset from the window's top edge to the dock-lock toggle.
+const DOCK_LOCK_TOP_INSET: f32 = 5.0;
+
+/// Rectangle of the dock-lock toggle inside a floating window.
+pub fn dock_lock_rect(window: UiRect) -> UiRect {
+    UiRect::new(
+        window.x + window.width - DOCK_LOCK_RIGHT_INSET - DOCK_LOCK_SIZE,
+        window.y + DOCK_LOCK_TOP_INSET,
+        DOCK_LOCK_SIZE,
+        DOCK_LOCK_SIZE,
+    )
+}
+
 /// One laid-out dock leaf.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiDockRegion {
@@ -763,6 +783,10 @@ pub struct UiDockLayout {
     /// Where the viewport lives. `Floating` and `Closed` are only valid when
     /// the tree does not contain the viewport window.
     pub viewport_mode: UiViewportMode,
+    /// Windows the user pinned to stay floating. A locked window keeps its
+    /// placement when it is dragged over a dock target.
+    #[serde(default)]
+    pub locked: Vec<UiId>,
 }
 
 impl Default for UiDockLayout {
@@ -771,6 +795,7 @@ impl Default for UiDockLayout {
             root: UiDockNode::viewport(),
             minimum: 140.0,
             viewport_mode: UiViewportMode::Docked,
+            locked: Vec::new(),
         }
     }
 }
@@ -830,6 +855,15 @@ impl UiDockLayout {
         if self.minimum <= 0.0 {
             return Err("dock minimum must be positive".to_string());
         }
+        let mut locked = HashSet::new();
+        for window in &self.locked {
+            if window.is_empty() {
+                return Err("dock layout contains an empty locked window ID".to_string());
+            }
+            if !locked.insert(window.clone()) {
+                return Err(format!("dock layout locks '{window}' more than once"));
+            }
+        }
         Ok(())
     }
 
@@ -860,6 +894,32 @@ impl UiDockLayout {
         windows
     }
 
+    /// Windows that were pinned to stay floating.
+    pub fn locked_windows(&self) -> &[UiId] {
+        &self.locked
+    }
+
+    /// Whether `window` is pinned and must not dock by drag and drop.
+    pub fn is_locked(&self, window: &UiId) -> bool {
+        self.locked.contains(window)
+    }
+
+    /// Pins or unpins a window and returns whether the state changed.
+    pub fn set_locked(&mut self, window: UiId, locked: bool) -> bool {
+        if locked {
+            if self.locked.contains(&window) {
+                return false;
+            }
+            self.locked.push(window);
+            true
+        } else if let Some(index) = self.locked.iter().position(|id| *id == window) {
+            self.locked.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Whether the layout still contains the scene viewport.
     pub fn has_viewport(&self) -> bool {
         self.root.has_viewport()
@@ -881,12 +941,16 @@ impl UiDockLayout {
     ///
     /// The viewport is always kept; a layout without a viewport is not
     /// re-populated, so a closed viewport stays closed across restores.
+    /// Locks for windows that no longer exist are dropped as well.
     pub fn prune_windows(&mut self, keep: &HashSet<UiId>) -> bool {
         let previous = self.root.clone();
+        let locked = self.locked.clone();
         let root = std::mem::take(&mut self.root);
         self.root = root.prune_windows(keep).unwrap_or(UiDockNode::Empty);
         self.normalize();
-        self.root != previous
+        self.locked
+            .retain(|window| keep.contains(window) || is_viewport_window(window));
+        self.root != previous || self.locked != locked
     }
 
     /// Docks `window` at `path`. The path must point at a leaf or tab node.
@@ -1344,7 +1408,7 @@ pub struct UiDocked;
 pub struct UiDockTabbed;
 
 /// Mutable docking state stored as an ECS resource.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct UiDockState {
     /// Enables docking and viewport publishing. Disabled by default so
     /// applications that only use floating windows keep the full-window scene
@@ -1362,15 +1426,50 @@ pub struct UiDockState {
     pub top_inset: f32,
     /// Enables the floating viewport window when the viewport is undocked.
     pub floating_viewport: bool,
+    /// Modifiers that keep a window floating while a drag is released. All four
+    /// are enabled by default; clear entries to reserve a modifier for the
+    /// application.
+    pub no_dock_modifiers: UiModifiers,
     pub viewport: UiViewportRect,
     pub regions: UiDockRegions,
     saved_viewport: Option<UiDockViewportPlacement>,
     last_viewport_mode: Option<UiViewportMode>,
     floating_rect_applied: bool,
     layout_dirty: bool,
+    /// Set for the frame by [`interact`] when a no-dock modifier is held.
+    suppress_dock: bool,
     drag: Option<DockDrag>,
     tab_drag: Option<TabDrag>,
     strips: HashMap<String, Entity>,
+}
+
+impl Default for UiDockState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            layout: UiDockLayout::default(),
+            host: None,
+            persist_path: None,
+            top_inset: 0.0,
+            floating_viewport: false,
+            no_dock_modifiers: UiModifiers {
+                shift: true,
+                ctrl: true,
+                alt: true,
+                super_key: true,
+            },
+            viewport: UiViewportRect::default(),
+            regions: UiDockRegions::default(),
+            saved_viewport: None,
+            last_viewport_mode: None,
+            floating_rect_applied: false,
+            layout_dirty: false,
+            suppress_dock: false,
+            drag: None,
+            tab_drag: None,
+            strips: HashMap::new(),
+        }
+    }
 }
 
 impl UiDockState {
@@ -1380,6 +1479,29 @@ impl UiDockState {
             layout,
             ..Default::default()
         }
+    }
+
+    /// Whether the held modifiers ask the dock to keep windows floating.
+    pub fn dock_suppressed(&self, modifiers: UiModifiers) -> bool {
+        let mask = self.no_dock_modifiers;
+        (mask.shift && modifiers.shift)
+            || (mask.ctrl && modifiers.ctrl)
+            || (mask.alt && modifiers.alt)
+            || (mask.super_key && modifiers.super_key)
+    }
+
+    /// Whether `window` is pinned to stay floating.
+    pub fn dock_locked(&self, window: &UiId) -> bool {
+        self.layout.is_locked(window)
+    }
+
+    /// Pins or unpins a window. Returns the new locked state.
+    pub fn toggle_dock_lock(&mut self, window: &UiId) -> bool {
+        let locked = !self.layout.is_locked(window);
+        if self.layout.set_locked(window.clone(), locked) {
+            self.layout_dirty = true;
+        }
+        locked
     }
 
     pub fn set_layout(&mut self, layout: UiDockLayout) {
@@ -2195,21 +2317,28 @@ pub fn apply(world: &mut World) {
     };
 
     // Highlight the region a dragged window or tab would dock into.
-    let overlay_point = world
-        .get_resource::<UiDockState>()
-        .and_then(|state| match &state.drag {
+    let overlay_rect = world.get_resource::<UiDockState>().and_then(|state| {
+        if state.suppress_dock {
+            return None;
+        }
+        let (point, window) = match &state.drag {
             Some(DockDrag::Window {
+                window,
                 current,
                 moved: true,
                 ..
-            }) => Some(*current),
+            }) => (*current, window),
             _ => match &state.tab_drag {
-                Some(tab) if tab.moved => Some(tab.current),
-                _ => None,
+                Some(tab) if tab.moved => (tab.current, &tab.window),
+                _ => return None,
             },
-        });
-    let overlay_rect = overlay_point
-        .and_then(|point| drop_rect(&drop_target(&regions, bounds, point), &regions, bounds));
+        };
+        if state.dock_locked(window) {
+            return None;
+        }
+        let target = drop_target(&regions, bounds, point);
+        drop_rect(&target, &regions, bounds)
+    });
     update_drop_overlay(world, host, overlay_rect);
 
     // Remove tab strips that no longer exist.
@@ -2522,6 +2651,12 @@ pub fn interact(world: &mut World, input: &UiInputState) {
     {
         return;
     }
+    let suppress_dock = world
+        .get_resource::<UiDockState>()
+        .is_some_and(|state| state.dock_suppressed(input.modifiers));
+    if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+        state.suppress_dock = suppress_dock;
+    }
     if input.primary_pressed {
         start_interaction(world, input);
     }
@@ -2533,6 +2668,7 @@ pub fn interact(world: &mut World, input: &UiInputState) {
 
 fn start_interaction(world: &mut World, input: &UiInputState) {
     let point = input.pointer;
+    let floating = top_floating_at(world, point);
     let splitter = world.get_resource::<UiDockState>().and_then(|state| {
         state
             .regions
@@ -2554,6 +2690,17 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
                 max_ratio: splitter.max_ratio,
                 horizontal,
             });
+        }
+        return;
+    }
+
+    // The dock-lock toggle sits in the title bar of a floating window.
+    if let Some((window, rect)) = &floating
+        && dock_lock_visible(world, window)
+        && dock_lock_rect(*rect).contains(point)
+    {
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.toggle_dock_lock(window);
         }
         return;
     }
@@ -2600,10 +2747,10 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
         return;
     }
 
-    let floating = top_floating_at(world, point);
     if let Some((window, rect)) = floating
         && point.y <= rect.y + FLOATING_WINDOW_TITLE_HEIGHT
         && !is_tabbed_window(world, &window)
+        && !is_window_locked(world, &window)
         && let Some(mut state) = world.get_resource_mut::<UiDockState>()
     {
         state.drag = Some(DockDrag::Window {
@@ -2615,6 +2762,38 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
             moved: false,
         });
     }
+}
+
+fn is_window_locked(world: &World, id: &UiId) -> bool {
+    world
+        .get_resource::<UiDockState>()
+        .is_some_and(|state| state.dock_locked(id))
+}
+
+fn is_docked_window(world: &World, id: &UiId) -> bool {
+    world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(id))
+        .and_then(|entity| {
+            world
+                .get_component_store::<UiDocked>()
+                .map(|store| store.get_component(entity.index).is_some())
+        })
+        .unwrap_or(false)
+}
+
+/// Whether `window` currently shows the title-bar dock-lock toggle.
+///
+/// Docked windows and the dock-owned floating viewport window do not; only
+/// windows that can be dragged onto a dock target offer the toggle.
+pub(crate) fn dock_lock_visible(world: &World, window: &UiId) -> bool {
+    if window.as_str() == FLOATING_VIEWPORT_WINDOW {
+        return false;
+    }
+    world
+        .get_resource::<UiDockState>()
+        .is_some_and(|state| state.enabled)
+        && !is_docked_window(world, window)
 }
 
 fn is_tabbed_window(world: &World, id: &UiId) -> bool {
@@ -2862,6 +3041,14 @@ fn apply_drop(
     bounds: UiRect,
     point: UiPoint,
 ) {
+    let suppressed = world
+        .get_resource::<UiDockState>()
+        .is_some_and(|state| state.suppress_dock || state.dock_locked(window));
+    let target = if suppressed {
+        DropTarget::Float
+    } else {
+        target
+    };
     let floating_id: UiId = FLOATING_VIEWPORT_WINDOW.into();
     let viewport_drag = is_viewport_window(window) || *window == floating_id;
     if viewport_drag {
@@ -3724,18 +3911,37 @@ mod tests {
             });
         }
         apply(&mut world);
+        assert_eq!(overlay_visible(&world), Some(true));
 
-        let overlay = world
-            .get_resource::<UiForest>()
-            .unwrap()
-            .find(&"__dock_drop_overlay".into())
-            .expect("drop overlay");
-        let visible = world.get_component_store::<UiStyle>().and_then(|store| {
-            store
-                .get_component(overlay.index)
-                .and_then(|style| style.visible)
-        });
-        assert_eq!(visible, Some(true));
+        // A held no-dock modifier hides the drop highlight.
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.suppress_dock = true;
+        }
+        apply(&mut world);
+        assert_eq!(overlay_visible(&world), Some(false));
+
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.suppress_dock = false;
+        }
+        apply(&mut world);
+        assert_eq!(overlay_visible(&world), Some(true));
+
+        // A locked window never advertises a dock target.
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.layout.set_locked("outliner".into(), true);
+        }
+        apply(&mut world);
+        assert_eq!(overlay_visible(&world), Some(false));
+    }
+
+    fn overlay_visible(world: &World) -> Option<bool> {
+        let entity = world
+            .get_resource::<UiForest>()?
+            .find(&"__dock_drop_overlay".into())?;
+        world
+            .get_component_store::<UiStyle>()?
+            .get_component(entity.index)?
+            .visible
     }
 
     #[test]
@@ -3831,6 +4037,180 @@ mod tests {
                 .unwrap()
                 .tab_drag
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn only_floating_windows_show_the_dock_lock() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let mut root = crate::UiDocumentNode::new("lock_root")
+            .layout(crate::UiLayout::column().size(600.0, 400.0))
+            .child(crate::UiDocumentNode::new("panel"));
+        root.view = Some(crate::UiView::new(600.0, 400.0));
+        crate::UiBuilder::new()
+            .root(root)
+            .build(&mut world)
+            .unwrap();
+        world.insert_resource(UiDockState {
+            enabled: true,
+            ..Default::default()
+        });
+
+        let window: UiId = "panel".into();
+        assert!(dock_lock_visible(&world, &window));
+
+        let entity = world
+            .get_resource::<UiForest>()
+            .unwrap()
+            .find(&window)
+            .unwrap();
+        let _ = world.attach_component(&entity, UiDocked);
+        assert!(!dock_lock_visible(&world, &window));
+
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.enabled = false;
+        }
+        assert!(!dock_lock_visible(
+            &world,
+            &UiId::from(FLOATING_VIEWPORT_WINDOW)
+        ));
+    }
+
+    #[test]
+    fn locks_round_trip_through_ron() {
+        let mut layout = UiDockLayout::default();
+        assert!(layout.set_locked("outliner".into(), true));
+        assert!(layout.set_locked("timeline".into(), true));
+        assert!(!layout.set_locked("outliner".into(), true));
+        assert!(layout.is_locked(&"outliner".into()));
+
+        let source = layout.to_ron().unwrap();
+        let restored = UiDockLayout::from_ron(&source).unwrap();
+        assert_eq!(restored.locked_windows(), layout.locked_windows());
+        assert!(restored.is_locked(&"timeline".into()));
+        assert!(!restored.is_locked(&"inspector".into()));
+    }
+
+    #[test]
+    fn duplicate_locks_are_rejected() {
+        let layout = UiDockLayout {
+            locked: vec!["outliner".into(), "outliner".into()],
+            ..Default::default()
+        };
+        assert!(layout.validate().is_err());
+    }
+
+    #[test]
+    fn pruning_drops_locks_for_unknown_windows() {
+        let mut layout = UiDockLayout::new(UiDockNode::tabs(["outliner", "timeline"]));
+        layout.set_locked("outliner".into(), true);
+        layout.set_locked("gone".into(), true);
+        let keep: HashSet<UiId> = ["outliner", "timeline"]
+            .into_iter()
+            .map(UiId::from)
+            .collect();
+        assert!(layout.prune_windows(&keep));
+        assert!(layout.is_locked(&"outliner".into()));
+        assert!(!layout.is_locked(&"gone".into()));
+    }
+
+    #[test]
+    fn no_dock_modifiers_default_to_every_modifier() {
+        let state = UiDockState::default();
+        for modifiers in [
+            UiModifiers {
+                shift: true,
+                ..Default::default()
+            },
+            UiModifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+            UiModifiers {
+                alt: true,
+                ..Default::default()
+            },
+            UiModifiers {
+                super_key: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(state.dock_suppressed(modifiers));
+        }
+        assert!(!state.dock_suppressed(UiModifiers::default()));
+
+        let state = UiDockState {
+            no_dock_modifiers: UiModifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!state.dock_suppressed(UiModifiers {
+            shift: true,
+            ..Default::default()
+        }));
+        assert!(state.dock_suppressed(UiModifiers {
+            ctrl: true,
+            ..Default::default()
+        }));
+    }
+
+    fn drop_world(locked: bool, suppressed: bool) -> World {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let mut state = UiDockState::new(UiDockLayout::default());
+        if locked {
+            state.layout.set_locked("outliner".into(), true);
+        }
+        state.suppress_dock = suppressed;
+        world.insert_resource(state);
+        world
+    }
+
+    fn drop_over_the_viewport_edge(world: &mut World) {
+        apply_drop(
+            world,
+            &"outliner".into(),
+            DropTarget::Viewport(UiDockSide::Right),
+            bounds(),
+            UiPoint::new(bounds().x + bounds().width - 10.0, 300.0),
+        );
+    }
+
+    #[test]
+    fn unlocked_windows_dock_after_a_drop() {
+        let mut world = drop_world(false, false);
+        drop_over_the_viewport_edge(&mut world);
+        assert!(
+            world
+                .get_resource::<UiDockState>()
+                .unwrap()
+                .layout
+                .contains(&"outliner".into())
+        );
+    }
+
+    #[test]
+    fn locked_windows_stay_floating_after_a_drop() {
+        let mut world = drop_world(true, false);
+        drop_over_the_viewport_edge(&mut world);
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(!state.layout.contains(&"outliner".into()));
+        assert!(state.layout.is_locked(&"outliner".into()));
+    }
+
+    #[test]
+    fn held_no_dock_modifiers_keep_windows_floating() {
+        let mut world = drop_world(false, true);
+        drop_over_the_viewport_edge(&mut world);
+        assert!(
+            !world
+                .get_resource::<UiDockState>()
+                .unwrap()
+                .layout
+                .contains(&"outliner".into())
         );
     }
 }

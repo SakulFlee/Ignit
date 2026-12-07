@@ -198,7 +198,13 @@ dock.host = Some("editor_root".into());
 Drag a floating-window title onto the viewport edge or another dock panel to
 dock it, drag splitters to resize, Ctrl-click a tab to close it, and drag tabs
 to reorder. Layouts serialize with `to_ron`/`from_ron`; `restore`/`save_if_dirty`
-persist them through the file manager. The viewport carries a tab strip, so its
+persist them through the file manager.
+
+The padlock in a floating window's title bar pins the window: dropping it on a
+dock target keeps it floating. Holding Ctrl, Shift, Alt, or Super while the drag
+is released does the same without changing the window. The modifier mask is
+`UiDockState::no_dock_modifiers`, and pinned windows are stored in
+`UiDockLayout::locked`, so they persist with the layout. The viewport carries a tab strip, so its
 “Viewport” tab can be dragged to another leaf or off the dock to float it;
 **View > Viewport** and **View > Float Viewport** (or the standalone toolbar
 button) close, reopen, and float it without dragging.

@@ -1942,3 +1942,99 @@ fn tabs_in_scroll_content_draw_their_labels() {
         .collect::<Vec<_>>();
     assert_eq!(labels, vec!["Overview", "Rendering", "Console"]);
 }
+
+#[test]
+fn clicking_the_dock_lock_pins_a_floating_window() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("dock_host")
+        .layout(UiLayout::column().size(600.0, 400.0))
+        .child(
+            UiDocumentNode::new("dock_window")
+                .layout(
+                    UiLayout::column()
+                        .size(300.0, 200.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: UiDimension::Length(20.0),
+                            right: UiDimension::Auto,
+                            top: UiDimension::Length(20.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Pinned".into(),
+                    open: true,
+                }),
+        );
+    root.view = Some(UiView::new(600.0, 400.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut dock = ignit_ui::UiDockState::default();
+    dock.enabled = true;
+    dock.host = Some("dock_host".into());
+    world.insert_resource(dock);
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let before = computed(&world, "dock_window").rect;
+    let lock = ignit_ui::dock::dock_lock_rect(before);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    assert!(
+        draw.commands
+            .iter()
+            .any(|command| matches!(command, UiDrawCommand::Border { rect, .. } if *rect == lock)),
+        "the dock lock chip should be painted"
+    );
+    drop(draw);
+
+    let point = UiPoint::new(lock.x + lock.width * 0.5, lock.y + lock.height * 0.5);
+
+    // The press pins the window instead of starting a title-bar drag.
+    world.insert_resource(UiInputState {
+        pointer: point,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    assert!(
+        world
+            .get_resource::<ignit_ui::UiDockState>()
+            .unwrap()
+            .layout
+            .is_locked(&"dock_window".into())
+    );
+
+    // Moving with the button still down must not move the window.
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(point.x - 80.0, point.y + 60.0),
+        primary_down: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(point.x - 80.0, point.y + 60.0),
+        primary_released: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    assert_eq!(computed(&world, "dock_window").rect, before);
+
+    // A second click on the same chip releases the window again.
+    world.insert_resource(UiInputState {
+        pointer: point,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    assert!(
+        !world
+            .get_resource::<ignit_ui::UiDockState>()
+            .unwrap()
+            .layout
+            .is_locked(&"dock_window".into())
+    );
+}
