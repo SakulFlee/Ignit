@@ -22,3 +22,9 @@ yaw so the model faces the room entrance, a uniform `0.03` scale, and a
 translation that places them at engine `(7, 0, 20)`, `(10, 0, 20)`, and
 `(13, 0, 20)` in room R9. The mesh, skeleton, and animation clips are otherwise
 unchanged.
+
+## Textures/ignit-bc1.dds
+
+Original BC1 test sign generated for the DDS example. It contains no
+third-party imagery and is released with the example under [CC0
+1.0](https://creativecommons.org/publicdomain/zero/1.0/).

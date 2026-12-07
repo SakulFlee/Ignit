@@ -17,6 +17,7 @@ use wgpu::{
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
 };
 
+use crate::compressed::{is_block_compressed, upload_compressed, warn_unsupported_once};
 use crate::dds::parse_dds;
 use crate::{FilterMode, TextureDescriptor, TextureError, TextureSize};
 
@@ -231,6 +232,133 @@ fn validate_data_size(
     }
 }
 
+/// Validates the descriptor fields the compressed uploader can represent.
+fn validate_compressed_size(size: &TextureSize, format: TextureFormat) -> Result<(), TextureError> {
+    if !is_block_compressed(format) {
+        return Err(TextureError::InvalidDescriptor(format!(
+            "{format:?} is not a block-compressed format"
+        )));
+    }
+    if size.width == 0 || size.height == 0 {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed texture has a zero extent".to_string(),
+        ));
+    }
+
+    let (block_width, block_height) = format.block_dimensions();
+    if !size.width.is_multiple_of(block_width) || !size.height.is_multiple_of(block_height) {
+        return Err(TextureError::InvalidDescriptor(format!(
+            "compressed texture extents {}x{} must be multiples of the {format:?} block size \
+             {block_width}x{block_height}",
+            size.width, size.height
+        )));
+    }
+
+    if size.depth_or_array_layers != 1 {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures support a single layer".to_string(),
+        ));
+    }
+    if size.base_mip != 0 {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures must start at mip 0".to_string(),
+        ));
+    }
+    if size.mip_levels == 0 {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures need at least one mip level".to_string(),
+        ));
+    }
+
+    let max_levels = crate::mip::mip_level_count(size.width, size.height);
+    if size.mip_levels > max_levels {
+        return Err(TextureError::InvalidDescriptor(format!(
+            "compressed texture has {} mip levels but {}x{} supports at most {max_levels}",
+            size.mip_levels, size.width, size.height
+        )));
+    }
+
+    Ok(())
+}
+
+/// Validates a custom descriptor that uses a block-compressed format.
+fn validate_custom_compressed(
+    texture_descriptor: &WTextureDescriptor,
+    view_descriptor: &TextureViewDescriptor,
+    data_extent: Option<Extent3d>,
+) -> Result<(), TextureError> {
+    if texture_descriptor.dimension != TextureDimension::D2 {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures must be 2D".to_string(),
+        ));
+    }
+    if texture_descriptor.sample_count != 1 {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures cannot be multisampled".to_string(),
+        ));
+    }
+    if texture_descriptor.size.depth_or_array_layers != 1 {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures support a single layer".to_string(),
+        ));
+    }
+
+    let (block_width, block_height) = texture_descriptor.format.block_dimensions();
+    if !texture_descriptor.size.width.is_multiple_of(block_width)
+        || !texture_descriptor.size.height.is_multiple_of(block_height)
+    {
+        return Err(TextureError::InvalidDescriptor(format!(
+            "compressed texture extents {}x{} must be multiples of the {:?} block size \
+             {block_width}x{block_height}",
+            texture_descriptor.size.width,
+            texture_descriptor.size.height,
+            texture_descriptor.format
+        )));
+    }
+
+    if !matches!(
+        view_descriptor.dimension,
+        None | Some(TextureViewDimension::D2)
+    ) {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures need a 2D view".to_string(),
+        ));
+    }
+    if view_descriptor
+        .array_layer_count
+        .is_some_and(|layers| layers != 1)
+    {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed textures support a single layer".to_string(),
+        ));
+    }
+
+    let max_levels = crate::mip::mip_level_count(
+        texture_descriptor.size.width,
+        texture_descriptor.size.height,
+    );
+    if texture_descriptor.mip_level_count == 0 || texture_descriptor.mip_level_count > max_levels {
+        return Err(TextureError::InvalidDescriptor(format!(
+            "compressed texture has {} mip levels but {}x{} supports at most {max_levels}",
+            texture_descriptor.mip_level_count,
+            texture_descriptor.size.width,
+            texture_descriptor.size.height
+        )));
+    }
+
+    if let Some(extent) = data_extent
+        && (extent.depth_or_array_layers != 1
+            || extent.width != texture_descriptor.size.width
+            || extent.height != texture_descriptor.size.height)
+    {
+        return Err(TextureError::InvalidDescriptor(
+            "compressed custom textures must upload the full 2D extent".to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
 impl Texture {
     pub fn from_descriptor(
         descriptor: &TextureDescriptor,
@@ -268,6 +396,15 @@ impl Texture {
                 device,
                 queue,
             ),
+            TextureDescriptor::Compressed {
+                pixels,
+                size,
+                format,
+                usages,
+                filter_mode,
+            } => {
+                Self::from_compressed(pixels, *size, *format, *usages, *filter_mode, device, queue)
+            }
             TextureDescriptor::Custom {
                 texture_descriptor,
                 view_descriptor,
@@ -283,6 +420,67 @@ impl Texture {
                 queue,
             ),
         }
+    }
+
+    /// Returns `true` when `device` can create and sample `format`.
+    pub fn format_supported(device: &Device, format: TextureFormat) -> bool {
+        let required = format.required_features();
+        required.is_empty() || device.features().contains(required)
+    }
+
+    /// Loads a descriptor, substituting a neutral 1x1 texture when the adapter
+    /// does not support the requested format.
+    ///
+    /// Only [`TextureError::UnsupportedFormat`] is handled here. Missing files,
+    /// corrupt DDS payloads, and invalid descriptors still return an error, so
+    /// asset bugs stay visible. Material realization uses this path so a DDS
+    /// texture on an adapter without BC support does not drop the model.
+    pub fn from_descriptor_or_fallback(
+        descriptor: &TextureDescriptor,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Self, TextureError> {
+        match Self::from_descriptor(descriptor, device, queue) {
+            Err(TextureError::UnsupportedFormat(format)) => {
+                let context = match descriptor {
+                    TextureDescriptor::File { path, .. } => path.to_string_lossy().into_owned(),
+                    TextureDescriptor::Compressed { .. } => "Compressed texture".to_string(),
+                    TextureDescriptor::Data { .. } => "Texture data".to_string(),
+                    TextureDescriptor::Custom {
+                        texture_descriptor, ..
+                    } => texture_descriptor
+                        .label
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "Custom texture".to_string()),
+                };
+                warn_unsupported_once(format, &context);
+                Self::fallback_for(format, device, queue)
+            }
+            result => result,
+        }
+    }
+
+    /// A neutral 1x1 texture used when an adapter cannot sample `format`.
+    ///
+    /// sRGB colour formats fall back to opaque white, BC5 normal maps to a flat
+    /// normal, and other linear formats to opaque white.
+    pub fn fallback_for(
+        format: TextureFormat,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Self, TextureError> {
+        let descriptor = if matches!(
+            format,
+            TextureFormat::Bc5RgUnorm | TextureFormat::Bc5RgSnorm
+        ) {
+            TextureDescriptor::uniform_rgba_value(0.5, 0.5, 1.0, 1.0, false)
+        } else if format.is_srgb() {
+            TextureDescriptor::uniform_rgba_white(true)
+        } else {
+            TextureDescriptor::uniform_rgba_white(false)
+        };
+
+        Self::from_descriptor(&descriptor, device, queue)
     }
 
     pub fn create_empty_cube_texture(
@@ -479,31 +677,77 @@ impl Texture {
             .read_asset_bytes(&path)
             .map_err(TextureError::FsError)?;
 
-        let image = parse_dds(&bytes)?;
+        Self::from_dds_bytes(&bytes, usages, device, queue)
+    }
 
-        let required = image.format.required_features();
-        if !required.is_empty() && !device.features().contains(required) {
-            return Err(TextureError::UnsupportedFormat(image.format));
-        }
+    /// Loads an in-memory DDS file into a block-compressed 2D texture.
+    ///
+    /// This is the byte-oriented counterpart to [`Self::from_dds_path`], useful
+    /// for embedded assets and tests.
+    pub fn from_dds_bytes(
+        bytes: &[u8],
+        usages: TextureUsages,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Self, TextureError> {
+        let image = parse_dds(bytes)?;
 
-        let texture = device.create_texture(&WTextureDescriptor {
-            label: Some("DDS Texture"),
-            size: Extent3d {
+        Self::from_compressed(
+            &image.data,
+            TextureSize {
                 width: image.width,
                 height: image.height,
                 depth_or_array_layers: 1,
+                base_mip: 0,
+                mip_levels: image.mip_levels,
             },
-            mip_level_count: image.mip_levels,
+            image.format,
+            usages,
+            FilterMode::linear(),
+            device,
+            queue,
+        )
+    }
+
+    /// Creates a block-compressed 2D texture from a tightly packed mip chain.
+    ///
+    /// `pixels` is the concatenated chain, base level first. Levels use the
+    /// block-rounded row pitch described by [`crate::compressed`]. The format
+    /// must be block-compressed, and the adapter must expose the format's
+    /// required features; otherwise this returns
+    /// [`TextureError::UnsupportedFormat`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_compressed(
+        pixels: &[u8],
+        size: TextureSize,
+        format: TextureFormat,
+        usages: TextureUsages,
+        filter_mode: FilterMode,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Self, TextureError> {
+        validate_compressed_size(&size, format)?;
+        if !Self::format_supported(device, format) {
+            return Err(TextureError::UnsupportedFormat(format));
+        }
+
+        let texture = device.create_texture(&WTextureDescriptor {
+            label: Some("Compressed Texture"),
+            size: Extent3d {
+                width: size.width,
+                height: size.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: size.mip_levels,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: image.format,
+            format,
             usage: usages | TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let view = texture.create_view(&TextureViewDescriptor::default());
-        let filter_mode = FilterMode::linear();
         let sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("DDS Sampler"),
+            label: Some("Compressed Texture"),
             address_mode_u: AddressMode::Repeat,
             address_mode_v: AddressMode::Repeat,
             address_mode_w: AddressMode::Repeat,
@@ -516,34 +760,15 @@ impl Texture {
         });
 
         let texture = Self::from_existing(texture, view, sampler, TextureViewDimension::D2);
-
-        let mut offset = 0usize;
-        for level in 0..image.mip_levels {
-            let layout = image
-                .level(level)
-                .ok_or(TextureError::UnsupportedFormat(image.format))?;
-            let end = offset + layout.bytes;
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: texture.texture(),
-                    aspect: TextureAspect::All,
-                    origin: Origin3d::ZERO,
-                    mip_level: level,
-                },
-                &image.data[offset..end],
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(layout.bytes_per_row),
-                    rows_per_image: Some(layout.rows),
-                },
-                Extent3d {
-                    width: layout.width,
-                    height: layout.height,
-                    depth_or_array_layers: 1,
-                },
-            );
-            offset = end;
-        }
+        upload_compressed(
+            texture.texture(),
+            pixels,
+            format,
+            size.width,
+            size.height,
+            size.mip_levels,
+            queue,
+        )?;
 
         Ok(texture)
     }
@@ -590,6 +815,26 @@ impl Texture {
         device: &Device,
         queue: &Queue,
     ) -> Result<Self, TextureError> {
+        if is_block_compressed(format) {
+            if texture_dimension != TextureDimension::D2
+                || texture_view_dimension != TextureViewDimension::D2
+            {
+                return Err(TextureError::InvalidDescriptor(
+                    "compressed textures must be 2D".to_string(),
+                ));
+            }
+
+            return Self::from_compressed(
+                pixels,
+                *size,
+                format,
+                usages,
+                filter_mode,
+                device,
+                queue,
+            );
+        }
+
         let texture_descriptor = wgpu::TextureDescriptor {
             label: None,
             size: Extent3d {
@@ -780,6 +1025,17 @@ impl Texture {
         queue: &Queue,
     ) -> Result<Self, TextureError> {
         let texture_format = texture_descriptor.format;
+        let compressed = is_block_compressed(texture_format);
+        if compressed {
+            validate_custom_compressed(
+                texture_descriptor,
+                view_descriptor,
+                data_and_size.map(|(_, size)| size),
+            )?;
+            if !Self::format_supported(device, texture_format) {
+                return Err(TextureError::UnsupportedFormat(texture_format));
+            }
+        }
 
         let texture = device.create_texture(texture_descriptor);
         let view = texture.create_view(view_descriptor);
@@ -796,6 +1052,19 @@ impl Texture {
         let self_texture = Self::from_existing(texture, view, sampler, view_dimension);
 
         if let Some((data, size)) = data_and_size {
+            if compressed {
+                upload_compressed(
+                    self_texture.texture(),
+                    data,
+                    texture_format,
+                    size.width,
+                    size.height,
+                    texture_descriptor.mip_level_count,
+                    queue,
+                )?;
+                return Ok(self_texture);
+            }
+
             let bytes_per_pixel = texture_format
                 .target_pixel_byte_cost()
                 .expect("Need to acquire target pixel byte cost for correct texture mapping!");
@@ -1134,5 +1403,222 @@ mod tests {
     fn wrapped_errors_expose_their_source() {
         let io = std::io::Error::other("boom");
         assert!(std::error::Error::source(&TextureError::IOError(io)).is_some());
+    }
+
+    fn noop_with_bc() -> (Device, Queue) {
+        wgpu::Device::noop(&wgpu::DeviceDescriptor {
+            required_features: TextureFormat::Bc1RgbaUnormSrgb.required_features(),
+            ..Default::default()
+        })
+    }
+
+    fn dds_bytes(fourcc: &[u8; 4], width: u32, height: u32, mips: u32, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0u8; 128];
+        bytes[0..4].copy_from_slice(b"DDS ");
+        bytes[4..8].copy_from_slice(&124u32.to_le_bytes());
+        bytes[12..16].copy_from_slice(&height.to_le_bytes());
+        bytes[16..20].copy_from_slice(&width.to_le_bytes());
+        let flags: u32 = if mips > 1 { 0x2_0000 } else { 0 };
+        bytes[8..12].copy_from_slice(&flags.to_le_bytes());
+        bytes[28..32].copy_from_slice(&mips.to_le_bytes());
+        bytes[76..80].copy_from_slice(&32u32.to_le_bytes());
+        bytes[80..84].copy_from_slice(&0x4u32.to_le_bytes());
+        bytes[84..88].copy_from_slice(fourcc);
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn compressed_size(width: u32, height: u32, mip_levels: u32) -> TextureSize {
+        TextureSize {
+            width,
+            height,
+            depth_or_array_layers: 1,
+            base_mip: 0,
+            mip_levels,
+        }
+    }
+
+    #[test]
+    fn compressed_descriptor_uploads_every_level() {
+        let (device, queue) = noop_with_bc();
+        let descriptor = TextureDescriptor::Compressed {
+            pixels: vec![0x55; 8 + 8 + 8],
+            size: compressed_size(4, 4, 3),
+            format: TextureFormat::Bc1RgbaUnormSrgb,
+            usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            filter_mode: FilterMode::linear(),
+        };
+
+        let texture = Texture::from_descriptor(&descriptor, &device, &queue).expect("upload");
+        assert_eq!(texture.texture().format(), TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(texture.texture().mip_level_count(), 3);
+        assert_eq!(texture.texture().width(), 4);
+        assert_eq!(texture.texture().height(), 4);
+    }
+
+    #[test]
+    fn compressed_texture_extents_must_be_block_aligned() {
+        let (device, queue) = noop_with_bc();
+        let err = Texture::from_compressed(
+            &[0x55; 16],
+            compressed_size(5, 3, 1),
+            TextureFormat::Bc1RgbaUnorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            FilterMode::linear(),
+            &device,
+            &queue,
+        )
+        .expect_err("odd extents");
+
+        assert!(matches!(err, TextureError::InvalidDescriptor(_)));
+    }
+
+    #[test]
+    fn compressed_data_must_cover_the_whole_chain() {
+        let (device, queue) = noop_with_bc();
+        let err = Texture::from_compressed(
+            &[0x55; 8],
+            compressed_size(4, 4, 3),
+            TextureFormat::Bc1RgbaUnormSrgb,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            FilterMode::linear(),
+            &device,
+            &queue,
+        )
+        .expect_err("undersized chain");
+
+        assert!(matches!(
+            err,
+            TextureError::CompressedDataSizeMismatch {
+                expected: 24,
+                actual: 8,
+                width: 4,
+                height: 4,
+                mip_levels: 3,
+            }
+        ));
+    }
+
+    #[test]
+    fn compressed_formats_require_the_adapter_feature() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let descriptor = TextureDescriptor::Compressed {
+            pixels: vec![0x55; 8],
+            size: compressed_size(4, 4, 1),
+            format: TextureFormat::Bc1RgbaUnormSrgb,
+            usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            filter_mode: FilterMode::linear(),
+        };
+
+        assert!(matches!(
+            Texture::from_descriptor(&descriptor, &device, &queue),
+            Err(TextureError::UnsupportedFormat(
+                TextureFormat::Bc1RgbaUnormSrgb
+            ))
+        ));
+
+        let fallback =
+            Texture::from_descriptor_or_fallback(&descriptor, &device, &queue).expect("fallback");
+        assert_eq!(fallback.texture().format(), TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(fallback.texture().width(), 1);
+        assert_eq!(fallback.texture().height(), 1);
+    }
+
+    #[test]
+    fn bc5_falls_back_to_a_flat_normal() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let fallback =
+            Texture::fallback_for(TextureFormat::Bc5RgUnorm, &device, &queue).expect("fallback");
+
+        assert_eq!(fallback.texture().format(), TextureFormat::Rgba8Unorm);
+        assert_eq!(fallback.texture().width(), 1);
+    }
+
+    #[test]
+    fn dds_bytes_upload_as_a_compressed_texture() {
+        let (device, queue) = noop_with_bc();
+        let bytes = dds_bytes(b"DXT1", 4, 4, 1, &[0x55; 8]);
+        let texture = Texture::from_dds_bytes(
+            &bytes,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            &device,
+            &queue,
+        )
+        .expect("DDS upload");
+
+        assert_eq!(texture.texture().format(), TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(texture.texture().width(), 4);
+        assert_eq!(texture.texture().mip_level_count(), 1);
+    }
+
+    #[test]
+    fn data_descriptors_can_carry_compressed_formats() {
+        let (device, queue) = noop_with_bc();
+        let descriptor = TextureDescriptor::Data {
+            pixels: vec![0x55; 8],
+            size: compressed_size(4, 4, 1),
+            usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            format: TextureFormat::Bc1RgbaUnormSrgb,
+            texture_dimension: TextureDimension::D2,
+            texture_view_dimension: TextureViewDimension::D2,
+            filter_mode: FilterMode::linear(),
+        };
+
+        let texture = Texture::from_descriptor(&descriptor, &device, &queue).expect("upload");
+        assert_eq!(texture.texture().format(), TextureFormat::Bc1RgbaUnormSrgb);
+    }
+
+    #[test]
+    fn custom_descriptors_can_carry_compressed_formats() {
+        let (device, queue) = noop_with_bc();
+        let texture_descriptor = WTextureDescriptor {
+            label: Some("BC1 custom"),
+            size: Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Bc1RgbaUnormSrgb,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        };
+        let texture = Texture::from_descriptors_and_data(
+            &texture_descriptor,
+            &TextureViewDescriptor::default(),
+            &SamplerDescriptor::default(),
+            Some((
+                &[0x55; 8],
+                Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+            )),
+            &device,
+            &queue,
+        )
+        .expect("upload");
+
+        assert_eq!(texture.texture().format(), TextureFormat::Bc1RgbaUnormSrgb);
+    }
+
+    #[test]
+    fn compressed_descriptors_reject_non_block_formats() {
+        let (device, queue) = noop_with_bc();
+        let descriptor = TextureDescriptor::Compressed {
+            pixels: vec![0; 16],
+            size: compressed_size(2, 2, 1),
+            format: TextureFormat::Rgba8Unorm,
+            usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            filter_mode: FilterMode::linear(),
+        };
+
+        assert!(matches!(
+            Texture::from_descriptor(&descriptor, &device, &queue),
+            Err(TextureError::InvalidDescriptor(_))
+        ));
     }
 }
