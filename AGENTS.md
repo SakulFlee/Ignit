@@ -227,6 +227,7 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
 - Main pass order: shadow → skybox → models → transparent → volumetrics → tonemap → AA. Models use CPU-culled compacted instance buffers when available.
 - Volumetrics are opt-in through a `VolumetricSettings` ECS resource. When enabled, a compute pass injects height fog, diffuse environment/sky radiance, and shadowed light scattering into a froxel grid, another pass pre-integrates each froxel column into cumulative in-scattering and transmittance, and a fullscreen pass composites the prefix once per pixel after forward transparency and before tonemapping. Froxel slices are distributed linearly in view-space distance rather than NDC depth. A separate compute pass reprojects and blends previous-frame volumetric history to reduce view-aligned froxel shimmer.
 - Anti-aliasing is selected with `AppSettings::anti_aliasing`: `Off`, `Fxaa`, `Smaa` (SMAA 1x), or `Taa`. SMAA quality is selected with `AppSettings::smaa_quality` (`Low`/`Medium`/`High`/`Ultra`); FXAA and SMAA run on the LDR post-chain output. TAA resolves HDR scene color before tonemapping using a per-frame subpixel camera jitter, previous-frame color and depth history, depth-based reprojection, disocclusion rejection, and a neighborhood color clamp; history resets on mode changes, resizes, and detected camera cuts. TAA currently has no per-object velocity buffer, so moving geometry falls back to the depth/discard path. 2D, UI, and text render afterward and stay sharp. At runtime, `RenderSettings` is the live AA/quality resource; `ModuleRuntime` applies it each redraw. See `docs/rendering/anti-aliasing.md` for the trade-offs.
+- Block-compressed textures load from `.dds` files (BC1/BC3/BC5/BC7) or from `TextureDescriptor::Compressed` for in-memory data. `AppContext` requests `TEXTURE_COMPRESSION_BC` when the adapter exposes it; material realization substitutes a neutral 1x1 texture when it does not. DDS is 2D-only, requires block-aligned base extents, and uploads the mip chain stored in the file. See `docs/rendering/compressed-textures.md` for format mappings, mip/row-pitch rules, fallback behaviour, and the KTX2/Basis evaluation.
 - 2D, text, and UI have separate renderer paths. Most WGSL is embedded in crates with `include_str!`; the shadow depth shader lives in `Crates/shadow/src/shadow_depth.wgsl`.
 
 ### Import pipeline
@@ -261,7 +262,7 @@ Every example owns the assets it needs; there is no repository-wide `Assets/` tr
 
 | Path | Contents |
 |------|----------|
-| `Examples/all-in-one/Assets/` | Scene, PBR helmet, and animated Fox variants used by the all-in-one example. |
+| `Examples/all-in-one/Assets/` | Scene, PBR helmet, animated Fox variants, and a generated BC1 DDS test sign used by the all-in-one example. |
 
 Asset conversion is driven by the CLI, never by `build.rs`.
 
@@ -460,6 +461,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **The shadow depth shader is embedded.** It lives in `Crates/shadow/src/shadow_depth.wgsl`.
 - **iOS is simulator-only.** `ignit build ios` builds for the iOS Simulator, and `ignit run ios --device` takes a simulator UDID, not a physical device. Device builds and code signing are not wired up; macOS with Xcode is required and engine rendering on iOS is not verified yet. iOS app crates need `staticlib` in `[lib] crate-type`.
 - **`App` state hooks.** `CombinedModule` forwards `setup` and `register_overlays`, but not per-module `save_state`/`restore_state`/`clear_state`.
+- **Compressed textures need adapter support.** `TEXTURE_COMPRESSION_BC` is requested conditionally; direct DDS/BC loads return `UnsupportedFormat` when the adapter lacks it. Material realization uses `Texture::from_descriptor_or_fallback` and substitutes a neutral 1x1 texture. DDS is 2D-only, requires block-aligned base extents, and does not generate mips.
 - **CI coverage is uneven.** Linux is the primary target; Windows/macOS/Android/iOS paths exist but are not equally covered. GitLab builds and tests the full desktop/Android matrix plus an iOS simulator check; GitHub keeps its own lint/test and release workflows.
 - **`core.1479326` is tracked.** A 0-byte core-dump placeholder was committed in `89bfde32`; remove it in a dedicated cleanup, not inside a feature change.
 
@@ -505,6 +507,9 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/ecs_bridge/src/resources.rs` | Engine ECS resources. |
 | `Crates/shader_preprocessor/src/registry.rs` | WGSL node registry. |
 | `Crates/shader_core/src/lib.rs` | `ShaderDescriptor` and pipeline plumbing. |
+| `Crates/texture/src/dds.rs` | DDS header parsing and block-compressed format mapping. |
+| `Crates/texture/src/compressed.rs` | Shared block layout, mip-chain length, and compressed upload helpers. |
+| `docs/rendering/compressed-textures.md` | DDS formats, mip/row-pitch rules, adapter fallback, and KTX2 evaluation. |
 | `Crates/shader_compute/src/lib.rs` | Compute shader descriptors, bind groups, and pipeline cache. |
 | `Crates/animation/src/skeleton.rs` | Skeleton hierarchy and skinning-matrix evaluation. |
 | `Crates/app/src/systems/animation.rs` | Animation advancement and CPU skinning. |

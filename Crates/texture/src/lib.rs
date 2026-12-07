@@ -7,6 +7,8 @@
 mod buffer;
 pub use buffer::*;
 
+mod compressed;
+
 mod dds;
 pub use dds::*;
 

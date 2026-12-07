@@ -159,6 +159,7 @@ pub fn collect(
                 "timestamp_query_inside_encoders": features.contains(Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
                 "shader_f16": features.contains(Features::SHADER_F16),
                 "polygon_mode_line": features.contains(Features::POLYGON_MODE_LINE),
+                "texture_compression_bc": features.contains(Features::TEXTURE_COMPRESSION_BC),
             },
             "limits": {
                 "max_texture_dimension_2d": limits.max_texture_dimension_2d,

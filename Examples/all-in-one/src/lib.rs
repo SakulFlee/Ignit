@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use ignit::app::{
 use ignit::billboard::{
     Billboard, BillboardMode, BillboardModule, SharedTextAtlas, Text, text_billboard_with_atlas,
 };
-use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector3};
+use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector2, Vector3};
 use ignit::debug_render::DebugModule;
 use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
@@ -35,10 +36,11 @@ use ignit::renderer::{AntiAliasing, Camera2DUniform, Renderer2D};
 use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::resources::{
     AlphaMode, GeneratedSkyParameters, MaterialShaderDescriptor, SamplingType, ShadowCaster,
-    Transform, VertexStageLayout,
+    TextureDescriptor, Transform, VertexStageLayout,
 };
 use ignit::text::{DefaultFont, TextConfig};
 use ignit::twod::Vertex2D;
+use ignit::wgpu::TextureUsages;
 use ignit::winit::keyboard::{KeyCode, PhysicalKey};
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
@@ -170,6 +172,34 @@ mod tests {
         assert_eq!(position.x, 0.0);
         assert_eq!(position.z, HALLWAY_MIRROR_Z);
         assert_eq!(mode, BillboardMode::Full);
+    }
+
+    #[test]
+    fn dds_showcase_uses_a_compressed_file() {
+        let billboard = dds_showcase_billboard();
+        let uses_dds = billboard.material.variables.iter().any(|variable| {
+            matches!(
+                variable,
+                ignit::resources::VariableType::Texture { descriptor, .. }
+                    if matches!(
+                        descriptor.as_ref(),
+                        TextureDescriptor::File { path, .. }
+                            if path.to_string_lossy().ends_with(".dds")
+                    )
+            )
+        });
+
+        assert!(uses_dds, "DDS showcase must use a .dds texture file");
+    }
+
+    #[test]
+    fn bundled_dds_parses_as_bc1() {
+        let bytes = include_bytes!("../Assets/Textures/ignit-bc1.dds");
+        let image = ignit::resources::parse_dds(bytes).expect("bundled DDS must parse");
+
+        assert_eq!((image.width, image.height), (256, 256));
+        assert_eq!(image.format, ignit::wgpu::TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(image.mip_levels, 1);
     }
 
     #[test]
@@ -567,6 +597,25 @@ fn build_room_labels() -> Vec<(Text, Billboard)> {
             build_text_label(&mut font, &shared_atlas, text, position, mode)
         })
         .collect()
+}
+
+/// A small hallway sign that exercises the block-compressed DDS path.
+///
+/// On adapters without `TEXTURE_COMPRESSION_BC` the material realization
+/// substitutes a neutral 1x1 texture, so the sign stays visible instead of
+/// dropping the billboard.
+fn dds_showcase_billboard() -> Billboard {
+    Billboard::unlit_textured(
+        Vector2::new(1.2, 1.2),
+        TextureDescriptor::File {
+            path: OsString::from("Textures/ignit-bc1.dds"),
+            usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        },
+        [1.0, 1.0, 1.0, 1.0],
+        AlphaMode::Opaque,
+    )
+    .with_position(Point3::new(-2.2, 6.2, HALLWAY_MIRROR_Z - 2.0))
+    .with_mode(BillboardMode::Full)
 }
 
 fn spawn_scene_model(
@@ -1572,6 +1621,13 @@ impl Module for ProcgeoSceneModule {
                 spawn_scene_model(ecs, &format!("{room} {kind}"), mesh, material, mirrored);
             }
         }
+
+        // Block-compressed DDS showcase. This is the only in-tree consumer of
+        // the `.dds` file path; it keeps the desktop BC upload and the mobile
+        // fallback observable in the example.
+        let dds_sign = ecs.spawn_entity();
+        ecs.attach_component(&dds_sign, dds_showcase_billboard())
+            .unwrap();
 
         // Custom material shader from the standalone example. R8 is one of the
         // empty mirrored shells, so it gets a dedicated exhibit in the middle

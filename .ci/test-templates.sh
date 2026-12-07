@@ -12,6 +12,7 @@ trap 'rm -rf "$TMP"' EXIT
 required_example_assets=(
     "Examples/all-in-one/Assets/Models/DamagedHelmet.glb"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron"
+    "Examples/all-in-one/Assets/Textures/ignit-bc1.dds"
 )
 
 for asset in "${required_example_assets[@]}"; do
@@ -30,6 +31,7 @@ vendored_templates=(
     "Examples/all-in-one/src/custom_shader.wgsl:Crates/cli/src/template/app/all-in-one-custom-shader.wgsl"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron:Crates/cli/src/template/app/procgeo_demo.ron"
     "Examples/all-in-one/Assets/Models/DamagedHelmet.glb:Crates/cli/src/template/app/DamagedHelmet.glb"
+    "Examples/all-in-one/Assets/Textures/ignit-bc1.dds:Crates/cli/src/template/app/ignit-bc1.dds"
 )
 
 for pair in "${vendored_templates[@]}"; do
@@ -76,7 +78,7 @@ for template in minimal-3d all-in-one minimal-2d; do
     fi
 
     if [[ "$template" == "all-in-one" ]]; then
-        for file in src/custom_shader.wgsl Assets/Scenes/procgeo_demo.ron Assets/Models/DamagedHelmet.glb; do
+        for file in src/custom_shader.wgsl Assets/Scenes/procgeo_demo.ron Assets/Models/DamagedHelmet.glb Assets/Textures/ignit-bc1.dds; do
             if [[ ! -s "$project/$file" ]]; then
                 echo "Missing generated all-in-one asset: $project/$file" >&2
                 exit 1

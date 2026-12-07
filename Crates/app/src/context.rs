@@ -221,10 +221,21 @@ impl AppContext {
             Features::TIMESTAMP_QUERY,
             Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
             Features::RG11B10UFLOAT_RENDERABLE,
+            Features::TEXTURE_COMPRESSION_BC,
         ] {
             if adapter.features().contains(feature) {
                 features |= feature;
             }
+        }
+
+        if !adapter
+            .features()
+            .contains(Features::TEXTURE_COMPRESSION_BC)
+        {
+            log::info!(
+                "[ignit] BC texture compression is unavailable on this adapter; \
+                 DDS textures fall back to a 1x1 placeholder"
+            );
         }
 
         block_on(adapter.request_device(&DeviceDescriptor {
