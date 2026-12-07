@@ -1,3 +1,3 @@
-// RON serialization is handled directly on SceneBuilder via serde derives.
-// This module exists as an extension point for additional format support
-// (e.g. JSON, custom binary formats, etc.) in the future.
+// Document serialization is handled on SceneBuilder via serde derives and
+// ignit_serialization::DocumentFormat. This module remains an extension point
+// for scene-specific format helpers.

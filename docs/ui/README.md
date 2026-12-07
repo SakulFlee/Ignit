@@ -13,7 +13,7 @@ input.
 | `ignit_ui_render` | wgpu batching, scissor clipping, textures, glyphs, `UiLayerRenderer`, UI phase |
 | `ignit_app` | `UiSchedule`/`UiSystem` hook and generic input capture |
 | `ignit_editor` | Headless editor shell: documents, selection, properties, panels, snapshot undo/redo |
-| `ignit_ui_editor` | WYSIWYG `.ui.ron` editor: outliner, canvas, inspector, theme editor, docking |
+| `ignit_ui_editor` | WYSIWYG `.ui.*` editor: outliner, canvas, inspector, theme editor, docking |
 | `ignit_debug_ui` | ECS-native debug overlay: panels, editor widgets, mobile toggle |
 
 The facade re-exports them as `ignit::ui`, `ignit::ui_text`,
@@ -57,9 +57,21 @@ handles[0].set_text(&mut world, "Updated at runtime");
 Widgets are ordinary nodes with a `UiWidget` component. They emit semantic
 `UiEvent::ValueChanged`/`Action` values; do not store callbacks in components.
 
-## RON documents
+## Documents and formats
 
 Documents are versioned, use stable `UiId`s, and preserve state across reloads.
+They are stored as RON, JSON, TOML, or YAML. The file extension selects the
+parser:
+
+| Extension | Format |
+|-----------|--------|
+| `.ron` | RON |
+| `.json` | JSON |
+| `.toml` | TOML |
+| `.yaml`, `.yml` | YAML |
+
+RON remains canonical and is the fallback for unknown or missing extensions.
+The same document can be written in any format:
 
 ```ron
 (
@@ -78,12 +90,46 @@ Documents are versioned, use stable `UiId`s, and preserve state across reloads.
 )
 ```
 
+```json
+{
+  "version": 1,
+  "roots": [
+    {
+      "id": "hud",
+      "view": {
+        "size": { "width": 800.0, "height": 600.0 },
+        "scale": 1.0,
+        "order": 0,
+        "visible": true,
+        "modal": false
+      },
+      "layout": {
+        "display": "Flex",
+        "direction": "Column",
+        "width": { "Length": 800.0 },
+        "height": { "Length": 600.0 }
+      },
+      "style": { "background": { "Token": "bg" } },
+      "children": [
+        { "id": "title", "text": { "value": "Hello" } }
+      ]
+    }
+  ]
+}
+```
+
 Omitted struct fields use their `Default` values. `UiColor` is either
 `Rgba([r, g, b, a])` or `Token("name")`.
 
-Load with `UiDocument::from_ron`, then `spawn_document`; for assets use
-`ignit_ui::load_document` and `reload_document`. Desktop hot reload compares the
-asset mtime and restores scroll offsets, text values, and focus by ID.
+TOML represents nested nodes with nested arrays of tables and enum variants as
+tables; it has no null, so optional fields are simply omitted. YAML is usually
+the most compact text form for deep trees.
+
+Load with `UiDocument::from_source(source, format)` or `UiDocument::from_ron`.
+For assets use `ignit_ui::load_document` and `reload_document`, which detect the
+format from the asset path. Save with `to_source` or `to_ron`. Desktop hot
+reload compares the asset mtime and restores scroll offsets, text values, and
+focus by ID.
 
 ## Themes and classes
 
@@ -197,8 +243,9 @@ dock.host = Some("editor_root".into());
 
 Drag a floating-window title onto the viewport edge or another dock panel to
 dock it, drag splitters to resize, Ctrl-click a tab to close it, and drag tabs
-to reorder. Layouts serialize with `to_ron`/`from_ron`; `restore`/`save_if_dirty`
-persist them through the file manager.
+to reorder. Layouts serialize with `to_source`/`from_source` (the RON wrappers
+remain); `restore`/`save_if_dirty` persist them through the file manager and
+detect the format from the path.
 
 The padlock in a floating window's title bar pins the window: dropping it on a
 dock target keeps it floating. Holding Ctrl, Shift, Alt, or Super while the drag
