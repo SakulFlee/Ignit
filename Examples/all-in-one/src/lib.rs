@@ -205,6 +205,16 @@ mod tests {
     }
 
     #[test]
+    fn dds_room_is_labelled() {
+        assert!(room_labels().iter().any(|(text, position, mode)| {
+            *text == "DDS Textures"
+                && position.x == 20.0
+                && position.z == 14.75
+                && *mode == BillboardMode::YAxis
+        }));
+    }
+
+    #[test]
     fn physics_room_is_labelled() {
         assert!(room_labels().iter().any(|(text, position, _)| {
             *text == "Physics" && position.x == 30.0 && position.z == 14.75
@@ -483,7 +493,7 @@ fn room_shell_kind(label: &str) -> &'static str {
 }
 
 /// Floating room labels, as authored positions and orientations.
-fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 11] {
+fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 12] {
     [
         (
             "Metallic Materials",
@@ -528,6 +538,11 @@ fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 11] {
         (
             "Animation Gallery",
             Point3::new(10.0, 6.4, 14.75),
+            BillboardMode::YAxis,
+        ),
+        (
+            "DDS Textures",
+            Point3::new(20.0, 6.4, 14.75),
             BillboardMode::YAxis,
         ),
         (
@@ -601,13 +616,13 @@ fn build_room_labels() -> Vec<(Text, Billboard)> {
         .collect()
 }
 
-/// A hallway sign that exercises the block-compressed DDS path.
+/// A billboard sign that exercises the block-compressed DDS path.
 ///
-/// It sits in R10, the unlabelled empty room at the end of the second-row
-/// gallery (next to the Animation Gallery and the Physics room). On adapters
-/// without `TEXTURE_COMPRESSION_BC` the material realization substitutes a
-/// neutral 1x1 texture, so the sign stays visible instead of dropping the
-/// billboard.
+/// It sits in R10, the empty room at the end of the second-row gallery (next to
+/// the Animation Gallery and the Physics room). The matching "DDS Textures"
+/// room label comes from [`room_labels`]. On adapters without
+/// `TEXTURE_COMPRESSION_BC` the material realization substitutes a neutral 1x1
+/// texture, so the sign stays visible instead of dropping the billboard.
 fn dds_showcase_billboard() -> Billboard {
     Billboard::unlit_textured(
         Vector2::new(3.0, 3.0),
@@ -1868,29 +1883,27 @@ impl Module for ProcgeoSceneModule {
             .unwrap();
         ecs.attach_component(&r8_light, LightDirty(true)).unwrap();
 
-        // ── R9/R10 — shadow-casting omni lights over the Fox gallery ─
+        // ── R9 — shadow-casting omni light over the Fox gallery ─────
         // The foxes are the only animated models in the scene. Without a
         // shadow caster here the room is lit but the animals have no contact
         // shadows, which makes the animation look like it floats.
-        for room_x in [10.0, 20.0f32] {
-            let light = ecs.spawn_entity();
-            ecs.attach_component(
-                &light,
-                LightDescriptor::new_point(Vector3::new(1.0, 0.98, 0.92), 40.0),
-            )
+        let fox_light = ecs.spawn_entity();
+        ecs.attach_component(
+            &fox_light,
+            LightDescriptor::new_point(Vector3::new(1.0, 0.98, 0.92), 40.0),
+        )
+        .unwrap();
+        ecs.attach_component(&fox_light, Position(Point3::new(10.0, 5.5, 20.0)))
             .unwrap();
-            ecs.attach_component(&light, Position(Point3::new(room_x, 5.5, 20.0)))
-                .unwrap();
-            ecs.attach_component(&light, LightDirty(true)).unwrap();
-            ecs.attach_component(
-                &light,
-                ShadowCaster {
-                    bias: 0.0002,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        }
+        ecs.attach_component(&fox_light, LightDirty(true)).unwrap();
+        ecs.attach_component(
+            &fox_light,
+            ShadowCaster {
+                bias: 0.0002,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         // ── Physics gallery — shadow-casting key light ──────────────
         // The falling crates and bouncing balls only read as 3D when their
