@@ -121,6 +121,9 @@ function loadWorkspace() {
     return {
       name: entry.name,
       dirRel: path.relative(ROOT, dir).split(path.sep).join('/'),
+      hasLibrary: entry.targets.some((target) =>
+        target.kind.some((kind) => doctestTargetKinds.has(kind)),
+      ),
       hasDoctests: entry.targets.some((target) =>
         target.kind.some((kind) => doctestTargetKinds.has(kind)),
       ),
@@ -945,6 +948,13 @@ async function main() {
     ? selection.packages.flatMap((name) => ['-p', name])
     : [];
 
+  // Cargo rejects `--lib` when every explicitly selected package is bin-only,
+  // so only request library targets when a selected crate has them.
+  const includeLibTarget = selection.mode === 'full'
+    || selection.packages.some((name) =>
+      packages.some((entry) => entry.name === name && entry.hasLibrary),
+    );
+
   const nextestArgs = [
     'nextest',
     'run',
@@ -952,7 +962,7 @@ async function main() {
     'ci',
     '--no-fail-fast',
     '--no-tests=pass',
-    '--lib',
+    ...(includeLibTarget ? ['--lib'] : []),
     '--bins',
     '--tests',
     ...(selection.mode === 'full' ? ['--workspace'] : []),
