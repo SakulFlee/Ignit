@@ -644,21 +644,17 @@ fn spawn_scene_model(
     material: Arc<ignit::resources::MaterialShaderDescriptor>,
     transform: Transform,
 ) {
-    let entity = ecs.spawn_entity();
-    ecs.attach_component(
-        &entity,
+    let mut instances = ModelInstances::new();
+    instances.add_instance(transform);
+    ecs.spawn_bundle((
         ModelDescriptor {
             label: label.to_string(),
             mesh: Arc::new(mesh),
             materials: vec![material],
         },
-    )
-    .unwrap();
-
-    let mut instances = ModelInstances::new();
-    instances.add_instance(transform);
-    ecs.attach_component(&entity, instances).unwrap();
-    ecs.attach_component(&entity, ModelDirty(true)).unwrap();
+        instances,
+        ModelDirty(true),
+    ));
 }
 
 // ── Physics gallery (new second-row room) ──────────────────────────
@@ -806,15 +802,16 @@ fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGaller
         RigidBody3D::kinematic(),
         Collider3D::new(ColliderShape3D::capsule(0.4, 0.3)).with_friction(0.9),
     );
-    ecs.attach_component(
+    ecs.attach_bundle(
         &character,
-        CharacterController3D::new()
-            .with_jump_speed(5.0)
-            .with_slopes(50.0, 40.0),
+        (
+            CharacterController3D::new()
+                .with_jump_speed(5.0)
+                .with_slopes(50.0, 40.0),
+            CharacterState3D::default(),
+        ),
     )
     .unwrap();
-    ecs.attach_component(&character, CharacterState3D::default())
-        .unwrap();
 
     // A translucent sensor near the room entrance. Walking the character
     // through it changes the driver's inside flag and logs the transition.
@@ -853,15 +850,12 @@ fn spawn_static_collider(
     half_extents: Vector3<f32>,
     friction: f32,
 ) {
-    let entity = ecs.spawn_entity();
-    ecs.attach_component(&entity, RigidBody3D::fixed()).unwrap();
-    ecs.attach_component(
-        &entity,
+    ecs.spawn_bundle((
+        RigidBody3D::fixed(),
         Collider3D::new(ColliderShape3D::cuboid(half_extents)).with_friction(friction),
-    )
-    .unwrap();
-    ecs.attach_component(&entity, Position(center)).unwrap();
-    ecs.attach_component(&entity, Rotation::identity()).unwrap();
+        Position(center),
+        Rotation::identity(),
+    ));
 }
 
 /// Spawns one rendered model that is also a physics body.
@@ -874,37 +868,25 @@ fn spawn_physics_body(
     body: RigidBody3D,
     collider: Collider3D,
 ) -> Entity {
-    let entity = ecs.spawn_entity();
-    ecs.attach_component(
-        &entity,
+    let mut instances = ModelInstances::new();
+    instances.add_instance(transform);
+    ecs.spawn_bundle((
         ModelDescriptor {
             label: label.to_string(),
             mesh: Arc::new(mesh),
             materials: vec![material],
         },
-    )
-    .unwrap();
-
-    let mut instances = ModelInstances::new();
-    instances.add_instance(transform);
-    ecs.attach_component(&entity, instances).unwrap();
-    ecs.attach_component(&entity, ModelDirty(true)).unwrap();
-
-    ecs.attach_component(
-        &entity,
+        instances,
+        ModelDirty(true),
         Position(Point3::new(
             transform.position.x,
             transform.position.y,
             transform.position.z,
         )),
-    )
-    .unwrap();
-    ecs.attach_component(&entity, Rotation(transform.rotation))
-        .unwrap();
-    ecs.attach_component(&entity, body).unwrap();
-    ecs.attach_component(&entity, collider).unwrap();
-
-    entity
+        Rotation(transform.rotation),
+        body,
+        collider,
+    ))
 }
 
 /// Drives the physics gallery: sweeps the platform, resets the props every few
@@ -1294,9 +1276,7 @@ impl System for AsyncRoomLabels {
 
         let count = labels.len();
         for (text, billboard) in labels {
-            let entity = commands.spawn_entity();
-            commands.attach_component(&entity, text);
-            commands.attach_component(&entity, billboard);
+            commands.spawn_bundle((text, billboard));
         }
         info!("Attached {count} room labels from the background atlas build");
     }
@@ -1530,9 +1510,16 @@ impl Module for ProcgeoSceneModule {
     ) -> Vec<Box<dyn System>> {
         // Spawn the camera in the central hallway, looking toward the
         // original room row. Turning around reveals the mirrored row.
-        let camera = ecs.spawn_entity();
-        ecs.attach_component(
-            &camera,
+        // Rotate +90° around Y so forward (+X) faces -Z (toward rooms)
+        let rot = Quaternion::new(
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+        );
+        // Start just behind the hallway centre so the centred sign below stays
+        // in front of the camera instead of sharing its near plane.
+        let camera = ecs.spawn_bundle((
             CameraDescriptor {
                 label: "Default".into(),
                 aspect: 16.0 / 9.0,
@@ -1543,23 +1530,9 @@ impl Module for ProcgeoSceneModule {
                 far: 10000.0,
                 global_gamma: 2.2,
             },
-        )
-        .unwrap();
-        // Rotate +90° around Y so forward (+X) faces -Z (toward rooms)
-        let rot = Quaternion::new(
-            std::f32::consts::FRAC_1_SQRT_2,
-            0.0,
-            std::f32::consts::FRAC_1_SQRT_2,
-            0.0,
-        );
-        // Start just behind the hallway centre so the centred sign below stays
-        // in front of the camera instead of sharing its near plane.
-        ecs.attach_component(
-            &camera,
             Position(Point3::new(0.0, 7.0, HALLWAY_MIRROR_Z + 2.0)),
-        )
-        .unwrap();
-        ecs.attach_component(&camera, Rotation(rot)).unwrap();
+            Rotation(rot),
+        ));
         ecs.insert_resource(ActiveCamera(camera));
         ecs.insert_resource(CursorGrabConfig(true));
         ecs.insert_resource(CursorGrabState(true));
@@ -1644,9 +1617,7 @@ impl Module for ProcgeoSceneModule {
         // Block-compressed DDS showcase. This is the only in-tree consumer of
         // the `.dds` file path; it keeps the desktop BC upload and the mobile
         // fallback observable in the example.
-        let dds_sign = ecs.spawn_entity();
-        ecs.attach_component(&dds_sign, dds_showcase_billboard())
-            .unwrap();
+        ecs.spawn_bundle((dds_showcase_billboard(),));
 
         // Custom material shader from the standalone example. R8 is one of the
         // empty mirrored shells, so it gets a dedicated exhibit in the middle
@@ -1736,12 +1707,10 @@ impl Module for ProcgeoSceneModule {
         // put the objects at the edge of the default 10 unit range, which
         // made the light and its shadows effectively invisible.
         // ════════════════════════════════════════════════════════════
-        let spot_light = ecs.spawn_entity();
         let spot_pos = Point3::new(0.0, 7.0, 2.0);
         let target = Point3::new(0.0, 0.0, -2.0);
         let dir = (target - spot_pos).normalize();
-        ecs.attach_component(
-            &spot_light,
+        let spot_light = ecs.spawn_bundle((
             LightDescriptor::new_spot(
                 Vector3::new(1.0, 1.0, 1.0),
                 150.0,
@@ -1750,40 +1719,26 @@ impl Module for ProcgeoSceneModule {
                 0.44, // inner/outer ~6°/~25°
             )
             .with_range(16.0),
-        )
-        .unwrap();
-        ecs.attach_component(&spot_light, Position(spot_pos))
-            .unwrap();
-        ecs.attach_component(&spot_light, LightDirty(true)).unwrap();
-        ecs.attach_component(
-            &spot_light,
+            Position(spot_pos),
+            LightDirty(true),
             ShadowCaster {
                 cascade_count: 0,
                 bias: 0.0002,
                 ..Default::default()
             },
-        )
-        .unwrap();
+        ));
 
         // ── R1/R2 — one central omni light per material gallery ─────
         for room_x in [-20.0, -10.0f32] {
-            let pl = ecs.spawn_entity();
-            ecs.attach_component(
-                &pl,
+            ecs.spawn_bundle((
                 LightDescriptor::new_point(Vector3::new(1.0, 1.0, 1.0), 50.0),
-            )
-            .unwrap();
-            ecs.attach_component(&pl, Position(Point3::new(room_x, 5.0, 0.0)))
-                .unwrap();
-            ecs.attach_component(&pl, LightDirty(true)).unwrap();
-            ecs.attach_component(
-                &pl,
+                Position(Point3::new(room_x, 5.0, 0.0)),
+                LightDirty(true),
                 ShadowCaster {
                     bias: 0.0002,
                     ..Default::default()
                 },
-            )
-            .unwrap();
+            ));
         }
 
         // ── R4 — static spot ring around the helmet ─────────────────
@@ -1792,9 +1747,7 @@ impl Module for ProcgeoSceneModule {
             let (s, c) = angle.sin_cos();
             let lpos = Point3::new(helmet_10.x + c * 3.0, 4.0, helmet_10.z + s * 3.0);
             let d = (helmet_10 - lpos).normalize();
-            let hl = ecs.spawn_entity();
-            ecs.attach_component(
-                &hl,
+            ecs.spawn_bundle((
                 LightDescriptor::new_spot(
                     Vector3::new(1.0, 0.9, 0.8),
                     30.0,
@@ -1802,19 +1755,14 @@ impl Module for ProcgeoSceneModule {
                     0.1,
                     0.44,
                 ),
-            )
-            .unwrap();
-            ecs.attach_component(&hl, Position(lpos)).unwrap();
-            ecs.attach_component(&hl, LightDirty(true)).unwrap();
-            ecs.attach_component(
-                &hl,
+                Position(lpos),
+                LightDirty(true),
                 ShadowCaster {
                     cascade_count: 0,
                     bias: 0.0002,
                     ..Default::default()
                 },
-            )
-            .unwrap();
+            ));
         }
 
         // ── R5 — colourful omni ring around the second helmet ───────
@@ -1833,107 +1781,72 @@ impl Module for ProcgeoSceneModule {
             let angle = std::f32::consts::TAU * i as f32 / 8.0;
             let (s, c) = angle.sin_cos();
             let lpos = Point3::new(helmet_20.x + c * 3.0, 4.0, helmet_20.z + s * 3.0);
-            let pl = ecs.spawn_entity();
-            ecs.attach_component(&pl, LightDescriptor::new_point(color, 30.0))
-                .unwrap();
-            ecs.attach_component(&pl, Position(lpos)).unwrap();
-            ecs.attach_component(&pl, LightDirty(true)).unwrap();
+            ecs.spawn_bundle((
+                LightDescriptor::new_point(color, 30.0),
+                Position(lpos),
+                LightDirty(true),
+            ));
         }
 
         // ── R6 — soft omni light behind the blended panes ───────────
-        let r6_light = ecs.spawn_entity();
-        ecs.attach_component(
-            &r6_light,
+        ecs.spawn_bundle((
             LightDescriptor::new_point(Vector3::new(1.0, 0.95, 0.9), 40.0),
-        )
-        .unwrap();
-        ecs.attach_component(&r6_light, Position(Point3::new(-20.0, 4.0, 20.0)))
-            .unwrap();
-        ecs.attach_component(&r6_light, LightDirty(true)).unwrap();
-        ecs.attach_component(
-            &r6_light,
+            Position(Point3::new(-20.0, 4.0, 20.0)),
+            LightDirty(true),
             ShadowCaster {
                 bias: 0.0002,
                 ..Default::default()
             },
-        )
-        .unwrap();
+        ));
 
         // ── R6 — hallway-side fill so the blended panes stay legible
         // when viewed from the room entrance. The original light sits
         // behind the panes; without a front light their faces go dark.
-        let r6_front = ecs.spawn_entity();
-        ecs.attach_component(
-            &r6_front,
+        ecs.spawn_bundle((
             LightDescriptor::new_point(Vector3::new(1.0, 0.95, 0.9), 30.0),
-        )
-        .unwrap();
-        ecs.attach_component(&r6_front, Position(Point3::new(-20.0, 3.5, 16.2)))
-            .unwrap();
-        ecs.attach_component(&r6_front, LightDirty(true)).unwrap();
+            Position(Point3::new(-20.0, 3.5, 16.2)),
+            LightDirty(true),
+        ));
 
         // ── R8 — soft omni light over the custom shader exhibit ─────
-        let r8_light = ecs.spawn_entity();
-        ecs.attach_component(
-            &r8_light,
+        ecs.spawn_bundle((
             LightDescriptor::new_point(Vector3::new(0.8, 0.9, 1.0), 40.0),
-        )
-        .unwrap();
-        ecs.attach_component(&r8_light, Position(Point3::new(0.0, 5.5, 18.0)))
-            .unwrap();
-        ecs.attach_component(&r8_light, LightDirty(true)).unwrap();
+            Position(Point3::new(0.0, 5.5, 18.0)),
+            LightDirty(true),
+        ));
 
         // ── R9 — shadow-casting omni light over the Fox gallery ─────
         // The foxes are the only animated models in the scene. Without a
         // shadow caster here the room is lit but the animals have no contact
         // shadows, which makes the animation look like it floats.
-        let fox_light = ecs.spawn_entity();
-        ecs.attach_component(
-            &fox_light,
+        ecs.spawn_bundle((
             LightDescriptor::new_point(Vector3::new(1.0, 0.98, 0.92), 40.0),
-        )
-        .unwrap();
-        ecs.attach_component(&fox_light, Position(Point3::new(10.0, 5.5, 20.0)))
-            .unwrap();
-        ecs.attach_component(&fox_light, LightDirty(true)).unwrap();
-        ecs.attach_component(
-            &fox_light,
+            Position(Point3::new(10.0, 5.5, 20.0)),
+            LightDirty(true),
             ShadowCaster {
                 bias: 0.0002,
                 ..Default::default()
             },
-        )
-        .unwrap();
+        ));
 
         // ── Physics gallery — shadow-casting key light ──────────────
         // The falling crates and bouncing balls only read as 3D when their
         // contact shadows are visible on the floor.
-        let physics_light = ecs.spawn_entity();
-        ecs.attach_component(
-            &physics_light,
+        ecs.spawn_bundle((
             LightDescriptor::new_point(Vector3::new(1.0, 0.97, 0.9), 55.0),
-        )
-        .unwrap();
-        ecs.attach_component(&physics_light, Position(Point3::new(30.0, 5.5, 20.0)))
-            .unwrap();
-        ecs.attach_component(&physics_light, LightDirty(true))
-            .unwrap();
-        ecs.attach_component(
-            &physics_light,
+            Position(Point3::new(30.0, 5.5, 20.0)),
+            LightDirty(true),
             ShadowCaster {
                 bias: 0.0002,
                 ..Default::default()
             },
-        )
-        .unwrap();
+        ));
 
         // ── R7 — shadow-casting spot across the AA staircase ────────
-        let r7_spot = ecs.spawn_entity();
         let r7_pos = Point3::new(-10.0, 8.0, 16.0);
         let r7_target = Point3::new(-10.0, 0.5, 22.0);
         let r7_dir = (r7_target - r7_pos).normalize();
-        ecs.attach_component(
-            &r7_spot,
+        ecs.spawn_bundle((
             LightDescriptor::new_spot(
                 Vector3::new(1.0, 1.0, 1.0),
                 60.0,
@@ -1941,38 +1854,29 @@ impl Module for ProcgeoSceneModule {
                 0.1,
                 0.44,
             ),
-        )
-        .unwrap();
-        ecs.attach_component(&r7_spot, Position(r7_pos)).unwrap();
-        ecs.attach_component(&r7_spot, LightDirty(true)).unwrap();
-        ecs.attach_component(
-            &r7_spot,
+            Position(r7_pos),
+            LightDirty(true),
             ShadowCaster {
                 cascade_count: 0,
                 bias: 0.0002,
                 ..Default::default()
             },
-        )
-        .unwrap();
+        ));
 
         // A slow vertical sweep keeps the spot inside the room and makes the
         // moving object shadows easy to read.
         let moving_spot = LightAnimator::new(spot_light, 0.0, 2.0);
 
         // Low-intensity directional fill light for scene-wide diffuse lighting
-        let fill = ecs.spawn_entity();
-        ecs.attach_component(
-            &fill,
+        ecs.spawn_bundle((
             LightDescriptor::new_directional(
                 Vector3::new(0.0, -0.6, -0.8), // emission direction (shader negates -> light from above)
                 Vector3::new(1.0, 0.88, 0.65), // subtle warm white
                 0.25,
             ),
-        )
-        .unwrap();
-        ecs.attach_component(&fill, Position(Point3::new(0.0, 0.0, 0.0)))
-            .unwrap();
-        ecs.attach_component(&fill, LightDirty(true)).unwrap();
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            LightDirty(true),
+        ));
 
         let mut systems = vec![
             sys_camera_controller(),
