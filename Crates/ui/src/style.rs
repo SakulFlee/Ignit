@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use ignit_serialization::DocumentFormat;
+
 use crate::geometry::UiPoint;
 
 pub type UiRgba = [f32; 4];
@@ -598,13 +600,20 @@ impl UiTheme {
         theme
     }
 
+    pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
+        format.parse(source)
+    }
+
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        format.serialize(self)
+    }
+
     pub fn from_ron(source: &str) -> Result<Self, String> {
-        ron::from_str(source).map_err(|error| error.to_string())
+        Self::from_source(source, DocumentFormat::Ron)
     }
 
     pub fn to_ron(&self) -> Result<String, String> {
-        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
-            .map_err(|error| error.to_string())
+        self.to_source(DocumentFormat::Ron)
     }
 
     pub fn color(&self, name: &str) -> Option<UiRgba> {

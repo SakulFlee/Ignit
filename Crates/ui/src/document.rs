@@ -1,9 +1,13 @@
-//! Versioned RON documents, spawning, hot reload, and state restoration.
+//! Versioned UI documents, spawning, hot reload, and state restoration.
+//!
+//! Documents are authored in RON, JSON, TOML, or YAML. The format is selected
+//! from the asset path; RON remains the canonical format.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
 
 use ignit_ecs::{Entity, World};
+use ignit_serialization::DocumentFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::forest::UiForest;
@@ -101,8 +105,8 @@ impl UiDocumentNode {
 }
 
 impl UiDocument {
-    pub fn from_ron(source: &str) -> Result<Self, String> {
-        let document: Self = ron::from_str(source).map_err(|error| error.to_string())?;
+    pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
+        let document: Self = format.parse(source)?;
         if document.version > UI_DOCUMENT_VERSION {
             return Err(format!(
                 "unsupported UI document version {} (max {})",
@@ -112,9 +116,16 @@ impl UiDocument {
         Ok(document)
     }
 
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        format.serialize(self)
+    }
+
+    pub fn from_ron(source: &str) -> Result<Self, String> {
+        Self::from_source(source, DocumentFormat::Ron)
+    }
+
     pub fn to_ron(&self) -> Result<String, String> {
-        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
-            .map_err(|error| error.to_string())
+        self.to_source(DocumentFormat::Ron)
     }
 
     /// Checks that every ID is present and unique.
@@ -167,7 +178,9 @@ impl UiDocumentRegistry {
     }
 }
 
-/// Loads a RON document from the asset root and spawns it.
+/// Loads a document from the asset root and spawns it.
+///
+/// The format is selected from the asset path's extension.
 pub fn load_document(
     world: &mut World,
     name: impl Into<String>,
@@ -179,7 +192,7 @@ pub fn load_document(
         .map_err(|error| error.to_string())?
         .read_asset_to_string(&path)
         .map_err(|error| error.to_string())?;
-    let document = UiDocument::from_ron(&source)?;
+    let document = UiDocument::from_source(&source, DocumentFormat::from_path(&path))?;
     document.validate()?;
     let roots = spawn_document(world, &document, Some(&name))?;
     let modified = ignit_file_manager::FileManager::global()
@@ -452,7 +465,7 @@ pub fn reload_document_from_source(
     else {
         return Err(format!("unknown UI document '{name}'"));
     };
-    let document = UiDocument::from_ron(source)?;
+    let document = UiDocument::from_source(source, DocumentFormat::from_path(&entry.path))?;
     document.validate()?;
 
     let (state, focused) = snapshot_state(world, &entry.roots);

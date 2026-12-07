@@ -1,4 +1,4 @@
-//! `EditorDocument` implementation for procedural scene RON documents.
+//! `EditorDocument` implementation for procedural scene documents.
 
 use std::collections::HashSet;
 use std::fs;
@@ -11,6 +11,7 @@ use ignit_editor::{
 use ignit_procgeo::scene::{
     EntityDescriptor, SceneBuilder, SceneLightKind, SceneMaterial, SceneShape, TransformDef,
 };
+use ignit_serialization::DocumentFormat;
 
 #[derive(Clone, Debug)]
 struct SceneSnapshot {
@@ -49,9 +50,13 @@ impl SceneEditorDocument {
         document
     }
 
-    pub fn from_ron(source: &str) -> Result<Self, String> {
-        let scene = SceneBuilder::from_ron(source).map_err(|error| error.to_string())?;
+    pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
+        let scene = SceneBuilder::from_source(source, format)?;
         Ok(Self::new(scene))
+    }
+
+    pub fn from_ron(source: &str) -> Result<Self, String> {
+        Self::from_source(source, DocumentFormat::Ron)
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
@@ -62,7 +67,7 @@ impl SceneEditorDocument {
                 .read_asset_to_string(&path.to_string_lossy())
                 .map_err(|error| error.to_string())
         })?;
-        let mut document = Self::from_ron(&source)?;
+        let mut document = Self::from_source(&source, DocumentFormat::from_path(path))?;
         document.set_path(path.to_string_lossy().into_owned());
         Ok(document)
     }
@@ -89,8 +94,12 @@ impl SceneEditorDocument {
         self.title = title;
     }
 
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        self.scene.to_source(format)
+    }
+
     pub fn to_ron(&self) -> Result<String, String> {
-        self.scene.to_ron().map_err(|error| error.to_string())
+        self.to_source(DocumentFormat::Ron)
     }
 
     pub fn selected_entity(&self) -> Option<usize> {
@@ -288,7 +297,7 @@ impl EditorDocument for SceneEditorDocument {
 
     fn save_to(&mut self, path: &str) -> Result<(), String> {
         ensure_ids(&mut self.scene);
-        let canonical = self.to_ron()?;
+        let canonical = self.to_source(DocumentFormat::from_path(path))?;
         ignit_editor::atomic_write(Path::new(path), &canonical).map_err(|error| {
             let message = format!("saving '{path}' failed: {error}");
             self.diagnostics.push(Diagnostic::error(message.clone()));
@@ -1487,5 +1496,33 @@ mod tests {
         assert!(!document.scene().lights.is_empty());
         assert!(document.scene().camera.is_some());
         assert!(document.scene().environment.is_some());
+    }
+
+    #[test]
+    fn save_to_dispatches_by_extension() {
+        let source = include_str!("../../../Examples/editor/Assets/Scenes/scene_demo.ron");
+        let directory = std::env::temp_dir().join(format!(
+            "ignit-scene-editor-formats-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let baseline =
+            serde_json::to_value(SceneEditorDocument::from_ron(source).unwrap().scene()).unwrap();
+        for format in DocumentFormat::ALL {
+            let path = directory.join(format!("scene.{}", format.extension()));
+            let mut document = SceneEditorDocument::from_ron(source).unwrap();
+            document.save_to(path.to_str().unwrap()).unwrap();
+            let loaded = SceneEditorDocument::load(&path).unwrap();
+            assert_eq!(
+                serde_json::to_value(loaded.scene()).unwrap(),
+                baseline,
+                "{}",
+                format.name()
+            );
+        }
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

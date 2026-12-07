@@ -114,6 +114,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/ecs` (`ignit_ecs`) | ECS: world, entities, components, queries, systems, schedules, events. |
 | `Crates/ecs_bridge` | Engine-specific ECS components/resources: camera, model, light, time, input snapshots, GPU resources, and importer state. |
 | `Crates/core` | Caches, logging, MIP helpers, quaternion/projection utilities, `wgpu_util`. |
+| `Crates/serialization` | `DocumentFormat` detection and RON/JSON/TOML/YAML parsing for engine documents. |
 | `Crates/macros` | `#[ignit::main]` procedural macro generating desktop, Android, and iOS entry points. |
 | `Crates/input` | Keyboard, mouse, touch, and gamepad input abstraction. |
 | `Crates/file_manager` | Cross-platform asset/storage/cache I/O (desktop `Assets/`, Android APK assets, iOS bundle resources). |
@@ -123,7 +124,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/physics` | Backend-agnostic physics foundation: fixed step, handles, poses, layers, events, queries, debug lines, diagnostics, and spring-bone math. No Rapier dependency. |
 | `Crates/physics_2d` | Rapier 2D backend: `PhysicsWorld2D`, `PhysicsModule2D`, components, queries, events, character controller, and `PhysicsDebug2D`. |
 | `Crates/physics_3d` | Rapier 3D backend: `PhysicsWorld3D`, `PhysicsModule3D`, components, queries, events, character controller, instance writeback, and `PhysicsDebug3D`. |
-| `Crates/procgeo` | Procedural shapes and RON scenes, including optional per-entity physics declarations. |
+| `Crates/procgeo` | Procedural shapes and serialized scenes, including optional per-entity physics declarations. |
 | `Crates/ibl_brdf`, `Crates/world_environment` | BRDF LUT and HDR/IBL environment handling. |
 | `Crates/billboard` | Camera-facing textured billboards realized as normal models. |
 | `Crates/resources` | Compatibility re-export shim only; real types live in the fine-grained crates. |
@@ -135,7 +136,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/render_graph` | Render graph construction and pass scheduling. |
 | `Crates/2d` | 2D camera, vertices, shape descriptors, batching. |
 | `Crates/text` | Fontdue-based font data, SDF atlas packing, 2D/billboard text mesh generation. |
-| `Crates/ui` | ECS-native retained UI core: nodes, Taffy layout, themes, RON documents, focus, input routing, events, widgets. |
+| `Crates/ui` | ECS-native retained UI core: nodes, Taffy layout, themes, documents, focus, input routing, events, widgets. |
 | `Crates/ui_text` | cosmic-text shaping, R8 alpha atlas, shaped-run cache, text editing. |
 | `Crates/ui_render` | Batched wgpu UI overlay, scissor clipping, textures, glyphs, and the UI update module. |
 | `Crates/editor` | Headless editor shell: document registry, selection/properties, panel registry, project layout, snapshot undo/redo. |
@@ -155,7 +156,7 @@ Resolved with `cargo metadata`; use it when a change needs to know what it can s
 
 | Layer | Crates |
 |-------|--------|
-| Foundations | `ecs`, `math`, `vertex`, `cull`, `light`, `render_graph`, `editor`, `physics` |
+| Foundations | `ecs`, `serialization`, `math`, `vertex`, `cull`, `light`, `render_graph`, `editor`, `physics` |
 | Platform / IO | `file_manager`, `input`, `core`, `texture`, `shader_preprocessor` |
 | Shader stack | `shader_math` → `shader_engine` → `shader_pbr` / `shader_debug` / `shader_2d`, plus `shader_core`, `shader_compute`, `material_shader` |
 | Scene and GPU resources | `mesh`, `instance`, `camera`, `model`, `animation`, `shadow`, `ibl_brdf`, `world_environment` |
@@ -241,10 +242,11 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_text` provides SDF glyph atlases and text meshes for 2D/billboards.
 - `ignit_renderer` exposes `Renderer2D`, `TextRenderer`, and the legacy `UiRenderer` shim.
 - `ignit_ui` is the ECS-native retained UI core. `UiSchedule` systems run after the core schedule and before the game schedule with `&mut World`; widgets are components driven by `UiInputState`/`UiEvent`. The update starts with dock interaction/apply so splitter drags and drop targets see last-frame regions before styles and layout run.
+- `ignit_serialization::DocumentFormat` selects RON, JSON, TOML, or YAML from a document path's extension. UI documents, themes, dock layouts, editor projects, and procgeo scenes all use the same dispatch. RON is canonical and the fallback for unknown or missing extensions; documents are saved in the format of the target path.
 - `ignit_ui_text` implements `UiTextMeasure` for Taffy and provides the R8 glyph atlas/quads.
 - `ignit_ui_render` provides `UiLayerRenderer` (main-submit overlay at `RenderLayer::UI`) and `UiRenderModule`, which installs the UI phase and renderer.
 - Dock layouts live in `ignit_ui::dock` (`UiDockLayout`, `UiDockState`, `UiViewportRect`). The viewport is the reserved `__ignit_viewport` window, so it is a normal dock item that can be tabbed, moved, closed, and reopened; `UiDockLayout::viewport_mode` records `Docked`/`Floating`/`Closed`. Docking is opt-in; disabled state keeps the full-window fast path. The UI phase publishes `UiViewportRect`, `ignit_ui_render` writes the physical `SceneViewport`, and the runtime sets the camera aspect and renderer viewport. The renderer clears the surface outside an inset viewport to the theme background, and skips the scene passes when `SceneViewport::visible` is false. With `UiDockState::floating_viewport` the scene renders into an offscreen target that the UI samples through `__ignit_scene_viewport`.
-- `ignit_editor` is the headless editor shell; `ignit_ui_editor` implements its `EditorDocument` for `.ui.ron` and renders the editor with the same UI stack. Preview documents use `spawn_document`, not a separate materialization path.
+- `ignit_editor` is the headless editor shell; `ignit_ui_editor` implements its `EditorDocument` for `.ui.ron`, `.ui.json`, `.ui.toml`, and `.ui.yaml` and renders the editor with the same UI stack. Preview documents use `spawn_document`, not a separate materialization path.
 - `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport (or the floating viewport's offscreen target).
 - `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document. `EditorAppSettings::toggle_key` makes it a toggleable in-game overlay; `manage_debug_ui` docks the regular debug panels into the editor as optional windows.
 - `ignit_ui::menu` provides the resource-driven `UiMenuBar`/`UiMenu`/`UiMenuItem` model, generated menu buttons and nested popups, outside-click/Escape dismissal, hover submenus, and action emission. The editor top bar uses it for File/Edit/Scene/View/Help.
@@ -444,6 +446,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 ## 8. Gotchas
 
 - **One UI stack.** `ignit_ui`/`ignit_ui_text`/`ignit_ui_render` power both application UI and the debug overlay. Do not add a second widget or overlay stack.
+- **Document formats are extension-selected.** `ignit_serialization::DocumentFormat` chooses RON, JSON, TOML, or YAML from the path; unknown or missing extensions fall back to RON. Use `from_source`/`to_source` rather than hand-rolled `ron::` calls when adding document types.
 - **Docking is opt-in.** A default `UiDockState` is disabled, so `UiViewportRect` is not published and the scene keeps the full-window path. Enable it with `UiDockState::new`, `restore`, or by setting `enabled`, and set `host` to the root UI ID. `__ignit_viewport`, `__ignit_viewport_window`, and `__ignit_viewport_body` are reserved; `viewport_mode` must agree with the tree (docked means the tree contains the viewport).
 - **Taffy is thread-affine.** Taffy 0.16 stores numeric lengths in a tagged `*const ()`; `UiLayoutEngine` asserts only `Send` and lives in a `Mutex`. Keep it on the UI thread.
 - **`ignit_resources` is a shim.** It only re-exports types from the fine-grained resource crates.
@@ -485,7 +488,8 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/app/src/ui_schedule.rs` | Pre-game `UiSchedule`/`UiSystem` phase. |
 | `Crates/ui/src/lib.rs` | UI core entry, resources, update order. |
 | `Crates/ui/src/layout_engine.rs` | Taffy bridge and dirty reconciliation. |
-| `Crates/ui/src/document.rs` | RON documents, spawning, hot reload, state restoration. |
+| `Crates/ui/src/document.rs` | UI documents, spawning, hot reload, state restoration. |
+| `Crates/serialization/src/lib.rs` | Document format detection and RON/JSON/TOML/YAML parsing. |
 | `Crates/ui/src/widgets.rs` | v1 widget state machines and paint commands. |
 | `Crates/ui_text/src/shape.rs` | cosmic-text shaping/cache and glyph quads. |
 | `Crates/ui_render/src/runtime.rs` | Generic window-event conversion and UI update system. |

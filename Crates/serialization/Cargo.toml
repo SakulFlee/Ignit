@@ -1,0 +1,16 @@
+[package]
+name = "ignit_serialization"
+description = "Document format detection and serialization for Ignit"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ron = { workspace = true }
+serde = { workspace = true }
+serde_json = "1"
+serde-saphyr = "3"
+toml = "1.0"

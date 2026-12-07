@@ -11,7 +11,6 @@ repository.workspace = true
 [dependencies]
 cgmath = { workspace = true }
 log = { workspace = true }
-ron = { workspace = true }
 serde = { workspace = true }
 wgpu = { workspace = true }
 
@@ -23,5 +22,9 @@ ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
 ignit_light = { path = "../light", version = "1.6.3" }
 ignit_model = { path = "../model", version = "1.6.3" }
 ignit_procgeo = { path = "../procgeo", version = "1.6.3" }
+ignit_serialization = { path = "../serialization", version = "1.7.0" }
 ignit_ui = { path = "../ui", version = "1.7.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.7.0" }
+
+[dev-dependencies]
+serde_json = "1"

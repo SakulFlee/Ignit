@@ -6,7 +6,7 @@ plugins.
 | Crate/app | Responsibility |
 |---|---|
 | `ignit_editor` | Documents, selection, property descriptors, panel registry, project layout, snapshot undo/redo |
-| `ignit_ui_editor` | WYSIWYG `.ui.ron` editing: outliner, canvas, inspector, themes, docking |
+| `ignit_ui_editor` | WYSIWYG `.ui.*` editing: outliner, canvas, inspector, themes, docking |
 | `ignit_scene_editor` | Procedural scene editing: outliner, 3D viewport picking, transforms, shapes, materials, lights, camera, environment |
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
@@ -17,6 +17,12 @@ keeps AA, bloom, glare, volumetrics, and resize behaviour on the normal render
 path. The viewport tab can be closed, tabbed with panels, or floated: the
 floating window renders the scene into an offscreen target that the UI samples,
 while 3D debug overlays keep compositing into that target.
+
+UI documents and scenes can be RON, JSON, TOML, or YAML. The editor detects the
+format from the file extension and saves in that same format; new documents and
+unknown extensions default to RON. The project file, dock layout, and theme
+paths follow the same rule. Opaque `dock_layout` and `editor_state` strings
+inside a project keep their own encoding.
 
 `ignit_editor_app` composes the document-specific crates into one application.
 It opens both document types in one `EditorShell`, keeps a

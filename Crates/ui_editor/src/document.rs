@@ -8,6 +8,7 @@ use ignit_editor::{
     Diagnostic, EditorCommand, EditorDocument, OutlinerItem, PropertyDescriptor, PropertyKind,
     PropertyValue, Selection, Snapshot,
 };
+use ignit_serialization::DocumentFormat;
 use ignit_ui::{
     UI_DOCUMENT_VERSION, UiBorder, UiColor, UiCorners, UiDimension, UiDocument, UiDocumentNode,
     UiEdges, UiId, UiLayout, UiLengthPercentage, UiPosition, UiStyle, UiText, UiTextStyle,
@@ -51,9 +52,13 @@ impl UiEditorDocument {
         }
     }
 
-    pub fn from_ron(source: &str) -> Result<Self, String> {
-        let document = UiDocument::from_ron(source)?;
+    pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
+        let document = UiDocument::from_source(source, format)?;
         Ok(Self::new(document))
+    }
+
+    pub fn from_ron(source: &str) -> Result<Self, String> {
+        Self::from_source(source, DocumentFormat::Ron)
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
@@ -64,7 +69,7 @@ impl UiEditorDocument {
                 .read_asset_to_string(&path.to_string_lossy())
                 .map_err(|error| error.to_string())
         })?;
-        let mut document = Self::from_ron(&source)?;
+        let mut document = Self::from_source(&source, DocumentFormat::from_path(path))?;
         document.set_path(path.to_string_lossy().into_owned());
         Ok(document)
     }
@@ -91,8 +96,12 @@ impl UiEditorDocument {
         self.title = title;
     }
 
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        self.document.to_source(format)
+    }
+
     pub fn to_ron(&self) -> Result<String, String> {
-        self.document.to_ron()
+        self.to_source(DocumentFormat::Ron)
     }
 
     pub fn selected_node(&self) -> Option<&UiDocumentNode> {
@@ -589,7 +598,7 @@ impl EditorDocument for UiEditorDocument {
     }
 
     fn save_to(&mut self, path: &str) -> Result<(), String> {
-        let canonical = self.document.to_ron()?;
+        let canonical = self.to_source(DocumentFormat::from_path(path))?;
         ignit_editor::atomic_write(Path::new(path), &canonical).map_err(|error| {
             let message = format!("saving '{path}' failed: {error}");
             self.diagnostics.push(Diagnostic::error(message.clone()));
@@ -1601,6 +1610,32 @@ mod tests {
         assert!(path.exists());
         let loaded = UiEditorDocument::load(&path).unwrap();
         assert_eq!(loaded.outliner(), document.outliner());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn save_to_dispatches_by_extension() {
+        let directory = std::env::temp_dir().join(format!(
+            "ignit-ui-editor-formats-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let baseline = serde_json::to_value(document().document()).unwrap();
+        for format in DocumentFormat::ALL {
+            let path = directory.join(format!("screen.ui.{}", format.extension()));
+            let mut document = document();
+            document.save_to(path.to_str().unwrap()).unwrap();
+            let loaded = UiEditorDocument::load(&path).unwrap();
+            assert_eq!(
+                serde_json::to_value(loaded.document()).unwrap(),
+                baseline,
+                "{}",
+                format.name()
+            );
+        }
         let _ = std::fs::remove_dir_all(directory);
     }
 }

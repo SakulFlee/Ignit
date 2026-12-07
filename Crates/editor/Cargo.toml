@@ -9,5 +9,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-ron = { workspace = true }
+ignit_serialization = { path = "../serialization", version = "1.7.0" }
 serde = { workspace = true }
