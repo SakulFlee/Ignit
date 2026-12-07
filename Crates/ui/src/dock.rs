@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ignit_ecs::{Entity, World};
+use ignit_serialization::DocumentFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::forest::UiForest;
@@ -803,16 +804,23 @@ impl UiDockLayout {
         }
     }
 
-    pub fn from_ron(source: &str) -> Result<Self, String> {
-        let mut layout: Self = ron::from_str(source).map_err(|error| error.to_string())?;
+    pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
+        let mut layout: Self = format.parse(source)?;
         layout.normalize();
         layout.validate()?;
         Ok(layout)
     }
 
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        format.serialize(self)
+    }
+
+    pub fn from_ron(source: &str) -> Result<Self, String> {
+        Self::from_source(source, DocumentFormat::Ron)
+    }
+
     pub fn to_ron(&self) -> Result<String, String> {
-        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
-            .map_err(|error| error.to_string())
+        self.to_source(DocumentFormat::Ron)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -1545,14 +1553,22 @@ impl UiDockState {
         (self.floating_viewport && self.enabled).then(|| UiId::from(FLOATING_VIEWPORT_WINDOW))
     }
 
-    pub fn load_from_ron(&mut self, source: &str) -> Result<(), String> {
-        self.layout = UiDockLayout::from_ron(source)?;
+    pub fn load_from_source(&mut self, source: &str, format: DocumentFormat) -> Result<(), String> {
+        self.layout = UiDockLayout::from_source(source, format)?;
         self.layout_dirty = true;
         Ok(())
     }
 
+    pub fn load_from_ron(&mut self, source: &str) -> Result<(), String> {
+        self.load_from_source(source, DocumentFormat::Ron)
+    }
+
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        self.layout.to_source(format)
+    }
+
     pub fn to_ron(&self) -> Result<String, String> {
-        self.layout.to_ron()
+        self.to_source(DocumentFormat::Ron)
     }
 
     /// Restores a persisted layout from storage, falling back to the default.
@@ -1565,7 +1581,7 @@ impl UiDockState {
         let Ok(source) = manager.read_to_string(path) else {
             return;
         };
-        if let Ok(layout) = UiDockLayout::from_ron(&source) {
+        if let Ok(layout) = UiDockLayout::from_source(&source, DocumentFormat::from_path(path)) {
             self.layout = layout;
             self.layout_dirty = true;
         }
@@ -1580,7 +1596,7 @@ impl UiDockState {
             self.layout_dirty = false;
             return;
         };
-        let Ok(source) = self.layout.to_ron() else {
+        let Ok(source) = self.layout.to_source(DocumentFormat::from_path(&path)) else {
             return;
         };
         if let Ok(manager) = ignit_file_manager::FileManager::global()

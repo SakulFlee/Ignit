@@ -1,6 +1,6 @@
 [package]
 name = "ignit_procgeo"
-description = "Procedural geometry and RON scene descriptions for Ignit"
+description = "Procedural geometry and serialized scene descriptions for Ignit"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -16,6 +16,7 @@ ignit_shader_debug = { path = "../shader_debug", version = "1.6.3" }
 ignit_shader_pbr = { path = "../shader_pbr", version = "1.6.3" }
 ignit_texture = { path = "../texture", version = "1.6.3" }
 ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
+ignit_serialization = { path = "../serialization", version = "1.7.0" }
 cgmath = { workspace = true }
 wgpu = { workspace = true }
 serde = { workspace = true }
@@ -24,3 +25,4 @@ log = { workspace = true }
 
 [dev-dependencies]
 ignit_shader_core = { path = "../shader_core", version = "1.6.3" }
+serde_json = "1"

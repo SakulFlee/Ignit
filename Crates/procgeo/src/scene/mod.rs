@@ -12,6 +12,7 @@ use cgmath::{Quaternion, Vector3};
 use ignit_material_shader::MaterialShaderDescriptor;
 use ignit_math::Transform;
 use ignit_mesh::MeshDescriptor;
+use ignit_serialization::DocumentFormat;
 
 use crate::shapes;
 
@@ -393,6 +394,14 @@ impl SceneBuilder {
         result
     }
 
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        format.serialize(self)
+    }
+
+    pub fn from_source(input: &str, format: DocumentFormat) -> Result<Self, String> {
+        format.parse(input)
+    }
+
     pub fn to_ron(&self) -> Result<String, ron::Error> {
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
     }
@@ -402,7 +411,11 @@ impl SceneBuilder {
     }
 
     pub fn save(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let s = self.to_ron()?;
+        let s = self
+            .to_source(DocumentFormat::from_path(path))
+            .map_err(|error| {
+                Box::new(std::io::Error::other(error)) as Box<dyn std::error::Error>
+            })?;
         let file_manager = ignit_file_manager::FileManager::global()
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
         file_manager
@@ -417,7 +430,9 @@ impl SceneBuilder {
         let s = file_manager
             .read_asset_to_string(path)
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
-        let scene = Self::from_ron(&s)?;
+        let scene = Self::from_source(&s, DocumentFormat::from_path(path)).map_err(|error| {
+            Box::new(std::io::Error::other(error)) as Box<dyn std::error::Error>
+        })?;
         Ok(scene)
     }
 }
@@ -498,6 +513,62 @@ SceneBuilder(
         );
         assert_eq!(physics.friction, 0.8);
         assert!(scene.entities[1].physics.is_none());
+    }
+
+    fn round_trip_formats<T>(value: &T)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned,
+    {
+        let baseline = serde_json::to_value(value).expect("baseline value");
+        for format in DocumentFormat::ALL {
+            let source = format
+                .serialize(value)
+                .unwrap_or_else(|error| panic!("{}: {error}", format.name()));
+            let parsed: T = format
+                .parse(&source)
+                .unwrap_or_else(|error| panic!("{}: {error}\n{source}", format.name()));
+            assert_eq!(
+                serde_json::to_value(&parsed).expect("parsed value"),
+                baseline,
+                "{}",
+                format.name()
+            );
+        }
+    }
+
+    #[test]
+    fn example_scene_round_trips_through_every_format() {
+        let source = include_str!("../../../../Examples/all-in-one/Assets/Scenes/procgeo_demo.ron");
+        let scene = SceneBuilder::from_ron(source).expect("example scene parses");
+        round_trip_formats(&scene);
+    }
+
+    #[test]
+    fn empty_scene_round_trips_through_every_format() {
+        round_trip_formats(&SceneBuilder::new());
+    }
+
+    #[test]
+    fn unit_material_and_collider_variants_round_trip() {
+        let mut scene = SceneBuilder::new();
+        scene.add_material("grid", SceneMaterial::GridWireframe);
+        scene.add_entity(EntityDescriptor {
+            id: Some("crate".into()),
+            label: None,
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "grid".into(),
+            transform: TransformDef::default(),
+            physics: Some(ScenePhysics {
+                motion: SceneMotion::Dynamic,
+                collider: SceneCollider::Cuboid {
+                    half_extents: [0.5, 0.5, 0.5],
+                },
+                ..Default::default()
+            }),
+        });
+        round_trip_formats(&scene);
     }
 
     #[test]

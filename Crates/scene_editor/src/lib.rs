@@ -1,4 +1,4 @@
-//! Scene editor for Ignit procedural scene RON documents.
+//! Scene editor for Ignit procedural scene documents.
 
 pub mod document;
 pub mod module;

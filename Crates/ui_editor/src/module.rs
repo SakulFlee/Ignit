@@ -16,6 +16,7 @@ use ignit_editor::{
     DevicePreset, Diagnostic, DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument,
     EditorProject, EditorShell, PropertyDescriptor, PropertyKind, PropertyValue, Selection,
 };
+use ignit_serialization::DocumentFormat;
 use ignit_ui::{
     FLOATING_VIEWPORT_BODY, UiBuilder, UiColor, UiDimension, UiDirty, UiDockState, UiDocument,
     UiDocumentNode, UiEvent, UiForest, UiHandle, UiId, UiInputCapture, UiInputState, UiKey,
@@ -36,11 +37,11 @@ pub struct UiEditorSettings {
     pub title: String,
     /// UI document to open. `None` starts from a built-in screen.
     pub document_path: Option<String>,
-    /// RON file used to persist the dock layout.
+    /// File used to persist the dock layout.
     pub layout_path: Option<String>,
-    /// RON file used to persist the active theme.
+    /// File used to persist the active theme.
     pub theme_path: Option<String>,
-    /// RON file used to persist the project layout.
+    /// File used to persist the project layout.
     pub project_path: Option<String>,
     /// Built-in starter document RON, used when `document_path` is absent or
     /// cannot be read.
@@ -745,7 +746,7 @@ fn refresh_open_candidates(state: &mut EditorUiState) {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.to_string_lossy();
-            if path.is_file() && name.ends_with(".ui.ron") {
+            if path.is_file() && is_ui_document_path(&path) {
                 candidates.push(name.into_owned());
             }
         }
@@ -756,13 +757,24 @@ fn refresh_open_candidates(state: &mut EditorUiState) {
     state.open_candidates = candidates;
 }
 
+fn is_ui_document_path(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+        return false;
+    };
+    DocumentFormat::from_extension(extension).is_some()
+        && path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.to_ascii_lowercase().ends_with(".ui"))
+}
+
 fn rebuild_open_list(world: &mut World, state: &EditorUiState) {
     let Some(list) = ui_entity(world, chrome::OPEN_LIST) else {
         return;
     };
     clear_children(world, list);
     if state.open_candidates.is_empty() {
-        let row = chrome::list_row("open_empty", "No .ui.ron files found", false);
+        let row = chrome::list_row("open_empty", "No .ui documents found", false);
         ignit_ui::spawn_subtree(world, &row, list);
         return;
     }
@@ -1892,9 +1904,7 @@ fn save_theme(world: &mut World, state: &mut EditorUiState) {
     let source = world
         .get_resource::<UiThemes>()
         .map(|themes| themes.active.clone())
-        .and_then(|theme| {
-            ron::ser::to_string_pretty(&theme, ron::ser::PrettyConfig::default()).ok()
-        });
+        .and_then(|theme| theme.to_source(DocumentFormat::from_path(&path)).ok());
     let Some(source) = source else {
         state.status = "Could not serialize theme".to_string();
         return;
@@ -1921,7 +1931,7 @@ fn reload_theme(world: &mut World, state: &mut EditorUiState) {
 
 fn load_theme(world: &mut World, path: &str) -> Result<(), String> {
     let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let theme = ron::from_str::<ignit_ui::UiTheme>(&source).map_err(|error| error.to_string())?;
+    let theme = ignit_ui::UiTheme::from_source(&source, DocumentFormat::from_path(path))?;
     if let Some(mut themes) = world.get_resource_mut::<UiThemes>() {
         themes.named.insert(theme.name.clone(), theme.clone());
         themes.active = theme;
@@ -1941,6 +1951,23 @@ mod tests {
         let parsed = parse_hex(&hex).unwrap();
         for index in 0..4 {
             assert!((parsed[index] - color[index]).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn ui_document_discovery_accepts_supported_formats() {
+        for name in [
+            "hud.ui.ron",
+            "hud.ui.json",
+            "hud.ui.toml",
+            "hud.ui.yaml",
+            "hud.ui.yml",
+            "HUD.UI.JSON",
+        ] {
+            assert!(is_ui_document_path(Path::new(name)), "{name}");
+        }
+        for name in ["hud.ron", "scene.ron", "hud.ui.txt", "hud.ui"] {
+            assert!(!is_ui_document_path(Path::new(name)), "{name}");
         }
     }
 

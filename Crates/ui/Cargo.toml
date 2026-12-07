@@ -12,7 +12,10 @@ repository.workspace = true
 bitflags = { workspace = true }
 ignit_ecs = { path = "../ecs", version = "1.6.3" }
 ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
+ignit_serialization = { path = "../serialization", version = "1.7.0" }
 log = { workspace = true }
-ron = { workspace = true }
 serde = { workspace = true }
 taffy = { workspace = true }
+
+[dev-dependencies]
+serde_json = "1"

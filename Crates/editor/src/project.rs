@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use ignit_serialization::DocumentFormat;
+
 /// One document entry in an editor project.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditorProjectDocument {
@@ -40,23 +42,32 @@ impl EditorProject {
         }
     }
 
+    pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
+        format.parse(source)
+    }
+
+    pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
+        format.serialize(self)
+    }
+
     pub fn from_ron(source: &str) -> Result<Self, String> {
-        ron::from_str(source).map_err(|error| error.to_string())
+        Self::from_source(source, DocumentFormat::Ron)
     }
 
     pub fn to_ron(&self) -> Result<String, String> {
-        ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
-            .map_err(|error| error.to_string())
+        self.to_source(DocumentFormat::Ron)
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), String> {
-        let source = self.to_ron()?;
-        atomic_write(path.as_ref(), &source).map_err(|error| error.to_string())
+        let path = path.as_ref();
+        let source = self.to_source(DocumentFormat::from_path(path))?;
+        atomic_write(path, &source).map_err(|error| error.to_string())
     }
 
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
-        let source = fs::read_to_string(path.as_ref()).map_err(|error| error.to_string())?;
-        Self::from_ron(&source)
+        let path = path.as_ref();
+        let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+        Self::from_source(&source, DocumentFormat::from_path(path))
     }
 
     pub fn add_document(&mut self, document: EditorProjectDocument) {
@@ -132,6 +143,29 @@ mod tests {
         let source = project.to_ron().unwrap();
         let parsed = EditorProject::from_ron(&source).unwrap();
         assert_eq!(parsed, project);
+    }
+
+    #[test]
+    fn project_round_trips_through_every_format() {
+        let mut project = EditorProject::new("Demo", "Examples/demo");
+        project.add_document(EditorProjectDocument {
+            id: "ui".into(),
+            title: "HUD".into(),
+            kind: "ui".into(),
+            path: "Assets/hud.ui.json".into(),
+        });
+        project.open_documents.push("ui".into());
+        project.dock_layout = Some("(root: Leaf(window: None))".into());
+        project.theme = Some("dark".into());
+        project.editor_state = Some("{\"panel\": 1}".into());
+        for format in DocumentFormat::ALL {
+            let source = project
+                .to_source(format)
+                .unwrap_or_else(|error| panic!("{}: {error}", format.name()));
+            let parsed = EditorProject::from_source(&source, format)
+                .unwrap_or_else(|error| panic!("{}: {error}\n{source}", format.name()));
+            assert_eq!(parsed, project, "{}", format.name());
+        }
     }
 
     #[test]
