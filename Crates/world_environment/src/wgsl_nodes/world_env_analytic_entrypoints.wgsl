@@ -53,6 +53,32 @@ fn entrypoint_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         sky_params.moon_color,
     );
 
+    // Analytic cloud deck. `sky_color` already applied `exposure`, so the
+    // cloud radiance is built in the same exposed space.
+    let cloud = cloud_layer(
+        ray_direction,
+        camera.position,
+        sky_params.exposure,
+        sky_params.cloud_a.x,
+        sky_params.cloud_a.y,
+        sky_params.cloud_a.z,
+        sky_params.cloud_a.w,
+        sky_params.cloud_b.x,
+        vec2<f32>(sky_params.cloud_b.y, sky_params.cloud_b.z),
+        sky_params.cloud_b.w,
+        sky_params.cloud_lit,
+        sky_params.cloud_shadow,
+        sky_params.cloud_sun,
+        sky_params.sun_direction,
+        sky_params.sun_color,
+        world_environment_sample,
+    );
+    let final_sky = mix(
+        world_environment_sample,
+        cloud.rgb,
+        cloud.a,
+    );
+
     // Linear HDR. Tonemapping and gamma are applied by the post pass.
-    return vec4<f32>(world_environment_sample, 1.0);
+    return vec4<f32>(final_sky, 1.0);
 }

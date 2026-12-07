@@ -112,7 +112,7 @@ fn poll_wait(device: &Device, label: &str) -> Result<(), ()> {
 /// while costing ~4× less per frame.
 const DYNAMIC_SKY_DIFFUSE_SIZE: u32 = 128;
 
-/// Reusable GPU state for in-place updates of a generated dynamic sky.
+/// Reusable GPU state for in-place updates of a generated sky.
 ///
 /// Caches the compute pipelines, bind-group layouts, the `SkyParams` uniform
 /// buffer and the per-mip bind groups so that
@@ -120,7 +120,7 @@ const DYNAMIC_SKY_DIFFUSE_SIZE: u32 = 128;
 /// and dispatch a handful of cheap passes — no pipeline recompilation, no
 /// texture allocation, no `poll_wait`.
 #[derive(Debug)]
-struct DynamicSkyState {
+struct SkyUpdateState {
     params_buffer: wgpu::Buffer,
     sky_bind_group: BindGroup,
     diffuse_bind_group: BindGroup,
@@ -137,6 +137,10 @@ struct DynamicSkyState {
     /// mip) to run next. LoD 0 is rewritten every frame regardless.
     next_pass: AtomicU32,
     cube_face_size: u32,
+    /// Face size of the analytic diffuse cube. Dynamic skies use a smaller
+    /// cube to keep per-frame regeneration cheap; static skies use the full
+    /// size.
+    diffuse_size: u32,
     specular_mip_level_count: u32,
     sampling_type: SamplingType,
 }
@@ -156,13 +160,11 @@ pub struct WorldEnvironment {
     ibl_specular: Texture,
     /// [`MaterialShader`] to be used with this [`WorldEnvironment`].
     material_shader: MaterialShader,
-    /// Present only for `WorldEnvironmentDescriptor::Generated { dynamic: true }`
-    /// skies — enables cheap in-place [`WorldEnvironment::update_sky_parameters`].
-    dynamic_state: Option<DynamicSkyState>,
-    /// `SkyParams` uniform for non-dynamic `Generated` skies (dynamic skies
-    /// reuse [`DynamicSkyState::params_buffer`]). Bound by the world bind group
-    /// so the analytic skybox shader can evaluate `sky_color` per-pixel.
-    sky_params_buffer: Option<wgpu::Buffer>,
+    /// Present for every `Generated` sky — enables in-place
+    /// [`WorldEnvironment::update_sky_parameters`] without rebuilding textures.
+    /// Its `params_buffer` is also the `SkyParams` uniform bound by the world
+    /// bind group for the analytic skybox.
+    sky_update_state: Option<SkyUpdateState>,
 }
 
 impl WorldEnvironment {
@@ -365,13 +367,14 @@ impl WorldEnvironment {
             ibl_diffuse: pbr_ibl_diffuse,
             ibl_specular: pbr_ibl_specular,
             material_shader: shader,
-            dynamic_state: None,
-            sky_params_buffer: None,
+            sky_update_state: None,
         };
 
-        // Dynamic skies update their textures in place, so build the reusable
-        // GPU state (pipelines, bind groups, parameter buffer) up-front.
-        if dynamic {
+        // Every generated sky can be updated in place (pipelines, bind groups
+        // and the parameter buffer), so sun/cloud changes never rebuild the
+        // textures. `dynamic` only controls the disk cache and whether the
+        // app animates the sky.
+        if generated {
             let state = match descriptor {
                 WorldEnvironmentDescriptor::Generated {
                     cube_face_size,
@@ -379,7 +382,7 @@ impl WorldEnvironment {
                     custom_specular_mip_level_count,
                     parameters,
                     ..
-                } => Some(Self::build_dynamic_state(
+                } => Some(Self::build_sky_update_state(
                     &s,
                     parameters
                         .as_ref()
@@ -394,19 +397,7 @@ impl WorldEnvironment {
                 )),
                 _ => None,
             };
-            s.dynamic_state = state;
-        }
-
-        // Static generated skies keep their `SkyParams` uniform for the
-        // analytic skybox. Dynamic skies fall back to
-        // `DynamicSkyState::params_buffer` (rewritten every frame).
-        if !dynamic && let WorldEnvironmentDescriptor::Generated { parameters, .. } = descriptor {
-            s.sky_params_buffer = Some(Self::make_sky_parameters_buffer(
-                parameters
-                    .as_ref()
-                    .unwrap_or(&GeneratedSkyParameters::default()),
-                device,
-            ));
+            s.sky_update_state = state;
         }
 
         if write_to_cache && let Err(e) = s.write_to_cache(&cache_file, device, queue) {
@@ -727,20 +718,22 @@ impl WorldEnvironment {
         Ok((diffuse, specular))
     }
 
-    /// Builds the reusable GPU state needed by [`WorldEnvironment::update_sky_parameters`].
+    /// Builds the reusable GPU state needed by
+    /// [`WorldEnvironment::update_sky_parameters`] and
+    /// [`WorldEnvironment::refresh_sky_parameters`].
     ///
-    /// This is done once when a `Generated { dynamic: true }` environment is
-    /// created, so subsequent per-frame updates never recompile pipelines,
-    /// allocate textures or block on `poll_wait`.
+    /// This is done once when a `Generated` environment is created, so
+    /// subsequent updates never recompile pipelines, allocate textures or block
+    /// on `poll_wait`.
     #[allow(clippy::too_many_arguments)]
-    fn build_dynamic_state(
+    fn build_sky_update_state(
         env: &WorldEnvironment,
         params: &GeneratedSkyParameters,
         cube_face_size: u32,
         sampling_type: &SamplingType,
         specular_mip_level_count: u32,
         device: &Device,
-    ) -> DynamicSkyState {
+    ) -> SkyUpdateState {
         let sky_layout =
             device.create_bind_group_layout(&Self::bind_group_layout_descriptor_sky_cube());
         let mip_layout =
@@ -890,7 +883,7 @@ impl WorldEnvironment {
             ));
         }
 
-        DynamicSkyState {
+        SkyUpdateState {
             params_buffer,
             sky_bind_group,
             diffuse_bind_group,
@@ -901,12 +894,13 @@ impl WorldEnvironment {
             mip_buffer_bind_groups,
             next_pass: AtomicU32::new(0),
             cube_face_size,
+            diffuse_size: env.ibl_diffuse.texture().size().width,
             specular_mip_level_count,
             sampling_type: sampling_type.clone(),
         }
     }
 
-    /// In-place update of a generated dynamic sky.
+    /// In-place update of a generated sky.
     ///
     /// Reuses the existing GPU textures and pipelines — one encoder, one
     /// submission, no `poll_wait` (the following render pass synchronises
@@ -914,54 +908,31 @@ impl WorldEnvironment {
     /// LoD 0 are updated every call (cheap, keeps the analytic skybox and the
     /// mip-convolution base current); the heavier analytic diffuse and specular
     /// mip levels (1..N) are run one per call, round-robin, so the per-frame
-    /// cost stays flat.
+    /// cost stays flat. Use [`Self::refresh_sky_parameters`] when every level
+    /// must be current after a single call.
     ///
     /// Only valid for environments created from
-    /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
+    /// [`WorldEnvironmentDescriptor::Generated`].
     pub fn update_sky_parameters(
         &self,
         params: &GeneratedSkyParameters,
         device: &Device,
         queue: &Queue,
     ) {
-        let Some(state) = &self.dynamic_state else {
-            warn!("update_sky_parameters called on a non-dynamic WorldEnvironment");
+        let Some(state) = &self.sky_update_state else {
+            warn!("update_sky_parameters called on a non-generated WorldEnvironment");
             return;
         };
 
         DYNAMIC_SKY_UPDATES.fetch_add(1, Ordering::Relaxed);
 
-        queue.write_buffer(
-            &state.params_buffer,
-            0,
-            &Self::make_sky_parameters_data(params),
-        );
-
-        let workgroup_size = 8u32;
-        let wg_x = state.cube_face_size.div_ceil(workgroup_size);
-        let wg_y = state.cube_face_size.div_ceil(workgroup_size);
-
-        // The analytic diffuse is regenerated every frame at a fixed smaller
-        // size (see `DYNAMIC_SKY_DIFFUSE_SIZE`) — dispatch at the actual cube
-        // resolution, not the specular cube's.
-        let diffuse_size = self.ibl_diffuse.texture().size().width;
-        let diffuse_wg = diffuse_size.div_ceil(workgroup_size);
+        Self::write_sky_parameters(state, params, queue);
 
         let mut encoder = device.create_command_encoder(&Default::default());
+        Self::record_sky_lod0(state, &mut encoder);
 
-        // Pass 1 — LoD 0: write the sky directly into the existing cube.
-        {
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Dynamic Sky: LoD 0"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&state.pipeline_sky_cube);
-            pass.set_bind_group(0, &state.sky_bind_group, &[]);
-            pass.dispatch_workgroups(wg_x, wg_y, 6);
-        }
-
-        // Pass 2 — one heavy pass per update, round-robin over the analytic
-        // diffuse and the specular mips. LoD 0 (above) is cheap and keeps the
+        // One heavy pass per update, round-robin over the analytic diffuse and
+        // the specular mips. LoD 0 (above) is cheap and keeps the
         // mip-convolution base fresh every frame; the diffuse and mips only
         // feed object lighting/reflections, so alternating them keeps the
         // per-frame cost flat (the analytic skybox always reads current params).
@@ -969,42 +940,117 @@ impl WorldEnvironment {
         let phase = state.next_pass.fetch_add(1, Ordering::Relaxed) % phase_count;
 
         if phase == 0 {
-            // Analytic diffuse into the existing irradiance cube.
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Dynamic Sky: Diffuse"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&state.pipeline_diffuse);
-            pass.set_bind_group(0, &state.diffuse_bind_group, &[]);
-            pass.dispatch_workgroups(diffuse_wg, diffuse_wg, 6);
+            Self::record_sky_diffuse(state, &mut encoder);
         } else {
-            // One specular mip: phase `k` → mip level `k` (1..N-1).
-            let mip_level = phase;
-            let mip_size = (state.cube_face_size >> mip_level).max(1);
-            let idx = (mip_level - 1) as usize;
-
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Dynamic Sky: Specular Mip"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&state.pipeline_mip);
-            pass.set_bind_group(0, &state.mip_src_bind_groups[idx], &[]);
-            pass.set_bind_group(1, &state.mip_buffer_bind_groups[idx], &[]);
-            pass.dispatch_workgroups(
-                mip_size.div_ceil(workgroup_size),
-                mip_size.div_ceil(workgroup_size),
-                6,
-            );
+            Self::record_sky_mip(state, phase, &mut encoder);
         }
 
         queue.submit([encoder.finish()]);
     }
 
+    /// Rewrites only the `SkyParams` uniform.
+    ///
+    /// The analytic skybox reads the uniform directly, so the visible sky
+    /// updates immediately while the specular and diffuse cubes keep their
+    /// previous content until the next [`Self::refresh_sky_parameters`] call.
+    /// Used while cloud settings are being dragged.
+    pub fn update_sky_uniform(&self, params: &GeneratedSkyParameters, queue: &Queue) {
+        let Some(state) = &self.sky_update_state else {
+            warn!("update_sky_uniform called on a non-generated WorldEnvironment");
+            return;
+        };
+        Self::write_sky_parameters(state, params, queue);
+    }
+
+    /// Rebuilds every level of a generated sky in one submission.
+    ///
+    /// Used for one-off changes (live cloud edits, static sun changes) where
+    /// reflections must match immediately instead of catching up over several
+    /// [`Self::update_sky_parameters`] calls.
+    pub fn refresh_sky_parameters(
+        &self,
+        params: &GeneratedSkyParameters,
+        device: &Device,
+        queue: &Queue,
+    ) {
+        let Some(state) = &self.sky_update_state else {
+            warn!("refresh_sky_parameters called on a non-generated WorldEnvironment");
+            return;
+        };
+
+        Self::write_sky_parameters(state, params, queue);
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        Self::record_sky_lod0(state, &mut encoder);
+        Self::record_sky_diffuse(state, &mut encoder);
+        for mip_level in 1..state.specular_mip_level_count {
+            Self::record_sky_mip(state, mip_level, &mut encoder);
+        }
+        queue.submit([encoder.finish()]);
+    }
+
+    fn write_sky_parameters(
+        state: &SkyUpdateState,
+        params: &GeneratedSkyParameters,
+        queue: &Queue,
+    ) {
+        queue.write_buffer(
+            &state.params_buffer,
+            0,
+            &Self::make_sky_parameters_data(params),
+        );
+    }
+
+    fn record_sky_lod0(state: &SkyUpdateState, encoder: &mut wgpu::CommandEncoder) {
+        const WORKGROUP_SIZE: u32 = 8;
+        let wg = state.cube_face_size.div_ceil(WORKGROUP_SIZE);
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Sky Update: LoD 0"),
+            ..Default::default()
+        });
+        pass.set_pipeline(&state.pipeline_sky_cube);
+        pass.set_bind_group(0, &state.sky_bind_group, &[]);
+        pass.dispatch_workgroups(wg, wg, 6);
+    }
+
+    fn record_sky_diffuse(state: &SkyUpdateState, encoder: &mut wgpu::CommandEncoder) {
+        // Dynamic skies regenerate a small irradiance cube; static ones keep the
+        // full-size cube. `diffuse_bind_group` already points at the real
+        // texture, so dispatch at its own resolution.
+        const WORKGROUP_SIZE: u32 = 8;
+        let size = state.diffuse_size.div_ceil(WORKGROUP_SIZE);
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Sky Update: Diffuse"),
+            ..Default::default()
+        });
+        pass.set_pipeline(&state.pipeline_diffuse);
+        pass.set_bind_group(0, &state.diffuse_bind_group, &[]);
+        pass.dispatch_workgroups(size, size, 6);
+    }
+
+    fn record_sky_mip(state: &SkyUpdateState, mip_level: u32, encoder: &mut wgpu::CommandEncoder) {
+        const WORKGROUP_SIZE: u32 = 8;
+        let mip_size = (state.cube_face_size >> mip_level).max(1);
+        let idx = (mip_level - 1) as usize;
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Sky Update: Specular Mip"),
+            ..Default::default()
+        });
+        pass.set_pipeline(&state.pipeline_mip);
+        pass.set_bind_group(0, &state.mip_src_bind_groups[idx], &[]);
+        pass.set_bind_group(1, &state.mip_buffer_bind_groups[idx], &[]);
+        pass.dispatch_workgroups(
+            mip_size.div_ceil(WORKGROUP_SIZE),
+            mip_size.div_ceil(WORKGROUP_SIZE),
+            6,
+        );
+    }
+
     /// Whether this environment can be updated in-place from `descriptor` —
-    /// i.e. it was created as a `Generated { dynamic: true }` sky of matching
-    /// cube size, mip count and sampling type.
-    pub fn can_update_dynamic_sky(&self, descriptor: &WorldEnvironmentDescriptor) -> bool {
-        let Some(state) = &self.dynamic_state else {
+    /// i.e. it is a `Generated` sky of matching cube size, mip count and
+    /// sampling type. Applies to static and dynamic generated skies alike.
+    pub fn can_update_generated_sky(&self, descriptor: &WorldEnvironmentDescriptor) -> bool {
+        let Some(state) = &self.sky_update_state else {
             return false;
         };
         match descriptor {
@@ -1012,7 +1058,6 @@ impl WorldEnvironment {
                 cube_face_size,
                 sampling_type,
                 custom_specular_mip_level_count,
-                dynamic: true,
                 ..
             } => {
                 state.cube_face_size == *cube_face_size
@@ -1385,10 +1430,10 @@ impl WorldEnvironment {
         })
     }
 
-    /// Serializes [`GeneratedSkyParameters`] into the 176-byte layout of the
-    /// WGSL `SkyParams` uniform struct (11 rows × 16 bytes).
+    /// Serializes [`GeneratedSkyParameters`] into the 240-byte layout of the
+    /// WGSL `SkyParams` uniform struct (15 rows × 16 bytes).
     pub(crate) fn make_sky_parameters_data(params: &GeneratedSkyParameters) -> Vec<u8> {
-        let mut data = Vec::with_capacity(176);
+        let mut data = Vec::with_capacity(240);
 
         let wf = |v: &mut Vec<u8>, f: f32| v.extend_from_slice(&f.to_le_bytes());
 
@@ -1429,6 +1474,27 @@ impl WorldEnvironment {
             wf(&mut data, c[2]);
             wf(&mut data, 0.0);
         }
+
+        // Row 11: cloud coverage, softness, density, scale
+        wf(&mut data, params.clouds.coverage);
+        wf(&mut data, params.clouds.softness);
+        wf(&mut data, params.clouds.density);
+        wf(&mut data, params.clouds.scale);
+        // Row 12: cloud altitude, offset x/y, detail
+        wf(&mut data, params.clouds.altitude);
+        wf(&mut data, params.clouds.offset[0]);
+        wf(&mut data, params.clouds.offset[1]);
+        wf(&mut data, params.clouds.detail);
+        // Row 13: cloud lit colour (vec3) + direct sun strength
+        wf(&mut data, params.clouds.lit_color[0]);
+        wf(&mut data, params.clouds.lit_color[1]);
+        wf(&mut data, params.clouds.lit_color[2]);
+        wf(&mut data, params.clouds.sun_strength);
+        // Row 14: cloud shadow colour (vec3) + pad
+        wf(&mut data, params.clouds.shadow_color[0]);
+        wf(&mut data, params.clouds.shadow_color[1]);
+        wf(&mut data, params.clouds.shadow_color[2]);
+        wf(&mut data, 0.0);
 
         data
     }
@@ -1595,11 +1661,83 @@ impl WorldEnvironment {
     }
 
     /// The `SkyParams` uniform backing the analytic skybox — `Some` for all
-    /// `Generated` skies (static generated own one, dynamic ones reuse the
-    /// per-frame-updated [`DynamicSkyState::params_buffer`]).
+    /// `Generated` skies. Shared with the cube/diffuse generation so the
+    /// skybox, reflections and ambient light always agree.
     pub fn sky_parameters_buffer(&self) -> Option<&wgpu::Buffer> {
-        self.sky_params_buffer
-            .as_ref()
-            .or_else(|| self.dynamic_state.as_ref().map(|s| &s.params_buffer))
+        self.sky_update_state.as_ref().map(|s| &s.params_buffer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Registers the global node libraries the material shader assembly needs.
+    /// Idempotent, so parallel tests can call it safely.
+    fn register_shader_libraries() {
+        ignit_shader_preprocessor::register_global_library(&ignit_shader_math::math_library())
+            .expect("math library");
+        ignit_shader_preprocessor::register_global_library(&ignit_shader_engine::engine_library())
+            .expect("engine library");
+        ignit_shader_preprocessor::register_global_library(&world_environment_library())
+            .expect("world-environment library");
+    }
+
+    /// Generated skies build their update state (pipelines, bind groups and the
+    /// `SkyParams` uniform) even when they are static, so live cloud edits can
+    /// update the skybox, reflections and ambient light in place.
+    #[test]
+    fn generated_sky_with_clouds_builds_on_noop_backend() {
+        register_shader_libraries();
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let parameters = GeneratedSkyParameters {
+            clouds: CloudLayerParameters::scattered(),
+            ..GeneratedSkyParameters::default()
+        };
+        let descriptor = WorldEnvironmentDescriptor::Generated {
+            cube_face_size: 64,
+            sampling_type: SamplingType::ImportanceSampling,
+            custom_specular_mip_level_count: Some(2),
+            parameters: Some(parameters.clone()),
+            // Bypasses the disk cache, which a test must not touch.
+            dynamic: true,
+        };
+
+        let env = WorldEnvironment::from_descriptor(&descriptor, None, &device, &queue)
+            .expect("generated sky with clouds");
+        assert!(env.sky_parameters_buffer().is_some());
+        assert!(env.can_update_generated_sky(&descriptor));
+
+        env.update_sky_parameters(&parameters, &device, &queue);
+        env.refresh_sky_parameters(&parameters, &device, &queue);
+    }
+
+    /// Static generated descriptors can update in place too; only the cache and
+    /// the app's sky clock depend on `dynamic`.
+    #[test]
+    fn static_generated_sky_reports_in_place_updates() {
+        register_shader_libraries();
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let descriptor = WorldEnvironmentDescriptor::Generated {
+            cube_face_size: 64,
+            sampling_type: SamplingType::ImportanceSampling,
+            custom_specular_mip_level_count: Some(2),
+            parameters: Some(GeneratedSkyParameters::default()),
+            dynamic: true,
+        };
+        let env = WorldEnvironment::from_descriptor(&descriptor, None, &device, &queue)
+            .expect("generated sky");
+
+        let static_descriptor = WorldEnvironmentDescriptor::Generated {
+            cube_face_size: 64,
+            sampling_type: SamplingType::ImportanceSampling,
+            custom_specular_mip_level_count: Some(2),
+            parameters: Some(GeneratedSkyParameters {
+                clouds: CloudLayerParameters::scattered(),
+                ..GeneratedSkyParameters::default()
+            }),
+            dynamic: false,
+        };
+        assert!(env.can_update_generated_sky(&static_descriptor));
     }
 }

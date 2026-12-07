@@ -18,4 +18,12 @@ struct SkyParams {
     twilight: vec3<f32>,
     sun_color: vec3<f32>,
     moon_color: vec3<f32>,
+    // Analytic cloud deck. Keep in sync with `CloudLayerParameters` and
+    // `WorldEnvironment::make_sky_parameters_data`.
+    cloud_a: vec4<f32>, // coverage, softness, density, scale
+    cloud_b: vec4<f32>, // altitude, offset x, offset y, detail
+    cloud_lit: vec3<f32>, // sun-lit colour
+    cloud_sun: f32,    // direct sun strength
+    cloud_shadow: vec3<f32>, // shaded colour
+    _pad3: f32,
 }

@@ -8,16 +8,37 @@ use std::sync::{Arc, RwLock};
 use ignit_camera::{Camera, CameraProjection};
 use ignit_ecs::World;
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CameraDirty, CameraRealization, CameraStore, DeviceResource,
-    EnvironmentDescriptorLast, EnvironmentDescriptorResource, EnvironmentGpuResource,
-    LightBufferResource, LightDescriptor, LightDirty, LightSlotIndex, LightSlotTracker, MAX_LIGHTS,
-    MaterialCacheResource, MeshCacheResource, ModelDescriptor, ModelDirty, ModelInstances,
-    ModelRealization, PipelineCacheResource, Position, PrevPosition, QueueResource, Rotation,
-    ShadowDirtyFlag, SkinComponent,
+    ActiveCamera, CameraDescriptor, CameraDirty, CameraRealization, CameraStore, CloudSettings,
+    DeviceResource, EnvironmentDescriptorLast, EnvironmentDescriptorResource,
+    EnvironmentGpuResource, LightBufferResource, LightDescriptor, LightDirty, LightSlotIndex,
+    LightSlotTracker, MAX_LIGHTS, MaterialCacheResource, MeshCacheResource, ModelDescriptor,
+    ModelDirty, ModelInstances, ModelRealization, PipelineCacheResource, Position, PrevPosition,
+    QueueResource, Rotation, ShadowDirtyFlag, SkinComponent,
 };
 use ignit_model::Model;
 use ignit_world_environment::WorldEnvironmentDescriptor;
 use log::warn;
+
+/// Cloud settings already baked into the realized environment.
+///
+/// Tracked separately from the descriptor so a live edit updates the sky once
+/// instead of every redraw.
+#[derive(Debug, Clone, Copy)]
+struct AppliedCloudSettings(CloudSettings);
+
+/// Frames to wait after the last cloud edit before rebuilding the IBL cubes.
+///
+/// The sky uniform is cheap to rewrite every frame; regenerating the specular
+/// LoD 0, the diffuse cube and every mip is not, so it is deferred until the
+/// settings stop changing.
+const CLOUD_REFRESH_DELAY_FRAMES: u8 = 6;
+
+/// Cloud settings whose IBL refresh is waiting for the edit to settle.
+#[derive(Debug, Clone, Copy)]
+struct PendingCloudRefresh {
+    settings: CloudSettings,
+    idle_frames: u8,
+}
 
 type ModelRealizeEntry = (
     usize,
@@ -752,6 +773,59 @@ pub fn realize_environment(ecs: &mut World) {
         .get_resource::<EnvironmentDescriptorResource>()
         .and_then(|r| r.0.clone());
 
+    // Live cloud edits override the deck authored in the descriptor. The sky
+    // uniform is rewritten immediately (the analytic skybox reads it directly),
+    // and the IBL cubes are refreshed once the settings settle instead of on
+    // every slider event.
+    let clouds = ecs
+        .get_resource::<CloudSettings>()
+        .map(|settings| *settings);
+    let applied = ecs
+        .get_resource::<AppliedCloudSettings>()
+        .map(|settings| *settings);
+    let clouds_changed = match (clouds, applied) {
+        (Some(current), Some(previous)) => current != previous.0,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if descriptor_opt.is_none()
+        && let Some(current) = clouds
+        && let Some(existing) = &gpu_env
+        && let Some(last) = ecs
+            .get_resource::<EnvironmentDescriptorLast>()
+            .and_then(|last| last.0.clone())
+    {
+        let updated = with_clouds(last, current);
+        if existing.can_update_generated_sky(&updated) {
+            let params = match &updated {
+                WorldEnvironmentDescriptor::Generated { parameters, .. } => {
+                    parameters.clone().unwrap_or_default()
+                }
+                _ => unreachable!("can_update_generated_sky only matches Generated"),
+            };
+            if clouds_changed {
+                existing.update_sky_uniform(&params, &queue);
+                ecs.insert_resource(EnvironmentDescriptorLast(Some(updated)));
+                ecs.insert_resource(AppliedCloudSettings(current));
+                ecs.insert_resource(PendingCloudRefresh {
+                    settings: current,
+                    idle_frames: 0,
+                });
+            } else if let Some(mut pending) = ecs
+                .get_resource::<PendingCloudRefresh>()
+                .map(|pending| *pending)
+                && pending.settings == current
+                && pending.idle_frames < CLOUD_REFRESH_DELAY_FRAMES
+            {
+                pending.idle_frames += 1;
+                if pending.idle_frames == CLOUD_REFRESH_DELAY_FRAMES {
+                    existing.refresh_sky_parameters(&params, &device, &queue);
+                }
+                ecs.insert_resource(pending);
+            }
+        }
+    }
+
     if gpu_env.is_some() && descriptor_opt.is_none() {
         return;
     }
@@ -777,26 +851,44 @@ pub fn realize_environment(ecs: &mut World) {
             }
         }
     };
+    let descriptor = match clouds {
+        Some(settings) => with_clouds(descriptor, settings),
+        None => descriptor,
+    };
 
     // Keep a copy for debug controls: the descriptor below is consumed.
     ecs.insert_resource(EnvironmentDescriptorLast(Some(descriptor.clone())));
 
-    // Fast path: a `Generated { dynamic: true }` descriptor that matches the
-    // existing environment's size/mips updates the sky **in place** — no
-    // texture rebuild, no pipeline recompilation, no `poll_wait`. This keeps
-    // per-frame sky animation cheap (see `WorldEnvironment::update_sky_parameters`).
+    // Fast path: a `Generated` descriptor that matches the existing
+    // environment's size/mips updates the sky **in place** — no texture
+    // rebuild, no pipeline recompilation, no `poll_wait`. This keeps per-frame
+    // sky animation and live cloud edits cheap (see
+    // `WorldEnvironment::update_sky_parameters`).
     if let Some(existing) = &gpu_env
-        && existing.can_update_dynamic_sky(&descriptor)
+        && existing.can_update_generated_sky(&descriptor)
     {
         let params = match &descriptor {
             WorldEnvironmentDescriptor::Generated { parameters, .. } => {
                 parameters.clone().unwrap_or_default()
             }
-            _ => unreachable!("can_update_dynamic_sky only matches Generated"),
+            _ => unreachable!("can_update_generated_sky only matches Generated"),
         };
-        existing.update_sky_parameters(&params, &device, &queue);
+        // Animated (dynamic) skies stagger the heavy passes to keep the frame
+        // cost flat; static skies refresh everything so reflections match a
+        // one-off change immediately.
+        if matches!(
+            &descriptor,
+            WorldEnvironmentDescriptor::Generated { dynamic: true, .. }
+        ) {
+            existing.update_sky_parameters(&params, &device, &queue);
+        } else {
+            existing.refresh_sky_parameters(&params, &device, &queue);
+        }
         // Descriptor consumed.
         ecs.insert_resource(EnvironmentDescriptorResource(None));
+        if let Some(settings) = clouds {
+            ecs.insert_resource(AppliedCloudSettings(settings));
+        }
         return;
     }
 
@@ -810,9 +902,40 @@ pub fn realize_environment(ecs: &mut World) {
             ecs.insert_resource(EnvironmentGpuResource(Some(Arc::new(env))));
             // Clear the descriptor (consumed)
             ecs.insert_resource(EnvironmentDescriptorResource(None));
+            if let Some(settings) = clouds {
+                ecs.insert_resource(AppliedCloudSettings(settings));
+            }
         }
         Err(e) => {
             warn!("Failed to realize environment: {:?}", e);
         }
+    }
+}
+
+/// Overrides the cloud deck of a generated descriptor with live settings.
+///
+/// Non-generated descriptors are returned unchanged.
+fn with_clouds(
+    descriptor: WorldEnvironmentDescriptor,
+    settings: CloudSettings,
+) -> WorldEnvironmentDescriptor {
+    let WorldEnvironmentDescriptor::Generated {
+        cube_face_size,
+        sampling_type,
+        custom_specular_mip_level_count,
+        parameters,
+        dynamic,
+    } = descriptor
+    else {
+        return descriptor;
+    };
+    let mut parameters = parameters.unwrap_or_default();
+    parameters.clouds = settings.resolved_layer();
+    WorldEnvironmentDescriptor::Generated {
+        cube_face_size,
+        sampling_type,
+        custom_specular_mip_level_count,
+        parameters: Some(parameters),
+        dynamic,
     }
 }

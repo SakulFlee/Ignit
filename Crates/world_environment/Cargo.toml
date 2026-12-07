@@ -20,3 +20,7 @@ image = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 wgpu = { workspace = true }
+
+[dev-dependencies]
+# `noop` drives shader/pipeline creation in unit tests without a GPU.
+wgpu = { workspace = true, features = ["noop"] }

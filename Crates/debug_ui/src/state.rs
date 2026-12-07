@@ -7,7 +7,7 @@ use ignit_app::OrthographicForwardMode;
 use ignit_camera::ProjectionMode;
 use ignit_debug_render::BoundsMode;
 use ignit_ecs::Entity;
-use ignit_ecs_bridge::{ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
+use ignit_ecs_bridge::{CloudMode, ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
 use ignit_physics::PhysicsTimingMetric;
 use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
 use ignit_ui::UiGraphStyle;
@@ -204,6 +204,22 @@ pub enum DebugMessage {
     SetVolumetricTemporalHistory(bool),
     /// Select the froxel grid quality tier.
     SetVolumetricQuality(VolumetricQuality),
+    /// Select the analytic cloud deck mode.
+    SetCloudMode(CloudMode),
+    /// Set the fraction of the sky covered by the cloud deck.
+    SetCloudCoverage(f32),
+    /// Set the softness of the cloud edges.
+    SetCloudSoftness(f32),
+    /// Set the peak opacity of the cloud deck.
+    SetCloudDensity(f32),
+    /// Set the world-space size of one cloud noise cell, in metres.
+    SetCloudCellSize(f32),
+    /// Set the world-space altitude of the cloud deck.
+    SetCloudAltitude(f32),
+    /// Set the high-frequency detail amplitude of the cloud deck.
+    SetCloudDetail(f32),
+    /// Set the direct sun contribution on the cloud deck.
+    SetCloudSunStrength(f32),
 }
 
 /// The shortest selectable graph history window, in seconds.
@@ -767,6 +783,14 @@ impl DebugUiState {
             | DebugMessage::SetVolumetricMaxDistance(_)
             | DebugMessage::SetVolumetricTemporalHistory(_)
             | DebugMessage::SetVolumetricQuality(_)
+            | DebugMessage::SetCloudMode(_)
+            | DebugMessage::SetCloudCoverage(_)
+            | DebugMessage::SetCloudSoftness(_)
+            | DebugMessage::SetCloudDensity(_)
+            | DebugMessage::SetCloudCellSize(_)
+            | DebugMessage::SetCloudAltitude(_)
+            | DebugMessage::SetCloudDetail(_)
+            | DebugMessage::SetCloudSunStrength(_)
             | DebugMessage::SetAnimationPlaying { .. }
             | DebugMessage::SetAnimationLooping { .. }
             | DebugMessage::SetAnimationSpeed { .. }
