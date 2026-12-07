@@ -471,9 +471,14 @@ fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usiz
         return;
     };
     let window = UiId::from(*panel);
-    let open = world
-        .get_resource::<UiDockState>()
-        .is_some_and(|dock| dock.layout.contains(&window));
+    // A floating panel is open while absent from the dock tree, so the debug
+    // state is authoritative here. Layout containment only describes panels
+    // that are currently docked.
+    let open = debug_panel_id(index).is_some_and(|panel_id| {
+        world
+            .get_resource::<ignit_debug_ui::state::DebugUiState>()
+            .is_some_and(|debug| debug.next_panels[panel_id.index()])
+    });
     if open {
         hide_debug_panel(world, state, index, &window, panel);
     } else {
@@ -532,7 +537,9 @@ fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize)
         return;
     };
     let mut layout = dock.layout.clone();
-    if !layout.contains(&window) {
+    // A pinned window keeps its floating placement. Docking it again because
+    // it is missing from the tree would undo the user's lock.
+    if !layout.contains(&window) && !layout.is_locked(&window) {
         let debug_ids: HashSet<UiId> = ignit_debug_ui::EDITOR_PANEL_IDS
             .iter()
             .map(|id| UiId::from(*id))
@@ -2399,6 +2406,62 @@ mod tests {
             let debug = world.get_resource::<DebugUiState>().unwrap();
             assert!(debug.next_panels.iter().all(|open| !open));
         }
+    }
+
+    #[test]
+    fn reopening_a_locked_panel_keeps_it_floating() {
+        use ignit_debug_ui::state::{DebugUiState, PanelId};
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let performance = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0]);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::viewport());
+        dock.layout.set_locked(performance.clone(), true);
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let mut state = EditorAppState::default();
+
+        show_debug_panel(&mut world, &mut state, 0);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(
+            !dock.layout.contains(&performance),
+            "a pinned panel must not rejoin the dock when it is reopened"
+        );
+        drop(dock);
+        let debug = world.get_resource::<DebugUiState>().unwrap();
+        assert!(debug.next_panels[PanelId::Performance.index()]);
+    }
+
+    #[test]
+    fn the_panel_shortcut_hides_a_floating_panel_instead_of_docking_it() {
+        use ignit_debug_ui::state::{DebugUiState, PanelId};
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let performance = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0]);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::viewport());
+        dock.layout.set_locked(performance.clone(), true);
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        let mut debug = DebugUiState::new(KeyCode::F1);
+        debug.next_panels[PanelId::Performance.index()] = true;
+        world.insert_resource(debug);
+        let mut state = EditorAppState::default();
+
+        toggle_debug_panel(&mut world, &mut state, 0);
+
+        let debug = world.get_resource::<DebugUiState>().unwrap();
+        assert!(
+            !debug.next_panels[PanelId::Performance.index()],
+            "the shortcut should close the floating panel"
+        );
+        drop(debug);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(!dock.layout.contains(&performance));
     }
 
     #[test]

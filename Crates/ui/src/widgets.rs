@@ -802,6 +802,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 let grip = 18.0;
                 let on_grip = input.pointer.x >= rect.rect.x + rect.rect.width - grip
                     && input.pointer.y >= rect.rect.y + rect.rect.height - grip;
+                // The dock lock is owned by the dock interaction pass; do not
+                // start a window drag from its hit box.
+                let on_dock_lock = crate::dock::dock_lock_visible(world, &id)
+                    && crate::dock::dock_lock_rect(rect.rect).contains(input.pointer);
                 if input.primary_pressed
                     && rect.is_hit(input.pointer)
                     && top_floating == Some(entity.index)
@@ -812,7 +816,8 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         widget.resize_start = Some((input.pointer.x, input.pointer.y));
                         widget.resize_base = (rect.rect.width, rect.rect.height);
                         widget.dragging = false;
-                    } else if !tabbed && input.pointer.y <= rect.rect.y + title_bar {
+                    } else if !tabbed && !on_dock_lock && input.pointer.y <= rect.rect.y + title_bar
+                    {
                         widget.dragging = true;
                         widget.drag_start = Some((input.pointer.x, input.pointer.y));
                         let layout = world
@@ -1077,6 +1082,10 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
     };
     let computed = world.get_component_store::<UiComputed>();
     let styles = world.get_component_store::<UiResolvedStyle>();
+    let nodes = world.get_component_store::<crate::node::UiNode>();
+    let pointer = world
+        .get_resource::<UiInputState>()
+        .map(|input| input.pointer);
     let themes = world.get_resource::<UiThemes>();
     let theme = themes.as_deref();
 
@@ -1499,21 +1508,37 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 if tabbed {
                     continue;
                 }
+                let dock_lock = nodes
+                    .as_ref()
+                    .and_then(|store| store.get_component(entity.index))
+                    .map(|node| node.id.clone())
+                    .filter(|id| crate::dock::dock_lock_visible(world, id))
+                    .map(|id| {
+                        world
+                            .get_resource::<crate::dock::UiDockState>()
+                            .is_some_and(|state| state.dock_locked(&id))
+                    });
+                let title_width = if dock_lock.is_some() {
+                    rect.rect.width - 60.0
+                } else {
+                    rect.rect.width - 20.0
+                };
                 let title_style = style.text.clone().unwrap_or_else(|| default_text(theme));
                 draw.commands.push(UiDrawCommand::Text {
                     entity,
-                    rect: UiRect::new(
-                        rect.rect.x + 10.0,
-                        rect.rect.y + 6.0,
-                        rect.rect.width - 20.0,
-                        22.0,
-                    ),
+                    rect: UiRect::new(rect.rect.x + 10.0, rect.rect.y + 6.0, title_width, 22.0),
                     text: title.clone(),
                     style: title_style,
                     caret: None,
                     selection: None,
                     clip,
                 });
+                if let Some(locked) = dock_lock {
+                    let hovered = pointer.is_some_and(|point| {
+                        crate::dock::dock_lock_rect(rect.rect).contains(point)
+                    });
+                    paint_dock_lock(draw, entity, rect.rect, theme, clip, locked, hovered);
+                }
                 draw.commands.push(UiDrawCommand::Line {
                     entity,
                     rect: UiRect::new(rect.rect.x, rect.rect.y + 30.0, rect.rect.width, 1.0),
@@ -2193,6 +2218,76 @@ fn graph_palette(index: usize) -> [f32; 4] {
     ];
 
     PALETTE[index % PALETTE.len()]
+}
+
+/// Paints the dock-lock toggle in a floating window's title bar.
+///
+/// The chip paints the title-bar surface behind the glyph so a long title never
+/// runs underneath the toggle. The padlock is accent-coloured when the window
+/// is locked and muted otherwise.
+fn paint_dock_lock(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    window: UiRect,
+    theme: Option<&UiThemes>,
+    clip: Option<UiRect>,
+    locked: bool,
+    hovered: bool,
+) {
+    let chip = crate::dock::dock_lock_rect(window);
+    let surface = token_color(theme, "surface", [0.085, 0.10, 0.14, 1.0]);
+    let accent = token_color(theme, "accent", [0.26, 0.62, 0.92, 1.0]);
+    let border = token_color(theme, "border", [0.22, 0.25, 0.33, 1.0]);
+    let glyph = if locked || hovered {
+        accent
+    } else {
+        token_color(theme, "text_muted", [0.60, 0.64, 0.74, 1.0])
+    };
+    let center_x = chip.x + chip.width * 0.5;
+    let center_y = chip.y + chip.height * 0.5;
+
+    draw.commands.push(UiDrawCommand::Rect {
+        entity,
+        rect: chip,
+        color: if hovered {
+            token_color(theme, "surface_alt", [0.11, 0.13, 0.18, 1.0])
+        } else {
+            surface
+        },
+        radius: [4.0; 4],
+        clip,
+    });
+    draw.commands.push(UiDrawCommand::Border {
+        entity,
+        rect: chip,
+        width: 1.0,
+        color: if locked || hovered { accent } else { border },
+        radius: [4.0; 4],
+        clip,
+    });
+    // Shackle, then body over its lower half, then the keyhole.
+    draw.commands.push(UiDrawCommand::Border {
+        entity,
+        rect: UiRect::new(center_x - 4.0, center_y - 6.5, 8.0, 8.0),
+        width: 1.5,
+        color: glyph,
+        radius: [4.0; 4],
+        clip,
+    });
+    draw.commands.push(UiDrawCommand::Rect {
+        entity,
+        rect: UiRect::new(center_x - 5.0, center_y - 2.0, 10.0, 7.0),
+        color: glyph,
+        radius: [1.5; 4],
+        clip,
+    });
+    draw.commands.push(UiDrawCommand::Rect {
+        entity,
+        rect: UiRect::new(center_x - 1.0, center_y + 0.5, 2.0, 3.0),
+        color: surface,
+        radius: [1.0; 4],
+        clip,
+    });
 }
 
 fn token_color(theme: Option<&UiThemes>, name: &str, fallback: [f32; 4]) -> [f32; 4] {
