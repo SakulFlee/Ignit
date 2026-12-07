@@ -34,6 +34,14 @@ const FULL_PREFIXES = [
   'target/',
 ];
 
+// CI tooling has no Rust targets to test. Running the whole workspace for a
+// script or pipeline edit only rebuilds the multi-gigabyte example archives.
+const CI_ONLY_PREFIXES = [
+  '.ci/',
+  '.gitlab/',
+  '.github/',
+];
+
 function parseArgs(argv) {
   const options = {
     dryRun: false,
@@ -160,6 +168,10 @@ function selectTests({ forceFull, changedFiles, isMergeRequest, targetBranch, pa
 
   if (effectiveFiles.length === 0) {
     return { mode: 'skip', reason: 'documentation-only changes' };
+  }
+
+  if (effectiveFiles.every((file) => CI_ONLY_PREFIXES.some((prefix) => file.startsWith(prefix)))) {
+    return { mode: 'skip', reason: 'CI tooling-only changes' };
   }
 
   const crates = new Set();
