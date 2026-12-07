@@ -1944,6 +1944,92 @@ fn tabs_in_scroll_content_draw_their_labels() {
 }
 
 #[test]
+fn a_locked_docked_window_can_still_be_dragged_out() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("dock_host")
+        .layout(UiLayout::column().size(600.0, 400.0))
+        .child(
+            UiDocumentNode::new("dock_panel")
+                .layout(
+                    UiLayout::column()
+                        .size(300.0, 200.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: UiDimension::Length(10.0),
+                            right: UiDimension::Auto,
+                            top: UiDimension::Length(10.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Docked".into(),
+                    open: true,
+                }),
+        );
+    root.view = Some(UiView::new(600.0, 400.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut dock = ignit_ui::UiDockState::default();
+    dock.enabled = true;
+    dock.host = Some("dock_host".into());
+    dock.layout = ignit_ui::UiDockLayout::new(ignit_ui::UiDockNode::split_with(
+        ignit_ui::UiDockAxis::Horizontal,
+        0.5,
+        ignit_ui::UiDockNode::leaf("dock_panel"),
+        ignit_ui::UiDockNode::viewport(),
+    ));
+    world.insert_resource(dock);
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let panel: ignit_ui::UiId = "dock_panel".into();
+    assert!(
+        world
+            .get_resource::<ignit_ui::UiDockState>()
+            .unwrap()
+            .layout
+            .contains(&panel),
+        "the panel should start docked"
+    );
+    if let Some(mut dock) = world.get_resource_mut::<ignit_ui::UiDockState>() {
+        dock.layout.set_locked(panel.clone(), true);
+    }
+
+    let docked = computed(&world, "dock_panel").rect;
+    let title = UiPoint::new(docked.x + 40.0, docked.y + 10.0);
+
+    // A pinned window still starts a dock drag from its title bar, so it can
+    // be pulled out of the layout.
+    world.insert_resource(UiInputState {
+        pointer: title,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(5000.0, 5000.0),
+        primary_down: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(5000.0, 5000.0),
+        primary_released: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+
+    let dock = world.get_resource::<ignit_ui::UiDockState>().unwrap();
+    assert!(
+        !dock.layout.contains(&panel),
+        "a pinned docked window must undock when it is dragged out"
+    );
+    assert!(dock.layout.is_locked(&panel));
+}
+
+#[test]
 fn clicking_the_dock_lock_pins_a_floating_window() {
     let mut world = World::new();
     init(&mut world);

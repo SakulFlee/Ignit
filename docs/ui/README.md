@@ -204,7 +204,11 @@ The padlock in a floating window's title bar pins the window: dropping it on a
 dock target keeps it floating. Holding Ctrl, Shift, Alt, or Super while the drag
 is released does the same without changing the window. The modifier mask is
 `UiDockState::no_dock_modifiers`, and pinned windows are stored in
-`UiDockLayout::locked`, so they persist with the layout. The viewport carries a tab strip, so its
+`UiDockLayout::locked`, so they persist with the layout. A pinned window can
+still be dragged out of a dock, and reopening a pinned editor panel restores it
+floating instead of returning it to the dock.
+
+The viewport carries a tab strip, so its
 “Viewport” tab can be dragged to another leaf or off the dock to float it;
 **View > Viewport** and **View > Float Viewport** (or the standalone toolbar
 button) close, reopen, and float it without dragging.

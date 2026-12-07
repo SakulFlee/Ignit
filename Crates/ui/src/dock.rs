@@ -2750,7 +2750,6 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
     if let Some((window, rect)) = floating
         && point.y <= rect.y + FLOATING_WINDOW_TITLE_HEIGHT
         && !is_tabbed_window(world, &window)
-        && !is_window_locked(world, &window)
         && let Some(mut state) = world.get_resource_mut::<UiDockState>()
     {
         state.drag = Some(DockDrag::Window {
@@ -2762,12 +2761,6 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
             moved: false,
         });
     }
-}
-
-fn is_window_locked(world: &World, id: &UiId) -> bool {
-    world
-        .get_resource::<UiDockState>()
-        .is_some_and(|state| state.dock_locked(id))
 }
 
 fn is_docked_window(world: &World, id: &UiId) -> bool {
