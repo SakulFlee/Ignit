@@ -24,6 +24,8 @@ struct ReflectionParams {
     refine_steps: u32,
     _pad0: u32,
     _pad1: u32,
+    planar_plane: vec4<f32>,
+    planar_normal: vec4<f32>,
 }
 
 // Subset of the world bind group. The pipeline layout is the full world layout;
@@ -40,6 +42,7 @@ struct ReflectionParams {
 @group(1) @binding(3) var gbuffer_normal_material: texture_2d<f32>;
 @group(1) @binding(4) var gbuffer_emissive: texture_2d<f32>;
 @group(1) @binding(5) var<uniform> params: ReflectionParams;
+@group(1) @binding(6) var planar_texture: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -110,6 +113,20 @@ fn world_position_from(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let view_position = view_position_h.xyz / view_position_h.w;
     let world_offset = (camera.view_projection_transposed * vec4<f32>(view_position, 0.0)).xyz;
     return camera.position.xyz + world_offset;
+}
+
+/// Samples the mirrored offscreen view for a reflector pixel.
+///
+/// The planar pass renders with a horizontally flipped projection so mirrored
+/// camera winding stays consistent with the material cull mode; undo that flip.
+fn load_planar(pixel: vec2<i32>) -> vec3<f32> {
+    let size = vec2<i32>(params.full_size);
+    let coordinate = vec2<i32>(size.x - 1 - pixel.x, pixel.y);
+    return textureLoad(
+        planar_texture,
+        clamp(coordinate, vec2<i32>(0), size - vec2<i32>(1)),
+        0,
+    ).rgb;
 }
 
 /// Projects one marched point and compares it with the depth buffer.
@@ -215,6 +232,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         0.0,
     ).rg;
     let environment_specular = calculate_specular_ibl(pbr);
+
+    // Planar reflection. Surfaces on the reflector plane use the offscreen
+    // mirrored view, whose coverage does not end at the camera frustum. The
+    // roughness fade below keeps matte floors on their image-based lighting.
+    if (params.planar_plane.w > 0.5) {
+        let plane_normal = normalize(params.planar_normal.xyz);
+        let plane_offset = surface_position - params.planar_plane.xyz;
+        let plane_distance = abs(dot(plane_offset, plane_normal));
+        let faces_plane = dot(pbr.N, plane_normal) > 0.5;
+        if (plane_distance <= max(params.planar_normal.w, 0.001) && faces_plane) {
+            let planar_roughness_fade = 1.0 - smoothstep(
+                params.roughness_fade_start,
+                params.roughness_fade_end,
+                pbr.roughness,
+            );
+            let planar_weight = clamp(
+                planar_roughness_fade * params.intensity,
+                0.0,
+                1.0,
+            );
+            if (planar_weight > 0.0) {
+                pbr.ibl_specular = load_planar(pixel);
+                let reflected_specular = calculate_specular_ibl(pbr);
+                var planar_delta = (reflected_specular - environment_specular)
+                    * pbr.occlusion
+                    * AMBIENT_INTENSITY
+                    * planar_weight;
+                let planar_own_color = load_scene_color(pixel).rgb;
+                planar_delta = max(planar_delta, -planar_own_color);
+                return vec4<f32>(planar_delta, planar_weight);
+            }
+            return vec4<f32>(0.0);
+        }
+    }
 
     let view_depth = linearize_depth(depth);
     var position = surface_position + pbr.N * max(0.02, view_depth * 0.002);

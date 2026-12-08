@@ -22,6 +22,8 @@ use wgpu::{
     TextureViewDimension, VertexState,
 };
 
+use crate::scene::PlanarReflection;
+
 /// Shader nodes required by the trace shader.
 ///
 /// `camera_uniform` provides the shared camera struct; `calculate_specular_ibl`
@@ -68,6 +70,12 @@ pub(crate) struct ReflectionParams {
     pub refine_steps: u32,
     pub _pad0: u32,
     pub _pad1: u32,
+    /// `xyz` is a point on the planar reflector, `w` is `1` when planar
+    /// reflections are enabled for this frame.
+    pub planar_plane: [f32; 4],
+    /// `xyz` is the reflector normal, `w` is the plane tolerance. Both are
+    /// zero when planar reflections are disabled.
+    pub planar_normal: [f32; 4],
 }
 
 impl ReflectionParams {
@@ -77,6 +85,7 @@ impl ReflectionParams {
         far: f32,
         is_perspective: bool,
         intensity: f32,
+        planar: Option<PlanarReflection>,
     ) -> Self {
         let width = full_size[0].max(1);
         let height = full_size[1].max(1);
@@ -95,6 +104,22 @@ impl ReflectionParams {
             refine_steps: REFINE_STEPS,
             _pad0: 0,
             _pad1: 0,
+            planar_plane: planar.map_or([0.0; 4], |planar| {
+                [
+                    planar.plane_point.x,
+                    planar.plane_point.y,
+                    planar.plane_point.z,
+                    1.0,
+                ]
+            }),
+            planar_normal: planar.map_or([0.0; 4], |planar| {
+                [
+                    planar.plane_normal.x,
+                    planar.plane_normal.y,
+                    planar.plane_normal.z,
+                    planar.plane_tolerance,
+                ]
+            }),
         }
     }
 }
@@ -125,6 +150,28 @@ fn depth_entry(binding: u32) -> BindGroupLayoutEntry {
     }
 }
 
+/// Assembles the trace shader from the shared node libraries and the raw
+/// reflection source.
+fn trace_shader_source() -> String {
+    let mut registry = NodeRegistry::new();
+    registry
+        .register_library(&ignit_shader_math::math_library())
+        .expect("math node library");
+    registry
+        .register_library(&ignit_shader_engine::engine_library())
+        .expect("engine node library");
+    registry
+        .register_library(&ignit_shader_pbr::pbr_library())
+        .expect("PBR node library");
+
+    let mut builder = ShaderBuilder::new(Arc::new(registry));
+    builder
+        .add_nodes(TRACE_NODES)
+        .expect("reflection trace nodes");
+    builder.add_source(include_str!("reflection_trace.wgsl"));
+    builder.build()
+}
+
 fn params_entry(binding: u32) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
         binding,
@@ -142,6 +189,7 @@ struct TraceBindGroup {
     scene_color: TextureView,
     depth: TextureView,
     gbuffer: [TextureView; 3],
+    planar: TextureView,
     bind_group: BindGroup,
 }
 
@@ -167,23 +215,7 @@ impl ReflectionRenderer {
         scene_color_format: TextureFormat,
         world_layout: &BindGroupLayout,
     ) -> Self {
-        let mut registry = NodeRegistry::new();
-        registry
-            .register_library(&ignit_shader_math::math_library())
-            .expect("math node library");
-        registry
-            .register_library(&ignit_shader_engine::engine_library())
-            .expect("engine node library");
-        registry
-            .register_library(&ignit_shader_pbr::pbr_library())
-            .expect("PBR node library");
-
-        let mut builder = ShaderBuilder::new(Arc::new(registry));
-        builder
-            .add_nodes(TRACE_NODES)
-            .expect("reflection trace nodes");
-        builder.add_source(include_str!("reflection_trace.wgsl"));
-        let trace_source = builder.build();
+        let trace_source = trace_shader_source();
         let trace_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Ignit::ReflectionTraceShader"),
             source: ShaderSource::Wgsl(trace_source.into()),
@@ -202,6 +234,7 @@ impl ReflectionRenderer {
                 texture_entry(3, TextureSampleType::Float { filterable: false }),
                 texture_entry(4, TextureSampleType::Float { filterable: false }),
                 params_entry(5),
+                texture_entry(6, TextureSampleType::Float { filterable: false }),
             ],
         });
 
@@ -316,6 +349,7 @@ impl ReflectionRenderer {
         scene_color: &TextureView,
         depth: &TextureView,
         gbuffer: [&TextureView; 3],
+        planar: &TextureView,
         target: &TextureView,
     ) {
         let cache_hit = self.trace_cache.as_ref().is_some_and(|cache| {
@@ -324,6 +358,7 @@ impl ReflectionRenderer {
                 && cache.gbuffer[0] == *gbuffer[0]
                 && cache.gbuffer[1] == *gbuffer[1]
                 && cache.gbuffer[2] == *gbuffer[2]
+                && cache.planar == *planar
         });
 
         if !cache_hit {
@@ -355,12 +390,17 @@ impl ReflectionRenderer {
                         binding: 5,
                         resource: self.params.as_entire_binding(),
                     },
+                    BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(planar),
+                    },
                 ],
             });
             self.trace_cache = Some(TraceBindGroup {
                 scene_color: scene_color.clone(),
                 depth: depth.clone(),
                 gbuffer: [gbuffer[0].clone(), gbuffer[1].clone(), gbuffer[2].clone()],
+                planar: planar.clone(),
                 bind_group,
             });
         }
@@ -466,12 +506,13 @@ impl ReflectionRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cgmath::Vector3;
 
     #[test]
     fn reflection_params_match_the_shader_layout() {
         use std::mem::offset_of;
 
-        assert_eq!(std::mem::size_of::<ReflectionParams>(), 64);
+        assert_eq!(std::mem::size_of::<ReflectionParams>(), 96);
         assert_eq!(offset_of!(ReflectionParams, full_size), 0);
         assert_eq!(offset_of!(ReflectionParams, trace_size), 8);
         assert_eq!(offset_of!(ReflectionParams, near), 16);
@@ -482,12 +523,41 @@ mod tests {
         assert_eq!(offset_of!(ReflectionParams, intensity), 44);
         assert_eq!(offset_of!(ReflectionParams, max_steps), 48);
         assert_eq!(offset_of!(ReflectionParams, _pad1), 60);
+        assert_eq!(offset_of!(ReflectionParams, planar_plane), 64);
+        assert_eq!(offset_of!(ReflectionParams, planar_normal), 80);
     }
 
     #[test]
     fn trace_size_matches_the_render_resolution() {
-        let params = ReflectionParams::new([1920, 1080], 0.1, 1000.0, true, 1.0);
+        let params = ReflectionParams::new([1920, 1080], 0.1, 1000.0, true, 1.0, None);
         assert_eq!(params.full_size, [1920.0, 1080.0]);
         assert_eq!(params.trace_size, [1920.0, 1080.0]);
+    }
+
+    #[test]
+    fn planar_params_encode_the_plane_and_tolerance() {
+        let planar = PlanarReflection {
+            plane_point: Vector3::new(1.0, 2.0, 3.0),
+            plane_normal: Vector3::new(0.0, 1.0, 0.0),
+            plane_tolerance: 0.25,
+        };
+        let params = ReflectionParams::new([640, 480], 0.1, 100.0, true, 1.0, Some(planar));
+
+        assert_eq!(params.planar_plane, [1.0, 2.0, 3.0, 1.0]);
+        assert_eq!(params.planar_normal, [0.0, 1.0, 0.0, 0.25]);
+    }
+
+    #[test]
+    fn trace_shader_parses_and_validates() {
+        let source = trace_shader_source();
+        let module = wgpu::naga::front::wgsl::parse_str(&source)
+            .unwrap_or_else(|error| panic!("reflection trace WGSL failed to parse: {error:?}"));
+        let mut validator = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("reflection trace WGSL failed validation: {error:?}"));
     }
 }

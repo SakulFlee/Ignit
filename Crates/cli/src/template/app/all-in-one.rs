@@ -16,8 +16,8 @@ use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
     ActiveCamera, CameraDescriptor, CursorGrabConfig, CursorGrabState, DeltaTime,
     EnvironmentDescriptorResource, ImportQueueResource, InputSnapshot, LightDescriptor, LightDirty,
-    ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation, SkyClock, VolumetricQuality,
-    VolumetricSettings,
+    ModelDescriptor, ModelDirty, ModelInstances, PlanarReflectionSettings, Position, Rotation,
+    SkyClock, VolumetricQuality, VolumetricSettings,
 };
 use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1000,9 +1000,10 @@ pub fn entrypoint(
         // Showcase the higher-quality LUT-based SMAA path in the flagship example.
         anti_aliasing: AntiAliasing::Smaa,
         // The polished marble hallway and R1/R6 gallery floor are the
-        // screen-space reflection showcase. The trace and its extra HDR target
-        // are opt-in, and mobile GPUs keep the feature available but disabled
-        // at startup.
+        // reflection showcase. A planar pass mirrors the camera across the
+        // floor plane, and the screen-space trace covers everything else. The
+        // extra HDR target is opt-in; mobile GPUs keep the feature available
+        // but disabled at startup.
         reflections_enabled: !cfg!(any(target_os = "android", target_os = "ios")),
         reflection_intensity: 1.0,
         bloom_enabled: true,
@@ -1476,6 +1477,17 @@ impl Module for ProcgeoSceneModule {
         ecs.insert_resource(ActiveCamera(camera));
         ecs.insert_resource(CursorGrabConfig(true));
         ecs.insert_resource(CursorGrabState(true));
+
+        // High-cost planar reflection for the polished floors. The marble
+        // hallway and the R1/R6 gallery share the world-space plane y = 0, so
+        // one mirrored view serves all of them. Desktop only for the same
+        // reason as the screen-space trace.
+        ecs.insert_resource(PlanarReflectionSettings {
+            enabled: !cfg!(any(target_os = "android", target_os = "ios")),
+            plane_point: [0.0, 0.0, 0.0],
+            plane_normal: [0.0, 1.0, 0.0],
+            ..PlanarReflectionSettings::default()
+        });
 
         // Low-cost volumetrics showcase. The room spotlights and point lights
         // inject visible fog scattering while keeping the froxel grid at the

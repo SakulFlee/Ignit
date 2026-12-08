@@ -1,9 +1,14 @@
-# Screen-space reflections
+# Screen-space and planar reflections
 
 Ignit renders reflections of on-screen geometry on polished deferred surfaces
 with screen-space ray marching (SSR). The feature replaces the image-based
 specular term for a surface when a reflection ray hits rendered geometry, and
 falls back to the environment reflection when it does not.
+
+Scenes with a large planar mirror (a polished floor is the common case) can
+additionally request one offscreen mirrored view. Surfaces on that plane sample
+the mirrored image instead of the screen-space trace, so their reflections keep
+working when the reflected geometry is outside the camera frustum.
 
 | Setting | Default | Notes |
 |---------|---------|-------|
@@ -11,12 +16,14 @@ falls back to the environment reflection when it does not.
 | `AppSettings::reflection_intensity` | `1.0` | Scales the reflected contribution |
 | `RenderSettings::reflections_enabled` | `false` | Live toggle used by the debug UI |
 | `RenderSettings::reflection_intensity` | `1.0` | Live intensity |
+| `PlanarReflectionSettings::enabled` | `false` | Opt-in ECS resource for the mirror pass |
 
 The all-in-one example enables reflections on desktop and points them at the
-polished marble hallway and R1 gallery floor (mirrored into R6). Walk into the
-gallery and look down at the floor to see the objects and walls reflected;
-Android and iOS start with the feature off and the Rendering panel can enable
-it.
+polished marble hallway and R1 gallery floor (mirrored into R6). The same
+scenario inserts a `PlanarReflectionSettings` resource for the `y = 0` floor
+plane. Walk into the gallery and look down at the floor to see the objects and
+walls reflected; Android and iOS start with the feature off and the Rendering
+panel can enable it.
 
 ## Pipeline
 
@@ -24,13 +31,15 @@ Reflections only run for **deferred opaque** pixels. The passes are scheduled
 between deferred lighting and forward/transparent geometry:
 
 ```
-sky -> gbuffer -> light-culling -> deferred-lighting
+shadow -> prepare-world
+    -> planar-reflection       (optional, full-resolution HDR mirror view)
+    -> sky -> gbuffer -> light-culling -> deferred-lighting
     -> reflections             (full resolution, one ray per pixel)
     -> reflection-composite    (scene color + delta)
     -> models (forward opaque) -> transparent -> bloom -> ... -> taa -> tonemap -> AA
 ```
 
-Two targets are added while the feature is active:
+While SSR is active it adds these targets:
 
 - `ReflectionRaw`: full-resolution `Rgba16Float`; RGB is the reflection delta,
   alpha is the coverage weight.
@@ -38,6 +47,10 @@ Two targets are added while the feature is active:
   reflection delta. Forward opaque, transparent, bloom, TAA, the tonemap, and
   the scene-color debug view read this target instead of the deferred scene
   color.
+
+The planar pass adds one more full-resolution HDR target (`PlanarReflection`)
+that holds the scene rendered from the mirrored camera. The trace samples it for
+pixels on the reflector plane.
 
 The composite deliberately writes a fresh target instead of adding a signed
 delta into scene color. The preferred scene-color format is
@@ -68,6 +81,42 @@ Consequently, changing a material's roughness or metallic value changes both
 its environment and its screen-space reflection response with no extra
 plumbing.
 
+## Planar reflections
+
+Insert a `PlanarReflectionSettings` resource to add a single mirror plane:
+
+```rust
+ecs.insert_resource(PlanarReflectionSettings {
+    enabled: true,
+    plane_point: [0.0, 0.0, 0.0], // a point on the floor
+    plane_normal: [0.0, 1.0, 0.0], // points toward the reflective side
+    plane_tolerance: 0.05,        // metres
+});
+```
+
+When reflections are enabled, the renderer:
+
+1. Mirrors the active camera across the plane and writes the mirrored view and
+   projection into a second camera uniform buffer.
+2. Renders the sky and every opaque model from that camera into
+   `PlanarReflection`. The CPU instance cull set belongs to the main camera, so
+   this pass draws all instances; otherwise off-screen reflected geometry would
+   still be missing.
+3. The trace detects pixels whose world position is within `plane_tolerance` of
+   the plane and whose normal faces the same way as the plane. For those pixels
+   it samples the mirrored target instead of marching.
+
+`clip_x_flip` negates clip-space X in the mirrored projection. Mirroring the
+camera reverses triangle winding, so without the flip the material cull modes
+would draw the wrong faces. The flip makes the mirrored image horizontally
+mirrored as well, and the trace compensates by reading the planar target at
+`width - 1 - x`.
+
+The planar branch still runs the same `calculate_specular_ibl` math, so
+roughness, metallic, Fresnel, and occlusion behave exactly like the SSR path.
+Matte floors stay on their environment reflection because the roughness fade
+weight is zero.
+
 ## Algorithm
 
 `Crates/renderer/src/reflection_trace.wgsl` runs once per pixel:
@@ -76,15 +125,18 @@ plumbing.
    deferred and are skipped, as is the sky.
 2. Rebuild the surface position, normal, `PBRData`, and the environment
    specular term the deferred pass would have applied.
-3. March one mirror ray in world space. Step length starts at roughly 2 % of
+3. If planar reflections are active and the surface lies on the reflector plane
+   with a matching normal, sample the mirrored target and emit the same
+   `(delta, coverage)` result. Otherwise continue with the screen-space path.
+4. March one mirror ray in world space. Step length starts at roughly 2 % of
    the starting view depth and grows by 1.12 per step, up to 48 steps.
-4. Sample the depth buffer at each projected point and linearize it. A point
+5. Sample the depth buffer at each projected point and linearize it. A point
    behind a surface is a hit; the surface crossing is bisected so a coarse step
    cannot miss it. Far-plane samples are treated as sky and use the rendered
    skybox from scene color when the ray stays on screen, which keeps sky
    reflections at full resolution instead of the environment cube's mips.
-5. Refine a hit with six bisection steps, then sample scene color bilinearly.
-6. Fade the contribution at the maximum trace distance (sky hits skip it). The
+6. Refine a hit with six bisection steps, then sample scene color bilinearly.
+7. Fade the contribution at the maximum trace distance (sky hits skip it). The
    reflection ends at the real hit boundary; the screen edge is a hard limit, so
    there is no screen-fixed border mask. Output `(delta, coverage)`.
 
@@ -101,9 +153,19 @@ scene color and adds the reflection delta 1:1.
 
 ## Known limits
 
-- **Screen space**: geometry outside the view cannot be reflected. Those rays
-  keep the environment reflection; on-screen sky directions use the rendered
-  skybox, and off-screen sky uses the environment cubemap.
+- **Screen space**: geometry outside the view cannot be reflected by the
+  screen-space trace. Those rays keep the environment reflection; on-screen sky
+  directions use the rendered skybox, and off-screen sky uses the environment
+  cubemap. The planar pass removes this limit for surfaces on its plane.
+- **One planar plane**: `PlanarReflectionSettings` describes a single plane. Use
+  the screen-space trace for any other reflective surfaces.
+- **No plane clipping**: the mirror pass does not clip geometry below the
+  reflector plane, so the scene should stay above it. The reflector itself must
+  be single-sided with its visible side facing the reflective side; otherwise
+  the mirrored camera sees it and it occludes the reflection.
+- **Planar cost**: the planar pass renders every opaque model a second time at
+  full render resolution into an HDR target. It is opt-in and desktop-only in
+  the example for that reason.
 - **Deferred only**: disabling deferred rendering disables reflections.
 - **Opaque only**: forward-only materials and blended transparency do not
   receive SSR and are not reflected by it.

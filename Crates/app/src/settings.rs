@@ -63,13 +63,15 @@ pub struct AppSettings {
     pub contrast: f32,
     /// Use deferred lighting for opaque PBR models.
     pub deferred_enabled: bool,
-    /// Use screen-space reflections for deferred opaque surfaces.
+    /// Use reflections for deferred opaque surfaces.
     ///
     /// Requires deferred rendering; forward-only frames ignore it. Off by
     /// default because the trace costs time and an extra HDR target even when
-    /// no visible material is reflective.
+    /// no visible material is reflective. This is the master switch: when a
+    /// `PlanarReflectionSettings` resource is present, the planar mirror pass
+    /// runs only while this is enabled.
     pub reflections_enabled: bool,
-    /// Scale factor for the screen-space reflection contribution.
+    /// Scale factor for the reflected contribution.
     ///
     /// `1.0` fully replaces the environment specular term where a reflection
     /// ray hits; lower values blend toward the image-based reflection.

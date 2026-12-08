@@ -2215,6 +2215,39 @@ impl Default for VolumetricSettings {
     }
 }
 
+/// Planar reflection settings.
+///
+/// When present and enabled, the renderer draws one mirrored view of the scene
+/// into an offscreen HDR target and uses it for polished surfaces lying on the
+/// reflector plane. Screen-space reflections keep running for every other
+/// surface, so the planar pass fills the reflections that leave the screen.
+///
+/// The plane must be single-sided and face toward the reflective side so the
+/// reflected camera does not see the reflector itself. Geometry below the plane
+/// is not clipped; keep the scene above it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanarReflectionSettings {
+    pub enabled: bool,
+    /// A point on the reflector plane in world space.
+    pub plane_point: [f32; 3],
+    /// Plane normal, pointing toward the reflective side. Normalized by the
+    /// renderer, so it does not have to be unit length here.
+    pub plane_normal: [f32; 3],
+    /// Distance from the plane within which a surface counts as a reflector.
+    pub plane_tolerance: f32,
+}
+
+impl Default for PlanarReflectionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            plane_point: [0.0, 0.0, 0.0],
+            plane_normal: [0.0, 1.0, 0.0],
+            plane_tolerance: 0.05,
+        }
+    }
+}
+
 #[cfg(test)]
 mod performance_config_tests {
     use super::*;
@@ -2334,6 +2367,10 @@ mod volumetric_tests {
     #[test]
     fn settings_are_disabled_by_default() {
         assert!(!VolumetricSettings::default().enabled);
+        let planar = PlanarReflectionSettings::default();
+        assert!(!planar.enabled);
+        assert_eq!(planar.plane_point, [0.0, 0.0, 0.0]);
+        assert_eq!(planar.plane_normal, [0.0, 1.0, 0.0]);
     }
 
     fn dynamic_sky(

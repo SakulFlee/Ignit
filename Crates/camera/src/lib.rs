@@ -108,6 +108,28 @@ impl Camera {
         );
     }
 
+    /// Overwrites the camera uniform with explicit matrices.
+    ///
+    /// The renderer uses this to render a mirrored view for planar reflections
+    /// without a second [`CameraDescriptor`]. The stored matrices are updated so
+    /// the camera's own accessors stay consistent with the GPU buffer.
+    pub fn write_view_projection(
+        &mut self,
+        position: Point3<f32>,
+        view_matrix: Matrix4<f32>,
+        projection_matrix: Matrix4<f32>,
+        global_gamma: f32,
+        queue: &Queue,
+    ) {
+        self.write_buffer(
+            position,
+            view_matrix,
+            projection_matrix,
+            global_gamma,
+            queue,
+        );
+    }
+
     fn write_buffer(
         &mut self,
         position: Point3<f32>,
@@ -269,6 +291,11 @@ impl Camera {
 
     pub fn perspective_view_projection_matrix(&self) -> &Matrix4<f32> {
         &self.perspective_view_projection_matrix
+    }
+
+    /// The unjittered projection matrix for this camera.
+    pub fn projection_matrix(&self) -> &Matrix4<f32> {
+        &self.projection_matrix
     }
 
     /// World-to-view matrix for this camera.
