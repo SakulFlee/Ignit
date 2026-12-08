@@ -579,7 +579,7 @@ Pushes go over SSH. Everything else — assignee, milestone, labels, pipeline st
 - Open the MR without a token: `git push -u origin pr-<id> -o merge_request.create -o merge_request.target=main -o merge_request.title="..." -o merge_request.remove_source_branch`.
 - Then open the MR page in the browser, confirm the assignee is `@SakulFlee`, set the milestone copied from the issue, and use the Pipelines tab for CI state.
 - The browser inherits the user's login; never ask for credentials or read them from another tool. If no browser is attached to the session, say so and ask how to proceed.
-- A personal access token is optional and should not be requested by default. If the user supplies one at `${XDG_CONFIG_HOME:-$HOME/.config}/ignit/gitlab-pat` (mode `600`), it is only for bulk metadata updates or structured reads; never print it, copy it into the repository, or commit it. Use only the permissions the task needs on `ignit-gfx/Ignit` (merge requests, issues/milestones, pipelines).
+- A personal access token is optional and should not be requested by default. When supplied, it lives at `~/.opencode/gitlab-pat`, with `${XDG_CONFIG_HOME:-$HOME/.config}/ignit/gitlab-pat` as a fallback; both are mode `600`. It is only for bulk metadata updates or structured reads; never print it, copy it into the repository, or commit it. Use only the permissions the task needs on `ignit-gfx/Ignit` (merge requests, issues/milestones, pipelines).
 
 ### Commit and MR hygiene
 
