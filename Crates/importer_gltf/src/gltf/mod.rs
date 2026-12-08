@@ -1,6 +1,6 @@
 use cgmath::{
-    InnerSpace, Matrix, Matrix4, Point3, Quaternion, Rad, Rotation3, SquareMatrix, Vector2,
-    Vector3, Vector4, Zero,
+    InnerSpace, Matrix4, Point3, Quaternion, Rad, Rotation3, SquareMatrix, Vector2, Vector3,
+    Vector4, Zero,
 };
 use gltf::animation::{Interpolation as GltfInterpolation, Property};
 use gltf::camera::Projection;
@@ -54,7 +54,7 @@ pub use result::*;
 
 mod error;
 pub use error::*;
-use ignit_core::quaternion::quaternion_to_pitch_yaw;
+use ignit_core::quaternion::quaternion_to_yaw_pitch_roll;
 
 /// Far plane used for glTF perspective cameras that omit the optional `zfar`,
 /// matching the default in [`CameraDescriptor::default`].
@@ -182,6 +182,17 @@ impl GltfImporter {
             }
         };
         Self::import_with_file_manager(file_manager, import_task)
+    }
+
+    /// Like [`Self::import`], but also composes root placements under every
+    /// imported model instance.
+    pub fn import_with_placements(
+        import_task: GltfImportTask,
+        placements: &[Transform],
+    ) -> GltfImportResult {
+        let mut result = Self::import(import_task);
+        result.apply_placements(placements);
+        result
     }
 
     /// Like [`Self::import`], but reads assets through the given
@@ -416,13 +427,11 @@ impl GltfImporter {
                 }
             }
             GltfImportType::Model | GltfImportType::Camera => {
-                if let Some(node) = document.scenes().find_map(|scene| {
-                    scene.nodes().find(|node| {
-                        node.name()
-                            .is_some_and(|name| name == specific_import.label)
-                    })
-                }) {
-                    let import_result = Self::import_nodes(vec![node], document, buffers, textures);
+                if let Some((node, world)) =
+                    Self::find_node_with_world(document, &specific_import.label)
+                {
+                    let import_result =
+                        Self::import_node_at(node, world, document, buffers, textures);
                     result.extend(import_result);
                 } else {
                     result
@@ -431,14 +440,11 @@ impl GltfImporter {
                 }
             }
             GltfImportType::Light => {
-                if let Some(node) = document.scenes().find_map(|scene| {
-                    scene.nodes().find(|node| {
-                        node.name()
-                            .is_some_and(|name| name == specific_import.label)
-                    })
-                }) {
+                if let Some((node, world)) =
+                    Self::find_node_with_world(document, &specific_import.label)
+                {
                     if let Some(light) = node.light() {
-                        match Self::parse_light(&node, &light, buffers) {
+                        match Self::parse_light(&node, &light, world) {
                             Ok(light_desc) => result.lights.push(light_desc),
                             Err(e) => result.errors.push(e),
                         }
@@ -457,6 +463,40 @@ impl GltfImporter {
 
         result.animations = Self::parse_animations(document, buffers);
         result
+    }
+
+    /// Finds a node anywhere in the document by label and returns its world
+    /// matrix, including all ancestors.
+    fn find_node_with_world<'a>(
+        document: &'a Document,
+        label: &str,
+    ) -> Option<(Node<'a>, Matrix4<f32>)> {
+        fn visit<'a>(
+            node: Node<'a>,
+            parent: Matrix4<f32>,
+            label: &str,
+        ) -> Option<(Node<'a>, Matrix4<f32>)> {
+            let world = parent * GltfImporter::node_matrix(&node);
+            if node.name().is_some_and(|name| name == label) {
+                return Some((node, world));
+            }
+            for child in node.children() {
+                if let Some(found) = visit(child, world, label) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+
+        for scene in document.scenes() {
+            for node in scene.nodes() {
+                if let Some(found) = visit(node, Matrix4::identity(), label) {
+                    return Some(found);
+                }
+            }
+        }
+
+        None
     }
 
     /// Handles importing a whole glTF file
@@ -495,43 +535,74 @@ impl GltfImporter {
         buffers: &[gltf::buffer::Data],
         textures: &[Option<gltf::image::Data>],
     ) -> GltfImportResult {
-        let mut model_descriptors = Vec::new();
-        let mut camera_descriptors = Vec::new();
-        let mut light_descriptors = Vec::new();
-        let mut errors = Vec::new();
+        let mut result = GltfImportResult::empty();
 
         for node in nodes {
-            if let Some(mesh) = node.mesh() {
-                let skeleton = node
-                    .skin()
-                    .map(|skin| Arc::new(Self::parse_skeleton(&skin, document, buffers)));
-                match Self::parse_models(&node, &mesh, skeleton, buffers, textures) {
-                    Ok(models) => model_descriptors.extend(models),
-                    Err(e) => errors.push(e),
-                }
-            } else if let Some(camera) = node.camera() {
-                match Self::parse_camera(&node, &camera, buffers) {
-                    Ok(camera) => camera_descriptors.push(camera),
-                    Err(e) => errors.push(e),
-                }
-            } else if let Some(light) = node.light() {
-                match Self::parse_light(&node, &light, buffers) {
-                    Ok(light_desc) => light_descriptors.push(light_desc),
-                    Err(e) => errors.push(e),
-                }
-            } else {
-                warn!("Unknown node type: {node:?}");
+            result.extend(Self::import_node_tree(
+                node,
+                Matrix4::identity(),
+                document,
+                buffers,
+                textures,
+            ));
+        }
+
+        result
+    }
+
+    /// Imports one node and every descendant, accumulating ancestor transforms.
+    fn import_node_tree(
+        node: Node,
+        parent: Matrix4<f32>,
+        document: &Document,
+        buffers: &[gltf::buffer::Data],
+        textures: &[Option<gltf::image::Data>],
+    ) -> GltfImportResult {
+        let world = parent * Self::node_matrix(&node);
+        Self::import_node_at(node, world, document, buffers, textures)
+    }
+
+    /// Imports one node whose world matrix is already known.
+    fn import_node_at(
+        node: Node,
+        world: Matrix4<f32>,
+        document: &Document,
+        buffers: &[gltf::buffer::Data],
+        textures: &[Option<gltf::image::Data>],
+    ) -> GltfImportResult {
+        let mut result = GltfImportResult::empty();
+
+        if let Some(mesh) = node.mesh() {
+            let skeleton = node
+                .skin()
+                .map(|skin| Arc::new(Self::parse_skeleton(&skin, document, buffers)));
+            match Self::parse_models(&node, &mesh, world, skeleton, buffers, textures) {
+                Ok(models) => result.models.extend(models),
+                Err(e) => result.errors.push(e),
             }
         }
 
-        GltfImportResult {
-            models: model_descriptors,
-            cameras: camera_descriptors,
-            lights: light_descriptors,
-            animations: Vec::new(),
-            colliders: Vec::new(),
-            errors,
+        if let Some(camera) = node.camera() {
+            match Self::parse_camera(&node, &camera, world) {
+                Ok(camera) => result.cameras.push(camera),
+                Err(e) => result.errors.push(e),
+            }
         }
+
+        if let Some(light) = node.light() {
+            match Self::parse_light(&node, &light, world) {
+                Ok(light_desc) => result.lights.push(light_desc),
+                Err(e) => result.errors.push(e),
+            }
+        }
+
+        for child in node.children() {
+            result.extend(Self::import_node_tree(
+                child, world, document, buffers, textures,
+            ));
+        }
+
+        result
     }
 
     /// Returns the Ignit/WGPU [`TextureFormat`] as well as a boolean.
@@ -753,7 +824,7 @@ impl GltfImporter {
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("joint{index}")),
                     parent,
-                    rest: Self::node_transform(node),
+                    rest: Self::node_local_transform(node),
                 }
             })
             .collect::<Vec<_>>();
@@ -761,11 +832,7 @@ impl GltfImporter {
         let inverse_bind_matrices = skin
             .reader(|buffer| Some(&buffers[buffer.index()]))
             .read_inverse_bind_matrices()
-            .map(|matrices| {
-                matrices
-                    .map(|matrix| Self::convert_matrix(Self::matrix_from_gltf(matrix)))
-                    .collect::<Vec<_>>()
-            })
+            .map(|matrices| matrices.map(Self::matrix_from_gltf).collect::<Vec<_>>())
             .unwrap_or_else(|| vec![Matrix4::identity(); joints.len()]);
 
         SkeletonDescriptor {
@@ -821,27 +888,20 @@ impl GltfImporter {
                 let mut values = match outputs {
                     ReadOutputs::Translations(values) => values
                         .map(|value| {
-                            AnimationValue::Vec3(Self::convert_translation(Vector3::new(
-                                value[0], value[1], value[2],
-                            )))
+                            AnimationValue::Vec3(Vector3::new(value[0], value[1], value[2]))
                         })
                         .collect::<Vec<_>>(),
                     ReadOutputs::Rotations(values) => values
                         .into_f32()
                         .map(|value| {
-                            let rotation = Quaternion::new(value[3], value[0], value[1], value[2]);
-                            AnimationValue::Quat(if cubic {
-                                Self::convert_rotation_tangent(rotation)
-                            } else {
-                                Self::convert_rotation(rotation)
-                            })
+                            AnimationValue::Quat(Quaternion::new(
+                                value[3], value[0], value[1], value[2],
+                            ))
                         })
                         .collect::<Vec<_>>(),
                     ReadOutputs::Scales(values) => values
                         .map(|value| {
-                            AnimationValue::Vec3(Self::convert_scale(Vector3::new(
-                                value[0], value[1], value[2],
-                            )))
+                            AnimationValue::Vec3(Vector3::new(value[0], value[1], value[2]))
                         })
                         .collect::<Vec<_>>(),
                     ReadOutputs::MorphTargetWeights(_) => continue,
@@ -899,22 +959,14 @@ impl GltfImporter {
         clips
     }
 
-    fn node_transform(node: &Node) -> Transform {
-        let decomposed = node.transform().decomposed();
-        let position = Vector3::new(decomposed.0[0], decomposed.0[1], decomposed.0[2]);
-        let rotation = Quaternion::new(
-            decomposed.1[3],
-            decomposed.1[0],
-            decomposed.1[1],
-            decomposed.1[2],
-        );
-        let scale = Vector3::new(decomposed.2[0], decomposed.2[1], decomposed.2[2]);
+    /// Local transform of a node, without any ancestor transforms.
+    fn node_local_transform(node: &Node) -> Transform {
+        Transform::from_matrix(Self::node_matrix(node))
+    }
 
-        Transform {
-            position: Self::convert_translation(position),
-            rotation: Self::convert_rotation(rotation),
-            scale: Self::convert_scale(scale),
-        }
+    /// Local matrix of a node, without any ancestor transforms.
+    fn node_matrix(node: &Node) -> Matrix4<f32> {
+        Self::matrix_from_gltf(node.transform().matrix())
     }
 
     fn matrix_from_gltf(matrix: [[f32; 4]; 4]) -> Matrix4<f32> {
@@ -924,38 +976,6 @@ impl GltfImporter {
             Vector4::new(matrix[2][0], matrix[2][1], matrix[2][2], matrix[2][3]),
             Vector4::new(matrix[3][0], matrix[3][1], matrix[3][2], matrix[3][3]),
         )
-    }
-
-    /// Rotation taking glTF's Y-up space into Ignit's Z-up space.
-    fn coordinate_rotation() -> Quaternion<f32> {
-        Quaternion::from_axis_angle(Vector3::unit_x(), Rad(-std::f32::consts::FRAC_PI_2))
-    }
-
-    fn convert_translation(value: Vector3<f32>) -> Vector3<f32> {
-        Vector3::new(value.x, value.z, -value.y)
-    }
-
-    fn convert_scale(value: Vector3<f32>) -> Vector3<f32> {
-        Vector3::new(value.x, value.z, value.y)
-    }
-
-    fn convert_rotation(value: Quaternion<f32>) -> Quaternion<f32> {
-        let conversion = Self::coordinate_rotation();
-        (conversion * value * conversion.conjugate()).normalize()
-    }
-
-    /// Rotates a quaternion tangent into engine space without normalizing it.
-    ///
-    /// Cubic spline tangents encode magnitude, so unlike keyframe values they
-    /// must keep their length.
-    fn convert_rotation_tangent(value: Quaternion<f32>) -> Quaternion<f32> {
-        let conversion = Self::coordinate_rotation();
-        conversion * value * conversion.conjugate()
-    }
-
-    fn convert_matrix(value: Matrix4<f32>) -> Matrix4<f32> {
-        let conversion = Matrix4::from(Self::coordinate_rotation());
-        conversion * value * conversion.transpose()
     }
 
     /// Handles parsing a glTF [`Material`] into an Ignit [`MaterialDescriptor`].
@@ -1126,12 +1146,14 @@ impl GltfImporter {
     fn parse_models(
         node: &Node,
         mesh: &Mesh,
+        world: Matrix4<f32>,
         skeleton: Option<Arc<SkeletonDescriptor>>,
         buffers: &[gltf::buffer::Data],
         textures: &[Option<gltf::image::Data>],
     ) -> Result<Vec<ModelDescriptor>, Box<dyn Error>> {
         let primitives = mesh.primitives();
         let mut results = Vec::new();
+        let world_transform = Transform::from_matrix(world);
 
         // Primitives of one mesh routinely share a material, and a material's
         // descriptors are rebuilt from scratch for every primitive that uses
@@ -1328,21 +1350,18 @@ impl GltfImporter {
             // Main vertex processing loop
             let mut vertices = Vec::new();
             for (i, position) in positions_vec.iter().enumerate() {
-                // Apply coordinate system conversion (Y-up to Z-up)
-                // glTF uses a right-handed coordinate system with Y-up
-                // Converting to a system with Z-up (like many game engines)
-                let position = Vector3::new(position.x, position.z, -position.y);
+                // glTF and Ignit are both right-handed and +Y up, so positions,
+                // normals, and tangents need no basis conversion.
+                let position = *position;
 
-                // Apply coordinate system conversion (Y-up to Z-up) to normal
                 let normal_gltf = normals_vec.get(i).unwrap();
-                let normal = Vector3::new(normal_gltf.x, normal_gltf.z, -normal_gltf.y);
+                let normal = *normal_gltf;
 
                 // Read tangent with handedness (w component) properly
                 let tangent_data = tangents_vec.as_ref().and_then(|tangents| tangents.get(i));
 
                 let (tangent, bitangent) = if let Some(tangent_raw) = tangent_data {
-                    // Convert tangent coordinates to match our coordinate system
-                    let tangent_vec = Vector3::new(tangent_raw[0], tangent_raw[2], -tangent_raw[1]);
+                    let tangent_vec = Vector3::new(tangent_raw[0], tangent_raw[1], tangent_raw[2]);
                     let handedness = tangent_raw[3]; // w component defines handedness
 
                     // Calculate bitangent using the (potentially calculated) normal and tangent with correct handedness
@@ -1425,38 +1444,9 @@ impl GltfImporter {
                 _ => None,
             };
 
-            let decomposed = node.transform().decomposed();
-            let raw_transform = Transform {
-                position: Vector3 {
-                    x: decomposed.0[0],
-                    y: decomposed.0[1],
-                    z: decomposed.0[2],
-                },
-                rotation: {
-                    Quaternion::new(
-                        decomposed.1[1],
-                        decomposed.1[0],
-                        decomposed.1[2],
-                        decomposed.1[3],
-                    )
-                },
-                scale: Vector3 {
-                    x: decomposed.2[0],
-                    y: decomposed.2[1],
-                    z: decomposed.2[2],
-                },
-            };
-            // Skinned meshes are deformed in the converted space, so their
-            // model transform must use the same basis as the skeleton.
-            let transform = if skin.is_some() {
-                Self::node_transform(node)
-            } else {
-                raw_transform
-            };
-
             let mut transforms = HashMap::new();
             let ulid = Ulid::generate();
-            transforms.insert(ulid, transform);
+            transforms.insert(ulid, world_transform);
 
             let model_skeleton = skin.as_ref().and_then(|_| skeleton.clone());
 
@@ -1482,7 +1472,7 @@ impl GltfImporter {
     fn parse_camera(
         node: &Node,
         camera: &Camera,
-        _buffers: &[gltf::buffer::Data],
+        world: Matrix4<f32>,
     ) -> Result<CameraDescriptor, Box<dyn Error>> {
         let (projection_mode, aspect, fovy, ortho_height, near, far) = match camera.projection() {
             Projection::Perspective(perspective) => {
@@ -1511,26 +1501,29 @@ impl GltfImporter {
             }
         };
 
-        let transform = node.transform();
-        let decomposed = transform.decomposed();
+        let transform = Transform::from_matrix(world);
 
-        let quaternion = Quaternion::new(
-            decomposed.1[1],
-            decomposed.1[0],
-            decomposed.1[2],
-            decomposed.1[3],
-        );
-        let (pitch, yaw) = quaternion_to_pitch_yaw(&quaternion);
+        // glTF cameras look down local -Z with +Y up; Ignit cameras look down
+        // local +X with +Y up. Rotate the glTF basis into the engine basis
+        // before extracting the yaw/pitch pair the ECS spawner understands.
+        let camera_basis =
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad(std::f32::consts::FRAC_PI_2));
+        let rotation = (transform.rotation * camera_basis).normalize();
+        let (yaw, pitch, roll) = quaternion_to_yaw_pitch_roll(&rotation);
 
         let camera_descriptor = CameraDescriptor {
             label: node
                 .name()
                 .map(|x| x.to_string())
                 .unwrap_or("Unnamed".to_string()),
-            position: Point3::new(decomposed.0[0], decomposed.0[1], decomposed.0[2]),
+            position: Point3::new(
+                transform.position.x,
+                transform.position.y,
+                transform.position.z,
+            ),
             yaw,
             pitch,
-            roll: 0.0,
+            roll,
             aspect,
             fovy,
             projection_mode,
@@ -1580,40 +1573,13 @@ impl GltfImporter {
     fn parse_light(
         node: &Node,
         light: &khr_lights_punctual::Light,
-        _buffers: &[gltf::buffer::Data],
+        world: Matrix4<f32>,
     ) -> Result<LightDescriptor, Box<dyn Error>> {
-        let transform = node.transform();
-        let decomposed = transform.decomposed();
+        let transform = Transform::from_matrix(world);
+        let position = transform.position;
 
-        // Apply coordinate system conversion (Y-up to Z-up) to position
-        let position = Vector3::new(
-            decomposed.0[0],
-            decomposed.0[2],  // Y and Z are swapped
-            -decomposed.0[1], // Z becomes -Y
-        );
-
-        // For direction, we need to apply the rotation from the node
-        // The default direction for lights in glTF is typically along the -Z axis
-        let default_direction = Vector3::new(0.0, 0.0, -1.0);
-
-        // Extract rotation quaternion from the decomposed transform
-        let rotation_quaternion = Quaternion::new(
-            decomposed.1[3], // w (scalar part is first in glTF)
-            decomposed.1[0], // x
-            decomposed.1[1], // y
-            decomposed.1[2], // z
-        )
-        .normalize();
-
-        // Apply rotation to the default direction using cgmath quaternion rotation
-        let rotated_direction = rotation_quaternion * default_direction;
-        // Apply coordinate system conversion to the direction
-        let direction = Vector3::new(
-            rotated_direction.x,
-            rotated_direction.z,  // Y and Z are swapped
-            -rotated_direction.y, // Z becomes -Y
-        )
-        .normalize();
+        // glTF lights point along local -Z; apply the node's world rotation.
+        let direction = (transform.rotation * Vector3::new(0.0, 0.0, -1.0)).normalize();
 
         // Get the light properties from the glTF light
         let light_type = light.kind();
@@ -1641,18 +1607,15 @@ impl GltfImporter {
             khr_lights_punctual::Kind::Spot {
                 inner_cone_angle,
                 outer_cone_angle,
-            } => {
-                // Apply coordinate system conversion to direction for spot lights too
-                LightDescriptor::new_spot(
-                    node.name().unwrap_or("Spot Light").to_string(),
-                    position,
-                    direction,
-                    color_vector,
-                    intensity,
-                    inner_cone_angle,
-                    outer_cone_angle,
-                )
-            }
+            } => LightDescriptor::new_spot(
+                node.name().unwrap_or("Spot Light").to_string(),
+                position,
+                direction,
+                color_vector,
+                intensity,
+                inner_cone_angle,
+                outer_cone_angle,
+            ),
         };
 
         Ok(light_descriptor.with_range(range))
@@ -1701,8 +1664,9 @@ mod tests {
         let gltf = gltf::Gltf::from_slice(json.as_bytes()).expect("fixture is valid glTF");
         let node = gltf.nodes().next().expect("fixture has a node");
         let camera = node.camera().expect("node references a camera");
+        let world = GltfImporter::matrix_from_gltf(node.transform().matrix());
 
-        GltfImporter::parse_camera(&node, &camera, &[]).expect("camera parses")
+        GltfImporter::parse_camera(&node, &camera, world).expect("camera parses")
     }
 
     #[test]
@@ -1796,6 +1760,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_camera_preserves_node_rotation_in_the_engine_basis() {
+        // A glTF camera rotated +90° about Y looks along -X.
+        let json = PERSPECTIVE_CAMERA_GLTF.replace(
+            r#""nodes": [{ "camera": 0 }]"#,
+            r#""nodes": [{ "camera": 0, "rotation": [0.0, 0.7071068, 0.0, 0.7071068] }]"#,
+        );
+        let descriptor = parse_first_camera(&json);
+
+        let q_yaw = Quaternion::from_axis_angle(Vector3::unit_y(), Rad(descriptor.yaw));
+        let q_pitch = Quaternion::from_axis_angle(Vector3::unit_z(), Rad(descriptor.pitch));
+        let q_roll = Quaternion::from_axis_angle(Vector3::unit_x(), Rad(descriptor.roll));
+        let rotation = (q_yaw * q_pitch * q_roll).normalize();
+        let forward = rotation * Vector3::new(1.0, 0.0, 0.0);
+
+        assert!((forward.x + 1.0).abs() < 1e-5, "{forward:?}");
+        assert!(forward.y.abs() < 1e-5, "{forward:?}");
+        assert!(forward.z.abs() < 1e-5, "{forward:?}");
+    }
+
+    #[test]
     fn parse_animations_reads_translation_channels() {
         use ignit_animation::AnimationValue;
 
@@ -1849,7 +1833,7 @@ mod tests {
         let Some(AnimationValue::Vec3(value)) = channel.sampler.sample(0.5) else {
             panic!("expected a sampled vec3");
         };
-        assert_eq!(value, Vector3::new(0.5, 1.5, -1.0));
+        assert_eq!(value, Vector3::new(0.5, 1.0, 1.5));
     }
 
     #[test]
@@ -1912,7 +1896,7 @@ mod tests {
         let Some(AnimationValue::Vec3(value)) = channel.sampler.sample(0.5) else {
             panic!("expected a sampled vec3");
         };
-        // 0.625 before the Y-up to Z-up conversion, which keeps X.
+        // 0.625 in glTF space, which matches Ignit's Y-up basis.
         assert!((value.x - 0.625).abs() < 1e-6, "{value:?}");
     }
 
@@ -2004,8 +1988,15 @@ mod tests {
             &buffers,
         ));
 
-        let models = GltfImporter::parse_models(&node, &mesh, Some(skeleton), &buffers, &[])
-            .expect("model parses");
+        let models = GltfImporter::parse_models(
+            &node,
+            &mesh,
+            Matrix4::identity(),
+            Some(skeleton),
+            &buffers,
+            &[],
+        )
+        .expect("model parses");
 
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].skin.as_ref().map(|skin| skin.len()), Some(3));

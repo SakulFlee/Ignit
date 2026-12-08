@@ -59,8 +59,30 @@ visible without opening a separate diagnostics panel.
 ## Scene document additions
 
 `ignit_procgeo::scene` now carries optional stable entity IDs and first-class
-`lights`, `camera`, and `environment` sections. Existing scene RON remains
-valid because these fields are serde-defaulted.
+`lights`, `camera`, `environment`, and `models` sections. Existing scene RON
+remains valid because these fields are serde-defaulted.
+
+The `models` section imports glTF assets from the asset root managed by
+`FileManager` (`Assets/Models/...`). The transform is composed under the
+asset's own node hierarchy, so authored node offsets and rotations are kept:
+
+```ron
+models: [
+    Model(
+        label: Some("Helmet"),
+        path: "Models/DamagedHelmet.glb",
+        transform: Transform(
+            position: (10.0, 2.2, 0.0),
+            rotation: (1.0, 0.0, 0.0, 0.0),
+            scale: (1.0, 1.0, 1.0),
+        ),
+    ),
+]
+```
+
+Entries that reference the same path share one import and become multiple
+instances. The scene editor preserves `models` entries on load and save but
+does not yet preview, list, or edit them; that support is a follow-up.
 
 ## Scene camera
 

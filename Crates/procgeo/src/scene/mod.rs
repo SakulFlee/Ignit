@@ -217,6 +217,30 @@ impl From<Transform> for TransformDef {
     }
 }
 
+/// A glTF asset imported into the scene.
+///
+/// `path` is relative to the asset root managed by the [`FileManager`], so a
+/// model normally lives at `Models/<name>.glb`. `transform` is composed under
+/// the asset's own node transforms, which keeps authored node offsets intact
+/// while still placing the model in the scene.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Model")]
+pub struct SceneModel {
+    /// Stable editor identity. Assigned on first editor save when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub label: Option<String>,
+    pub path: String,
+    pub transform: TransformDef,
+}
+
+/// One glTF file and the placements it should be instanced at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneModelImport {
+    pub path: String,
+    pub placements: Vec<Transform>,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SceneShape {
     Plane {
@@ -325,6 +349,9 @@ impl SceneShape {
 pub struct SceneBuilder {
     pub entities: Vec<EntityDescriptor>,
     pub materials: HashMap<String, SceneMaterial>,
+    /// External glTF assets placed in the scene.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<SceneModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<SceneLight>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -338,10 +365,16 @@ impl SceneBuilder {
         Self {
             entities: Vec::new(),
             materials: HashMap::new(),
+            models: Vec::new(),
             lights: Vec::new(),
             camera: None,
             environment: None,
         }
+    }
+
+    pub fn add_model(&mut self, model: SceneModel) -> &mut Self {
+        self.models.push(model);
+        self
     }
 
     pub fn add_light(&mut self, light: SceneLight) -> &mut Self {
@@ -362,6 +395,28 @@ impl SceneBuilder {
     pub fn add_entity(&mut self, entity: EntityDescriptor) -> &mut Self {
         self.entities.push(entity);
         self
+    }
+
+    /// Groups the scene's glTF entries by path.
+    ///
+    /// Entries that reference the same file share one import and become
+    /// multiple instances, so a model that appears twice is decoded once.
+    pub fn model_imports(&self) -> Vec<SceneModelImport> {
+        let mut imports: Vec<SceneModelImport> = Vec::new();
+
+        for model in &self.models {
+            let placement = Transform::from(model.transform.clone());
+            if let Some(existing) = imports.iter_mut().find(|entry| entry.path == model.path) {
+                existing.placements.push(placement);
+            } else {
+                imports.push(SceneModelImport {
+                    path: model.path.clone(),
+                    placements: vec![placement],
+                });
+            }
+        }
+
+        imports
     }
 
     pub fn add_material(&mut self, name: &str, material: SceneMaterial) -> &mut Self {
@@ -472,6 +527,61 @@ SceneBuilder(
         let mesh = scene.entities[0].shape.generate();
         assert!(!mesh.vertices.is_empty());
         assert!(!mesh.indices.is_empty());
+    }
+
+    #[test]
+    fn scene_models_parse_and_group_by_path() {
+        let input = r#"
+SceneBuilder(
+    entities: [],
+    materials: {},
+    models: [
+        Model(
+            label: Some("Helmet R2"),
+            path: "Models/DamagedHelmet.glb",
+            transform: Transform(position: (10.0, 2.2, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+        Model(
+            label: Some("Helmet R5"),
+            path: "Models/DamagedHelmet.glb",
+            transform: Transform(position: (20.0, 2.2, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+        Model(
+            label: Some("Fox"),
+            path: "Models/Fox.glb",
+            transform: Transform(position: (7.0, 0.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (0.03, 0.03, 0.03)),
+        ),
+    ],
+)
+"#;
+        let scene = SceneBuilder::from_ron(input).expect("model scene must parse");
+        assert_eq!(scene.models.len(), 3);
+
+        let imports = scene.model_imports();
+        assert_eq!(imports.len(), 2);
+
+        let helmets = imports
+            .iter()
+            .find(|import| import.path == "Models/DamagedHelmet.glb")
+            .expect("helmet import");
+        assert_eq!(helmets.placements.len(), 2);
+        assert_eq!(helmets.placements[0].position, Vector3::new(10.0, 2.2, 0.0));
+        assert_eq!(helmets.placements[1].position, Vector3::new(20.0, 2.2, 0.0));
+
+        let fox = imports
+            .iter()
+            .find(|import| import.path == "Models/Fox.glb")
+            .expect("fox import");
+        assert_eq!(fox.placements[0].scale, Vector3::new(0.03, 0.03, 0.03));
+    }
+
+    #[test]
+    fn scenes_without_models_still_parse() {
+        let scene = SceneBuilder::from_ron(r#"SceneBuilder(entities: [], materials: {})"#)
+            .expect("model-free scene must parse");
+
+        assert!(scene.models.is_empty());
+        assert!(scene.model_imports().is_empty());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use ignit_camera::CameraDescriptor;
 use ignit_light::LightDescriptor;
+use ignit_math::Transform;
 use ignit_model::ModelDescriptor;
 use std::error::Error;
 use std::sync::Arc;
@@ -45,6 +46,37 @@ impl GltfImportResult {
         self.animations.extend(other.animations);
         self.colliders.extend(other.colliders);
         self.errors.extend(other.errors);
+    }
+
+    /// Composes root-space placements under every imported model instance.
+    ///
+    /// Each placement produces a copy of every existing instance, so a scene
+    /// that lists the same asset twice decodes it once and renders it at both
+    /// placements. An empty `placements` list leaves the imported transforms
+    /// untouched.
+    pub fn apply_placements(&mut self, placements: &[Transform]) {
+        if placements.is_empty() {
+            return;
+        }
+
+        for model in &mut self.models {
+            if model.transforms.is_empty() {
+                continue;
+            }
+
+            let originals = model.transforms.values().copied().collect::<Vec<_>>();
+            let mut transformed = hashbrown::HashMap::new();
+            for placement in placements {
+                let placement_matrix = placement.to_matrix();
+                for transform in &originals {
+                    transformed.insert(
+                        ulid::Ulid::generate(),
+                        Transform::from_matrix(placement_matrix * transform.to_matrix()),
+                    );
+                }
+            }
+            model.transforms = transformed;
+        }
     }
 
     /// Derives an AABB cuboid for every model instance.
@@ -148,6 +180,51 @@ mod tests {
             ),
         );
         model
+    }
+
+    #[test]
+    fn placements_duplicate_and_compose_model_instances() {
+        let mut result = GltfImportResult {
+            models: vec![model_with_bounds()],
+            ..Default::default()
+        };
+
+        result.apply_placements(&[
+            Transform::new(
+                Vector3::new(0.0, 1.0, 0.0),
+                Quaternion::new(1.0, 0.0, 0.0, 0.0),
+                Vector3::new(1.0, 1.0, 1.0),
+            ),
+            Transform::new(
+                Vector3::new(0.0, 2.0, 0.0),
+                Quaternion::new(1.0, 0.0, 0.0, 0.0),
+                Vector3::new(2.0, 2.0, 2.0),
+            ),
+        ]);
+
+        let mut positions = result.models[0]
+            .transforms
+            .values()
+            .map(|transform| transform.position)
+            .collect::<Vec<_>>();
+        positions.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+
+        assert_eq!(positions.len(), 2);
+        assert_eq!(positions[0], Vector3::new(10.0, 1.0, 0.0));
+        assert_eq!(positions[1], Vector3::new(20.0, 2.0, 0.0));
+    }
+
+    #[test]
+    fn empty_placements_leave_imported_transforms_untouched() {
+        let mut result = GltfImportResult {
+            models: vec![model_with_bounds()],
+            ..Default::default()
+        };
+        let before = result.models[0].transforms.clone();
+
+        result.apply_placements(&[]);
+
+        assert_eq!(result.models[0].transforms, before);
     }
 
     #[test]

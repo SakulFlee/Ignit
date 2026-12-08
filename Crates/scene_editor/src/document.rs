@@ -166,6 +166,14 @@ impl SceneEditorDocument {
                     .push(Diagnostic::error(format!("duplicate scene ID '{id}'")));
             }
         }
+        for model in &self.scene.models {
+            if let Some(id) = &model.id
+                && !ids.insert(id.clone())
+            {
+                self.diagnostics
+                    .push(Diagnostic::error(format!("duplicate scene ID '{id}'")));
+            }
+        }
     }
 
     fn unique_id(&self, base: &str) -> String {
@@ -195,6 +203,11 @@ fn collect_ids(scene: &SceneBuilder, ids: &mut HashSet<String>) {
             ids.insert(id.clone());
         }
     }
+    for model in &scene.models {
+        if let Some(id) = &model.id {
+            ids.insert(id.clone());
+        }
+    }
     if let Some(camera) = &scene.camera
         && let Some(id) = &camera.id
     {
@@ -220,6 +233,15 @@ fn ensure_ids(scene: &mut SceneBuilder) {
             && !ids.insert(id.clone())
         {
             light.id = Some(unique_entity_id(&mut ids, &format!("light_{index}")));
+        }
+    }
+    for (index, model) in scene.models.iter_mut().enumerate() {
+        if model.id.as_deref().is_none_or(str::is_empty) {
+            model.id = Some(unique_entity_id(&mut ids, &format!("model_{index}")));
+        } else if let Some(id) = &model.id
+            && !ids.insert(id.clone())
+        {
+            model.id = Some(unique_entity_id(&mut ids, &format!("model_{index}")));
         }
     }
     if let Some(camera) = &mut scene.camera
