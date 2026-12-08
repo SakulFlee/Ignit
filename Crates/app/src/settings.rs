@@ -63,6 +63,17 @@ pub struct AppSettings {
     pub contrast: f32,
     /// Use deferred lighting for opaque PBR models.
     pub deferred_enabled: bool,
+    /// Use screen-space reflections for deferred opaque surfaces.
+    ///
+    /// Requires deferred rendering; forward-only frames ignore it. Off by
+    /// default because the trace costs time and an extra HDR target even when
+    /// no visible material is reflective.
+    pub reflections_enabled: bool,
+    /// Scale factor for the screen-space reflection contribution.
+    ///
+    /// `1.0` fully replaces the environment specular term where a reflection
+    /// ray hits; lower values blend toward the image-based reflection.
+    pub reflection_intensity: f32,
     /// Add a sub-LSB output dither to the tonemap so smooth gradients do not
     /// band at 8-bit. On by default; the Rendering panel can toggle it live.
     pub dither: bool,
@@ -108,6 +119,8 @@ impl Default for AppSettings {
             light_glare: false,
             contrast: 1.0,
             deferred_enabled: true,
+            reflections_enabled: false,
+            reflection_intensity: 1.0,
             dither: true,
             glare_stars: true,
             glare_star_arms: 8,

@@ -40,18 +40,18 @@ use ignit_ecs_bridge::{
     PerformanceLogConfig, QueueResource, STAGE_BIND_MODELS, STAGE_CORE_SCHEDULE,
     STAGE_CULL_EXTRACT, STAGE_ENGINE_EVENTS, STAGE_FRAME_GAP, STAGE_FRAME_LIMITER,
     STAGE_GAME_SCHEDULE, STAGE_GPU_AA, STAGE_GPU_COMPLETE, STAGE_GPU_DEFERRED, STAGE_GPU_GBUFFER,
-    STAGE_GPU_LIGHT_CULLING, STAGE_GPU_MODELS, STAGE_GPU_SCENE_TOTAL, STAGE_GPU_SHADOW,
-    STAGE_GPU_SKYBOX, STAGE_GPU_TONEMAP, STAGE_GPU_TRANSPARENT, STAGE_GPU_VOLUMETRIC_ACCUMULATE,
-    STAGE_GPU_VOLUMETRIC_COMPOSITE, STAGE_GPU_VOLUMETRIC_INJECT, STAGE_GPU_VOLUMETRIC_INTEGRATE,
-    STAGE_GPU_VOLUMETRICS, STAGE_IMPORTER_POLL, STAGE_INPUT, STAGE_OVERLAY_LAYERS,
-    STAGE_OVERLAY_MAIN, STAGE_PRESENT, STAGE_REALIZE, STAGE_REALIZE_CAMERAS, STAGE_REALIZE_ENV,
-    STAGE_REALIZE_LIGHTS, STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL, STAGE_SCENE_ENCODE,
-    STAGE_SCENE_SUBMIT, STAGE_STAGGER, STAGE_SURFACE_ACQ, STAGE_SURFACE_ACQUIRE,
-    STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK, STAGE_UI_EVENTS,
-    STAGE_UPDATE, STAGE_VOLUMETRICS, ScenePresentationMode, SceneTargetSurface, SceneViewport,
-    ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount, ShadowSettings, SurfaceFormatResource,
-    TIMING_STAGES, TimingsHistoryConfig, TotalTime, VolumetricSettings, WindowEventQueue,
-    WindowScaleFactor, WindowSize, gpu_stage_ms,
+    STAGE_GPU_LIGHT_CULLING, STAGE_GPU_MODELS, STAGE_GPU_REFLECTIONS, STAGE_GPU_SCENE_TOTAL,
+    STAGE_GPU_SHADOW, STAGE_GPU_SKYBOX, STAGE_GPU_TONEMAP, STAGE_GPU_TRANSPARENT,
+    STAGE_GPU_VOLUMETRIC_ACCUMULATE, STAGE_GPU_VOLUMETRIC_COMPOSITE, STAGE_GPU_VOLUMETRIC_INJECT,
+    STAGE_GPU_VOLUMETRIC_INTEGRATE, STAGE_GPU_VOLUMETRICS, STAGE_IMPORTER_POLL, STAGE_INPUT,
+    STAGE_OVERLAY_LAYERS, STAGE_OVERLAY_MAIN, STAGE_PRESENT, STAGE_REALIZE, STAGE_REALIZE_CAMERAS,
+    STAGE_REALIZE_ENV, STAGE_REALIZE_LIGHTS, STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL,
+    STAGE_SCENE_ENCODE, STAGE_SCENE_SUBMIT, STAGE_STAGGER, STAGE_SURFACE_ACQ,
+    STAGE_SURFACE_ACQUIRE, STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK,
+    STAGE_UI_EVENTS, STAGE_UPDATE, STAGE_VOLUMETRICS, ScenePresentationMode, SceneTargetSurface,
+    SceneViewport, ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount, ShadowSettings,
+    SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig, TotalTime, VolumetricSettings,
+    WindowEventQueue, WindowScaleFactor, WindowSize, gpu_stage_ms,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -101,30 +101,31 @@ impl FrameStageScratch {
 
     fn set_gpu(&mut self, gpu_ns: [f64; GPU_TIMESTAMP_COUNT]) {
         // gpu_ns: [shadow start, after shadow, after sky, after G-buffer,
-        // after light culling, after deferred lighting, after forward models,
-        // after transparent, after volumetric inject, after volumetric
-        // accumulate, after volumetric integrate, after volumetric composite,
-        // after tonemap, after AA].
+        // after light culling, after deferred lighting, after reflections,
+        // after forward models, after transparent, after volumetric inject,
+        // after volumetric accumulate, after volumetric integrate, after
+        // volumetric composite, after tonemap, after AA].
         //
         // A pair that is reversed or beyond the frame budget keeps the
         // previous stage value. The renderer rejects such samples before they
         // reach here, so this is only a guard for direct callers.
-        const PAIRS: [(usize, usize, usize); 15] = [
+        const PAIRS: [(usize, usize, usize); 16] = [
             (STAGE_GPU_SHADOW, 1, 0),
             (STAGE_GPU_SKYBOX, 2, 1),
             (STAGE_GPU_GBUFFER, 3, 2),
             (STAGE_GPU_LIGHT_CULLING, 4, 3),
             (STAGE_GPU_DEFERRED, 5, 4),
-            (STAGE_GPU_MODELS, 6, 5),
-            (STAGE_GPU_TRANSPARENT, 7, 6),
-            (STAGE_GPU_SCENE_TOTAL, 7, 0),
-            (STAGE_GPU_VOLUMETRIC_INJECT, 8, 7),
-            (STAGE_GPU_VOLUMETRIC_ACCUMULATE, 9, 8),
-            (STAGE_GPU_VOLUMETRIC_INTEGRATE, 10, 9),
-            (STAGE_GPU_VOLUMETRIC_COMPOSITE, 11, 10),
-            (STAGE_GPU_VOLUMETRICS, 11, 7),
-            (STAGE_GPU_TONEMAP, 12, 11),
-            (STAGE_GPU_AA, 13, 12),
+            (STAGE_GPU_REFLECTIONS, 6, 5),
+            (STAGE_GPU_MODELS, 7, 6),
+            (STAGE_GPU_TRANSPARENT, 8, 7),
+            (STAGE_GPU_SCENE_TOTAL, 8, 0),
+            (STAGE_GPU_VOLUMETRIC_INJECT, 9, 8),
+            (STAGE_GPU_VOLUMETRIC_ACCUMULATE, 10, 9),
+            (STAGE_GPU_VOLUMETRIC_INTEGRATE, 11, 10),
+            (STAGE_GPU_VOLUMETRIC_COMPOSITE, 12, 11),
+            (STAGE_GPU_VOLUMETRICS, 12, 8),
+            (STAGE_GPU_TONEMAP, 13, 12),
+            (STAGE_GPU_AA, 14, 13),
         ];
 
         for (stage, end, begin) in PAIRS {
@@ -956,6 +957,9 @@ impl ModuleRuntime {
             let light_glare_changed = renderer.light_glare() != settings.light_glare;
             let contrast_changed = (renderer.contrast() - settings.contrast).abs() > 1.0e-5;
             let deferred_changed = renderer.deferred_enabled() != settings.deferred_enabled;
+            let (reflections_enabled, reflection_intensity) = renderer.reflections();
+            let reflections_changed = reflections_enabled != settings.reflections_enabled
+                || (reflection_intensity - settings.reflection_intensity).abs() > 1.0e-5;
             let (
                 glare_stars,
                 glare_star_arms,
@@ -977,6 +981,7 @@ impl ModuleRuntime {
             renderer.set_light_glare(settings.light_glare);
             renderer.set_contrast(settings.contrast);
             renderer.set_deferred_enabled(settings.deferred_enabled);
+            renderer.set_reflections(settings.reflections_enabled, settings.reflection_intensity);
             renderer.set_dither(settings.dither);
             if renderer.debug_view() != settings.debug_view {
                 renderer.set_debug_view(settings.debug_view);
@@ -996,10 +1001,11 @@ impl ModuleRuntime {
                 || light_glare_changed
                 || contrast_changed
                 || deferred_changed
+                || reflections_changed
                 || glare_star_changed
             {
                 info!(
-                    "Renderer exposure/glare changed: exposure={}, bloom={}, threshold={}, intensity={}, light_glare={}, contrast={}, deferred={}, stars={}, arms={}, star_inner={}, star_outer={}, star_length={}",
+                    "Renderer exposure/glare changed: exposure={}, bloom={}, threshold={}, intensity={}, light_glare={}, contrast={}, deferred={}, reflections={}, reflection_intensity={}, stars={}, arms={}, star_inner={}, star_outer={}, star_length={}",
                     settings.exposure,
                     settings.bloom_enabled,
                     settings.bloom_threshold,
@@ -1007,6 +1013,8 @@ impl ModuleRuntime {
                     settings.light_glare,
                     settings.contrast,
                     settings.deferred_enabled,
+                    settings.reflections_enabled,
+                    settings.reflection_intensity,
                     settings.glare_stars,
                     settings.glare_star_arms,
                     settings.glare_star_inner,
@@ -2182,6 +2190,8 @@ impl ApplicationHandler for ModuleRuntime {
                     light_glare: self.settings.light_glare,
                     contrast: self.settings.contrast,
                     deferred_enabled: self.settings.deferred_enabled,
+                    reflections_enabled: self.settings.reflections_enabled,
+                    reflection_intensity: self.settings.reflection_intensity,
                     dither: self.settings.dither,
                     glare_stars: self.settings.glare_stars,
                     glare_star_arms: self.settings.glare_star_arms,
@@ -2738,8 +2748,9 @@ mod tests {
         scratch.set_gpu(sample(1_000_000.0));
 
         assert_eq!(scratch.durations[STAGE_GPU_SHADOW], 1.0);
+        assert_eq!(scratch.durations[STAGE_GPU_REFLECTIONS], 1.0);
         assert_eq!(scratch.durations[STAGE_GPU_MODELS], 1.0);
-        assert_eq!(scratch.durations[STAGE_GPU_SCENE_TOTAL], 7.0);
+        assert_eq!(scratch.durations[STAGE_GPU_SCENE_TOTAL], 8.0);
         assert_eq!(scratch.durations[STAGE_GPU_AA], 1.0);
     }
 

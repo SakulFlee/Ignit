@@ -118,7 +118,7 @@ pub struct TimingWindow {
 /// frame. The GPU stages are derived from timestamp query results read back
 /// from the renderer, and are only meaningful on backends that support
 /// timestamp queries; elsewhere they stay at zero.
-pub const TIMING_STAGES: [&str; 45] = [
+pub const TIMING_STAGES: [&str; 46] = [
     "surface_acq",
     "update",
     "ui_events",
@@ -155,6 +155,7 @@ pub const TIMING_STAGES: [&str; 45] = [
     "gpu light culling",
     "gpu deferred",
     "gpu models",
+    "gpu reflections",
     "gpu transparent",
     "gpu volumetric inject",
     "gpu volumetric accumulate",
@@ -207,15 +208,16 @@ pub const STAGE_GPU_GBUFFER: usize = 32;
 pub const STAGE_GPU_LIGHT_CULLING: usize = 33;
 pub const STAGE_GPU_DEFERRED: usize = 34;
 pub const STAGE_GPU_MODELS: usize = 35;
-pub const STAGE_GPU_TRANSPARENT: usize = 36;
-pub const STAGE_GPU_VOLUMETRIC_INJECT: usize = 37;
-pub const STAGE_GPU_VOLUMETRIC_ACCUMULATE: usize = 38;
-pub const STAGE_GPU_VOLUMETRIC_INTEGRATE: usize = 39;
-pub const STAGE_GPU_VOLUMETRIC_COMPOSITE: usize = 40;
-pub const STAGE_GPU_SCENE_TOTAL: usize = 41;
-pub const STAGE_GPU_VOLUMETRICS: usize = 42;
-pub const STAGE_GPU_TONEMAP: usize = 43;
-pub const STAGE_GPU_AA: usize = 44;
+pub const STAGE_GPU_REFLECTIONS: usize = 36;
+pub const STAGE_GPU_TRANSPARENT: usize = 37;
+pub const STAGE_GPU_VOLUMETRIC_INJECT: usize = 38;
+pub const STAGE_GPU_VOLUMETRIC_ACCUMULATE: usize = 39;
+pub const STAGE_GPU_VOLUMETRIC_INTEGRATE: usize = 40;
+pub const STAGE_GPU_VOLUMETRIC_COMPOSITE: usize = 41;
+pub const STAGE_GPU_SCENE_TOTAL: usize = 42;
+pub const STAGE_GPU_VOLUMETRICS: usize = 43;
+pub const STAGE_GPU_TONEMAP: usize = 44;
+pub const STAGE_GPU_AA: usize = 45;
 
 /// The index of the `render_total` stage, which is the renderer-only duration
 /// after surface acquisition and update. Add `update`, `surface_acq`,

@@ -216,6 +216,8 @@ pub fn collect(
             "smaa_quality": format!("{:?}", render_settings.smaa_quality),
             "bloom": render_settings.bloom_enabled,
             "light_glare": render_settings.light_glare,
+            "reflections": render_settings.reflections_enabled,
+            "reflection_intensity": render_settings.reflection_intensity,
             "volumetrics": volumetric.enabled,
             "volumetric_quality": format!("{:?}", volumetric.quality),
             "volumetric_grid": volumetric_grid,
