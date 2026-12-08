@@ -4,7 +4,9 @@ Ignit can display individual render-stage buffers instead of the final image.
 There are two ways to inspect them:
 
 - **Pipeline panel** — a live tile grid of every stage, with per-stage GPU
-  timings and channel isolation. Click a tile to inspect it fullscreen.
+  timings and channel blending. The grid reflows its columns with the panel
+  width. Click a tile to inspect it fullscreen; click the selected tile again to
+  turn the view off.
 - **Fullscreen view** — the `Debug view` dropdown in the Rendering panel, or
   the selection in the Pipeline panel. The chosen stage replaces the final
   scene image.
@@ -49,25 +51,32 @@ and the froxel view loads one slice of the 3D grid.
 
 ## Controls
 
-The Pipeline panel and the Rendering panel share the same runtime settings:
+The Pipeline panel exposes these runtime settings:
 
 - **Debug view** — the fullscreen stage, or `Off`.
-- **Channel** — `RGBA`, `R`, `G`, `B`, or `A` for colour stages. Useful for
-  isolating roughness/metallic from the packed G-buffer target, or the
-  occlusion channel from albedo.
+- **Channels** — four checkboxes (`R`, `G`, `B`, `A`) for colour stages.
+  Selected RGB channels keep their own colour and are blended together; alpha
+  is added as luminance. Useful for isolating roughness/metallic from the
+  packed G-buffer target, or the occlusion channel from albedo.
 - **Exposure** — a `1 - exp(-colour * exposure)` curve applied to HDR stages
   before they reach the LDR tile or surface. `0` keeps raw clipped values.
-- **Bloom mip**, **Volume slice**, and **Shadow layer** — pick which mip,
-  froxel slice, shadow layer, or cube face to display. The slice is clamped to
-  the active froxel grid.
+- **Bloom mip** — picks a bloom level (mip 0 is half resolution). The slider is
+  hidden and the status line explains why when bloom is disabled.
+- **Volume slice** — picks a froxel slice; the label shows the slice count
+  resolved from the active volumetrics quality and max distance. The slider is
+  hidden when volumetrics are disabled.
+- **Layer** and **Point face** — separate dropdowns for the 2D shadow map array
+  layer and the point-light cube face.
 
-All of these live on `RenderSettings` (`debug_view`, `debug_channel`,
+All of these live on `RenderSettings` (`debug_view`, `debug_channels`,
 `debug_exposure`, `debug_bloom_mip`, `debug_volume_slice`,
-`debug_shadow_layer`) and can be changed from a system as well as from the UI.
+`debug_shadow_layer`, `debug_point_face`) and can be changed from a system as
+well as from the UI.
 
 ## Implementation notes
 
-- `DebugView` and `DebugChannel` are defined in `ignit_renderer`.
+- `DebugView`, `DebugChannel`, and `DebugChannels` are defined in
+  `ignit_renderer`.
 - `DebugViewRenderer` owns a fixed 4 × 4 atlas of 256 × 144 tiles. The
   renderer records `ScenePass::DebugOverview` after the AA passes and draws
   each available stage into its tile with `set_viewport`.
@@ -89,5 +98,8 @@ All of these live on `RenderSettings` (`debug_view`, `debug_channel`,
 
 - There is no pixel-value readback or per-draw pipeline state. Inspecting a
   single draw still needs an external capture tool.
-- The atlas is a low-resolution visualisation; the fullscreen view shows the
-  stage at render resolution.
+- The atlas tiles are a low-resolution visualisation; the fullscreen view
+  samples the real stage buffer at render resolution.
+- Shadow maps are square and letterboxed in the wider viewport; screen-space
+  stages fill the viewport, using the scene's display aspect rather than the
+  texture's pixel aspect.

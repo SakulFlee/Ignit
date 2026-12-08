@@ -59,11 +59,9 @@ pub enum DebugView {
     SmaaBlend,
 }
 
-/// Colour channel shown for a stage that carries more than luminance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// One displayable colour channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DebugChannel {
-    #[default]
-    Rgba,
     Red,
     Green,
     Blue,
@@ -71,11 +69,10 @@ pub enum DebugChannel {
 }
 
 impl DebugChannel {
-    pub const ALL: [Self; 5] = [Self::Rgba, Self::Red, Self::Green, Self::Blue, Self::Alpha];
+    pub const ALL: [Self; 4] = [Self::Red, Self::Green, Self::Blue, Self::Alpha];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Rgba => "RGBA",
             Self::Red => "R",
             Self::Green => "G",
             Self::Blue => "B",
@@ -83,15 +80,57 @@ impl DebugChannel {
         }
     }
 
-    pub fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|channel| *channel == self)
-            .unwrap_or(0)
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Red => 0,
+            Self::Green => 1,
+            Self::Blue => 2,
+            Self::Alpha => 3,
+        }
     }
 
-    fn shader_index(self) -> u32 {
-        self.index() as u32
+    /// Bit used by [`DebugChannels`].
+    pub const fn bit(self) -> u8 {
+        1 << self.index()
+    }
+}
+
+/// Set of colour channels blended into a debug view.
+///
+/// Selected RGB channels keep their own colour; a selected alpha channel is
+/// added as luminance so it stays visible when combined with RGB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DebugChannels(u8);
+
+impl DebugChannels {
+    pub const RED: Self = Self(1 << 0);
+    pub const GREEN: Self = Self(1 << 1);
+    pub const BLUE: Self = Self(1 << 2);
+    pub const ALPHA: Self = Self(1 << 3);
+    pub const RGB: Self = Self(0b0111);
+    pub const ALL: Self = Self(0b1111);
+
+    pub const fn contains(self, channel: DebugChannel) -> bool {
+        self.0 & channel.bit() != 0
+    }
+
+    pub const fn with(self, channel: DebugChannel, enabled: bool) -> Self {
+        if enabled {
+            Self(self.0 | channel.bit())
+        } else {
+            Self(self.0 & !channel.bit())
+        }
+    }
+
+    /// Shader bit mask; see `debug_view_color.wgsl`.
+    pub const fn bits(self) -> u32 {
+        self.0 as u32
+    }
+}
+
+impl Default for DebugChannels {
+    fn default() -> Self {
+        Self::RGB
     }
 }
 
@@ -203,6 +242,19 @@ impl DebugView {
                 | Self::TaaColor
                 | Self::TaaHistory
         )
+    }
+
+    /// Whether the stage is rendered in screen space with the scene camera's
+    /// aspect, so its natural display aspect is the viewport aspect rather than
+    /// the texture's pixel aspect.
+    pub fn uses_screen_aspect(self) -> bool {
+        !matches!(self, Self::ShadowMap | Self::PointShadowMap)
+    }
+
+    /// Whether the stage has its own aspect and must be letterboxed when the
+    /// target aspect differs.
+    pub fn needs_letterbox(self) -> bool {
+        matches!(self, Self::ShadowMap | Self::PointShadowMap)
     }
 
     /// Tile index in [`Self::TILES`], or `None` for [`Self::Off`].
@@ -589,8 +641,9 @@ impl DebugViewRenderer {
         stage: DebugView,
         source: DebugTileSource<'_>,
         exposure: f32,
-        channel: DebugChannel,
+        channels: DebugChannels,
         slice: u32,
+        scene_aspect: f32,
         composite: crate::renderer::SurfaceComposite,
     ) {
         self.prepare_source(
@@ -601,9 +654,18 @@ impl DebugViewRenderer {
             stage,
             &source,
             exposure,
-            channel,
+            channels,
             slice,
-            0.0,
+            if stage.needs_letterbox() {
+                scene_aspect
+            } else {
+                0.0
+            },
+            if stage.uses_screen_aspect() {
+                scene_aspect
+            } else {
+                0.0
+            },
         );
 
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -612,7 +674,9 @@ impl DebugViewRenderer {
                 view: target_view,
                 resolve_target: None,
                 ops: Operations {
-                    load: LoadOp::Clear(composite.clear()),
+                    // The tonemap already cleared everything outside the scene
+                    // viewport; only the viewport is overwritten here.
+                    load: LoadOp::Load,
                     store: StoreOp::Store,
                 },
                 depth_slice: None,
@@ -622,6 +686,7 @@ impl DebugViewRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        composite.apply(&mut pass);
         self.draw(&mut pass, device, FULLSCREEN_SLOT, &source);
         pass.draw(0..3, 0..1);
     }
@@ -635,8 +700,9 @@ impl DebugViewRenderer {
         queue: &Queue,
         tiles: &[DebugTile<'_>],
         exposure: f32,
-        channel: DebugChannel,
+        channels: DebugChannels,
         slice: u32,
+        scene_aspect: f32,
         clear: [f64; 4],
     ) {
         let prepared = tiles
@@ -657,9 +723,14 @@ impl DebugViewRenderer {
                 *stage,
                 source,
                 exposure,
-                channel,
+                channels,
                 slice,
                 DEBUG_VIEW_TILE_WIDTH as f32 / DEBUG_VIEW_TILE_HEIGHT as f32,
+                if stage.uses_screen_aspect() {
+                    scene_aspect
+                } else {
+                    0.0
+                },
             );
         }
 
@@ -715,9 +786,10 @@ impl DebugViewRenderer {
         stage: DebugView,
         source: &DebugTileSource<'_>,
         exposure: f32,
-        channel: DebugChannel,
+        channels: DebugChannels,
         slice: u32,
         tile_aspect: f32,
+        source_aspect: f32,
     ) {
         match source {
             DebugTileSource::Grid {
@@ -734,18 +806,19 @@ impl DebugViewRenderer {
             }
             DebugTileSource::Depth { view, crop } => {
                 let exposure = if stage.is_hdr() { exposure } else { 0.0 };
-                let channel = if stage.supports_channel() {
-                    channel
+                let channels = if stage.supports_channel() {
+                    channels
                 } else {
-                    DebugChannel::Rgba
+                    DebugChannels::RGB
                 };
                 let bytes = tile_params(
                     exposure,
-                    channel,
+                    channels,
                     slice,
                     stage.shader_mode(),
                     *crop,
                     tile_aspect,
+                    source_aspect,
                 );
                 queue.write_buffer(&self.params[slot], 0, &bytes);
 
@@ -784,18 +857,19 @@ impl DebugViewRenderer {
             }
             DebugTileSource::Color { .. } | DebugTileSource::Volume { .. } => {
                 let exposure = if stage.is_hdr() { exposure } else { 0.0 };
-                let channel = if stage.supports_channel() {
-                    channel
+                let channels = if stage.supports_channel() {
+                    channels
                 } else {
-                    DebugChannel::Rgba
+                    DebugChannels::RGB
                 };
                 let bytes = tile_params(
                     exposure,
-                    channel,
+                    channels,
                     slice,
                     stage.shader_mode(),
                     1.0,
                     tile_aspect,
+                    source_aspect,
                 );
                 queue.write_buffer(&self.params[slot], 0, &bytes);
             }
@@ -904,21 +978,24 @@ impl DebugViewRenderer {
 ///
 /// Layout matches `DebugParams` in the debug shaders:
 /// `exposure`, `channel`, `slice`, `crop`, `tile_aspect`, `mode`, then padding.
+#[allow(clippy::too_many_arguments)]
 fn tile_params(
     exposure: f32,
-    channel: DebugChannel,
+    channels: DebugChannels,
     slice: u32,
     mode: u32,
     crop: f32,
     tile_aspect: f32,
+    source_aspect: f32,
 ) -> [u8; PARAMS_BYTES as usize] {
     let mut bytes = [0u8; PARAMS_BYTES as usize];
     bytes[0..4].copy_from_slice(&exposure.to_le_bytes());
-    bytes[4..8].copy_from_slice(&channel.shader_index().to_le_bytes());
+    bytes[4..8].copy_from_slice(&channels.bits().to_le_bytes());
     bytes[8..12].copy_from_slice(&slice.to_le_bytes());
     bytes[12..16].copy_from_slice(&crop.to_le_bytes());
     bytes[16..20].copy_from_slice(&tile_aspect.to_le_bytes());
     bytes[20..24].copy_from_slice(&mode.to_le_bytes());
+    bytes[24..28].copy_from_slice(&source_aspect.to_le_bytes());
     bytes
 }
 
@@ -998,11 +1075,17 @@ mod tests {
     }
 
     #[test]
-    fn channel_indices_match_the_shader_order() {
+    fn channel_bits_match_the_shader_mask() {
         for (index, channel) in DebugChannel::ALL.iter().enumerate() {
             assert_eq!(channel.index(), index);
+            assert_eq!(channel.bit(), 1 << index);
         }
-        assert_eq!(DebugChannel::Rgba.shader_index(), 0);
-        assert_eq!(DebugChannel::Alpha.shader_index(), 4);
+        assert_eq!(DebugChannels::default(), DebugChannels::RGB);
+        assert!(DebugChannels::ALL.contains(DebugChannel::Alpha));
+        assert_eq!(
+            DebugChannels::RGB.with(DebugChannel::Alpha, true),
+            DebugChannels::ALL
+        );
+        assert!(!DebugChannels::RGB.contains(DebugChannel::Alpha));
     }
 }

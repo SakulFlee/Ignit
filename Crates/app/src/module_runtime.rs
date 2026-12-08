@@ -1002,8 +1002,11 @@ impl ModuleRuntime {
             if renderer.debug_shadow_layer() != settings.debug_shadow_layer {
                 renderer.set_debug_shadow_layer(settings.debug_shadow_layer);
             }
+            if renderer.debug_point_face() != settings.debug_point_face {
+                renderer.set_debug_point_face(settings.debug_point_face);
+            }
             renderer.set_debug_overview(settings.debug_overview);
-            renderer.set_debug_channel(settings.debug_channel);
+            renderer.set_debug_channels(settings.debug_channels);
             renderer.set_debug_exposure(settings.debug_exposure);
             renderer.set_debug_bloom_mip(settings.debug_bloom_mip);
             renderer.set_debug_volume_slice(settings.debug_volume_slice);
@@ -2199,11 +2202,12 @@ impl ApplicationHandler for ModuleRuntime {
                     smaa_quality: self.settings.smaa_quality,
                     debug_view: ignit_renderer::DebugView::Off,
                     debug_overview: false,
-                    debug_channel: ignit_renderer::DebugChannel::Rgba,
+                    debug_channels: ignit_renderer::DebugChannels::RGB,
                     debug_exposure: 1.0,
                     debug_bloom_mip: 0,
                     debug_volume_slice: 0,
                     debug_shadow_layer: 0,
+                    debug_point_face: 0,
                     exposure: self.settings.exposure,
                     bloom_enabled: self.settings.bloom_enabled,
                     bloom_threshold: self.settings.bloom_threshold,

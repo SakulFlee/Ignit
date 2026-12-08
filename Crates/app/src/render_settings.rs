@@ -1,6 +1,6 @@
 //! Runtime rendering controls shared by the app runtime and the debug UI.
 
-use ignit_renderer::{AntiAliasing, DebugChannel, DebugView, SmaaQuality};
+use ignit_renderer::{AntiAliasing, DebugChannels, DebugView, SmaaQuality};
 
 use crate::render_scale::MAX_RENDER_SCALE;
 
@@ -58,8 +58,8 @@ pub struct RenderSettings {
     /// The debug UI sets this while its Pipeline panel is open; leaving it off
     /// costs nothing.
     pub debug_overview: bool,
-    /// Channel isolated by colour debug views.
-    pub debug_channel: DebugChannel,
+    /// Channels blended into colour debug views.
+    pub debug_channels: DebugChannels,
     /// Exposure curve applied to HDR debug views before they reach an LDR
     /// target. `0.0` shows the raw clipped values.
     pub debug_exposure: f32,
@@ -67,9 +67,10 @@ pub struct RenderSettings {
     pub debug_bloom_mip: u32,
     /// Volumetric froxel slice shown by [`DebugView::Volumetrics`].
     pub debug_volume_slice: u32,
-    /// Shadow-map array layer or point-light cube face shown by the shadow
-    /// debug views.
+    /// Shadow-map array layer shown by the 2D shadow debug view.
     pub debug_shadow_layer: u32,
+    /// Point-light cube face shown by the point-shadow debug view.
+    pub debug_point_face: u32,
     /// Exposure multiplier applied before the tonemap curve.
     pub exposure: f32,
     /// Whether HDR glare is sampled during tonemapping.
@@ -113,11 +114,12 @@ impl Default for RenderSettings {
             smaa_quality: SmaaQuality::default(),
             debug_view: DebugView::Off,
             debug_overview: false,
-            debug_channel: DebugChannel::Rgba,
+            debug_channels: DebugChannels::RGB,
             debug_exposure: 1.0,
             debug_bloom_mip: 0,
             debug_volume_slice: 0,
             debug_shadow_layer: 0,
+            debug_point_face: 0,
             exposure: 1.0,
             bloom_enabled: false,
             bloom_threshold: 4.0,

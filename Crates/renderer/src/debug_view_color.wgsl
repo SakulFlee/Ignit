@@ -6,12 +6,13 @@
 
 struct DebugParams {
     exposure: f32,
-    channel: u32,
+    channels: u32,
     slice: u32,
     crop: f32,
     tile_aspect: f32,
     mode: u32,
-    _pad: vec2<f32>,
+    source_aspect: f32,
+    _pad: f32,
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -51,23 +52,28 @@ fn octahedral_decode(encoded: vec2<f32>) -> vec3<f32> {
     return normalize(normal);
 }
 
-fn isolate(value: vec4<f32>, channel: u32) -> vec3<f32> {
-    if (channel == 1u) {
-        return vec3<f32>(value.r);
+/// Builds the output colour from the selected channels.
+///
+/// RGB channels keep their own colour. Alpha is added as luminance so it stays
+/// visible both alone and combined with RGB.
+fn mask_channels(value: vec4<f32>, channels: u32) -> vec3<f32> {
+    var color = vec3<f32>(0.0, 0.0, 0.0);
+    if (channels & 1u) != 0u {
+        color.x = value.r;
     }
-    if (channel == 2u) {
-        return vec3<f32>(value.g);
+    if (channels & 2u) != 0u {
+        color.y = value.g;
     }
-    if (channel == 3u) {
-        return vec3<f32>(value.b);
+    if (channels & 4u) != 0u {
+        color.z = value.b;
     }
-    if (channel == 4u) {
-        return vec3<f32>(value.a);
+    if (channels & 8u) != 0u {
+        color += vec3<f32>(value.a);
     }
-    return value.rgb;
+    return min(color, vec3<f32>(1.0));
 }
 
-/// Scales UVs to preserve the source aspect inside the tile.
+/// Scales UVs to preserve the source's display aspect inside the tile.
 fn fit_aspect(uv: vec2<f32>, source_aspect: f32) -> vec2<f32> {
     var scale = vec2<f32>(1.0, 1.0);
     if (source_aspect > params.tile_aspect) {
@@ -84,7 +90,12 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     var uv = in.uv * params.crop;
 
     if (params.tile_aspect > 0.0) {
-        uv = fit_aspect(uv, dimensions.x / max(dimensions.y, 1.0));
+        let source_aspect = select(
+            dimensions.x / max(dimensions.y, 1.0),
+            params.source_aspect,
+            params.source_aspect > 0.0,
+        );
+        uv = fit_aspect(uv, source_aspect);
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
@@ -107,5 +118,5 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
         value = vec4<f32>(1.0 - exp(-value.rgb * params.exposure), 1.0);
     }
 
-    return vec4<f32>(isolate(value, params.channel), 1.0);
+    return vec4<f32>(mask_channels(value, params.channels), 1.0);
 }

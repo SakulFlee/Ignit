@@ -340,8 +340,10 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
             update_render_settings(world, |settings| settings.debug_view = view);
             return;
         }
-        DebugMessage::SetDebugChannel(channel) => {
-            update_render_settings(world, |settings| settings.debug_channel = channel);
+        DebugMessage::SetDebugChannel { channel, enabled } => {
+            update_render_settings(world, |settings| {
+                settings.debug_channels = settings.debug_channels.with(channel, enabled);
+            });
             return;
         }
         DebugMessage::SetDebugExposure(exposure) => {
@@ -356,6 +358,10 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         }
         DebugMessage::SetDebugVolumeSlice(slice) => {
             update_render_settings(world, |settings| settings.debug_volume_slice = slice);
+            return;
+        }
+        DebugMessage::SetDebugPointFace(face) => {
+            update_render_settings(world, |settings| settings.debug_point_face = face);
             return;
         }
         DebugMessage::SetLightCamera(light) => {

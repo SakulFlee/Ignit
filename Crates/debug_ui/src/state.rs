@@ -92,14 +92,19 @@ pub enum DebugMessage {
     SetAntiAliasing(AntiAliasing),
     /// Display a raw render-stage buffer.
     SetDebugView(DebugView),
-    /// Isolate one colour channel in the debug views.
-    SetDebugChannel(DebugChannel),
+    /// Enable or disable one colour channel in the debug views.
+    SetDebugChannel {
+        channel: DebugChannel,
+        enabled: bool,
+    },
     /// Exposure curve applied to HDR debug views.
     SetDebugExposure(f32),
     /// Bloom mip shown by the bloom debug view.
     SetDebugBloomMip(u32),
     /// Volumetric froxel slice shown by the volumetric debug view.
     SetDebugVolumeSlice(u32),
+    /// Point-light cube face shown by the point-shadow debug view.
+    SetDebugPointFace(u32),
     /// View the scene from a light, or restore the previous camera with `None`.
     SetLightCamera(Option<Entity>),
     /// Select the SMAA quality preset.
@@ -785,10 +790,11 @@ impl DebugUiState {
             | DebugMessage::SetAnimationTime { .. }
             | DebugMessage::PlayAnimationClip { .. }
             | DebugMessage::SetDebugView(_)
-            | DebugMessage::SetDebugChannel(_)
+            | DebugMessage::SetDebugChannel { .. }
             | DebugMessage::SetDebugExposure(_)
             | DebugMessage::SetDebugBloomMip(_)
             | DebugMessage::SetDebugVolumeSlice(_)
+            | DebugMessage::SetDebugPointFace(_)
             | DebugMessage::SetLightCamera(_) => {
                 // Applied in `handle_debug_message`, which has the world.
                 self.dirty = true;

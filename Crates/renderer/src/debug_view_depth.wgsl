@@ -6,12 +6,13 @@
 
 struct DebugParams {
     exposure: f32,
-    channel: u32,
+    channels: u32,
     slice: u32,
     crop: f32,
     tile_aspect: f32,
     mode: u32,
-    _pad: vec2<f32>,
+    source_aspect: f32,
+    _pad: f32,
 }
 
 struct DepthRange {
@@ -50,7 +51,11 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     var uv = in.uv * params.crop;
 
     if (params.tile_aspect > 0.0) {
-        let source_aspect = dimensions.x / max(dimensions.y, 1.0);
+        let source_aspect = select(
+            dimensions.x / max(dimensions.y, 1.0),
+            params.source_aspect,
+            params.source_aspect > 0.0,
+        );
         var scale = vec2<f32>(1.0, 1.0);
         if (source_aspect > params.tile_aspect) {
             scale.y = params.tile_aspect / source_aspect;

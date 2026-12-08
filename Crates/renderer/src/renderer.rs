@@ -20,7 +20,7 @@ use ignit_shadow::{ShadowGpuData, ShadowRenderer};
 use ignit_texture::Texture;
 use ignit_world_environment::{GeneratedSkyParameters, WorldEnvironment};
 
-use crate::debug_view::{DebugChannel, DebugTile, DebugTileSource, DebugView, DebugViewRenderer};
+use crate::debug_view::{DebugChannels, DebugTile, DebugTileSource, DebugView, DebugViewRenderer};
 use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
@@ -329,6 +329,7 @@ fn add_scene_passes(
 fn debug_shadow_sources(
     shadow: Option<&ShadowRenderer>,
     layer: u32,
+    face: u32,
 ) -> (Option<(&TextureView, f32)>, Option<&TextureView>) {
     let Some(shadow) = shadow else {
         return (None, None);
@@ -352,7 +353,7 @@ fn debug_shadow_sources(
         .or_else(|| shadow.layer_views().first())
         .map(|view| (view, crop));
 
-    let face_index = (layer as usize).min(shadow.cube_face_views().len().saturating_sub(1));
+    let face_index = (face as usize).min(shadow.cube_face_views().len().saturating_sub(1));
     let cube = shadow
         .cube_face_views()
         .get(face_index)
@@ -702,10 +703,12 @@ pub struct Renderer {
     smaa_quality: SmaaQuality,
     debug_view: DebugView,
     debug_shadow_layer: u32,
+    /// Point-light cube face shown by [`DebugView::PointShadowMap`].
+    debug_point_face: u32,
     /// Draw the pipeline overview into the debug stage atlas.
     debug_overview: bool,
-    /// Channel isolated by colour debug views.
-    debug_channel: DebugChannel,
+    /// Channels blended into colour debug views.
+    debug_channels: DebugChannels,
     /// Exposure curve applied to HDR debug views before they reach an LDR
     /// target.
     debug_exposure: f32,
@@ -878,6 +881,14 @@ impl Renderer {
         self.debug_shadow_layer
     }
 
+    pub fn set_debug_point_face(&mut self, face: u32) {
+        self.debug_point_face = face;
+    }
+
+    pub fn debug_point_face(&self) -> u32 {
+        self.debug_point_face
+    }
+
     pub fn set_debug_view(&mut self, debug_view: DebugView) {
         self.debug_view = debug_view;
     }
@@ -895,12 +906,21 @@ impl Renderer {
         self.debug_overview
     }
 
-    pub fn set_debug_channel(&mut self, channel: DebugChannel) {
-        self.debug_channel = channel;
+    pub fn set_debug_channels(&mut self, channels: DebugChannels) {
+        self.debug_channels = channels;
     }
 
-    pub fn debug_channel(&self) -> DebugChannel {
-        self.debug_channel
+    pub fn debug_channels(&self) -> DebugChannels {
+        self.debug_channels
+    }
+
+    /// Aspect ratio the scene is displayed at, used to fit screen-space debug
+    /// stages and to letterbox shadow maps.
+    fn scene_aspect(&self) -> f32 {
+        if let Some(viewport) = self.scene_viewport.filter(|viewport| !viewport.is_empty()) {
+            return viewport.width as f32 / viewport.height as f32;
+        }
+        self.surface_resolution.x.max(1) as f32 / self.surface_resolution.y.max(1) as f32
     }
 
     pub fn set_debug_exposure(&mut self, exposure: f32) {
@@ -1116,8 +1136,9 @@ impl Renderer {
             smaa_quality: SmaaQuality::default(),
             debug_view: DebugView::Off,
             debug_shadow_layer: 0,
+            debug_point_face: 0,
             debug_overview: false,
-            debug_channel: DebugChannel::Rgba,
+            debug_channels: DebugChannels::RGB,
             debug_exposure: 1.0,
             debug_bloom_mip: 0,
             debug_volume_slice: 0,
@@ -2292,6 +2313,7 @@ impl Renderer {
                         let (shadow_map, point_shadow) = debug_shadow_sources(
                             self.shadow_renderer.as_ref(),
                             self.debug_shadow_layer,
+                            self.debug_point_face,
                         );
                         let bloom_mip = (self.debug_bloom_mip as usize).min(
                             bloom_targets
@@ -2404,8 +2426,9 @@ impl Renderer {
                             context.queue,
                             &tiles,
                             self.debug_exposure,
-                            self.debug_channel,
+                            self.debug_channels,
                             self.debug_volume_slice,
+                            self.scene_aspect(),
                             [0.015, 0.017, 0.022, 1.0],
                         );
                     }
@@ -2414,6 +2437,7 @@ impl Renderer {
                         let (shadow_map, point_shadow) = debug_shadow_sources(
                             self.shadow_renderer.as_ref(),
                             self.debug_shadow_layer,
+                            self.debug_point_face,
                         );
                         let bloom_mip = (self.debug_bloom_mip as usize).min(
                             bloom_targets
@@ -2530,8 +2554,9 @@ impl Renderer {
                                 stage,
                                 source,
                                 self.debug_exposure,
-                                self.debug_channel,
+                                self.debug_channels,
                                 self.debug_volume_slice,
+                                self.scene_aspect(),
                                 self.surface_composite(),
                             );
                         }
