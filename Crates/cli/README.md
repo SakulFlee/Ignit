@@ -33,6 +33,7 @@ The goal of this project is to bridge well established industry-standard techniq
 |--------|-------------|
 | **PBR Rendering** | Physically Based Rendering with realistic material properties and lighting |
 | **Image-Based Lighting** | Advanced lighting using HDR environment maps for realistic reflections |
+| **Screen-Space Reflections** | Polished deferred surfaces reflect on-screen geometry, blended with image-based lighting |
 | **GLTF 2.0 Support** | Full import capabilities for complex 3D scenes, materials, and animations |
 | **2D & 3D Physics** | Opt-in Rapier backends with ECS components, queries, events, characters, and debug overlays |
 | **Cross-Platform** | Unified rendering across desktop platforms via WGPU abstraction |
