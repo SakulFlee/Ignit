@@ -48,6 +48,8 @@ struct VertexOutput {
 struct RaySample {
     valid: bool,
     hit: bool,
+    /// The sample landed on the far plane, so the ray sees the skybox.
+    sky: bool,
     uv: vec2<f32>,
     ray_depth: f32,
     surface_depth: f32,
@@ -115,6 +117,7 @@ fn trace_point(position: vec3<f32>) -> RaySample {
     var out: RaySample;
     out.valid = false;
     out.hit = false;
+    out.sky = false;
     out.uv = vec2<f32>(0.0);
     out.ray_depth = 0.0;
     out.surface_depth = 0.0;
@@ -142,8 +145,9 @@ fn trace_point(position: vec3<f32>) -> RaySample {
     let pixel = pixel_from_uv(uv);
     let sampled = textureLoad(depth_texture, pixel, 0);
     if (sampled >= 1.0) {
-        // No geometry along that pixel; fall back to the environment instead of
-        // treating the sky as a screen-space hit.
+        // The pixel is the sky. The main loop can use the rendered skybox from
+        // scene color instead of the blurred environment cubemap.
+        out.sky = true;
         return out;
     }
 
@@ -219,9 +223,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var step_length = clamp(view_depth * 0.02, 0.05, 1.0);
     var hit: RaySample;
     var crossing_hit = false;
-    // Fade reflections whose ray path approaches the screen border, so a
-    // rotating camera sees them blend away instead of popping out in blocks.
-    var edge_fade = 1.0;
+    var sky_hit = false;
+    var last_sky_uv = vec2<f32>(0.0);
+    var has_sky = false;
 
     for (var step: u32 = 0u; step < params.max_steps; step = step + 1u) {
         previous = position;
@@ -235,11 +239,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         if (!ray.valid) {
             break;
         }
-        let border = min(
-            min(ray.uv.x, 1.0 - ray.uv.x),
-            min(ray.uv.y, 1.0 - ray.uv.y),
-        );
-        edge_fade = min(edge_fade, smoothstep(0.0, 0.05, border));
+        if (ray.sky) {
+            // Remember the last sky sample. If the march finds no geometry we
+            // use the rendered skybox instead of the environment cube's mips,
+            // but a later geometry hit always wins.
+            last_sky_uv = ray.uv;
+            has_sky = true;
+            step_length = step_length * 1.12;
+            continue;
+        }
         if (ray.hit) {
             hit = ray;
             break;
@@ -269,15 +277,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             // marching instead of treating the surface as an occluder.
         }
 
-        step_length = step_length * 1.18;
+        step_length = step_length * 1.12;
     }
 
+    if (!hit.hit && has_sky) {
+        hit.valid = true;
+        hit.hit = true;
+        hit.uv = last_sky_uv;
+        hit.ray_depth = params.far;
+        sky_hit = true;
+    }
     if (!hit.hit) {
         return vec4<f32>(0.0);
     }
 
     var hit_uv = hit.uv;
-    if (!crossing_hit) {
+    if (!crossing_hit && !sky_hit) {
         // Refine a direct hit between the last outside sample and the first
         // inside one.
         var low = previous;
@@ -297,10 +312,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    let distance_fade = 1.0 - smoothstep(
-        params.max_distance * 0.75,
-        params.max_distance,
-        hit.ray_depth,
+    let edge_x = smoothstep(0.0, 0.05, hit_uv.x) * (1.0 - smoothstep(0.95, 1.0, hit_uv.x));
+    let edge_y = smoothstep(0.0, 0.05, hit_uv.y) * (1.0 - smoothstep(0.95, 1.0, hit_uv.y));
+    let distance_fade = select(
+        1.0 - smoothstep(
+            params.max_distance * 0.5,
+            params.max_distance,
+            hit.ray_depth,
+        ),
+        1.0,
+        sky_hit,
     );
     let roughness_fade = 1.0 - smoothstep(
         params.roughness_fade_start,
@@ -308,7 +329,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         pbr.roughness,
     );
     let weight = clamp(
-        edge_fade * distance_fade * roughness_fade * params.intensity,
+        edge_x * edge_y * distance_fade * roughness_fade * params.intensity,
         0.0,
         1.0,
     );

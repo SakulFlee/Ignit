@@ -26,7 +26,7 @@ between deferred lighting and forward/transparent geometry:
 ```
 sky -> gbuffer -> light-culling -> deferred-lighting
     -> reflections             (full resolution, one ray per pixel)
-    -> reflection-composite    (1:1 scene color + reflection delta)
+    -> reflection-composite    (scene color + delta, 3×3 blend)
     -> models (forward opaque) -> transparent -> bloom -> ... -> taa -> tonemap -> AA
 ```
 
@@ -77,18 +77,20 @@ plumbing.
 2. Rebuild the surface position, normal, `PBRData`, and the environment
    specular term the deferred pass would have applied.
 3. March one mirror ray in world space. Step length starts at roughly 2 % of
-   the starting view depth and grows by 1.18 per step.
+   the starting view depth and grows by 1.12 per step, up to 48 steps.
 4. Sample the depth buffer at each projected point and linearize it. A point
-   behind a surface within `0.35` world units is a hit; a point more than that
-   behind a surface stops the march so reflections cannot leak through walls.
-   The far plane is treated as a miss and falls back to IBL.
+   behind a surface is a hit; the surface crossing is bisected so a coarse step
+   cannot miss it. Far-plane samples are treated as sky and use the rendered
+   skybox from scene color when the ray stays on screen, which keeps sky
+   reflections at full resolution instead of the environment cube's mips.
 5. Refine a hit with six bisection steps, then sample scene color bilinearly.
-6. Fade the contribution near the screen edges and the maximum trace distance.
-   Output `(delta, coverage)`.
+6. Fade the contribution from the continuous hit UV near the screen edges and
+   from the hit depth at the maximum trace distance. Sky hits skip the distance
+   fade. Output `(delta, coverage)`.
 
 `Crates/renderer/src/reflection_composite.wgsl` copies the full-resolution
-scene color and adds the reflection delta 1:1, so the trace needs no upsample
-or spatial filter.
+scene color, adds the reflection delta, and applies a 3×3 depth-aware blend so
+reflection silhouettes are less jagged without bleeding across surfaces.
 
 ## Debugging
 
@@ -101,7 +103,8 @@ or spatial filter.
 ## Known limits
 
 - **Screen space**: geometry outside the view cannot be reflected. Those rays
-  keep the environment reflection.
+  keep the environment reflection; on-screen sky directions use the rendered
+  skybox, and off-screen sky uses the environment cubemap.
 - **Deferred only**: disabling deferred rendering disables reflections.
 - **Opaque only**: forward-only materials and blended transparency do not
   receive SSR and are not reflected by it.
@@ -111,7 +114,9 @@ or spatial filter.
 - **Single ray**: the trace marches one ray per pixel with no temporal
   accumulation, so thin highlights can show some stair-stepping.
 - **One bounce**: reflections do not contain other reflections.
-- **Cost**: the trace dominates; it is one ray with up to 32 depth fetches per
+- **Cost**: the trace dominates; it is one ray with up to 48 depth fetches per
   pixel, plus two full-resolution HDR targets (the reflection buffer and the
   scene-color copy). The feature is opt-in for this reason, and disabled at
-  startup on mobile.
+  startup on mobile. The example's dynamic sky cube is 512 with 6 specular
+  mips on desktop and 256 with 4 on mobile; the larger cube is the fallback
+  quality for off-screen sky reflections.

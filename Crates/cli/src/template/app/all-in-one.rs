@@ -1435,9 +1435,11 @@ impl LayerRenderer for ShapeOverlay {
 
 // Dynamic time-of-day sky. Uses the cheap in-place update path
 // (`WorldEnvironment::update_sky_parameters`), so the descriptor is rewritten
-// and realized every frame.
-const DYNAMIC_SKY_CUBE_SIZE: u32 = 256;
-const DYNAMIC_SKY_MIP_LEVELS: u32 = 3;
+// and realized every frame. Reflections on large polished surfaces need more
+// resolution than the skybox used to; mobile keeps the cheaper cube.
+const IS_MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const DYNAMIC_SKY_CUBE_SIZE: u32 = if IS_MOBILE { 256 } else { 512 };
+const DYNAMIC_SKY_MIP_LEVELS: u32 = if IS_MOBILE { 4 } else { 6 };
 
 impl Module for ProcgeoSceneModule {
     fn setup(
