@@ -1,6 +1,6 @@
 // Screen-space reflection trace.
 //
-// Runs at half resolution. One mirror ray is marched in world space and tested
+// Runs at full resolution. One mirror ray is marched in world space and tested
 // against the deferred depth buffer; hits replace the specular IBL term with
 // the radiance already rendered at the hit pixel. The output is the reflection
 // delta in RGB and the coverage weight in alpha, composited at full resolution
@@ -11,7 +11,7 @@
 
 struct ReflectionParams {
     full_size: vec2<f32>,
-    half_size: vec2<f32>,
+    trace_size: vec2<f32>,
     near: f32,
     far: f32,
     is_perspective: f32,
@@ -156,8 +156,8 @@ fn trace_point(position: vec3<f32>) -> RaySample {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let half_uv = in.position.xy / params.half_size;
-    let pixel = pixel_from_uv(half_uv);
+    let trace_uv = in.position.xy / params.trace_size;
+    let pixel = pixel_from_uv(trace_uv);
     let depth = textureLoad(depth_texture, pixel, 0);
     if (depth >= 1.0) {
         return vec4<f32>(0.0);
@@ -238,8 +238,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         if (ray.ray_depth > ray.surface_depth) {
             // The ray crossed behind a surface between the previous and this
-            // sample. Bisect the crossing so a coarse step cannot miss a hit
-            // and reflections cannot leak through occluders.
+            // sample. Bisect the crossing so a coarse step cannot miss a hit.
             var crossing_low = previous;
             var crossing_high = position;
             for (var refine: u32 = 0u; refine < params.refine_steps; refine = refine + 1u) {
@@ -255,8 +254,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             if (crossing.hit) {
                 hit = crossing;
                 crossing_hit = true;
+                break;
             }
-            break;
+            // Behind the sampled surface by more than its shell. At grazing
+            // angles this happens when the ray passes above a receding floor
+            // before it reaches a wall, so keep marching instead of treating
+            // the surface as an occluder.
         }
 
         step_length = step_length * 1.18;

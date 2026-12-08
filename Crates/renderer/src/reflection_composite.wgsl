@@ -1,13 +1,13 @@
 // Screen-space reflection composite.
 //
-// Upsamples the half-resolution reflection delta with a depth-aware 5-tap
-// filter and writes the full-resolution scene color that the post chain reads.
+// Composites the reflection delta with a depth-aware 5-tap denoise and writes
+// the full-resolution scene color that the post chain reads.
 // The output target is a fresh HDR copy, so no signed blending is required and
 // the destination can be `Rg11b10Ufloat` on adapters that prefer it.
 
 struct ReflectionParams {
     full_size: vec2<f32>,
-    half_size: vec2<f32>,
+    trace_size: vec2<f32>,
     near: f32,
     far: f32,
     is_perspective: f32,

@@ -1,9 +1,9 @@
 //! Screen-space reflections for deferred opaque surfaces.
 //!
-//! One half-resolution ray march replaces the specular IBL term of polished
-//! surfaces with radiance sampled from the rendered scene. A full-resolution
-//! composite copies scene color, adds the reflection delta, and writes the
-//! target that the post chain consumes.
+//! One full-resolution ray march replaces the specular IBL term of polished
+//! surfaces with radiance sampled from the rendered scene. A second pass copies
+//! scene color, adds the reflection delta, and writes the target that the post
+//! chain consumes.
 //!
 //! The pass only runs when reflections are enabled and the frame has a
 //! deferred G-buffer; forward-only and transparent surfaces keep pure IBL.
@@ -43,7 +43,7 @@ const SURFACE_THICKNESS: f32 = 0.35;
 const ROUGHNESS_FADE_START: f32 = 0.12;
 /// Roughness at which reflections hand back to IBL.
 const ROUGHNESS_FADE_END: f32 = 0.45;
-/// Maximum march steps per half-resolution pixel.
+/// Maximum march steps per pixel.
 const MAX_STEPS: u32 = 32;
 /// Bisection steps used to refine a hit.
 const REFINE_STEPS: u32 = 4;
@@ -55,7 +55,7 @@ const REFINE_STEPS: u32 = 4;
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ReflectionParams {
     pub full_size: [f32; 2],
-    pub half_size: [f32; 2],
+    pub trace_size: [f32; 2],
     pub near: f32,
     pub far: f32,
     pub is_perspective: f32,
@@ -78,11 +78,11 @@ impl ReflectionParams {
         is_perspective: bool,
         intensity: f32,
     ) -> Self {
-        let width = (full_size[0] / 2 + full_size[0] % 2).max(1);
-        let height = (full_size[1] / 2 + full_size[1] % 2).max(1);
+        let width = full_size[0].max(1);
+        let height = full_size[1].max(1);
         Self {
-            full_size: [full_size[0].max(1) as f32, full_size[1].max(1) as f32],
-            half_size: [width as f32, height as f32],
+            full_size: [width as f32, height as f32],
+            trace_size: [width as f32, height as f32],
             near,
             far,
             is_perspective: if is_perspective { 1.0 } else { 0.0 },
@@ -327,7 +327,7 @@ impl ReflectionRenderer {
         self.composite_cache = None;
     }
 
-    /// Ray-march the depth buffer at half resolution into `target`.
+    /// Ray-march the depth buffer into `target`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_trace(
         &mut self,
@@ -415,7 +415,7 @@ impl ReflectionRenderer {
         pass.draw(0..3, 0..1);
     }
 
-    /// Composite the half-resolution reflection delta over `scene_color`.
+    /// Composite the reflection delta over `scene_color`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_composite(
         &mut self,
@@ -504,7 +504,7 @@ mod tests {
 
         assert_eq!(std::mem::size_of::<ReflectionParams>(), 64);
         assert_eq!(offset_of!(ReflectionParams, full_size), 0);
-        assert_eq!(offset_of!(ReflectionParams, half_size), 8);
+        assert_eq!(offset_of!(ReflectionParams, trace_size), 8);
         assert_eq!(offset_of!(ReflectionParams, near), 16);
         assert_eq!(offset_of!(ReflectionParams, far), 20);
         assert_eq!(offset_of!(ReflectionParams, is_perspective), 24);
@@ -516,11 +516,9 @@ mod tests {
     }
 
     #[test]
-    fn half_size_rounds_up() {
+    fn trace_size_matches_the_render_resolution() {
         let params = ReflectionParams::new([1920, 1080], 0.1, 1000.0, true, 1.0);
-        assert_eq!(params.half_size, [960.0, 540.0]);
-
-        let odd = ReflectionParams::new([1919, 1079], 0.1, 1000.0, true, 1.0);
-        assert_eq!(odd.half_size, [960.0, 540.0]);
+        assert_eq!(params.full_size, [1920.0, 1080.0]);
+        assert_eq!(params.trace_size, [1920.0, 1080.0]);
     }
 }

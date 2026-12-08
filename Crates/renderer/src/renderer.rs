@@ -1877,15 +1877,11 @@ impl Renderer {
             );
         }
 
-        let reflection_half_resolution = Vector2::new(
-            self.resolution.x.max(1).div_ceil(2),
-            self.resolution.y.max(1).div_ceil(2),
-        );
         let reflection_raw = has_reflections.then(|| {
             self.texture_pool.acquire(
                 device,
                 &gbuffer_texture_descriptor(
-                    reflection_half_resolution,
+                    self.resolution,
                     TextureFormat::Rgba16Float,
                     "Ignit::ReflectionRaw",
                 ),

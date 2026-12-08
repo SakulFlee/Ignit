@@ -25,14 +25,14 @@ between deferred lighting and forward/transparent geometry:
 
 ```
 sky -> gbuffer -> light-culling -> deferred-lighting
-    -> reflections             (half resolution, one ray per pixel)
-    -> reflection-composite    (full resolution, depth-aware 5-tap upsample)
+    -> reflections             (full resolution, one ray per pixel)
+    -> reflection-composite    (depth-aware 5-tap denoise)
     -> models (forward opaque) -> transparent -> bloom -> ... -> taa -> tonemap -> AA
 ```
 
 Two targets are added while the feature is active:
 
-- `ReflectionRaw`: half-resolution `Rgba16Float`; RGB is the reflection delta,
+- `ReflectionRaw`: full-resolution `Rgba16Float`; RGB is the reflection delta,
   alpha is the coverage weight.
 - `SceneColorComposite`: full-resolution HDR copy of scene color plus the
   reflection delta. Forward opaque, transparent, bloom, TAA, the tonemap, and
@@ -70,8 +70,7 @@ plumbing.
 
 ## Algorithm
 
-`Crates/renderer/src/reflection_trace.wgsl` runs once per half-resolution
-pixel:
+`Crates/renderer/src/reflection_trace.wgsl` runs once per pixel:
 
 1. Read depth and the G-buffer. Pixels with `gbuffer_emissive.a < 0.5` are not
    deferred and are skipped, as is the sky.
@@ -89,7 +88,7 @@ pixel:
 
 `Crates/renderer/src/reflection_composite.wgsl` runs at full resolution and
 weights a center tap plus four neighbours by both coverage and depth
-similarity, which denoises the half-resolution trace and prevents reflection
+similarity, which denoises the trace and prevents reflection
 edges from bleeding across silhouettes.
 
 ## Debugging
@@ -110,9 +109,10 @@ edges from bleeding across silhouettes.
 - **No rough blur**: the reflected image is sharp; roughness fades the
   contribution out instead of blurring the local reflection. Surfaces between
   `0.12` and `0.45` blend toward the roughness-filtered environment map.
-- **Half resolution**: the trace is half resolution and is upsampled by the
-  composite. Thin highlights can soften slightly.
+- **Single ray**: the trace marches one ray per pixel with no temporal
+  accumulation, so thin highlights can show some stair-stepping.
 - **One bounce**: reflections do not contain other reflections.
 - **Cost**: the trace dominates; it is one ray with up to 32 depth fetches per
-  half-resolution pixel, plus a full-resolution HDR copy. The feature is
-  opt-in for this reason, and disabled at startup on mobile.
+  pixel, plus two full-resolution HDR targets (the reflection buffer and the
+  scene-color copy). The feature is opt-in for this reason, and disabled at
+  startup on mobile.
