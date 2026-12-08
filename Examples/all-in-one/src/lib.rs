@@ -1119,7 +1119,7 @@ pub fn entrypoint(
         .add_module(DebugModule::new())
         // F9 toggles collider, axis, and contact overlays for the physics room.
         .add_module(PhysicsDebug3D::new())
-        // F1 toggles the editor overlay; F2-F6 toggle its panel windows;
+        // F1 toggles the editor overlay; F2-F7 toggle its panel windows;
         // Shift+F1/F2 drive the debug renderer.
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
         // The editor opens the AIO scene and owns the debug panels.

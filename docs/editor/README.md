@@ -32,7 +32,7 @@ the shell.
 
 `EditorAppSettings::toggle_key` turns the editor into an in-game overlay, like
 the debug UI. The templates add it after `DebugUiModule` and start it hidden on
-`F1`; `F2`–`F6` toggle the optional debug panel windows. Hiding the editor
+`F1`; `F2`–`F7` toggle the optional debug panel windows. Hiding the editor
 restores the game's active camera, its authored aspect, the cursor grab state,
 the adaptive render scale, and the full-window render viewport.
 
@@ -47,7 +47,7 @@ top-right corner, so the overlay does not depend on a function key.
 
 The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus.
 `View` toggles the viewport, floats it, and opens the optional Outliner,
-Inspector, and debug panel windows; F2-F6 remain shortcuts for the debug panels.
+Inspector, and debug panel windows; F2-F7 remain shortcuts for the debug panels.
 `Help` opens in-editor Shortcuts and About dialogs. The menu model and submenu
 handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
 on hover, while top-level menus switch only when clicked.

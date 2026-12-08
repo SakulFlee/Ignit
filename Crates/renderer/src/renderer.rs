@@ -20,7 +20,7 @@ use ignit_shadow::{ShadowGpuData, ShadowRenderer};
 use ignit_texture::Texture;
 use ignit_world_environment::{GeneratedSkyParameters, WorldEnvironment};
 
-use crate::debug_view::{DebugView, DebugViewRenderer};
+use crate::debug_view::{DebugChannels, DebugTile, DebugTileSource, DebugView, DebugViewRenderer};
 use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
@@ -72,7 +72,7 @@ pub fn preferred_scene_color_format(features: Features) -> TextureFormat {
 /// Number of bloom levels. Level 0 is half resolution and every following
 /// level halves again. `bloom.wgsl` normalizes the accumulated chain for four
 /// levels, so keep the two in sync.
-const BLOOM_MIP_LEVELS: usize = 4;
+pub const BLOOM_MIP_LEVELS: usize = 4;
 
 /// G-buffer target formats: albedo+AO, octahedral normal+roughness+metallic,
 /// emissive.
@@ -102,6 +102,7 @@ enum ScenePass {
     Taa,
     Fxaa,
     Smaa,
+    DebugOverview,
     DebugView,
 }
 
@@ -319,6 +320,46 @@ fn add_scene_passes(
             graph.add_pass(ScenePass::Smaa, "smaa", &[RES_POST_LDR], &[RES_SURFACE]);
         }
     }
+}
+
+/// Picks the shadow views the debug passes should sample.
+///
+/// Returns the selected 2D layer with the `uv_scale` that crops it to its
+/// rendered region, and the selected point-light cube face.
+fn debug_shadow_sources(
+    shadow: Option<&ShadowRenderer>,
+    layer: u32,
+    face: u32,
+) -> (Option<(&TextureView, f32)>, Option<&TextureView>) {
+    let Some(shadow) = shadow else {
+        return (None, None);
+    };
+
+    let layer_index = (layer as usize).min(shadow.layer_views().len().saturating_sub(1));
+    let crop = shadow
+        .gpu_data()
+        .slots
+        .iter()
+        .take(shadow.gpu_data().active_slot_count() as usize)
+        .find(|slot| {
+            slot.shadow_type != ignit_shadow::SHADOW_TYPE_POINT
+                && slot.layer_index as usize == layer_index
+        })
+        .map(|slot| slot.uv_scale)
+        .unwrap_or(1.0);
+    let map = shadow
+        .layer_views()
+        .get(layer_index)
+        .or_else(|| shadow.layer_views().first())
+        .map(|view| (view, crop));
+
+    let face_index = (face as usize).min(shadow.cube_face_views().len().saturating_sub(1));
+    let cube = shadow
+        .cube_face_views()
+        .get(face_index)
+        .or_else(|| shadow.cube_face_views().first());
+
+    (map, cube)
 }
 
 /// Applies this frame's TAA jitter to the realized camera, or to the renderer's
@@ -662,6 +703,21 @@ pub struct Renderer {
     smaa_quality: SmaaQuality,
     debug_view: DebugView,
     debug_shadow_layer: u32,
+    /// Point-light cube face shown by [`DebugView::PointShadowMap`].
+    debug_point_face: u32,
+    /// Draw the pipeline overview into the debug stage atlas.
+    debug_overview: bool,
+    /// Channels blended into colour debug views.
+    debug_channels: DebugChannels,
+    /// Exposure curve applied to HDR debug views before they reach an LDR
+    /// target.
+    debug_exposure: f32,
+    /// Bloom mip shown by [`DebugView::Bloom`].
+    debug_bloom_mip: u32,
+    /// Volumetric froxel slice shown by [`DebugView::Volumetrics`].
+    debug_volume_slice: u32,
+    /// Bumped whenever the stage atlas is recreated.
+    debug_atlas_revision: u64,
     debug_view_renderer: DebugViewRenderer,
     exposure: f32,
     bloom_enabled: bool,
@@ -825,12 +881,72 @@ impl Renderer {
         self.debug_shadow_layer
     }
 
+    pub fn set_debug_point_face(&mut self, face: u32) {
+        self.debug_point_face = face;
+    }
+
+    pub fn debug_point_face(&self) -> u32 {
+        self.debug_point_face
+    }
+
     pub fn set_debug_view(&mut self, debug_view: DebugView) {
         self.debug_view = debug_view;
     }
 
     pub fn debug_view(&self) -> DebugView {
         self.debug_view
+    }
+
+    /// Draw the pipeline overview into the debug stage atlas.
+    pub fn set_debug_overview(&mut self, enabled: bool) {
+        self.debug_overview = enabled;
+    }
+
+    pub fn debug_overview(&self) -> bool {
+        self.debug_overview
+    }
+
+    pub fn set_debug_channels(&mut self, channels: DebugChannels) {
+        self.debug_channels = channels;
+    }
+
+    pub fn debug_channels(&self) -> DebugChannels {
+        self.debug_channels
+    }
+
+    /// Aspect ratio the scene is displayed at, used to fit screen-space debug
+    /// stages and to letterbox shadow maps.
+    fn scene_aspect(&self) -> f32 {
+        if let Some(viewport) = self.scene_viewport.filter(|viewport| !viewport.is_empty()) {
+            return viewport.width as f32 / viewport.height as f32;
+        }
+        self.surface_resolution.x.max(1) as f32 / self.surface_resolution.y.max(1) as f32
+    }
+
+    pub fn set_debug_exposure(&mut self, exposure: f32) {
+        self.debug_exposure = exposure.max(0.0);
+    }
+
+    pub fn debug_exposure(&self) -> f32 {
+        self.debug_exposure
+    }
+
+    pub fn set_debug_bloom_mip(&mut self, mip: u32) {
+        self.debug_bloom_mip = mip.min((BLOOM_MIP_LEVELS - 1) as u32);
+    }
+
+    pub fn set_debug_volume_slice(&mut self, slice: u32) {
+        self.debug_volume_slice = slice;
+    }
+
+    /// Atlas texture sampled by the debug UI's pipeline overview.
+    pub fn debug_atlas_view(&self) -> &TextureView {
+        self.debug_view_renderer.atlas_view()
+    }
+
+    /// Bumped whenever [`Self::debug_atlas_view`] changes.
+    pub fn debug_atlas_revision(&self) -> u64 {
+        self.debug_atlas_revision
     }
 
     /// Exposure multiplier applied before the tonemap curve.
@@ -1020,6 +1136,13 @@ impl Renderer {
             smaa_quality: SmaaQuality::default(),
             debug_view: DebugView::Off,
             debug_shadow_layer: 0,
+            debug_point_face: 0,
+            debug_overview: false,
+            debug_channels: DebugChannels::RGB,
+            debug_exposure: 1.0,
+            debug_bloom_mip: 0,
+            debug_volume_slice: 0,
+            debug_atlas_revision: 1,
             debug_view_renderer: DebugViewRenderer::new(device, surface_texture_format),
             exposure: 1.0,
             bloom_enabled: false,
@@ -1090,6 +1213,7 @@ impl Renderer {
         self.tonemap = Tonemap::new(device, surface_texture_format, SCENE_COLOR_FORMAT);
         self.fxaa = Fxaa::new(device, queue, surface_texture_format, self.resolution);
         self.debug_view_renderer = DebugViewRenderer::new(device, surface_texture_format);
+        self.debug_atlas_revision = self.debug_atlas_revision.wrapping_add(1);
         self.smaa = None;
         self.taa = None;
     }
@@ -1876,6 +2000,9 @@ impl Renderer {
             has_bloom,
             has_glare,
         );
+        if self.debug_overview {
+            graph.add_pass(ScenePass::DebugOverview, "debug-overview", &[], &[]);
+        }
         if self.debug_view != DebugView::Off {
             graph.add_pass(ScenePass::DebugView, "debug-view", &[], &[]);
         }
@@ -2182,93 +2309,268 @@ impl Renderer {
                         }
                         timestamps.write_until(context.encoder, 13);
                     }
+                    ScenePass::DebugOverview => {
+                        let (shadow_map, point_shadow) = debug_shadow_sources(
+                            self.shadow_renderer.as_ref(),
+                            self.debug_shadow_layer,
+                            self.debug_point_face,
+                        );
+                        let bloom_mip = (self.debug_bloom_mip as usize).min(
+                            bloom_targets
+                                .as_ref()
+                                .map_or(0, |t| t.len().saturating_sub(1)),
+                        );
+
+                        let mut tiles = Vec::with_capacity(DebugView::TILES.len());
+                        tiles.push(DebugTile {
+                            stage: DebugView::SceneColor,
+                            source: DebugTileSource::Color {
+                                view: &scene_color.view,
+                            },
+                        });
+                        tiles.push(DebugTile {
+                            stage: DebugView::Depth,
+                            source: DebugTileSource::Depth {
+                                view: &depth.view,
+                                crop: 1.0,
+                            },
+                        });
+                        if let Some(gbuffer) = gbuffer.as_ref() {
+                            for (stage, target) in [
+                                (DebugView::GbufferAlbedo, &gbuffer[0].view),
+                                (DebugView::GbufferNormal, &gbuffer[1].view),
+                                (DebugView::GbufferMaterial, &gbuffer[1].view),
+                                (DebugView::GbufferEmissive, &gbuffer[2].view),
+                            ] {
+                                tiles.push(DebugTile {
+                                    stage,
+                                    source: DebugTileSource::Color { view: target },
+                                });
+                            }
+                        }
+                        if has_deferred {
+                            tiles.push(DebugTile {
+                                stage: DebugView::LightGrid,
+                                source: DebugTileSource::Grid {
+                                    counts: self.light_culling.counts(),
+                                    tiles_x: self.light_culling.tiles_x(),
+                                    tiles_y: self.light_culling.tiles_y(),
+                                    max_lights: crate::light_culling::MAX_LIGHTS_PER_TILE,
+                                },
+                            });
+                        }
+                        if let Some(targets) = bloom_targets.as_ref()
+                            && let Some(target) = targets.get(bloom_mip)
+                        {
+                            tiles.push(DebugTile {
+                                stage: DebugView::Bloom,
+                                source: DebugTileSource::Color { view: &target.view },
+                            });
+                        }
+                        if let Some(glare) = glare_target.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::Glare,
+                                source: DebugTileSource::Color { view: &glare.view },
+                            });
+                        }
+                        if let Some(volume) = volumetric_targets.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::Volumetrics,
+                                source: DebugTileSource::Volume { view: &volume.view },
+                            });
+                        }
+                        if let Some((view, crop)) = shadow_map {
+                            tiles.push(DebugTile {
+                                stage: DebugView::ShadowMap,
+                                source: DebugTileSource::Depth { view, crop },
+                            });
+                        }
+                        if let Some(view) = point_shadow {
+                            tiles.push(DebugTile {
+                                stage: DebugView::PointShadowMap,
+                                source: DebugTileSource::Depth { view, crop: 1.0 },
+                            });
+                        }
+                        if let Some(view) = taa_output_view.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::TaaColor,
+                                source: DebugTileSource::Color { view },
+                            });
+                        }
+                        if let Some(taa) = taa.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::TaaHistory,
+                                source: DebugTileSource::Color {
+                                    view: taa.history_view(),
+                                },
+                            });
+                        }
+                        if let Some(fxaa_input) = post_ldr.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::FxaaInput,
+                                source: DebugTileSource::Color {
+                                    view: &fxaa_input.view,
+                                },
+                            });
+                        }
+                        if let Some(smaa) = smaa.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::SmaaEdges,
+                                source: DebugTileSource::Color {
+                                    view: smaa.edges_target(),
+                                },
+                            });
+                            tiles.push(DebugTile {
+                                stage: DebugView::SmaaBlend,
+                                source: DebugTileSource::Color {
+                                    view: smaa.blend_target(),
+                                },
+                            });
+                        }
+
+                        self.debug_view_renderer.record_tiles(
+                            context.encoder,
+                            context.device,
+                            context.queue,
+                            &tiles,
+                            self.debug_exposure,
+                            self.debug_channels,
+                            self.debug_volume_slice,
+                            self.scene_aspect(),
+                            [0.015, 0.017, 0.022, 1.0],
+                        );
+                    }
                     ScenePass::DebugView => {
-                        let source = match self.debug_view {
+                        let stage = self.debug_view;
+                        let (shadow_map, point_shadow) = debug_shadow_sources(
+                            self.shadow_renderer.as_ref(),
+                            self.debug_shadow_layer,
+                            self.debug_point_face,
+                        );
+                        let bloom_mip = (self.debug_bloom_mip as usize).min(
+                            bloom_targets
+                                .as_ref()
+                                .map_or(0, |t| t.len().saturating_sub(1)),
+                        );
+
+                        let source = match stage {
                             DebugView::Off => None,
-                            DebugView::SceneColor => Some((&scene_color.view, false)),
-                            DebugView::Depth => Some((&depth.view, true)),
-                            DebugView::GbufferAlbedo => gbuffer
-                                .as_ref()
-                                .map(|gbuffer| (&gbuffer[0].view, false))
-                                .or(Some((&scene_color.view, false))),
-                            DebugView::GbufferNormal => gbuffer
-                                .as_ref()
-                                .map(|gbuffer| (&gbuffer[1].view, false))
-                                .or(Some((&scene_color.view, false))),
-                            DebugView::GbufferMaterial => gbuffer
-                                .as_ref()
-                                .map(|gbuffer| (&gbuffer[2].view, false))
-                                .or(Some((&scene_color.view, false))),
-                            DebugView::Bloom => bloom_targets
-                                .as_ref()
-                                .and_then(|targets| targets.first())
-                                .map(|target| (&target.view, false))
-                                .or(Some((&scene_color.view, false))),
-                            DebugView::Glare => glare_target
-                                .as_ref()
-                                .map(|target| (&target.view, false))
-                                .or(Some((&scene_color.view, false))),
-                            DebugView::ShadowMap => self
-                                .shadow_renderer
-                                .as_ref()
-                                .and_then(|shadow| {
-                                    shadow
-                                        .layer_views()
-                                        .get(self.debug_shadow_layer as usize)
-                                        .or_else(|| shadow.layer_views().first())
+                            DebugView::SceneColor => Some(DebugTileSource::Color {
+                                view: &scene_color.view,
+                            }),
+                            DebugView::Depth => Some(DebugTileSource::Depth {
+                                view: &depth.view,
+                                crop: 1.0,
+                            }),
+                            DebugView::GbufferAlbedo => Some(DebugTileSource::Color {
+                                view: gbuffer
+                                    .as_ref()
+                                    .map(|gbuffer| &gbuffer[0].view)
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::GbufferNormal | DebugView::GbufferMaterial => {
+                                Some(DebugTileSource::Color {
+                                    view: gbuffer
+                                        .as_ref()
+                                        .map(|gbuffer| &gbuffer[1].view)
+                                        .unwrap_or(&scene_color.view),
                                 })
-                                .map(|view| (view, true))
-                                .or(Some((&depth.view, true))),
-                            DebugView::PointShadowMap => self
-                                .shadow_renderer
-                                .as_ref()
-                                .and_then(|shadow| {
-                                    shadow
-                                        .cube_face_views()
-                                        .get(self.debug_shadow_layer as usize)
-                                        .or_else(|| shadow.cube_face_views().first())
-                                })
-                                .map(|view| (view, true))
-                                .or(Some((&depth.view, true))),
+                            }
+                            DebugView::GbufferEmissive => Some(DebugTileSource::Color {
+                                view: gbuffer
+                                    .as_ref()
+                                    .map(|gbuffer| &gbuffer[2].view)
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::LightGrid => Some(if has_deferred {
+                                DebugTileSource::Grid {
+                                    counts: self.light_culling.counts(),
+                                    tiles_x: self.light_culling.tiles_x(),
+                                    tiles_y: self.light_culling.tiles_y(),
+                                    max_lights: crate::light_culling::MAX_LIGHTS_PER_TILE,
+                                }
+                            } else {
+                                DebugTileSource::Color {
+                                    view: &scene_color.view,
+                                }
+                            }),
+                            DebugView::Bloom => Some(DebugTileSource::Color {
+                                view: bloom_targets
+                                    .as_ref()
+                                    .and_then(|targets| targets.get(bloom_mip))
+                                    .map(|target| &target.view)
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::Glare => Some(DebugTileSource::Color {
+                                view: glare_target
+                                    .as_ref()
+                                    .map(|target| &target.view)
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::Volumetrics => Some(
+                                volumetric_targets
+                                    .as_ref()
+                                    .map(|target| DebugTileSource::Volume { view: &target.view })
+                                    .unwrap_or(DebugTileSource::Color {
+                                        view: &scene_color.view,
+                                    }),
+                            ),
+                            DebugView::ShadowMap => Some(shadow_map.map_or(
+                                DebugTileSource::Depth {
+                                    view: &depth.view,
+                                    crop: 1.0,
+                                },
+                                |(view, crop)| DebugTileSource::Depth { view, crop },
+                            )),
+                            DebugView::PointShadowMap => Some(
+                                point_shadow
+                                    .map(|view| DebugTileSource::Depth { view, crop: 1.0 })
+                                    .unwrap_or(DebugTileSource::Depth {
+                                        view: &depth.view,
+                                        crop: 1.0,
+                                    }),
+                            ),
+                            DebugView::TaaColor => Some(DebugTileSource::Color {
+                                view: taa_output_view.as_ref().unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::TaaHistory => Some(DebugTileSource::Color {
+                                view: taa
+                                    .as_ref()
+                                    .map(|taa| taa.history_view())
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::SmaaEdges => Some(DebugTileSource::Color {
+                                view: smaa
+                                    .as_ref()
+                                    .map(|smaa| smaa.edges_target())
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::SmaaBlend => Some(DebugTileSource::Color {
+                                view: smaa
+                                    .as_ref()
+                                    .map(|smaa| smaa.blend_target())
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::FxaaInput => Some(DebugTileSource::Color {
+                                view: post_ldr
+                                    .as_ref()
+                                    .map(|post_ldr| &post_ldr.view)
+                                    .unwrap_or(&scene_color.view),
+                            }),
                         };
 
-                        if let Some((view, is_depth)) = source {
-                            // Lower-resolution shadow maps use only the
-                            // top-left corner of their layer. Crop the debug
-                            // view to the region that was actually rendered.
-                            let uv_scale = if self.debug_view == DebugView::ShadowMap {
-                                self.shadow_renderer
-                                    .as_ref()
-                                    .map(|shadow| {
-                                        let last_layer =
-                                            shadow.layer_views().len().saturating_sub(1) as u32;
-                                        let layer =
-                                            self.debug_shadow_layer.min(last_layer) as usize;
-                                        shadow
-                                            .gpu_data()
-                                            .slots
-                                            .iter()
-                                            .take(shadow.gpu_data().active_slot_count() as usize)
-                                            .find(|slot| {
-                                                slot.shadow_type != ignit_shadow::SHADOW_TYPE_POINT
-                                                    && slot.layer_index as usize == layer
-                                            })
-                                            .map(|slot| slot.uv_scale)
-                                            .unwrap_or(1.0)
-                                    })
-                                    .unwrap_or(1.0)
-                            } else {
-                                1.0
-                            };
+                        if let Some(source) = source {
                             self.debug_view_renderer.record(
                                 context.encoder,
                                 context.device,
                                 context.queue,
                                 target_view,
-                                view,
-                                is_depth,
-                                [self.surface_resolution.x, self.surface_resolution.y],
-                                uv_scale,
+                                stage,
+                                source,
+                                self.debug_exposure,
+                                self.debug_channels,
+                                self.debug_volume_slice,
+                                self.scene_aspect(),
                                 self.surface_composite(),
                             );
                         }
@@ -2339,6 +2641,7 @@ impl Renderer {
                 | ScenePass::Taa
                 | ScenePass::Fxaa
                 | ScenePass::Smaa
+                | ScenePass::DebugOverview
                 | ScenePass::DebugView => {}
             }
         }
@@ -3215,6 +3518,53 @@ mod tests {
                 .ordered_passes()
                 .any(|(_, name)| name == "debug-view");
             assert_eq!(has_debug_pass, debug_view != DebugView::Off);
+        }
+    }
+
+    #[test]
+    fn renderer_records_the_debug_overview_only_when_enabled() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::new(
+            TextureFormat::Bgra8UnormSrgb,
+            Vector2::new(320, 180),
+            &device,
+            &queue,
+        );
+        let target = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Renderer debug-overview noop target"),
+                size: wgpu::Extent3d {
+                    width: 320,
+                    height: 180,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: TextureFormat::Bgra8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
+        let scene = RenderScene::from_world(&ignit_ecs::World::new());
+
+        for enabled in [true, false] {
+            renderer.set_debug_overview(enabled);
+            renderer.render(
+                &target,
+                &scene,
+                &device,
+                &queue,
+                None,
+                &std::collections::HashSet::new(),
+                None,
+            );
+            let has_pass = renderer
+                .render_graph
+                .ordered_passes()
+                .any(|(_, name)| name == "debug-overview");
+            assert_eq!(has_pass, enabled);
         }
     }
 

@@ -9,7 +9,7 @@ use ignit_debug_render::BoundsMode;
 use ignit_ecs::Entity;
 use ignit_ecs_bridge::{ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
 use ignit_physics::PhysicsTimingMetric;
-use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
+use ignit_renderer::{AntiAliasing, DebugChannel, DebugView, SmaaQuality};
 use ignit_ui::UiGraphStyle;
 
 /// A message published by one of the debug panels.
@@ -92,6 +92,19 @@ pub enum DebugMessage {
     SetAntiAliasing(AntiAliasing),
     /// Display a raw render-stage buffer.
     SetDebugView(DebugView),
+    /// Enable or disable one colour channel in the debug views.
+    SetDebugChannel {
+        channel: DebugChannel,
+        enabled: bool,
+    },
+    /// Exposure curve applied to HDR debug views.
+    SetDebugExposure(f32),
+    /// Bloom mip shown by the bloom debug view.
+    SetDebugBloomMip(u32),
+    /// Volumetric froxel slice shown by the volumetric debug view.
+    SetDebugVolumeSlice(u32),
+    /// Point-light cube face shown by the point-shadow debug view.
+    SetDebugPointFace(u32),
     /// View the scene from a light, or restore the previous camera with `None`.
     SetLightCamera(Option<Entity>),
     /// Select the SMAA quality preset.
@@ -266,6 +279,7 @@ pub enum PanelId {
     Console,
     Rendering,
     Animation,
+    Pipeline,
 }
 
 impl PanelId {
@@ -277,6 +291,7 @@ impl PanelId {
             Self::Console => 2,
             Self::Rendering => 3,
             Self::Animation => 4,
+            Self::Pipeline => 5,
         }
     }
 
@@ -288,6 +303,7 @@ impl PanelId {
             2 => Some(Self::Console),
             3 => Some(Self::Rendering),
             4 => Some(Self::Animation),
+            5 => Some(Self::Pipeline),
             _ => None,
         }
     }
@@ -300,12 +316,13 @@ impl PanelId {
             Self::Console => "Console",
             Self::Rendering => "Rendering",
             Self::Animation => "Animation",
+            Self::Pipeline => "Pipeline",
         }
     }
 }
 
 /// Number of registered debug panels.
-pub const PANEL_COUNT: usize = 5;
+pub const PANEL_COUNT: usize = 6;
 
 /// How many characters of a component's `Debug` output to show before
 /// truncating.
@@ -397,8 +414,8 @@ pub struct DebugUiState {
     /// Whether the debug toggle key was down on the previous frame, for edge
     /// detection.
     next_toggle_was_pressed: bool,
-    /// Per-key edge state for the F1–F7 debug shortcuts.
-    shortcut_was_pressed: [bool; 7],
+    /// Per-key edge state for the F1–F8 debug shortcuts.
+    shortcut_was_pressed: [bool; 8],
     /// Whether the shortcut help window is open.
     pub help_visible: bool,
     /// Whether a host owns the overlay root's visibility.
@@ -434,10 +451,10 @@ impl DebugUiState {
             toggle_key,
             toggle_was_pressed: false,
             next_visible: false,
-            next_panels: [true, false, false, false, false],
+            next_panels: [true, false, false, false, false, false],
             next_toggle_key: toggle_key,
             next_toggle_was_pressed: false,
-            shortcut_was_pressed: [false; 7],
+            shortcut_was_pressed: [false; 8],
             help_visible: false,
             root_managed: false,
         }
@@ -773,6 +790,11 @@ impl DebugUiState {
             | DebugMessage::SetAnimationTime { .. }
             | DebugMessage::PlayAnimationClip { .. }
             | DebugMessage::SetDebugView(_)
+            | DebugMessage::SetDebugChannel { .. }
+            | DebugMessage::SetDebugExposure(_)
+            | DebugMessage::SetDebugBloomMip(_)
+            | DebugMessage::SetDebugVolumeSlice(_)
+            | DebugMessage::SetDebugPointFace(_)
             | DebugMessage::SetLightCamera(_) => {
                 // Applied in `handle_debug_message`, which has the world.
                 self.dirty = true;

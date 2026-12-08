@@ -143,7 +143,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/ui_editor` | WYSIWYG UI document editor, preview materialization, outliner/inspector/canvas/theme panels, docking chrome. |
 | `Crates/scene_editor` | Procedural scene editor: `SceneEditorDocument`, scene chrome, 3D preview spawning, picking, and camera orbit. |
 | `Crates/editor_app` | Unified editor application: one shell for UI and scene documents, shared panels, document tabs, and a document-aware centre viewport. Supports a toggle-key overlay mode for games and templates. |
-| `Crates/debug_ui` | ECS-native debug panels: Performance, ECS, Console, Rendering, and Animation. The editor hosts them as optional windows; the legacy floating overlay remains for apps without the editor. |
+| `Crates/debug_ui` | ECS-native debug panels: Performance, ECS, Console, Rendering, Animation, and Pipeline. The editor hosts them as optional windows; the legacy floating overlay remains for apps without the editor. |
 | `Crates/touch_ui`, `Crates/debug_render` | Touch controls and debug overlays. |
 | `Crates/importer_gltf` | glTF 2.0 importer with `KHR_lights_punctual`, async rayon tasks. |
 | `Crates/cli` | `ignit-cli` package with the `ignit` binary. Project scaffolding (`init`, `init-android`, `init-ios`), templates, desktop/Android/iOS build and run, and `Ignit.toml` handling. |
@@ -251,7 +251,7 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport (or the floating viewport's offscreen target).
 - `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document. `EditorAppSettings::toggle_key` makes it a toggleable in-game overlay; `manage_debug_ui` docks the regular debug panels into the editor as optional windows.
 - `ignit_ui::menu` provides the resource-driven `UiMenuBar`/`UiMenu`/`UiMenuItem` model, generated menu buttons and nested popups, outside-click/Escape dismissal, hover submenus, and action emission. The editor top bar uses it for File/Edit/Scene/View/Help.
-- `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, and Animation panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, raw render-stage debug views, and the debug-overlay toggles including skeleton bones. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
+- `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, Animation, and Pipeline panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, and the debug-overlay toggles including skeleton bones. Pipeline shows a live atlas of every render stage with GPU timings, channel blending, exposure, and bloom-mip/volume-slice/shadow-layer selection; see `docs/rendering/debug-views.md`. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
 ---
@@ -296,7 +296,8 @@ cargo run -p ignit_editor_demo
 
 The minimal/ui/all-in-one templates install the unified editor overlay with
 `F1`; it starts hidden. The standalone `Examples/editor` starts visible and also
-uses `F1` to toggle. `F2`–`F6` open the optional debug panel windows.
+uses `F1` to toggle. `F2`–`F7` open the optional debug panel windows; `F8`
+opens the shortcut help window.
 
 | Directory | Package | Notes |
 |-----------|---------|-------|
@@ -518,6 +519,8 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/animation/src/skeleton.rs` | Skeleton hierarchy and skinning-matrix evaluation. |
 | `Crates/app/src/systems/animation.rs` | Animation advancement and CPU skinning. |
 | `Crates/renderer/src/renderer.rs` | Pass ordering, models, overlays, 2D/UI/text. |
+| `Crates/renderer/src/debug_view.rs` | Render-stage debug views and the pipeline-overview tile atlas. |
+| `docs/rendering/debug-views.md` | Stage list, availability, controls, and limitations. |
 | `Crates/renderer/src/volumetric.rs` | Froxel injection/composite pipelines for volumetric lighting and height fog. |
 | `Crates/importer_gltf/src/lib.rs` | Async glTF importer, including opt-in collider generation. |
 | `Crates/physics/src/pose.rs` | Pose ownership, history, and interpolation shared by both backends. |

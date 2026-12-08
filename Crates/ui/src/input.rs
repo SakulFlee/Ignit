@@ -250,6 +250,32 @@ fn interactive_ancestor(world: &World, entity: Entity) -> Option<Entity> {
     None
 }
 
+/// Whether an open dropdown owns the wheel for this hit entity.
+///
+/// The dropdown scrolls its own option list instead of the surrounding panel.
+fn open_dropdown_at(world: &World, entity: Entity) -> bool {
+    let nodes = world.get_component_store::<UiNode>();
+    let widgets = world.get_component_store::<crate::widgets::UiWidget>();
+    let mut current = Some(entity);
+    while let Some(candidate) = current {
+        if widgets.as_ref().is_some_and(|store| {
+            store.get_component(candidate.index).is_some_and(|widget| {
+                matches!(
+                    widget.spec,
+                    crate::widgets::UiWidgetSpec::Dropdown { open: true, .. }
+                )
+            })
+        }) {
+            return true;
+        }
+        current = nodes
+            .as_ref()
+            .and_then(|store| store.get_component(candidate.index))
+            .and_then(|node| node.parent);
+    }
+    false
+}
+
 fn scroll_ancestor(world: &World, entity: Entity) -> Option<Entity> {
     let nodes = world.get_component_store::<UiNode>()?;
     let scrolls = world.get_component_store::<UiScroll>()?;
@@ -326,6 +352,7 @@ pub fn process_pointer(
         }
 
         if input.wheel != UiPoint::ZERO
+            && !open_dropdown_at(world, hit.entity)
             && let Some(scroll_entity) = scroll_ancestor(world, hit.entity)
             && let Some(mut scroll) = world
                 .get_component_store_mut::<UiScroll>()

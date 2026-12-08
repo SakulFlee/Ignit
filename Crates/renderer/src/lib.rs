@@ -14,7 +14,7 @@ mod timestamp_writes;
 mod tonemap;
 mod volumetric;
 
-pub use debug_view::DebugView;
+pub use debug_view::{DebugChannel, DebugChannels, DebugView};
 pub use renderer::*;
 pub use renderer_2d::{Camera2DUniform, Renderer2D};
 pub use renderer_text::{SdfParamsUniform, TextRenderer};

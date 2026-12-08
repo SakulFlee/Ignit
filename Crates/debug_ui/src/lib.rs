@@ -96,7 +96,7 @@ impl System for DebugUiCursorSync {
 
 /// Shows or hides the whole overlay when the configured key is pressed.
 ///
-/// Shortcut handler for the F1–F7 debug keys.
+/// Shortcut handler for the F1–F8 debug keys.
 ///
 /// Plain debug keys must not fire while Shift/Ctrl/Alt/Super is held; those are
 /// reserved for debug-render shortcuts such as Shift+F1/F2.
@@ -122,7 +122,7 @@ impl System for DebugUiToggleSystem {
     }
 
     fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
-        const SHORTCUTS: [KeyCode; 7] = [
+        const SHORTCUTS: [KeyCode; 8] = [
             KeyCode::F1,
             KeyCode::F2,
             KeyCode::F3,
@@ -130,6 +130,7 @@ impl System for DebugUiToggleSystem {
             KeyCode::F5,
             KeyCode::F6,
             KeyCode::F7,
+            KeyCode::F8,
         ];
 
         let Some(input) = world.get_resource::<InputSnapshot>() else {
@@ -165,13 +166,14 @@ impl System for DebugUiToggleSystem {
 }
 
 fn apply_debug_shortcut(ui: &mut DebugUiState, index: usize) {
-    const PANELS: [Option<PanelId>; 7] = [
+    const PANELS: [Option<PanelId>; 8] = [
         None,
         Some(PanelId::Performance),
         Some(PanelId::Ecs),
         Some(PanelId::Console),
         Some(PanelId::Rendering),
         Some(PanelId::Animation),
+        Some(PanelId::Pipeline),
         None,
     ];
 
@@ -181,7 +183,7 @@ fn apply_debug_shortcut(ui: &mut DebugUiState, index: usize) {
             "debug UI {}",
             if ui.next_visible { "shown" } else { "hidden" }
         );
-    } else if index == 6 {
+    } else if index == 7 {
         if !ui.next_visible {
             ui.next_visible = true;
         }
@@ -336,6 +338,30 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         }
         DebugMessage::SetDebugView(view) => {
             update_render_settings(world, |settings| settings.debug_view = view);
+            return;
+        }
+        DebugMessage::SetDebugChannel { channel, enabled } => {
+            update_render_settings(world, |settings| {
+                settings.debug_channels = settings.debug_channels.with(channel, enabled);
+            });
+            return;
+        }
+        DebugMessage::SetDebugExposure(exposure) => {
+            update_render_settings(world, |settings| {
+                settings.debug_exposure = exposure.clamp(0.0, 4.0);
+            });
+            return;
+        }
+        DebugMessage::SetDebugBloomMip(mip) => {
+            update_render_settings(world, |settings| settings.debug_bloom_mip = mip);
+            return;
+        }
+        DebugMessage::SetDebugVolumeSlice(slice) => {
+            update_render_settings(world, |settings| settings.debug_volume_slice = slice);
+            return;
+        }
+        DebugMessage::SetDebugPointFace(face) => {
+            update_render_settings(world, |settings| settings.debug_point_face = face);
             return;
         }
         DebugMessage::SetLightCamera(light) => {
@@ -921,13 +947,13 @@ mod tests {
     }
 
     #[test]
-    fn f7_opens_the_shortcut_help() {
+    fn f8_opens_the_shortcut_help() {
         let mut state = state();
-        apply_debug_shortcut(&mut state, 6);
+        apply_debug_shortcut(&mut state, 7);
         assert!(state.next_visible);
         assert!(state.help_visible);
 
-        apply_debug_shortcut(&mut state, 6);
+        apply_debug_shortcut(&mut state, 7);
         assert!(!state.help_visible);
     }
 }

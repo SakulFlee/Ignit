@@ -762,6 +762,23 @@ impl ModuleRuntime {
         }
     }
 
+    /// Publishes the render-stage atlas view for the UI layer.
+    ///
+    /// The renderer owns the texture; the revision only changes when the
+    /// renderer is recreated, so the UI re-registers its bind group at most
+    /// once per format change.
+    fn sync_debug_atlas(&mut self) {
+        let (view, revision) = match self.renderer.as_ref() {
+            Some(renderer) => (
+                Some(renderer.debug_atlas_view().clone()),
+                renderer.debug_atlas_revision(),
+            ),
+            None => (None, 0),
+        };
+        self.ecs_world
+            .insert_resource(ignit_ecs_bridge::DebugViewAtlas { view, revision });
+    }
+
     /// Creates or reuses the offscreen scene target for the floating viewport.
     ///
     /// Returns the view the scene should render into, and publishes the target
@@ -985,6 +1002,14 @@ impl ModuleRuntime {
             if renderer.debug_shadow_layer() != settings.debug_shadow_layer {
                 renderer.set_debug_shadow_layer(settings.debug_shadow_layer);
             }
+            if renderer.debug_point_face() != settings.debug_point_face {
+                renderer.set_debug_point_face(settings.debug_point_face);
+            }
+            renderer.set_debug_overview(settings.debug_overview);
+            renderer.set_debug_channels(settings.debug_channels);
+            renderer.set_debug_exposure(settings.debug_exposure);
+            renderer.set_debug_bloom_mip(settings.debug_bloom_mip);
+            renderer.set_debug_volume_slice(settings.debug_volume_slice);
             renderer.set_glare_stars(
                 settings.glare_stars,
                 settings.glare_star_arms,
@@ -1208,6 +1233,7 @@ impl ModuleRuntime {
 
         // Decide where the scene renders before borrowing the cull resource:
         // the floating viewport uses an offscreen target published to the UI.
+        self.sync_debug_atlas();
         let scene_target = self.sync_scene_target(device);
 
         // Keep a borrow of the cull resource for the render call below.
@@ -2175,7 +2201,13 @@ impl ApplicationHandler for ModuleRuntime {
                     anti_aliasing: self.settings.anti_aliasing,
                     smaa_quality: self.settings.smaa_quality,
                     debug_view: ignit_renderer::DebugView::Off,
+                    debug_overview: false,
+                    debug_channels: ignit_renderer::DebugChannels::RGB,
+                    debug_exposure: 1.0,
+                    debug_bloom_mip: 0,
+                    debug_volume_slice: 0,
                     debug_shadow_layer: 0,
+                    debug_point_face: 0,
                     exposure: self.settings.exposure,
                     bloom_enabled: self.settings.bloom_enabled,
                     bloom_threshold: self.settings.bloom_threshold,

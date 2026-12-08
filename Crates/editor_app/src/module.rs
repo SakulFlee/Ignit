@@ -100,7 +100,7 @@ pub struct EditorAppState {
     /// Whether the editor chrome is currently shown.
     pub visible: bool,
     toggle_was_pressed: bool,
-    shortcut_was_pressed: [bool; 5],
+    shortcut_was_pressed: [bool; 6],
     saved_camera: Option<Entity>,
     saved_camera_aspect: Option<f32>,
     debug_docked: bool,
@@ -128,7 +128,7 @@ impl Default for EditorAppState {
             status: "Ready".to_string(),
             visible: true,
             toggle_was_pressed: false,
-            shortcut_was_pressed: [false; 5],
+            shortcut_was_pressed: [false; 6],
             saved_camera: None,
             saved_camera_aspect: None,
             debug_docked: false,
@@ -439,14 +439,15 @@ fn adopt_debug_panels(world: &mut World) {
 }
 
 fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState) {
-    const KEYS: [KeyCode; 5] = [
+    const KEYS: [KeyCode; 6] = [
         KeyCode::F2,
         KeyCode::F3,
         KeyCode::F4,
         KeyCode::F5,
         KeyCode::F6,
+        KeyCode::F7,
     ];
-    let pressed: [bool; 5] = {
+    let pressed: [bool; 6] = {
         let Some(input) = world.get_resource::<InputSnapshot>() else {
             return;
         };
@@ -489,8 +490,9 @@ fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usiz
 /// Debug-state slot for an index into [`ignit_debug_ui::EDITOR_PANEL_IDS`].
 ///
 /// The editor orders its panels Performance, Console, Rendering, Animation,
-/// ECS, but `PanelId`'s slots are Performance, ECS, Console, Rendering,
-/// Animation. Using the editor index directly toggled a different window.
+/// ECS, Pipeline, but `PanelId`'s slots are Performance, ECS, Console,
+/// Rendering, Animation, Pipeline. Using the editor index directly toggled a
+/// different window.
 fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
     use ignit_debug_ui::state::PanelId;
 
@@ -500,6 +502,7 @@ fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
         2 => Some(PanelId::Rendering),
         3 => Some(PanelId::Animation),
         4 => Some(PanelId::Ecs),
+        5 => Some(PanelId::Pipeline),
         _ => None,
     }
 }
@@ -594,7 +597,7 @@ fn install_docked_debug_state(world: &mut World) {
 /// must stay closed. Panels the user drags out of the dock afterwards keep
 /// their flag and float, as before.
 fn sync_docked_panel_flags(world: &mut World) {
-    let open: [bool; 5] = {
+    let open: [bool; ignit_debug_ui::state::PANEL_COUNT] = {
         let Some(dock) = world.get_resource::<UiDockState>() else {
             return;
         };
@@ -778,6 +781,7 @@ fn editor_menus() -> Vec<UiMenu> {
                         UiMenuItem::action("Rendering", "view.rendering").shortcut("F4"),
                         UiMenuItem::action("Animation", "view.animation").shortcut("F5"),
                         UiMenuItem::action("ECS", "view.ecs").shortcut("F6"),
+                        UiMenuItem::action("Pipeline", "view.pipeline").shortcut("F7"),
                     ],
                 ),
             ],
@@ -945,8 +949,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             &[
                 ("F1", "Show or hide the editor"),
                 (
-                    "F2 – F6",
-                    "Toggle the Performance, Console, Rendering, Animation and ECS panels",
+                    "F2 – F7",
+                    "Toggle the Performance, Console, Rendering, Animation, ECS and Pipeline panels",
                 ),
                 ("Ctrl+S", "Save the active document"),
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
@@ -966,7 +970,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Engine", "Ignit — a cross-platform real-time 3D engine"),
                 ("Editor", "Unified scene and UI editor"),
                 ("Docs", "See docs/editor/README.md"),
-                ("Panels", "View → Debug Panels, or press F2 – F6"),
+                ("Panels", "View → Debug Panels, or press F2 – F7"),
             ],
         ));
     root.view = Some(UiView {
@@ -1267,6 +1271,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.rendering" => toggle_debug_panel(world, state, 2),
         "view.animation" => toggle_debug_panel(world, state, 3),
         "view.ecs" => toggle_debug_panel(world, state, 4),
+        "view.pipeline" => toggle_debug_panel(world, state, 5),
         "editor.help.shortcuts" => open_help(world, state, HELP_SHORTCUTS),
         "editor.help.about" => open_help(world, state, HELP_ABOUT),
         _ => {}

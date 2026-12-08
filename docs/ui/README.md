@@ -191,6 +191,10 @@ toggle/checkbox, slider, progress, single- and multi-line text editing with
 clipboard, dropdown, tabs, collapsible, scroll list, a resizable floating
 window, modal, sparkline, and notifications.
 
+Open dropdown lists flip above their header when there is more room there,
+clamp their height to the surrounding scroll viewport, and scroll with the
+wheel; the options stay reachable inside short panels.
+
 ## Editor and docking (v1.8)
 
 `ignit_editor` is a headless shell. Editors implement `EditorDocument` for their

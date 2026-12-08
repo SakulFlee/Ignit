@@ -11,11 +11,11 @@ use ignit_camera::ProjectionMode;
 use ignit_debug_render::{BoundsMode, DebugToggleState};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, ShadowCubeFaceCount, ShadowLayerCount, ShadowPcf,
-    ShadowSettings, SkyClock, VolumetricQuality, VolumetricSettings,
+    ActiveCamera, CameraDescriptor, ShadowPcf, ShadowSettings, SkyClock, VolumetricQuality,
+    VolumetricSettings,
 };
 use ignit_physics::{PhysicsDiagnostics2D, PhysicsDiagnostics3D};
-use ignit_renderer::{AntiAliasing, DebugView, SmaaQuality};
+use ignit_renderer::{AntiAliasing, SmaaQuality};
 use ignit_ui::{
     UiColor, UiDebugSettings, UiDimension, UiDirty, UiDocumentNode, UiEvent, UiLayout, UiStats,
     UiStyle, UiTextStats, UiTextStyle, UiTextWrap, UiWidget, UiWidgetSpec,
@@ -98,7 +98,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         .get_resource::<UiTextStats>()
         .map(|stats| *stats)
         .unwrap_or_default();
-    let shadow_layers = shadow_layer_limit(world, render.debug_view);
     let light_camera_lights = crate::light_camera::light_options(world);
     let light_camera_selected = crate::light_camera::selected_light(world)
         .and_then(|entity| {
@@ -199,18 +198,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             .position(|quality| *quality == render.smaa_quality)
             .unwrap_or(2),
     ));
-    content = content.child(heading("Debug view"));
-    content = content.child(dropdown(
-        "debug_render_view",
-        &DebugView::ALL
-            .iter()
-            .map(|view| view.label())
-            .collect::<Vec<_>>(),
-        DebugView::ALL
-            .iter()
-            .position(|view| *view == render.debug_view)
-            .unwrap_or(0),
-    ));
     content = content.child(heading("Light camera"));
     content = content.child(dropdown(
         "debug_render_light_camera",
@@ -233,13 +220,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             .iter()
             .position(|pcf| *pcf == shadow_pcf)
             .unwrap_or(2),
-    ));
-    content = content.child(slider(
-        "Shadow layer",
-        "debug_render_shadow_layer",
-        0.0,
-        (shadow_layers - 1) as f32,
-        render.debug_shadow_layer.min(shadow_layers - 1) as f32,
     ));
     content = content.child(heading("Rendering path"));
     content = content.child(toggle_row(
@@ -934,8 +914,6 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 "debug_render_shadow_pcf" => parse_index(value)
                     .and_then(|index| PCF_OPTIONS.get(index).copied())
                     .map(DebugMessage::SetShadowPcf),
-                "debug_render_shadow_layer" => parse_f32(value)
-                    .map(|layer| DebugMessage::SetDebugShadowLayer(layer.round() as u32)),
                 "debug_render_deferred" => parse_bool(value).map(DebugMessage::SetDeferredEnabled),
                 "debug_render_dither" => parse_bool(value).map(DebugMessage::SetDither),
                 "debug_render_exposure" => parse_f32(value).map(DebugMessage::SetExposure),
@@ -1132,14 +1110,6 @@ pub(super) fn refresh(world: &mut World) {
     poll_dropdown(world, "debug_render_smaa", smaa_index, |index| {
         Some(DebugMessage::SetSmaaQuality(SMAA_OPTIONS[index]))
     });
-    let view_index = DebugView::ALL
-        .iter()
-        .position(|view| *view == settings.debug_view)
-        .unwrap_or(0);
-    poll_dropdown(world, "debug_render_view", view_index, |index| {
-        Some(DebugMessage::SetDebugView(DebugView::ALL[index]))
-    });
-
     let current_light = crate::light_camera::selected_light(world);
     let lights = crate::light_camera::light_options(world);
     poll_dropdown_label(world, "debug_render_light_camera", |label| {
@@ -1181,20 +1151,6 @@ pub(super) fn refresh(world: &mut World) {
             .iter()
             .position(|pcf| *pcf == shadow_pcf)
             .unwrap_or(2),
-    );
-    let shadow_layers = shadow_layer_limit(world, settings.debug_view);
-    set_slider_max(
-        world,
-        "debug_render_shadow_layer",
-        (shadow_layers - 1) as f32,
-    );
-    sync_slider(
-        world,
-        "debug_render_shadow_layer",
-        "Shadow layer",
-        settings.debug_shadow_layer.min(shadow_layers - 1) as f32,
-        0,
-        "",
     );
     set_toggle(world, "debug_render_deferred", settings.deferred_enabled);
     set_toggle(world, "debug_render_dither", settings.dither);
@@ -1506,7 +1462,7 @@ pub(super) fn refresh(world: &mut World) {
     }
 }
 
-fn sync_slider(
+pub(super) fn sync_slider(
     world: &mut World,
     id: &str,
     label: &str,
@@ -1540,7 +1496,7 @@ fn set_slider(world: &mut World, id: &str, value: f32) {
     }
 }
 
-fn set_slider_max(world: &mut World, id: &str, max: f32) {
+pub(super) fn set_slider_max(world: &mut World, id: &str, max: f32) {
     let Some(entity) = find(world, id) else {
         return;
     };
@@ -1576,7 +1532,7 @@ fn set_toggle(world: &mut World, id: &str, on: bool) {
     }
 }
 
-fn set_radio(world: &mut World, id: &str, selected: usize) {
+pub(super) fn set_radio(world: &mut World, id: &str, selected: usize) {
     let Some(entity) = find(world, id) else {
         return;
     };
@@ -1596,7 +1552,7 @@ fn set_radio(world: &mut World, id: &str, selected: usize) {
     }
 }
 
-fn poll_dropdown(
+pub(super) fn poll_dropdown(
     world: &mut World,
     id: &str,
     expected: usize,
@@ -1649,7 +1605,7 @@ fn poll_dropdown_label(
 }
 
 /// Replaces a dropdown's options and selection in place.
-fn sync_dropdown(world: &mut World, id: &str, options: &[&str], selected: usize) {
+pub(super) fn sync_dropdown(world: &mut World, id: &str, options: &[&str], selected: usize) {
     let Some(entity) = find(world, id) else {
         return;
     };
@@ -1687,20 +1643,6 @@ fn active_projection(world: &World) -> Option<ProjectionMode> {
                 .downcast_ref::<CameraDescriptor>()
                 .map(|camera| camera.projection_mode)
         })
-}
-
-fn shadow_layer_limit(world: &World, view: DebugView) -> u32 {
-    let count = match view {
-        DebugView::PointShadowMap => world
-            .get_resource::<ShadowCubeFaceCount>()
-            .map(|count| count.0)
-            .unwrap_or(6),
-        _ => world
-            .get_resource::<ShadowLayerCount>()
-            .map(|count| count.0)
-            .unwrap_or(1),
-    };
-    count.max(1)
 }
 
 fn parse_f32(value: &str) -> Option<f32> {
@@ -1790,7 +1732,7 @@ fn find(world: &World, id: &str) -> Option<Entity> {
 #[cfg(test)]
 mod tests {
     use ignit_debug_render::DebugRenderSettings;
-    use ignit_ecs_bridge::CameraDirty;
+    use ignit_ecs_bridge::{CameraDirty, ShadowLayerCount};
     use ignit_ui::UiId;
     use winit::keyboard::KeyCode;
 
@@ -1950,10 +1892,8 @@ mod tests {
             "debug_render_aa",
             "debug_render_smaa_label",
             "debug_render_smaa",
-            "debug_render_view",
             "debug_render_light_camera",
             "debug_render_shadow_pcf",
-            "debug_render_shadow_layer",
             "debug_render_deferred",
             "debug_render_dither",
             "debug_render_exposure",
@@ -2006,7 +1946,6 @@ mod tests {
         ));
         assert!((slider_value(&world, "debug_render_frame_cap_fps") - 120.0).abs() < 1.0e-4);
         assert_eq!(selected(&world, "debug_render_shadow_pcf"), 1);
-        assert!((slider_value(&world, "debug_render_shadow_layer") - 2.0).abs() < 1.0e-4);
         assert!((slider_value(&world, "debug_render_contrast") - 1.3).abs() < 1.0e-4);
         assert_eq!(selected(&world, "debug_render_glare_arms"), 1);
         assert_eq!(selected(&world, "debug_render_projection"), 0);
