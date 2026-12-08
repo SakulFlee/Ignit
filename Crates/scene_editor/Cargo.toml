@@ -28,3 +28,6 @@ ignit_ui_editor = { path = "../ui_editor", version = "1.7.0" }
 
 [dev-dependencies]
 serde_json = "1"
+
+[lints]
+workspace = true

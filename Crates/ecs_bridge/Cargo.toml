@@ -37,3 +37,6 @@ winit = { workspace = true }
 # directly must enable these for standalone builds.
 
 winit = { workspace = true, features = ["x11", "wayland"] }
+
+[lints]
+workspace = true

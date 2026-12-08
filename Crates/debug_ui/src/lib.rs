@@ -4,10 +4,12 @@
 //! Add [`DebugUiModule`] to your app and press its toggle key (F1 by default) to
 //! show or hide the panels.
 //!
-//! ```ignore
-//! App::new()
-//!     .add_module(DebugUiModule::new())
-//!     .liftoff(event_loop, settings)
+//! ```
+//! use ignit_app::App;
+//! use ignit_debug_ui::DebugUiModule;
+//!
+//! let app = App::new().add_module(DebugUiModule::new());
+//! # drop(app);
 //! ```
 //!
 //! The panels are pure functions of the ECS world, so they always reflect live

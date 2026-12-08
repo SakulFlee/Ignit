@@ -13,19 +13,22 @@
 //!
 //! ## Quick Start
 //!
-//! ```ignore
-//! use ignit_2d::{Camera2D, ShapeDescriptor, Vertex2D, Batch2D};
+//! ```
+//! use ignit_2d::{Batch2D, Camera2D, ShapeDescriptor, shape};
 //!
-//! // Create a camera
+//! // Create a camera.
 //! let camera = Camera2D::orthographic(1.0);
 //!
-//! // Generate shape vertices
+//! // Generate shape vertices.
 //! let shape = ShapeDescriptor::solid_quad([1.0, 0.0, 0.0, 1.0]);
-//! let vertices = ignit_2d::shape::generate_shape_vertices(&shape, 100.0, 100.0);
+//! let vertices = shape::generate_shape_vertices(&shape, 100.0, 100.0);
 //!
-//! // Create a batch
+//! // Collect them into a render batch.
 //! let mut batch = Batch2D::new();
 //! batch.push_shape(&vertices);
+//!
+//! # let _ = camera;
+//! assert!(!batch.is_empty());
 //! ```
 
 pub mod batch;

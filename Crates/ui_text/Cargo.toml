@@ -27,3 +27,6 @@ arboard = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { workspace = true, features = ["wayland-data-control"] }
+
+[lints]
+workspace = true

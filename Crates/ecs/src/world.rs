@@ -493,8 +493,7 @@ pub struct ReadComponentHandle<'a> {
 
 impl<'a> ReadComponentHandle<'a> {
     /// The value as a type-erased [`Any`], for callers that *do* know the
-    /// concrete component type and want to
-    /// [`downcast_ref`](Any::downcast_ref) it.
+    /// concrete component type and want to `Any::downcast_ref` it.
     pub fn as_any(&self) -> &'a dyn Any {
         // SAFETY: see the `Deref` impl; the guard keeps the value alive for `'a`.
         unsafe {

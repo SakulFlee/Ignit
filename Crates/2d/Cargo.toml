@@ -13,3 +13,6 @@ bytemuck = { workspace = true }
 cgmath = { workspace = true }
 ignit_math = { path = "../math", version = "1.6.3" }
 wgpu = { workspace = true }
+
+[lints]
+workspace = true

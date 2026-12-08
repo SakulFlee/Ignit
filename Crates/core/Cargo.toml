@@ -19,3 +19,6 @@ ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { workspace = true }
+
+[lints]
+workspace = true

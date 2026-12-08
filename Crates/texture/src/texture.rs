@@ -713,7 +713,7 @@ impl Texture {
     /// Creates a block-compressed 2D texture from a tightly packed mip chain.
     ///
     /// `pixels` is the concatenated chain, base level first. Levels use the
-    /// block-rounded row pitch described by [`crate::compressed`]. The format
+    /// block-rounded row pitch described by the compressed-texture helpers. The format
     /// must be block-compressed, and the adapter must expose the format's
     /// required features; otherwise this returns
     /// [`TextureError::UnsupportedFormat`].

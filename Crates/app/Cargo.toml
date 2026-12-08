@@ -72,3 +72,10 @@ objc2-game-controller = { workspace = true }
 ignit_math = { path = "../math", version = "1.6.3" }
 ignit_mesh = { path = "../mesh", version = "1.6.3" }
 wgpu = { workspace = true, features = ["noop"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

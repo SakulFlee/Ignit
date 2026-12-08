@@ -9,20 +9,20 @@
 //!
 //! ## Quick Start
 //!
-//! ```ignore
-//! use ignit_text::{FontData, TextConfig, generate_text_mesh};
+//! ```
+//! use ignit_text::{DefaultFont, TextConfig, generate_text_mesh};
 //!
-//! // Load a font
-//! let font_data = include_bytes!("path/to/font.ttf");
-//! let mut font = FontData::from_bytes(font_data).unwrap();
+//! // Load the bundled Inter font (or use `FontData::from_bytes` for your own).
+//! let font = DefaultFont::load();
 //!
-//! // Generate text mesh
 //! let config = TextConfig {
 //!     font_size: 24.0,
-//!     color: [1.0, 1.0, 1.0, 1.0],
 //!     ..Default::default()
 //! };
-//! let vertices = generate_text_mesh("Hello, World!", &mut font, &config);
+//!
+//! // A generated mesh uses placeholder UVs until an SDF atlas is supplied.
+//! let vertices = generate_text_mesh("Hello, World!", &font, &config, None);
+//! assert!(!vertices.is_empty());
 //! ```
 
 pub mod atlas;

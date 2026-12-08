@@ -39,6 +39,7 @@ From the repository root:
 cargo fmt --all -- --check
 cargo clippy -- -D warnings
 cargo test --no-fail-fast
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
 - GitLab is canonical and runs the merge-request and release pipelines (see section 7). GitHub keeps its mirror workflows; treat GitHub results as supporting evidence, not proof.
@@ -51,7 +52,7 @@ cargo test --no-fail-fast
 
 - [ ] I have read and understood every line in this change.
 - [ ] I can explain and maintain the change without relying on the tool that produced it.
-- [ ] I ran formatting, clippy, and tests, and they pass.
+- [ ] I ran formatting, clippy, tests, and the rustdoc build, and they pass.
 - [ ] I ran or otherwise verified the affected example/app.
 - [ ] The diff is focused and contains no unrelated or generated files.
 - [ ] There is no AI/model attribution in commits, code, docs, or MR metadata.
@@ -254,6 +255,15 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, Animation, and Pipeline panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, and the debug-overlay toggles including skeleton bones. Pipeline shows a live atlas of every render stage with GPU timings, channel blending, exposure, and bloom-mip/volume-slice/shadow-layer selection; see `docs/rendering/debug-views.md`. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
+### Documentation
+
+- Rustdoc is the API reference and is published to docs.rs for `ignit` and every `ignit_*` crate. The root `docs/` tree holds deep-dive design notes; user-facing guides live with the crate they document.
+- Every crate inherits `[lints] workspace = true`. The root `[workspace.lints.rustdoc]` denies broken intra-doc links, links to private items, bare URLs, invalid HTML tags, and redundant explicit link targets. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` is part of the pre-commit gate and the `lint:doc` CI job.
+- Document public items in their own module. Use a short intra-doc link such as ``[`Type`]`` and add an explicit target only when the label does not resolve; never link to a private item from public documentation.
+- Doc examples must compile. Use a plain `rust` fence when the example runs without a GPU or window, `no_run` when it needs a device, event loop, or filesystem, and `text` for pseudo-code. Do not leave Rust examples as `ignore`.
+- Feature-gated items in crates with `[package.metadata.docs.rs] all-features = true` use `#[cfg_attr(docsrs, doc(cfg(feature = "…")))]` so docs.rs shows the required feature.
+- New public modules and items are expected to ship with doc comments; `missing_docs` is enabled crate by crate as parts of the documentation sweep (#1408) and becomes workspace-wide once every crate is covered.
+
 ---
 
 ## 6. Assets, build scripts, and examples
@@ -386,7 +396,7 @@ GitLab runs CI for merge requests and releases. The Forgejo workflows are remove
 
 | System | Files | Behavior |
 |--------|-------|----------|
-| GitLab (canonical) | `.gitlab-ci.yml`, `.gitlab/*.yml` | MR pipelines run `lint:quick` (README check, UI F16, fmt), `lint:clippy` (clippy, physics feature matrix, optional auto-fix commit), `lint:templates` when relevant, and `test:smart` (nextest + doctests, scoped to directly changed crates). Tag pipelines build the full desktop matrix (Linux x86_64/aarch64, Windows x86_64/aarch64, macOS aarch64), the Android APKs, and the iOS simulator check; they package artifacts, create the GitLab Release, rebuild the CLI container image, and publish to crates.io after the release succeeds. |
+| GitLab (canonical) | `.gitlab-ci.yml`, `.gitlab/*.yml` | MR pipelines run `lint:quick` (README check, UI F16, fmt), `lint:clippy` (clippy, physics feature matrix, optional auto-fix commit), `lint:doc` (rustdoc with `-D warnings`), `lint:templates` when relevant, and `test:smart` (nextest + doctests, scoped to directly changed crates). Tag pipelines build the full desktop matrix (Linux x86_64/aarch64, Windows x86_64/aarch64, macOS aarch64), the Android APKs, and the iOS simulator check; they package artifacts, create the GitLab Release, rebuild the CLI container image, and publish to crates.io after the release succeeds. |
 | GitHub (mirror) | `.github/workflows/main.yml`, `.github/workflows/release.yml`, `.github/workflows/release-github.yml` | `main.yml` runs fmt, clippy, the UI `F16` check, UI example smoke builds, and the physics feature matrix. Tests run on pushes and `release/*` pull requests only (`if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')`). The macOS iOS simulator check runs on a `macos-latest` runner. Release tags use `release.yml` → `release-github.yml`. |
 | TeamCity (legacy) | `.teamcity/settings.kts` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings`, `cargo test --no-fail-fast`. |
 
@@ -590,6 +600,7 @@ Audited 2026-12-05 at `b879fe40`. CI migrated to GitLab on 2026-12-06; re-run th
 cargo fmt --all -- --check                          # clean
 cargo check -p ignit --no-default-features           # clean
 cargo test -p ignit_ecs -p ignit_ui -p ignit_math    # all pass
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps   # clean
 ```
 
 These do not cover the full workspace. `cargo clippy -- -D warnings` and the full test suite are the real gates but take considerably longer.

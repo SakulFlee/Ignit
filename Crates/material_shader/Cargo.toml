@@ -16,3 +16,6 @@ ignit_texture = { path = "../texture", version = "1.6.3" }
 ignit_vertex = { path = "../vertex", version = "1.6.3" }
 ignit_instance = { path = "../instance", version = "1.6.3" }
 wgpu = { workspace = true }
+
+[lints]
+workspace = true
