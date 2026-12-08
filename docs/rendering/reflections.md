@@ -26,7 +26,7 @@ between deferred lighting and forward/transparent geometry:
 ```
 sky -> gbuffer -> light-culling -> deferred-lighting
     -> reflections             (full resolution, one ray per pixel)
-    -> reflection-composite    (scene color + delta, 3×3 blend)
+    -> reflection-composite    (scene color + delta)
     -> models (forward opaque) -> transparent -> bloom -> ... -> taa -> tonemap -> AA
 ```
 
@@ -89,8 +89,7 @@ plumbing.
    fade. Output `(delta, coverage)`.
 
 `Crates/renderer/src/reflection_composite.wgsl` copies the full-resolution
-scene color, adds the reflection delta, and applies a 3×3 depth-aware blend so
-reflection silhouettes are less jagged without bleeding across surfaces.
+scene color and adds the reflection delta 1:1.
 
 ## Debugging
 
@@ -117,6 +116,6 @@ reflection silhouettes are less jagged without bleeding across surfaces.
 - **Cost**: the trace dominates; it is one ray with up to 48 depth fetches per
   pixel, plus two full-resolution HDR targets (the reflection buffer and the
   scene-color copy). The feature is opt-in for this reason, and disabled at
-  startup on mobile. The example's dynamic sky cube is 512 with 6 specular
-  mips on desktop and 256 with 4 on mobile; the larger cube is the fallback
-  quality for off-screen sky reflections.
+  startup on mobile. The example's dynamic sky cube is 512 on desktop and 256 on mobile
+  with 3 specular mips; the larger cube is the fallback quality for off-screen
+  sky reflections.

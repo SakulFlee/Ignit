@@ -1439,7 +1439,7 @@ impl LayerRenderer for ShapeOverlay {
 // resolution than the skybox used to; mobile keeps the cheaper cube.
 const IS_MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const DYNAMIC_SKY_CUBE_SIZE: u32 = if IS_MOBILE { 256 } else { 512 };
-const DYNAMIC_SKY_MIP_LEVELS: u32 = if IS_MOBILE { 4 } else { 6 };
+const DYNAMIC_SKY_MIP_LEVELS: u32 = 3;
 
 impl Module for ProcgeoSceneModule {
     fn setup(

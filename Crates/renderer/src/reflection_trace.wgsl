@@ -316,7 +316,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let edge_y = smoothstep(0.0, 0.05, hit_uv.y) * (1.0 - smoothstep(0.95, 1.0, hit_uv.y));
     let distance_fade = select(
         1.0 - smoothstep(
-            params.max_distance * 0.5,
+            params.max_distance * 0.75,
             params.max_distance,
             hit.ray_depth,
         ),

@@ -148,7 +148,6 @@ struct TraceBindGroup {
 struct CompositeBindGroup {
     raw: TextureView,
     scene_color: TextureView,
-    depth: TextureView,
     bind_group: BindGroup,
 }
 
@@ -211,8 +210,7 @@ impl ReflectionRenderer {
             entries: &[
                 texture_entry(0, TextureSampleType::Float { filterable: false }),
                 texture_entry(1, TextureSampleType::Float { filterable: false }),
-                depth_entry(2),
-                params_entry(3),
+                params_entry(2),
             ],
         });
 
@@ -397,19 +395,18 @@ impl ReflectionRenderer {
     }
 
     /// Composite the reflection delta over `scene_color`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_composite(
         &mut self,
         device: &Device,
         encoder: &mut CommandEncoder,
         raw: &TextureView,
         scene_color: &TextureView,
-        depth: &TextureView,
         target: &TextureView,
     ) {
-        let cache_hit = self.composite_cache.as_ref().is_some_and(|cache| {
-            cache.raw == *raw && cache.scene_color == *scene_color && cache.depth == *depth
-        });
+        let cache_hit = self
+            .composite_cache
+            .as_ref()
+            .is_some_and(|cache| cache.raw == *raw && cache.scene_color == *scene_color);
 
         if !cache_hit {
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -426,10 +423,6 @@ impl ReflectionRenderer {
                     },
                     BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(depth),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
                         resource: self.params.as_entire_binding(),
                     },
                 ],
@@ -437,7 +430,6 @@ impl ReflectionRenderer {
             self.composite_cache = Some(CompositeBindGroup {
                 raw: raw.clone(),
                 scene_color: scene_color.clone(),
-                depth: depth.clone(),
                 bind_group,
             });
         }
