@@ -2146,7 +2146,6 @@ impl Renderer {
                                 context.encoder,
                                 &raw.view,
                                 &scene_color.view,
-                                &depth.view,
                                 &composite.view,
                             );
                         }

@@ -26,7 +26,7 @@ between deferred lighting and forward/transparent geometry:
 ```
 sky -> gbuffer -> light-culling -> deferred-lighting
     -> reflections             (full resolution, one ray per pixel)
-    -> reflection-composite    (depth-aware 5-tap denoise)
+    -> reflection-composite    (1:1 scene color + reflection delta)
     -> models (forward opaque) -> transparent -> bloom -> ... -> taa -> tonemap -> AA
 ```
 
@@ -82,14 +82,13 @@ plumbing.
    behind a surface within `0.35` world units is a hit; a point more than that
    behind a surface stops the march so reflections cannot leak through walls.
    The far plane is treated as a miss and falls back to IBL.
-5. Refine a hit with four bisection steps, then sample scene color bilinearly.
+5. Refine a hit with six bisection steps, then sample scene color bilinearly.
 6. Fade the contribution near the screen edges and the maximum trace distance.
    Output `(delta, coverage)`.
 
-`Crates/renderer/src/reflection_composite.wgsl` runs at full resolution and
-weights a center tap plus four neighbours by both coverage and depth
-similarity, which denoises the trace and prevents reflection
-edges from bleeding across silhouettes.
+`Crates/renderer/src/reflection_composite.wgsl` copies the full-resolution
+scene color and adds the reflection delta 1:1, so the trace needs no upsample
+or spatial filter.
 
 ## Debugging
 

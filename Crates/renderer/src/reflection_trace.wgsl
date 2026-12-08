@@ -251,15 +251,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 }
             }
             let crossing = trace_point(crossing_high);
-            if (crossing.hit) {
+            if (crossing.valid && crossing.surface_depth > 0.0) {
                 hit = crossing;
+                hit.hit = true;
                 crossing_hit = true;
                 break;
             }
-            // Behind the sampled surface by more than its shell. At grazing
-            // angles this happens when the ray passes above a receding floor
-            // before it reaches a wall, so keep marching instead of treating
-            // the surface as an occluder.
+            // The crossing ended on the sky or behind the camera; keep
+            // marching instead of treating the surface as an occluder.
         }
 
         step_length = step_length * 1.18;
@@ -290,11 +289,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // Fade only in the outer two percent of the screen. A stronger border fade
+    // Fade only in the outer one percent of the screen. A stronger border fade
     // drops the floor/wall reflections that legitimately land near the edge of
     // the view.
-    let edge_x = smoothstep(0.0, 0.02, hit_uv.x) * (1.0 - smoothstep(0.98, 1.0, hit_uv.x));
-    let edge_y = smoothstep(0.0, 0.02, hit_uv.y) * (1.0 - smoothstep(0.98, 1.0, hit_uv.y));
+    let edge_x = smoothstep(0.0, 0.01, hit_uv.x) * (1.0 - smoothstep(0.99, 1.0, hit_uv.x));
+    let edge_y = smoothstep(0.0, 0.01, hit_uv.y) * (1.0 - smoothstep(0.99, 1.0, hit_uv.y));
     let distance_fade = 1.0 - smoothstep(
         params.max_distance * 0.75,
         params.max_distance,

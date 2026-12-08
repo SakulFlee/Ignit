@@ -17,9 +17,9 @@ use wgpu::{
     BindingType, BlendState, Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState,
     ColorWrites, CommandEncoder, Device, FragmentState, LoadOp, Operations,
     PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, TextureFormat,
-    TextureSampleType, TextureView, TextureViewDimension, VertexState,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
+    ShaderSource, ShaderStages, StoreOp, TextureFormat, TextureSampleType, TextureView,
+    TextureViewDimension, VertexState,
 };
 
 /// Shader nodes required by the trace shader.
@@ -45,8 +45,8 @@ const ROUGHNESS_FADE_START: f32 = 0.12;
 const ROUGHNESS_FADE_END: f32 = 0.45;
 /// Maximum march steps per pixel.
 const MAX_STEPS: u32 = 32;
-/// Bisection steps used to refine a hit.
-const REFINE_STEPS: u32 = 4;
+/// Bisection steps used to refine a hit or a surface crossing.
+const REFINE_STEPS: u32 = 6;
 
 /// Uniform data shared by the trace and composite passes.
 ///
@@ -147,7 +147,6 @@ struct TraceBindGroup {
 
 struct CompositeBindGroup {
     raw: TextureView,
-    depth: TextureView,
     scene_color: TextureView,
     bind_group: BindGroup,
 }
@@ -157,7 +156,6 @@ pub(crate) struct ReflectionRenderer {
     trace_layout: BindGroupLayout,
     composite_pipeline: RenderPipeline,
     composite_layout: BindGroupLayout,
-    raw_sampler: Sampler,
     params: Buffer,
     trace_cache: Option<TraceBindGroup>,
     composite_cache: Option<CompositeBindGroup>,
@@ -210,16 +208,9 @@ impl ReflectionRenderer {
         let composite_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Ignit::ReflectionCompositeLayout"),
             entries: &[
-                texture_entry(0, TextureSampleType::Float { filterable: true }),
-                BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
-                    count: None,
-                },
-                depth_entry(2),
-                texture_entry(3, TextureSampleType::Float { filterable: false }),
-                params_entry(4),
+                texture_entry(0, TextureSampleType::Float { filterable: false }),
+                texture_entry(1, TextureSampleType::Float { filterable: false }),
+                params_entry(2),
             ],
         });
 
@@ -285,17 +276,6 @@ impl ReflectionRenderer {
             multiview_mask: None,
         });
 
-        let raw_sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("Ignit::ReflectionRawSampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
         let params = device.create_buffer(&BufferDescriptor {
             label: Some("Ignit::ReflectionParams"),
             size: std::mem::size_of::<ReflectionParams>() as u64,
@@ -308,7 +288,6 @@ impl ReflectionRenderer {
             trace_layout,
             composite_pipeline,
             composite_layout,
-            raw_sampler,
             params,
             trace_cache: None,
             composite_cache: None,
@@ -416,19 +395,18 @@ impl ReflectionRenderer {
     }
 
     /// Composite the reflection delta over `scene_color`.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_composite(
         &mut self,
         device: &Device,
         encoder: &mut CommandEncoder,
         raw: &TextureView,
         scene_color: &TextureView,
-        depth: &TextureView,
         target: &TextureView,
     ) {
-        let cache_hit = self.composite_cache.as_ref().is_some_and(|cache| {
-            cache.raw == *raw && cache.depth == *depth && cache.scene_color == *scene_color
-        });
+        let cache_hit = self
+            .composite_cache
+            .as_ref()
+            .is_some_and(|cache| cache.raw == *raw && cache.scene_color == *scene_color);
 
         if !cache_hit {
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -441,25 +419,16 @@ impl ReflectionRenderer {
                     },
                     BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.raw_sampler),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(depth),
-                    },
-                    BindGroupEntry {
-                        binding: 3,
                         resource: wgpu::BindingResource::TextureView(scene_color),
                     },
                     BindGroupEntry {
-                        binding: 4,
+                        binding: 2,
                         resource: self.params.as_entire_binding(),
                     },
                 ],
             });
             self.composite_cache = Some(CompositeBindGroup {
                 raw: raw.clone(),
-                depth: depth.clone(),
                 scene_color: scene_color.clone(),
                 bind_group,
             });
