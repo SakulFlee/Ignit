@@ -94,7 +94,7 @@ The `ignit-gfx` GitLab group also hosts the forks the engine needed. Only one is
 
 | Repository | Status |
 |------------|--------|
-| [`Ignit-Winit`](https://gitlab.com/ignit-gfx/Ignit-Winit) | **Active.** Published as `ignit-winit 0.30.8-ignit.1` and consumed from crates.io; carries a Wayland cursor-grab backport and `handleUrl` support. The fork hardcodes `smol_str 0.2`, which is why `renovate.json` caps `smol_str` below `0.3`. |
+| [`Ignit-Winit`](https://gitlab.com/ignit-gfx/Ignit-Winit) | **Active.** Published as `ignit-winit 0.30.13-ignit.1` and consumed from crates.io; based on rust-windowing `v0.30.13` and carries Android mouse/gamepad input routing and iOS indirect-pointer routing. The fork hardcodes `smol_str 0.2`, which is why `renovate.json` caps `smol_str` below `0.3`. |
 | [`Ignit-Cosmic-Text`](https://gitlab.com/ignit-gfx/Ignit-Cosmic-Text) | Archival. `Crates/ui_text` resolves upstream `cosmic-text 0.19` from crates.io. |
 | [`Ignit-Cryoglyph`](https://gitlab.com/ignit-gfx/Ignit-Cryoglyph) | Archival. No crate in this workspace resolves it. |
 | [`Ignit-Iced`](https://gitlab.com/ignit-gfx/Ignit-Iced) | Archival. The v1.7 ECS-native UI replaced iced; kept for v1.6 consumers. |
