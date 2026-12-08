@@ -1,0 +1,326 @@
+// Screen-space reflection trace.
+//
+// Runs at half resolution. One mirror ray is marched in world space and tested
+// against the deferred depth buffer; hits replace the specular IBL term with
+// the radiance already rendered at the hit pixel. The output is the reflection
+// delta in RGB and the coverage weight in alpha, composited at full resolution
+// by `reflection_composite.wgsl`.
+//
+// Only deferred opaque pixels participate: `gbuffer_emissive.a` is the G-buffer
+// coverage mask (the G-buffer pass clears it to zero and PBR writes one).
+
+struct ReflectionParams {
+    full_size: vec2<f32>,
+    half_size: vec2<f32>,
+    near: f32,
+    far: f32,
+    is_perspective: f32,
+    max_distance: f32,
+    thickness: f32,
+    roughness_fade_start: f32,
+    roughness_fade_end: f32,
+    intensity: f32,
+    max_steps: u32,
+    refine_steps: u32,
+    _pad0: u32,
+    _pad1: u32,
+}
+
+// Subset of the world bind group. The pipeline layout is the full world layout;
+// unused entries do not need a shader declaration.
+@group(0) @binding(0) var<uniform> camera: CameraUniform;
+@group(0) @binding(4) var specular_env_map: texture_cube<f32>;
+@group(0) @binding(5) var specular_sampler: sampler;
+@group(0) @binding(6) var ibl_brdf_lut_texture: texture_2d<f32>;
+@group(0) @binding(7) var ibl_brdf_lut_sampler: sampler;
+
+@group(1) @binding(0) var scene_color_texture: texture_2d<f32>;
+@group(1) @binding(1) var depth_texture: texture_depth_2d;
+@group(1) @binding(2) var gbuffer_albedo: texture_2d<f32>;
+@group(1) @binding(3) var gbuffer_normal_material: texture_2d<f32>;
+@group(1) @binding(4) var gbuffer_emissive: texture_2d<f32>;
+@group(1) @binding(5) var<uniform> params: ReflectionParams;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+};
+
+struct RaySample {
+    valid: bool,
+    hit: bool,
+    uv: vec2<f32>,
+    ray_depth: f32,
+    surface_depth: f32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) id: u32) -> VertexOutput {
+    let uv = vec2<f32>(
+        f32((id << 1u) & 2u),
+        f32(id & 2u),
+    );
+
+    var out: VertexOutput;
+    out.position = vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+    return out;
+}
+
+/// View-space distance for a non-linear depth-buffer value.
+fn linearize_depth(z: f32) -> f32 {
+    if (params.is_perspective > 0.5) {
+        let denominator = max(params.far - z * (params.far - params.near), 1.0e-6);
+        return (params.near * params.far) / denominator;
+    }
+    return params.near + z * (params.far - params.near);
+}
+
+fn pixel_from_uv(uv: vec2<f32>) -> vec2<i32> {
+    let size = vec2<i32>(params.full_size);
+    return clamp(vec2<i32>(uv * params.full_size), vec2<i32>(0), size - vec2<i32>(1));
+}
+
+fn load_scene_color(pixel: vec2<i32>) -> vec4<f32> {
+    let size = vec2<i32>(params.full_size);
+    let coordinate = clamp(pixel, vec2<i32>(0), size - vec2<i32>(1));
+    return textureLoad(scene_color_texture, coordinate, 0);
+}
+
+fn sample_scene_color(uv: vec2<f32>) -> vec3<f32> {
+    let coordinate = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * params.full_size
+        - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(coordinate));
+    let fraction = fract(coordinate);
+    let c00 = load_scene_color(base);
+    let c10 = load_scene_color(base + vec2<i32>(1, 0));
+    let c01 = load_scene_color(base + vec2<i32>(0, 1));
+    let c11 = load_scene_color(base + vec2<i32>(1, 1));
+    return mix(
+        mix(c00, c10, fraction.x),
+        mix(c01, c11, fraction.x),
+        fraction.y,
+    ).rgb;
+}
+
+fn world_position_from(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
+    let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) / params.full_size;
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let view_position_h = camera.perspective_projection_invert * vec4<f32>(ndc, depth, 1.0);
+    let view_position = view_position_h.xyz / view_position_h.w;
+    let world_offset = (camera.view_projection_transposed * vec4<f32>(view_position, 0.0)).xyz;
+    return camera.position.xyz + world_offset;
+}
+
+/// Projects one marched point and compares it with the depth buffer.
+fn trace_point(position: vec3<f32>) -> RaySample {
+    var out: RaySample;
+    out.valid = false;
+    out.hit = false;
+    out.uv = vec2<f32>(0.0);
+    out.ray_depth = 0.0;
+    out.surface_depth = 0.0;
+
+    let clip = camera.perspective_view_projection_matrix * vec4<f32>(position, 1.0);
+    if (clip.w <= 0.0) {
+        return out;
+    }
+
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        return out;
+    }
+    out.valid = true;
+    out.uv = uv;
+
+    let ray_depth = select(
+        linearize_depth(ndc.z),
+        clip.w,
+        params.is_perspective > 0.5,
+    );
+    out.ray_depth = ray_depth;
+
+    let pixel = pixel_from_uv(uv);
+    let sampled = textureLoad(depth_texture, pixel, 0);
+    if (sampled >= 1.0) {
+        // No geometry along that pixel; fall back to the environment instead of
+        // treating the sky as a screen-space hit.
+        return out;
+    }
+
+    let surface_depth = linearize_depth(sampled);
+    out.surface_depth = surface_depth;
+    out.hit = ray_depth > surface_depth + 1.0e-4
+        && ray_depth - surface_depth <= params.thickness;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let half_uv = in.position.xy / params.half_size;
+    let pixel = pixel_from_uv(half_uv);
+    let depth = textureLoad(depth_texture, pixel, 0);
+    if (depth >= 1.0) {
+        return vec4<f32>(0.0);
+    }
+
+    // Deferred coverage mask: forward-only pixels keep their own lighting and
+    // must not receive a reflection delta.
+    if (textureLoad(gbuffer_emissive, pixel, 0).a < 0.5) {
+        return vec4<f32>(0.0);
+    }
+
+    let albedo_ao = textureLoad(gbuffer_albedo, pixel, 0);
+    let normal_material = textureLoad(gbuffer_normal_material, pixel, 0);
+
+    var pbr: PBRData;
+    pbr.albedo = albedo_ao.rgb;
+    pbr.alpha = 1.0;
+    pbr.metallic = normal_material.w;
+    pbr.roughness = normal_material.z;
+    pbr.occlusion = albedo_ao.a;
+    pbr.emissive = vec3<f32>(0.0);
+    pbr.ibl_diffuse = vec3<f32>(0.0);
+    pbr.N = octahedral_decode(normal_material.xy);
+    let surface_position = world_position_from(pixel, depth);
+    pbr.V = normalize(camera.position.xyz - surface_position);
+    pbr.NdotV = clamp(dot(pbr.N, pbr.V), 0.0, 1.0);
+
+    if (pbr.roughness >= params.roughness_fade_end || params.intensity <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    // The environment specular term this pixel received during deferred
+    // lighting. The same helper computes the replacement after the march, so
+    // the delta is exactly the reflection change.
+    let reflection_direction = normalize(reflect(-pbr.V, pbr.N));
+    let specular_mip_count = textureNumLevels(specular_env_map);
+    let specular_mip = pbr.roughness * pbr.roughness * f32(specular_mip_count - 1u);
+    pbr.ibl_specular = textureSampleLevel(
+        specular_env_map,
+        specular_sampler,
+        reflection_direction,
+        specular_mip,
+    ).rgb;
+    pbr.brdf_lut = textureSampleLevel(
+        ibl_brdf_lut_texture,
+        ibl_brdf_lut_sampler,
+        vec2<f32>(
+            max(pbr.NdotV, 0.0001),
+            clamp(pbr.roughness, 0.0001, 1.0),
+        ),
+        0.0,
+    ).rg;
+    let environment_specular = calculate_specular_ibl(pbr);
+
+    let view_depth = linearize_depth(depth);
+    var position = surface_position + pbr.N * max(0.02, view_depth * 0.002);
+    var previous = position;
+    var traveled = 0.0;
+    var step_length = clamp(view_depth * 0.02, 0.05, 1.0);
+    var hit: RaySample;
+    var crossing_hit = false;
+
+    for (var step: u32 = 0u; step < params.max_steps; step = step + 1u) {
+        previous = position;
+        position = position + reflection_direction * step_length;
+        traveled = traveled + step_length;
+        if (traveled >= params.max_distance) {
+            break;
+        }
+
+        let ray = trace_point(position);
+        if (!ray.valid) {
+            break;
+        }
+        if (ray.hit) {
+            hit = ray;
+            break;
+        }
+        if (ray.ray_depth > ray.surface_depth) {
+            // The ray crossed behind a surface between the previous and this
+            // sample. Bisect the crossing so a coarse step cannot miss a hit
+            // and reflections cannot leak through occluders.
+            var crossing_low = previous;
+            var crossing_high = position;
+            for (var refine: u32 = 0u; refine < params.refine_steps; refine = refine + 1u) {
+                let middle = (crossing_low + crossing_high) * 0.5;
+                let probe = trace_point(middle);
+                if (probe.valid && probe.ray_depth > probe.surface_depth) {
+                    crossing_high = middle;
+                } else {
+                    crossing_low = middle;
+                }
+            }
+            let crossing = trace_point(crossing_high);
+            if (crossing.hit) {
+                hit = crossing;
+                crossing_hit = true;
+            }
+            break;
+        }
+
+        step_length = step_length * 1.18;
+    }
+
+    if (!hit.hit) {
+        return vec4<f32>(0.0);
+    }
+
+    var hit_uv = hit.uv;
+    if (!crossing_hit) {
+        // Refine a direct hit between the last outside sample and the first
+        // inside one.
+        var low = previous;
+        var high = position;
+        for (var refine: u32 = 0u; refine < params.refine_steps; refine = refine + 1u) {
+            let middle = (low + high) * 0.5;
+            let ray = trace_point(middle);
+            if (ray.hit) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        let refined = trace_point(high);
+        if (refined.valid) {
+            hit_uv = refined.uv;
+        }
+    }
+
+    // Fade only in the outer two percent of the screen. A stronger border fade
+    // drops the floor/wall reflections that legitimately land near the edge of
+    // the view.
+    let edge_x = smoothstep(0.0, 0.02, hit_uv.x) * (1.0 - smoothstep(0.98, 1.0, hit_uv.x));
+    let edge_y = smoothstep(0.0, 0.02, hit_uv.y) * (1.0 - smoothstep(0.98, 1.0, hit_uv.y));
+    let distance_fade = 1.0 - smoothstep(
+        params.max_distance * 0.75,
+        params.max_distance,
+        traveled,
+    );
+    let roughness_fade = 1.0 - smoothstep(
+        params.roughness_fade_start,
+        params.roughness_fade_end,
+        pbr.roughness,
+    );
+    let weight = clamp(
+        edge_x * edge_y * distance_fade * roughness_fade * params.intensity,
+        0.0,
+        1.0,
+    );
+    if (weight <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    pbr.ibl_specular = sample_scene_color(hit_uv);
+    let reflected_specular = calculate_specular_ibl(pbr);
+    var delta = (reflected_specular - environment_specular)
+        * pbr.occlusion
+        * AMBIENT_INTENSITY
+        * weight;
+
+    // Never subtract more light than the pixel already has.
+    let own_color = load_scene_color(pixel).rgb;
+    delta = max(delta, -own_color);
+
+    return vec4<f32>(delta, weight);
+}

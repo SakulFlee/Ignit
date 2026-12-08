@@ -24,6 +24,7 @@ use crate::debug_view::{DebugView, DebugViewRenderer};
 use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
+use crate::reflection::{ReflectionParams, ReflectionRenderer};
 use crate::scene::RenderScene;
 use crate::smaa::{SmaaQuality, SmaaTarget};
 use crate::taa::TaaTarget;
@@ -92,6 +93,8 @@ enum ScenePass {
     Gbuffer,
     LightCulling,
     DeferredLighting,
+    Reflections,
+    ReflectionComposite,
     ClearDepth,
     Models,
     Transparent,
@@ -155,6 +158,8 @@ const RES_VOLUMETRIC: ResourceId = ResourceId::new(10);
 const RES_BLOOM: ResourceId = ResourceId::new(11);
 const RES_GLARE: ResourceId = ResourceId::new(12);
 const RES_TAA: ResourceId = ResourceId::new(13);
+const RES_REFLECTION_RAW: ResourceId = ResourceId::new(14);
+const RES_SCENE_COLOR_COMPOSITE: ResourceId = ResourceId::new(15);
 
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
@@ -187,6 +192,7 @@ fn add_scene_passes(
     has_volumetrics: bool,
     has_bloom: bool,
     has_glare: bool,
+    has_reflections: bool,
 ) {
     graph.add_pass(ScenePass::Shadow, "shadow", &[], &[RES_SHADOW_MAPS]);
     graph.add_pass(
@@ -231,12 +237,38 @@ fn add_scene_passes(
         graph.add_pass(ScenePass::ClearDepth, "clear-depth", &[], &[RES_DEPTH]);
     }
 
+    // Reflections need the deferred G-buffer, so they only run on the deferred
+    // path. The composite writes a separate HDR target that the remaining
+    // passes consume, which keeps scene color readable while it is sampled and
+    // avoids relying on signed blending into an unsigned HDR format.
+    let has_reflections = has_reflections && has_deferred;
+    let color_resource = if has_reflections {
+        RES_SCENE_COLOR_COMPOSITE
+    } else {
+        RES_SCENE_COLOR
+    };
+
+    if has_reflections {
+        graph.add_pass(
+            ScenePass::Reflections,
+            "reflections",
+            &[RES_SCENE_COLOR, RES_DEPTH, RES_GBUFFER, RES_WORLD],
+            &[RES_REFLECTION_RAW],
+        );
+        graph.add_pass(
+            ScenePass::ReflectionComposite,
+            "reflection-composite",
+            &[RES_REFLECTION_RAW, RES_SCENE_COLOR, RES_DEPTH],
+            &[RES_SCENE_COLOR_COMPOSITE],
+        );
+    }
+
     if has_forward_opaque {
         graph.add_pass(
             ScenePass::Models,
             "models",
             &[RES_DEPTH, RES_SHADOW_MAPS, RES_ENVIRONMENT, RES_WORLD],
-            &[RES_SCENE_COLOR, RES_DEPTH],
+            &[color_resource, RES_DEPTH],
         );
     }
 
@@ -245,18 +277,18 @@ fn add_scene_passes(
             ScenePass::Transparent,
             "transparent",
             &[
-                RES_SCENE_COLOR,
+                color_resource,
                 RES_DEPTH,
                 RES_SHADOW_MAPS,
                 RES_ENVIRONMENT,
                 RES_WORLD,
             ],
-            &[RES_SCENE_COLOR],
+            &[color_resource],
         );
     }
 
     if has_bloom {
-        graph.add_pass(ScenePass::Bloom, "bloom", &[RES_SCENE_COLOR], &[RES_BLOOM]);
+        graph.add_pass(ScenePass::Bloom, "bloom", &[color_resource], &[RES_BLOOM]);
     }
 
     if has_glare {
@@ -279,7 +311,7 @@ fn add_scene_passes(
         graph.add_pass(
             ScenePass::Taa,
             "taa",
-            &[RES_SCENE_COLOR, RES_DEPTH],
+            &[color_resource, RES_DEPTH],
             &[RES_TAA],
         );
     }
@@ -291,7 +323,7 @@ fn add_scene_passes(
     let tonemap_color = match anti_aliasing {
         // TAA resolves into its own history texture before tonemapping.
         AntiAliasing::Taa => RES_TAA,
-        AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => RES_SCENE_COLOR,
+        AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => color_resource,
     };
     let mut tonemap_inputs = vec![tonemap_color, RES_DEPTH];
     if has_volumetrics {
@@ -679,7 +711,10 @@ pub struct Renderer {
     deferred_lighting: DeferredLighting,
     light_culling: LightCulling,
     volumetric: VolumetricRenderer,
+    reflection: ReflectionRenderer,
     deferred_enabled: bool,
+    reflections_enabled: bool,
+    reflection_intensity: f32,
     shadow_renderer: Option<ShadowRenderer>,
     fallbacks: RendererFallbacks,
     world_bind_group_cache: Option<CachedWorldBindGroup>,
@@ -921,6 +956,23 @@ impl Renderer {
         self.deferred_enabled
     }
 
+    /// Enable screen-space reflections for deferred opaque surfaces.
+    ///
+    /// Reflections need the deferred G-buffer, so forward-only frames ignore
+    /// the toggle. `intensity` scales the reflection contribution; `1.0`
+    /// replaces the environment reflection completely where a ray hits.
+    pub fn set_reflections(&mut self, enabled: bool, intensity: f32) {
+        self.reflections_enabled = enabled;
+        self.reflection_intensity = intensity.max(0.0);
+        if !enabled {
+            self.reflection.clear_cache();
+        }
+    }
+
+    pub fn reflections(&self) -> (bool, f32) {
+        (self.reflections_enabled, self.reflection_intensity)
+    }
+
     /// Human-readable frame-graph dump for debug overlays and logs.
     pub fn render_graph_debug_dump(&self) -> String {
         self.render_graph.debug_dump()
@@ -933,10 +985,11 @@ impl Renderer {
 }
 
 // 0=shadow start, 1=after shadow, 2=after sky, 3=after G-buffer,
-// 4=after light culling, 5=after deferred lighting, 6=after forward models,
-// 7=after the transparent pass, 8=after volumetric inject, 9=after volumetric
-// accumulate, 10=after volumetric integrate, 11=after volumetric composite
-// (folded into tonemap), 12=after tonemap, 13=after AA.
+// 4=after light culling, 5=after deferred lighting, 6=after reflections,
+// 7=after forward models, 8=after the transparent pass, 9=after volumetric
+// inject, 10=after volumetric accumulate, 11=after volumetric integrate,
+// 12=after volumetric composite (folded into tonemap), 13=after tonemap,
+// 14=after AA.
 //
 // Every index is written once per frame by `TimestampWrites`, even when the
 // pass that owns it is skipped.
@@ -1001,6 +1054,11 @@ impl Renderer {
             &fallbacks.world_bind_group_layout,
         );
         let volumetric = VolumetricRenderer::new(device, queue, &fallbacks.world_bind_group_layout);
+        let reflection = ReflectionRenderer::new(
+            device,
+            scene_color_format,
+            &fallbacks.world_bind_group_layout,
+        );
 
         Self {
             surface_texture_format,
@@ -1037,7 +1095,10 @@ impl Renderer {
             deferred_lighting,
             light_culling,
             volumetric,
+            reflection,
             deferred_enabled: true,
+            reflections_enabled: false,
+            reflection_intensity: 1.0,
             shadow_renderer: None,
             fallbacks,
             world_bind_group_cache: None,
@@ -1777,6 +1838,74 @@ impl Renderer {
             self.light_culling.ensure(device, queue, self.resolution);
         }
 
+        // Screen-space reflections need the deferred G-buffer. They run after
+        // deferred lighting and before forward opaque geometry so a later draw
+        // can still cover a reflection.
+        let has_reflections =
+            has_deferred && self.reflections_enabled && self.reflection_intensity > 0.0;
+        if !has_reflections {
+            self.reflection.clear_cache();
+        }
+        let (camera_near, camera_far, camera_is_perspective) = scene
+            .camera
+            .as_ref()
+            .map(|camera| {
+                (
+                    camera.near,
+                    camera.far,
+                    camera.perspective_view_projection.w.w.abs() < 0.5,
+                )
+            })
+            .unwrap_or_else(|| {
+                let view_projection = self.fallbacks.camera.perspective_view_projection_matrix();
+                (
+                    self.fallbacks.camera.near(),
+                    self.fallbacks.camera.far(),
+                    view_projection.w.w.abs() < 0.5,
+                )
+            });
+        if has_reflections {
+            self.reflection.update_params(
+                queue,
+                ReflectionParams::new(
+                    [self.resolution.x, self.resolution.y],
+                    camera_near,
+                    camera_far,
+                    camera_is_perspective,
+                    self.reflection_intensity,
+                ),
+            );
+        }
+
+        let reflection_half_resolution = Vector2::new(
+            self.resolution.x.max(1).div_ceil(2),
+            self.resolution.y.max(1).div_ceil(2),
+        );
+        let reflection_raw = has_reflections.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    reflection_half_resolution,
+                    TextureFormat::Rgba16Float,
+                    "Ignit::ReflectionRaw",
+                ),
+            )
+        });
+        let scene_color_composite = has_reflections.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    self.resolution,
+                    self.scene_color_format,
+                    "Ignit::SceneColorComposite",
+                ),
+            )
+        });
+        let color_view: &TextureView = scene_color_composite
+            .as_ref()
+            .map(|target| &target.view)
+            .unwrap_or(&scene_color.view);
+
         let volumetrics = scene.volumetrics.filter(|settings| settings.enabled);
         let has_volumetrics = volumetrics.is_some();
         if !has_volumetrics {
@@ -1868,6 +1997,7 @@ impl Renderer {
             has_volumetrics,
             has_bloom,
             has_glare,
+            has_reflections,
         );
         if self.debug_view != DebugView::Off {
             graph.add_pass(ScenePass::DebugView, "debug-view", &[], &[]);
@@ -1994,13 +2124,45 @@ impl Renderer {
                         }
                         timestamps.write_until(context.encoder, 5);
                     }
+                    ScenePass::Reflections => {
+                        if let (Some(bind_group), Some(gbuffer), Some(raw)) = (
+                            world_bind_group.as_ref(),
+                            gbuffer.as_ref(),
+                            reflection_raw.as_ref(),
+                        ) {
+                            self.reflection.record_trace(
+                                context.device,
+                                context.encoder,
+                                bind_group,
+                                &scene_color.view,
+                                &depth.view,
+                                [&gbuffer[0].view, &gbuffer[1].view, &gbuffer[2].view],
+                                &raw.view,
+                            );
+                        }
+                    }
+                    ScenePass::ReflectionComposite => {
+                        if let (Some(raw), Some(composite)) =
+                            (reflection_raw.as_ref(), scene_color_composite.as_ref())
+                        {
+                            self.reflection.record_composite(
+                                context.device,
+                                context.encoder,
+                                &raw.view,
+                                &scene_color.view,
+                                &depth.view,
+                                &composite.view,
+                            );
+                        }
+                        timestamps.write_until(context.encoder, 6);
+                    }
                     ScenePass::ClearDepth => {
                         self.clear_depth(context.encoder, &depth.view);
                     }
                     ScenePass::Models => {
                         // Forward-only and otherwise skipped passes close their
                         // slots here so the model stage starts on time.
-                        timestamps.write_until(context.encoder, 5);
+                        timestamps.write_until(context.encoder, 6);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             let draw = if has_deferred {
                                 ModelDraw::ForwardOpaque
@@ -2009,7 +2171,7 @@ impl Renderer {
                             };
                             self.render_models(
                                 &scene.models,
-                                &scene_color.view,
+                                color_view,
                                 bind_group,
                                 context.encoder,
                                 cull,
@@ -2018,16 +2180,16 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        timestamps.write_until(context.encoder, 6);
+                        timestamps.write_until(context.encoder, 7);
                     }
                     ScenePass::Transparent => {
                         // Close the forward-model section if that pass was
                         // skipped, so transparency is not attributed to it.
-                        timestamps.write_until(context.encoder, 6);
+                        timestamps.write_until(context.encoder, 7);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             self.render_models(
                                 &scene.models,
-                                &scene_color.view,
+                                color_view,
                                 bind_group,
                                 context.encoder,
                                 cull,
@@ -2036,7 +2198,7 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        timestamps.write_until(context.encoder, 7);
+                        timestamps.write_until(context.encoder, 8);
                     }
                     ScenePass::Bloom => {
                         if let Some(targets) = bloom_targets.as_ref() {
@@ -2045,7 +2207,7 @@ impl Renderer {
                             self.tonemap.record_bloom(
                                 context.device,
                                 context.encoder,
-                                &scene_color.view,
+                                color_view,
                                 &views,
                             );
                         }
@@ -2062,7 +2224,7 @@ impl Renderer {
                     }
                     ScenePass::VolumetricInject => {
                         // Close the transparent section if that pass was skipped.
-                        timestamps.write_until(context.encoder, 7);
+                        timestamps.write_until(context.encoder, 8);
                         if let (Some(bind_group), Some(targets)) =
                             (world_bind_group.as_ref(), volumetric_targets.as_ref())
                         {
@@ -2072,7 +2234,7 @@ impl Renderer {
                                 bind_group,
                                 &targets.view,
                             );
-                            timestamps.write_until(context.encoder, 8);
+                            timestamps.write_until(context.encoder, 9);
                             volumetric_accumulated = self.volumetric.record_accumulate(
                                 context.device,
                                 context.queue,
@@ -2080,7 +2242,7 @@ impl Renderer {
                                 bind_group,
                                 &targets.view,
                             );
-                            timestamps.write_until(context.encoder, 9);
+                            timestamps.write_until(context.encoder, 10);
                             let source = volumetric_accumulated.as_ref().unwrap_or(&targets.view);
                             volumetric_integrated = Some(self.volumetric.record_integrate(
                                 context.device,
@@ -2088,19 +2250,19 @@ impl Renderer {
                                 context.encoder,
                                 source,
                             ));
-                            timestamps.write_until(context.encoder, 10);
+                            timestamps.write_until(context.encoder, 11);
                             // The composite moved into tonemap; keep the
                             // query slot so stage history stays aligned.
-                            timestamps.write_until(context.encoder, 11);
+                            timestamps.write_until(context.encoder, 12);
                         } else {
                             // No volumetric targets this frame; close the slots
                             // at the pass boundary.
-                            timestamps.write_until(context.encoder, 11);
+                            timestamps.write_until(context.encoder, 12);
                         }
                     }
                     ScenePass::Tonemap => {
                         // Close the volumetric slots if that pass was skipped.
-                        timestamps.write_until(context.encoder, 11);
+                        timestamps.write_until(context.encoder, 12);
                         let tonemap_target = match self.anti_aliasing {
                             AntiAliasing::Off | AntiAliasing::Taa => target_view,
                             AntiAliasing::Fxaa => post_ldr
@@ -2110,11 +2272,9 @@ impl Renderer {
                             AntiAliasing::Smaa => smaa_view.as_ref().expect("SMAA target view"),
                         };
                         let tonemap_color = match self.anti_aliasing {
-                            AntiAliasing::Taa => {
-                                taa_output_view.as_ref().unwrap_or(&scene_color.view)
-                            }
+                            AntiAliasing::Taa => taa_output_view.as_ref().unwrap_or(color_view),
                             AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => {
-                                &scene_color.view
+                                color_view
                             }
                         };
                         let composite = if matches!(
@@ -2144,17 +2304,12 @@ impl Renderer {
                         if matches!(self.anti_aliasing, AntiAliasing::Off | AntiAliasing::Taa) {
                             // TAA runs before tonemap, so its cost is folded
                             // into the tonemap stage; close the AA slot here.
-                            timestamps.write_until(context.encoder, 13);
+                            timestamps.write_until(context.encoder, 14);
                         }
                     }
                     ScenePass::Taa => {
                         if let Some(taa) = taa.as_mut() {
-                            taa.record(
-                                context.device,
-                                context.encoder,
-                                &scene_color.view,
-                                &depth.view,
-                            );
+                            taa.record(context.device, context.encoder, color_view, &depth.view);
                         }
                     }
                     ScenePass::Fxaa => {
@@ -2167,40 +2322,44 @@ impl Renderer {
                                 self.surface_composite(),
                             );
                         }
-                        timestamps.write_until(context.encoder, 13);
+                        timestamps.write_until(context.encoder, 14);
                     }
                     ScenePass::Smaa => {
                         if let Some(smaa) = smaa.as_ref() {
                             smaa.record(context.encoder, target_view, self.surface_composite());
                         }
-                        timestamps.write_until(context.encoder, 13);
+                        timestamps.write_until(context.encoder, 14);
                     }
                     ScenePass::DebugView => {
                         let source = match self.debug_view {
                             DebugView::Off => None,
-                            DebugView::SceneColor => Some((&scene_color.view, false)),
+                            DebugView::SceneColor => Some((color_view, false)),
                             DebugView::Depth => Some((&depth.view, true)),
                             DebugView::GbufferAlbedo => gbuffer
                                 .as_ref()
                                 .map(|gbuffer| (&gbuffer[0].view, false))
-                                .or(Some((&scene_color.view, false))),
+                                .or(Some((color_view, false))),
                             DebugView::GbufferNormal => gbuffer
                                 .as_ref()
                                 .map(|gbuffer| (&gbuffer[1].view, false))
-                                .or(Some((&scene_color.view, false))),
+                                .or(Some((color_view, false))),
                             DebugView::GbufferMaterial => gbuffer
                                 .as_ref()
                                 .map(|gbuffer| (&gbuffer[2].view, false))
-                                .or(Some((&scene_color.view, false))),
+                                .or(Some((color_view, false))),
                             DebugView::Bloom => bloom_targets
                                 .as_ref()
                                 .and_then(|targets| targets.first())
                                 .map(|target| (&target.view, false))
-                                .or(Some((&scene_color.view, false))),
+                                .or(Some((color_view, false))),
                             DebugView::Glare => glare_target
                                 .as_ref()
                                 .map(|target| (&target.view, false))
-                                .or(Some((&scene_color.view, false))),
+                                .or(Some((color_view, false))),
+                            DebugView::Reflections => reflection_raw
+                                .as_ref()
+                                .map(|raw| (&raw.view, false))
+                                .or(Some((color_view, false))),
                             DebugView::ShadowMap => self
                                 .shadow_renderer
                                 .as_ref()
@@ -2262,6 +2421,8 @@ impl Renderer {
                                 is_depth,
                                 [self.surface_resolution.x, self.surface_resolution.y],
                                 uv_scale,
+                                self.debug_view == DebugView::Reflections
+                                    && reflection_raw.is_some(),
                                 self.surface_composite(),
                             );
                         }
@@ -2316,6 +2477,8 @@ impl Renderer {
                 ScenePass::Gbuffer
                 | ScenePass::LightCulling
                 | ScenePass::DeferredLighting
+                | ScenePass::Reflections
+                | ScenePass::ReflectionComposite
                 | ScenePass::Models => {
                     models_ms += ms(timing.cpu);
                 }
@@ -2832,6 +2995,29 @@ mod tests {
         has_bloom: bool,
         has_glare: bool,
     ) -> Vec<&'static str> {
+        graph_order_with_reflections(
+            anti_aliasing,
+            has_deferred,
+            has_forward_opaque,
+            has_transparent,
+            has_volumetrics,
+            has_bloom,
+            has_glare,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn graph_order_with_reflections(
+        anti_aliasing: AntiAliasing,
+        has_deferred: bool,
+        has_forward_opaque: bool,
+        has_transparent: bool,
+        has_volumetrics: bool,
+        has_bloom: bool,
+        has_glare: bool,
+        has_reflections: bool,
+    ) -> Vec<&'static str> {
         let mut graph = RenderGraph::new();
         add_scene_passes(
             &mut graph,
@@ -2842,6 +3028,7 @@ mod tests {
             has_volumetrics,
             has_bloom,
             has_glare,
+            has_reflections,
         );
         graph.compile().unwrap();
         graph
@@ -3037,6 +3224,51 @@ mod tests {
                 "tonemap"
             ]
         );
+    }
+
+    #[test]
+    fn scene_graph_runs_reflections_after_deferred_before_forward() {
+        assert_eq!(
+            graph_order_with_reflections(
+                AntiAliasing::Off,
+                true,
+                true,
+                true,
+                false,
+                false,
+                false,
+                true
+            ),
+            [
+                "shadow",
+                "prepare-world",
+                "sky",
+                "gbuffer",
+                "light-culling",
+                "deferred-lighting",
+                "reflections",
+                "reflection-composite",
+                "models",
+                "transparent",
+                "tonemap"
+            ]
+        );
+    }
+
+    #[test]
+    fn scene_graph_skips_reflections_without_deferred() {
+        let order = graph_order_with_reflections(
+            AntiAliasing::Off,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        assert!(!order.contains(&"reflections"));
+        assert!(!order.contains(&"reflection-composite"));
     }
 
     #[test]

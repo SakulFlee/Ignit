@@ -2,6 +2,7 @@ mod debug_view;
 mod deferred;
 mod fxaa;
 mod light_culling;
+mod reflection;
 mod renderer;
 mod renderer_2d;
 mod renderer_text;
