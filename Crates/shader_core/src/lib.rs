@@ -53,7 +53,7 @@ pub trait ShaderDescriptor {
     }
 
     fn stages(&self) -> ShaderStages {
-        ShaderStages::all()
+        ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE
     }
 
     fn shader_module(&self, device: &Device) -> Result<ShaderModule, ShaderError> {

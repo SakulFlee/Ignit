@@ -474,7 +474,7 @@ impl Texture {
             TextureFormat::Bc5RgUnorm | TextureFormat::Bc5RgSnorm
         ) {
             TextureDescriptor::uniform_rgba_value(0.5, 0.5, 1.0, 1.0, false)
-        } else if format.is_srgb() {
+        } else if format.has_srgb_suffix() {
             TextureDescriptor::uniform_rgba_white(true)
         } else {
             TextureDescriptor::uniform_rgba_white(false)
@@ -506,6 +506,7 @@ impl Texture {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::Cube),
         });
 
         let view = texture.create_view(&TextureViewDescriptor {
@@ -744,6 +745,7 @@ impl Texture {
             format,
             usage: usages | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&TextureViewDescriptor::default());
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -848,6 +850,7 @@ impl Texture {
             dimension: texture_dimension,
             usage: usages,
             view_formats: &[],
+            texture_binding_view_dimension: Some(texture_view_dimension),
         };
         let texture = device.create_texture(&texture_descriptor);
 
@@ -994,6 +997,7 @@ impl Texture {
                 format: TextureFormat::Depth32Float,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             &TextureViewDescriptor::default(),
             &SamplerDescriptor {
@@ -1584,6 +1588,7 @@ mod tests {
             format: TextureFormat::Bc1RgbaUnormSrgb,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let texture = Texture::from_descriptors_and_data(
             &texture_descriptor,
