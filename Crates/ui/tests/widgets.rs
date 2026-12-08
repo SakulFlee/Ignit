@@ -2124,3 +2124,76 @@ fn clicking_the_dock_lock_pins_a_floating_window() {
             .is_locked(&"dock_window".into())
     );
 }
+
+#[test]
+fn dropdown_flips_up_and_scrolls_when_space_runs_out() {
+    let mut world = World::new();
+    init(&mut world);
+    let options = (0..10).map(|index| format!("option {index}")).collect();
+    let mut root = UiDocumentNode::new("flip_root")
+        .layout(UiLayout::column().size(400.0, 200.0).padding(20.0).gap(8.0))
+        .child(UiDocumentNode::new("spacer").layout(UiLayout::default().height(100.0)))
+        .child(
+            UiDocumentNode::new("flip_dropdown")
+                .layout(UiLayout::default().size(240.0, 38.0))
+                .widget(UiWidgetSpec::Dropdown {
+                    options,
+                    selected: 0,
+                    open: false,
+                })
+                .focusable(),
+        );
+    root.view = Some(UiView::new(400.0, 200.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let dropdown = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"flip_dropdown".into())
+        .unwrap();
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let closed = rect(&world, dropdown);
+
+    // Open the dropdown with a click on its header.
+    let pointer = UiPoint::new(closed.rect.x + 5.0, closed.rect.y + 5.0);
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut input = world.get_resource::<UiInputState>().unwrap().clone();
+    input.primary_down = false;
+    input.primary_pressed = false;
+    input.primary_released = true;
+    world.insert_resource(input);
+    update(&mut world, &mut text);
+    update(&mut world, &mut text);
+
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(dropdown.index).cloned())
+        .expect("dropdown widget");
+    assert!(widget.dropdown_up, "the list must flip above the header");
+    assert_eq!(widget.dropdown_visible, 5);
+    let open = rect(&world, dropdown);
+    assert!(open.rect.y < closed.rect.y, "the node shifted upward");
+    assert!(open.rect.y >= 0.0);
+    assert!(open.rect.y + open.rect.height <= 200.0);
+
+    // The wheel scrolls the open list instead of the surrounding view.
+    world.insert_resource(UiInputState {
+        pointer,
+        wheel: UiPoint::new(0.0, 24.0),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(dropdown.index).cloned())
+        .expect("dropdown widget");
+    assert_eq!(widget.dropdown_scroll, 1);
+    assert_eq!(rect(&world, dropdown).rect.y, open.rect.y);
+}

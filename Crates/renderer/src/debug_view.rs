@@ -24,7 +24,7 @@ use wgpu::{
 /// Tiles per atlas row.
 pub const DEBUG_VIEW_COLUMNS: u32 = 4;
 /// Atlas rows.
-pub const DEBUG_VIEW_ROWS: u32 = 4;
+pub const DEBUG_VIEW_ROWS: u32 = 5;
 /// Per-tile width in pixels.
 pub const DEBUG_VIEW_TILE_WIDTH: u32 = 256;
 /// Per-tile height in pixels.
@@ -57,6 +57,7 @@ pub enum DebugView {
     TaaHistory,
     SmaaEdges,
     SmaaBlend,
+    FxaaInput,
 }
 
 /// One displayable colour channel.
@@ -136,7 +137,7 @@ impl Default for DebugChannels {
 
 impl DebugView {
     /// Every selectable value, including [`Self::Off`].
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Off,
         Self::SceneColor,
         Self::Depth,
@@ -154,10 +155,11 @@ impl DebugView {
         Self::TaaHistory,
         Self::SmaaEdges,
         Self::SmaaBlend,
+        Self::FxaaInput,
     ];
 
     /// Stages drawn in the pipeline overview, in tile order.
-    pub const TILES: [Self; 16] = [
+    pub const TILES: [Self; 17] = [
         Self::SceneColor,
         Self::Depth,
         Self::GbufferAlbedo,
@@ -174,6 +176,7 @@ impl DebugView {
         Self::TaaHistory,
         Self::SmaaEdges,
         Self::SmaaBlend,
+        Self::FxaaInput,
     ];
 
     pub fn label(self) -> &'static str {
@@ -195,6 +198,7 @@ impl DebugView {
             Self::TaaHistory => "TAA history",
             Self::SmaaEdges => "SMAA edges",
             Self::SmaaBlend => "SMAA blend",
+            Self::FxaaInput => "FXAA input",
         }
     }
 
@@ -207,6 +211,7 @@ impl DebugView {
             Self::GbufferEmissive => "Emissive",
             Self::PointShadowMap => "Point shadow",
             Self::SmaaBlend => "SMAA blend",
+            Self::FxaaInput => "FXAA input",
             _ => self.label(),
         }
     }
@@ -226,6 +231,7 @@ impl DebugView {
                 | Self::GbufferEmissive
                 | Self::TaaColor
                 | Self::TaaHistory
+                | Self::FxaaInput
         )
     }
 

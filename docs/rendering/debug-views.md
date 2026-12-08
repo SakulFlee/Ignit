@@ -35,15 +35,17 @@ from the extra presentation pass.
 | TAA history | The previous frame's resolved TAA output, used for reprojection |
 | SMAA edges | SMAA edge-detection mask |
 | SMAA blend | SMAA blending weights |
+| FXAA input | The LDR tonemapped image fed to FXAA |
 
-Stages that depend on a disabled feature are drawn as empty tiles and listed
-under **Unavailable** in the Pipeline panel:
+Stages that depend on a disabled feature are hidden from the grid, and a
+fullscreen view of a stage that becomes unavailable is cleared:
 
 - G-buffer and light-grid stages need deferred rendering.
 - Bloom and glare need bloom enabled; glare also needs light glare.
 - Volumetrics need a `VolumetricSettings` resource with `enabled = true`.
 - Shadow stages need shadow layers or cube faces.
-- TAA and SMAA stages need the matching anti-aliasing mode.
+- TAA, SMAA, and FXAA stages need the matching anti-aliasing mode. FXAA has no
+  intermediate buffer of its own, so the stage shows its LDR input.
 
 The light-grid and froxel tiles are synthesized visualisations, not raw
 texture readbacks: the light grid maps per-tile light counts to a heat ramp,

@@ -144,12 +144,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         (settings.debug_point_face as usize).min(face_count - 1),
     ));
 
-    content = content.child(heading("Status"));
-    content = content.child(note_with_id(
-        "debug_pipeline_status",
-        &status_text(world, &settings),
-    ));
-
     UiDocumentNode::new(WINDOW_ID)
         .layout(
             UiLayout::column()
@@ -335,6 +329,10 @@ pub(super) fn refresh(world: &mut World) {
 
     sync_grid(world);
 
+    let selected = settings.debug_view;
+    if selected != DebugView::Off && !stage_available(world, &settings, selected) {
+        crate::handle_debug_message_world(DebugMessage::SetDebugView(DebugView::Off), world);
+    }
     let gpu_ms = {
         let timings = world.get_resource::<FrameTimings>();
         DebugView::TILES
@@ -353,18 +351,17 @@ pub(super) fn refresh(world: &mut World) {
     };
     for (index, stage) in DebugView::TILES.iter().enumerate() {
         let available = stage_available(world, &settings, *stage);
-        set_tile_state(world, index, available, *stage == settings.debug_view);
+        super::set_visible_by_id(world, &format!("debug_pipeline_tile_{index}"), available);
+        if !available {
+            continue;
+        }
+        set_tile_selected(world, index, *stage == settings.debug_view);
         let label = match gpu_ms[index] {
             Some(ms) => format!("{} {ms:.2} ms", stage.short_label()),
             None => stage.short_label().to_string(),
         };
         super::set_text(world, &format!("debug_pipeline_tile_{index}_label"), label);
     }
-    super::set_text(
-        world,
-        "debug_pipeline_status",
-        status_text(world, &settings),
-    );
 }
 
 fn tile(stage: DebugView, index: usize) -> UiDocumentNode {
@@ -554,20 +551,7 @@ fn set_layout_height(world: &mut World, id: &str, height: f32) {
 }
 
 /// Dims unavailable stages and outlines the fullscreen selection.
-fn set_tile_state(world: &mut World, index: usize, available: bool, selected: bool) {
-    let id = format!("debug_pipeline_tile_{index}_image");
-    if let Some(entity) = find(world, &id) {
-        let current = world
-            .get_component_store::<UiStyle>()
-            .and_then(|store| store.get_component(entity.index).cloned())
-            .unwrap_or_default();
-        let mut style = current.clone();
-        style.opacity = Some(if available { 1.0 } else { 0.25 });
-        if style != current {
-            let _ = world.attach_component(&entity, style);
-            super::mark_dirty(world, entity, ignit_ui::UiDirty::PAINT);
-        }
-    }
+fn set_tile_selected(world: &mut World, index: usize, selected: bool) {
     super::set_visible_by_id(
         world,
         &format!("debug_pipeline_tile_{index}_outline"),
@@ -688,22 +672,9 @@ fn stage_available(world: &World, settings: &RenderSettings, stage: DebugView) -
             .is_some_and(|count| count.0 > 0),
         DebugView::TaaColor | DebugView::TaaHistory => settings.anti_aliasing == AntiAliasing::Taa,
         DebugView::SmaaEdges | DebugView::SmaaBlend => settings.anti_aliasing == AntiAliasing::Smaa,
+        DebugView::FxaaInput => settings.anti_aliasing == AntiAliasing::Fxaa,
         DebugView::SceneColor | DebugView::Depth => true,
     }
-}
-
-fn status_text(world: &World, settings: &RenderSettings) -> String {
-    let mut unavailable = DebugView::TILES
-        .into_iter()
-        .filter(|stage| !stage_available(world, settings, *stage))
-        .map(|stage| stage.short_label())
-        .collect::<Vec<_>>();
-    if unavailable.is_empty() {
-        return "Every stage is available this frame.".to_string();
-    }
-    unavailable.sort_unstable();
-    unavailable.dedup();
-    format!("Unavailable: {}.", unavailable.join(", "))
 }
 
 fn gpu_stage_index(stage: DebugView) -> Option<usize> {
@@ -719,7 +690,7 @@ fn gpu_stage_index(stage: DebugView) -> Option<usize> {
         DebugView::Volumetrics => Some(STAGE_GPU_VOLUMETRICS),
         DebugView::ShadowMap | DebugView::PointShadowMap => Some(STAGE_GPU_SHADOW),
         DebugView::TaaColor | DebugView::TaaHistory => Some(STAGE_GPU_AA),
-        DebugView::SmaaEdges | DebugView::SmaaBlend => Some(STAGE_GPU_AA),
+        DebugView::SmaaEdges | DebugView::SmaaBlend | DebugView::FxaaInput => Some(STAGE_GPU_AA),
         DebugView::Off => None,
     }
 }

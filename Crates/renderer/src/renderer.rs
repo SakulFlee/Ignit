@@ -2405,6 +2405,14 @@ impl Renderer {
                                 },
                             });
                         }
+                        if let Some(fxaa_input) = post_ldr.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::FxaaInput,
+                                source: DebugTileSource::Color {
+                                    view: &fxaa_input.view,
+                                },
+                            });
+                        }
                         if let Some(smaa) = smaa.as_ref() {
                             tiles.push(DebugTile {
                                 stage: DebugView::SmaaEdges,
@@ -2541,6 +2549,12 @@ impl Renderer {
                                 view: smaa
                                     .as_ref()
                                     .map(|smaa| smaa.blend_target())
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::FxaaInput => Some(DebugTileSource::Color {
+                                view: post_ldr
+                                    .as_ref()
+                                    .map(|post_ldr| &post_ldr.view)
                                     .unwrap_or(&scene_color.view),
                             }),
                         };
