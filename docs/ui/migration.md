@@ -19,8 +19,8 @@ document-first. This note maps the common iced concepts to the new crates.
 
 ## Debug panels
 
-The Performance, ECS, Console, Rendering, and Animation panels now run on the
-same ECS-native stack. `DebugUiModule` is the single debug overlay; there is no
+The Performance, ECS, Console, Rendering, Animation, and Pipeline panels now
+run on the same ECS-native stack. `DebugUiModule` is the single debug overlay; there is no
 separate iced backend.
 
 ## Migration sequence

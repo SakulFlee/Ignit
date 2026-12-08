@@ -40,6 +40,8 @@ pub const FLOATING_VIEWPORT_BODY: &str = "__ignit_viewport_body";
 ///
 /// `ignit_ui_render` registers the offscreen scene target under this name.
 pub const SCENE_VIEWPORT_TEXTURE: &str = "__ignit_scene_viewport";
+/// Texture name the debug UI uses for the render-stage tile atlas.
+pub const DEBUG_VIEW_ATLAS_TEXTURE: &str = "__ignit_debug_stage_atlas";
 
 /// Whether `window` addresses the scene/game viewport.
 pub fn is_viewport_window(window: &UiId) -> bool {

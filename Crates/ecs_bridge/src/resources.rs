@@ -907,6 +907,18 @@ pub struct SceneTargetSurface {
     pub revision: u64,
 }
 
+/// Render-stage atlas published for the debug UI's pipeline overview.
+///
+/// The renderer owns the texture; the runtime republishes this resource when
+/// the renderer is recreated. The UI samples individual tiles through their UV
+/// rectangles rather than registering one texture per stage.
+#[derive(Clone, Debug, Default)]
+pub struct DebugViewAtlas {
+    pub view: Option<wgpu::TextureView>,
+    /// Bumped whenever `view` changes so the UI can re-register its bind group.
+    pub revision: u64,
+}
+
 /// Controls whether the mouse cursor is grabbed and hidden on startup.
 ///
 /// Set this resource during `Module::setup()` to have the engine

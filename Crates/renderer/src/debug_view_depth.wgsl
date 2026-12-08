@@ -1,7 +1,17 @@
+// Depth render-stage debug view.
+//
+// Samples a depth attachment and maps the visible range to a near-bright ramp.
+// A compute pre-pass estimates the range so a distant-heavy scene does not
+// render as a flat grey square.
+
 struct DebugParams {
-    target_size: vec2<f32>,
-    uv_scale: f32,
-    _padding: f32,
+    exposure: f32,
+    channel: u32,
+    slice: u32,
+    crop: f32,
+    tile_aspect: f32,
+    mode: u32,
+    _pad: vec2<f32>,
 }
 
 struct DepthRange {
@@ -15,20 +25,44 @@ struct DepthRange {
 @group(0) @binding(1) var<uniform> params: DebugParams;
 @group(0) @binding(2) var<storage, read> range: DepthRange;
 
+struct FragmentInput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
 @vertex
-fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+fn vs_main(@builtin(vertex_index) index: u32) -> FragmentInput {
     var positions = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(3.0, -1.0),
         vec2<f32>(-1.0, 3.0),
     );
-    return vec4<f32>(positions[index], 0.0, 1.0);
+    let clip = positions[index];
+    var out: FragmentInput;
+    out.position = vec4<f32>(clip, 0.0, 1.0);
+    out.uv = vec2<f32>(0.5 + 0.5 * clip.x, 0.5 - 0.5 * clip.y);
+    return out;
 }
 
 @fragment
-fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     let dimensions = vec2<f32>(textureDimensions(source));
-    let uv = position.xy / params.target_size * params.uv_scale;
+    var uv = in.uv * params.crop;
+
+    if (params.tile_aspect > 0.0) {
+        let source_aspect = dimensions.x / max(dimensions.y, 1.0);
+        var scale = vec2<f32>(1.0, 1.0);
+        if (source_aspect > params.tile_aspect) {
+            scale.y = params.tile_aspect / source_aspect;
+        } else {
+            scale.x = source_aspect / params.tile_aspect;
+        }
+        uv = (uv - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+    }
+
     let coordinate = vec2<i32>(
         clamp(uv * dimensions, vec2<f32>(0.0), dimensions - vec2<f32>(1.0)),
     );

@@ -562,6 +562,16 @@ impl SmaaTarget {
         &self.inner.targets.color
     }
 
+    /// Edge-detection mask produced by the first SMAA pass.
+    pub fn edges_target(&self) -> &TextureView {
+        &self.inner.targets.edges
+    }
+
+    /// Blending-weight target produced by the second SMAA pass.
+    pub fn blend_target(&self) -> &TextureView {
+        &self.inner.targets.blend
+    }
+
     /// Record the edge, weight, and neighborhood-blending passes.
     pub fn record(
         &self,

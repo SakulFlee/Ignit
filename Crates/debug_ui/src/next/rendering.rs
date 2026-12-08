@@ -1506,7 +1506,7 @@ pub(super) fn refresh(world: &mut World) {
     }
 }
 
-fn sync_slider(
+pub(super) fn sync_slider(
     world: &mut World,
     id: &str,
     label: &str,
@@ -1540,7 +1540,7 @@ fn set_slider(world: &mut World, id: &str, value: f32) {
     }
 }
 
-fn set_slider_max(world: &mut World, id: &str, max: f32) {
+pub(super) fn set_slider_max(world: &mut World, id: &str, max: f32) {
     let Some(entity) = find(world, id) else {
         return;
     };
@@ -1576,7 +1576,7 @@ fn set_toggle(world: &mut World, id: &str, on: bool) {
     }
 }
 
-fn set_radio(world: &mut World, id: &str, selected: usize) {
+pub(super) fn set_radio(world: &mut World, id: &str, selected: usize) {
     let Some(entity) = find(world, id) else {
         return;
     };
@@ -1596,7 +1596,7 @@ fn set_radio(world: &mut World, id: &str, selected: usize) {
     }
 }
 
-fn poll_dropdown(
+pub(super) fn poll_dropdown(
     world: &mut World,
     id: &str,
     expected: usize,
@@ -1649,7 +1649,7 @@ fn poll_dropdown_label(
 }
 
 /// Replaces a dropdown's options and selection in place.
-fn sync_dropdown(world: &mut World, id: &str, options: &[&str], selected: usize) {
+pub(super) fn sync_dropdown(world: &mut World, id: &str, options: &[&str], selected: usize) {
     let Some(entity) = find(world, id) else {
         return;
     };
