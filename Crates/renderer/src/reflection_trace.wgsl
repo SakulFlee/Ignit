@@ -312,8 +312,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    let edge_x = smoothstep(0.0, 0.05, hit_uv.x) * (1.0 - smoothstep(0.95, 1.0, hit_uv.x));
-    let edge_y = smoothstep(0.0, 0.05, hit_uv.y) * (1.0 - smoothstep(0.95, 1.0, hit_uv.y));
     let distance_fade = select(
         1.0 - smoothstep(
             params.max_distance * 0.75,
@@ -328,11 +326,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         params.roughness_fade_end,
         pbr.roughness,
     );
-    let weight = clamp(
-        edge_x * edge_y * distance_fade * roughness_fade * params.intensity,
-        0.0,
-        1.0,
-    );
+    // No screen-fixed border mask: the coverage ends at the real hit boundary.
+    // The screen edge itself is the only boundary the trace cannot cross.
+    let weight = clamp(distance_fade * roughness_fade * params.intensity, 0.0, 1.0);
     if (weight <= 0.0) {
         return vec4<f32>(0.0);
     }

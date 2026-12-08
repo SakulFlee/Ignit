@@ -84,9 +84,9 @@ plumbing.
    skybox from scene color when the ray stays on screen, which keeps sky
    reflections at full resolution instead of the environment cube's mips.
 5. Refine a hit with six bisection steps, then sample scene color bilinearly.
-6. Fade the contribution from the continuous hit UV near the screen edges and
-   from the hit depth at the maximum trace distance. Sky hits skip the distance
-   fade. Output `(delta, coverage)`.
+6. Fade the contribution at the maximum trace distance (sky hits skip it). The
+   reflection ends at the real hit boundary; the screen edge is a hard limit, so
+   there is no screen-fixed border mask. Output `(delta, coverage)`.
 
 `Crates/renderer/src/reflection_composite.wgsl` copies the full-resolution
 scene color and adds the reflection delta 1:1.
