@@ -68,6 +68,8 @@ pub struct RenderCamera {
     pub near: f32,
     /// Camera far plane.
     pub far: f32,
+    /// Whether the camera uses a perspective projection.
+    pub projection_is_perspective: bool,
 }
 
 impl RenderCamera {
@@ -154,6 +156,7 @@ fn extract_camera(world: &World) -> Option<RenderCamera> {
         position: camera_guard.position(),
         near: camera_guard.near(),
         far: camera_guard.far(),
+        projection_is_perspective: camera_guard.is_perspective(),
     })
 }
 

@@ -287,6 +287,14 @@ impl Camera {
     pub fn far(&self) -> f32 {
         self.far
     }
+
+    /// Whether the projection is perspective rather than orthographic.
+    ///
+    /// The w-row's last element is `0` for a perspective projection and `1`
+    /// for an orthographic one.
+    pub fn is_perspective(&self) -> bool {
+        self.projection_matrix.w.w.abs() < 0.5
+    }
 }
 
 // ---------------------------------------------------------------------------

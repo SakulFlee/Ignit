@@ -1849,19 +1849,12 @@ impl Renderer {
         let (camera_near, camera_far, camera_is_perspective) = scene
             .camera
             .as_ref()
-            .map(|camera| {
-                (
-                    camera.near,
-                    camera.far,
-                    camera.perspective_view_projection.w.w.abs() < 0.5,
-                )
-            })
+            .map(|camera| (camera.near, camera.far, camera.projection_is_perspective))
             .unwrap_or_else(|| {
-                let view_projection = self.fallbacks.camera.perspective_view_projection_matrix();
                 (
                     self.fallbacks.camera.near(),
                     self.fallbacks.camera.far(),
-                    view_projection.w.w.abs() < 0.5,
+                    self.fallbacks.camera.is_perspective(),
                 )
             });
         if has_reflections {

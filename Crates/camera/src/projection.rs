@@ -124,4 +124,29 @@ mod tests {
         assert_eq!(orthographic.fovy_degrees(), None);
         assert_eq!(orthographic.orthographic_height(), Some(8.0));
     }
+
+    #[test]
+    fn projection_w_row_identifies_the_projection_kind() {
+        let perspective = CameraProjection::Perspective {
+            fovy: 60.0,
+            aspect: 16.0 / 9.0,
+        }
+        .projection_matrix(0.1, 100.0);
+        assert!(
+            perspective.w.w.abs() < 0.5,
+            "perspective w.w={}",
+            perspective.w.w
+        );
+
+        let orthographic = CameraProjection::Orthographic {
+            height: 10.0,
+            aspect: 2.0,
+        }
+        .projection_matrix(0.1, 100.0);
+        assert!(
+            (orthographic.w.w - 1.0).abs() < 1.0e-5,
+            "orthographic w.w={}",
+            orthographic.w.w
+        );
+    }
 }
