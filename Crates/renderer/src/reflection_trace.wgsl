@@ -219,6 +219,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var step_length = clamp(view_depth * 0.02, 0.05, 1.0);
     var hit: RaySample;
     var crossing_hit = false;
+    // Fade reflections whose ray path approaches the screen border, so a
+    // rotating camera sees them blend away instead of popping out in blocks.
+    var edge_fade = 1.0;
 
     for (var step: u32 = 0u; step < params.max_steps; step = step + 1u) {
         previous = position;
@@ -232,6 +235,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         if (!ray.valid) {
             break;
         }
+        let border = min(
+            min(ray.uv.x, 1.0 - ray.uv.x),
+            min(ray.uv.y, 1.0 - ray.uv.y),
+        );
+        edge_fade = min(edge_fade, smoothstep(0.0, 0.05, border));
         if (ray.hit) {
             hit = ray;
             break;
@@ -289,15 +297,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // Fade only in the outer one percent of the screen. A stronger border fade
-    // drops the floor/wall reflections that legitimately land near the edge of
-    // the view.
-    let edge_x = smoothstep(0.0, 0.01, hit_uv.x) * (1.0 - smoothstep(0.99, 1.0, hit_uv.x));
-    let edge_y = smoothstep(0.0, 0.01, hit_uv.y) * (1.0 - smoothstep(0.99, 1.0, hit_uv.y));
     let distance_fade = 1.0 - smoothstep(
         params.max_distance * 0.75,
         params.max_distance,
-        traveled,
+        hit.ray_depth,
     );
     let roughness_fade = 1.0 - smoothstep(
         params.roughness_fade_start,
@@ -305,7 +308,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         pbr.roughness,
     );
     let weight = clamp(
-        edge_x * edge_y * distance_fade * roughness_fade * params.intensity,
+        edge_fade * distance_fade * roughness_fade * params.intensity,
         0.0,
         1.0,
     );
