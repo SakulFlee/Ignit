@@ -174,6 +174,7 @@ fn gbuffer_texture_descriptor(
         format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 
@@ -417,6 +418,7 @@ impl ShadowFallbacks {
             format: TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::D2Array),
         });
         let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
@@ -436,6 +438,7 @@ impl ShadowFallbacks {
             format: TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::CubeArray),
         });
         let cube_view = cube_texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(TextureViewDimension::CubeArray),
@@ -1672,6 +1675,7 @@ impl Renderer {
             format: TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let depth = self.texture_pool.acquire(device, &depth_descriptor);
 
@@ -1688,6 +1692,7 @@ impl Renderer {
             format: self.scene_color_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let scene_color = self.texture_pool.acquire(device, &scene_color_descriptor);
 
@@ -1708,6 +1713,7 @@ impl Renderer {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
             )
         });
@@ -1811,6 +1817,7 @@ impl Renderer {
                     usage: wgpu::TextureUsages::STORAGE_BINDING
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
             );
             Some(froxel)
@@ -3076,6 +3083,7 @@ mod tests {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -3127,6 +3135,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3180,6 +3189,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3232,6 +3242,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3277,6 +3288,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3322,6 +3334,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3368,6 +3381,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3435,6 +3449,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3512,6 +3527,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 
@@ -3558,6 +3574,7 @@ mod tests {
                 format: TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 

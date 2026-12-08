@@ -6,7 +6,8 @@
 //! same target.
 
 use wgpu::{
-    Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureView, TextureViewDescriptor,
+    Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureView,
+    TextureViewDescriptor, TextureViewDimension,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +21,7 @@ struct TextureKey {
     format: TextureFormat,
     usage: u32,
     view_formats: Vec<TextureFormat>,
+    texture_binding_view_dimension: Option<TextureViewDimension>,
 }
 
 impl TextureKey {
@@ -34,6 +36,7 @@ impl TextureKey {
             format: descriptor.format,
             usage: descriptor.usage.bits(),
             view_formats: descriptor.view_formats.to_vec(),
+            texture_binding_view_dimension: descriptor.texture_binding_view_dimension,
         }
     }
 }
@@ -151,6 +154,7 @@ mod tests {
             format: TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         }
     }
 

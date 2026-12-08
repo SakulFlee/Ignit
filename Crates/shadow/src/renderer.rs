@@ -225,6 +225,7 @@ impl ShadowRenderer {
             format: TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::D2Array),
         });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -286,6 +287,7 @@ impl ShadowRenderer {
             format: TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: Some(TextureViewDimension::CubeArray),
         });
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor {

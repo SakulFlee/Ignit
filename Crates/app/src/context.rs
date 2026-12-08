@@ -6,9 +6,9 @@ use wgpu::{
     Adapter, BackendOptions, Backends, CompositeAlphaMode, CreateSurfaceError,
     CurrentSurfaceTexture, Device, DeviceDescriptor, ExperimentalFeatures, Features, Instance,
     InstanceDescriptor, InstanceFlags, Limits, MemoryBudgetThresholds, MemoryHints,
-    PowerPreference, PresentMode, Queue, RequestAdapterError, RequestAdapterOptions,
-    RequestDeviceError, Surface, SurfaceCapabilities, SurfaceColorSpace, SurfaceConfiguration,
-    TextureFormat, TextureUsages, Trace,
+    PowerPreference, PresentMode, Queue, QueueDescriptor, RequestAdapterError,
+    RequestAdapterOptions, RequestDeviceError, Surface, SurfaceCapabilities, SurfaceColorSpace,
+    SurfaceConfiguration, TextureFormat, TextureUsages, Trace,
 };
 use winit::{
     dpi::Size,
@@ -242,6 +242,9 @@ impl AppContext {
             label: Some("Ignit GPU"),
             required_features: features,
             required_limits: Limits::default(),
+            default_queue: QueueDescriptor {
+                label: Some("Ignit GPU Queue"),
+            },
             memory_hints: MemoryHints::Performance,
             trace: Trace::Off,
             experimental_features: ExperimentalFeatures::disabled(),
