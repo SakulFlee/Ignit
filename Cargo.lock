@@ -1878,9 +1878,9 @@ dependencies = [
 
 [[package]]
 name = "ignit-winit"
-version = "0.30.8-ignit.1"
+version = "0.30.13-ignit.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f59f01028ec4cdcb7b802dc2ef8e06eb8dcd60c9d0c03ceb00014feb5c53955"
+checksum = "559111d78d519b104e4cc02be4837a777d540cb0d1928eadd66a0d90309fabcd"
 dependencies = [
  "ahash",
  "android-activity",
