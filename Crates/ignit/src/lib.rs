@@ -1,8 +1,119 @@
 //! # Ignit Engine
 //!
-//! A multi-platform 3D rendering engine built in Rust using wgpu as the graphics backend.
+//! Ignit is a cross-platform real-time 3D rendering engine and framework written
+//! in Rust. It renders PBR scenes with [wgpu] and WGSL and provides an ECS, a
+//! retained UI stack, opt-in Rapier physics, a glTF importer, and an editor.
+//!
+//! This crate is the facade: it re-exports the engine crates under stable names
+//! (`app`, `ecs`, `renderer`, `ui`, `physics_2d`, …) and exposes the entry
+//! point. The [guide] documents how the pieces fit together; the runnable
+//! templates live in `Examples/` in the repository.
+//!
+//! ## Install
+//!
+//! ```shell
+//! cargo install ignit-cli
+//! ignit init my-game --template all-in-one
+//! cd my-game
+//! ignit run
+//! ```
+//!
+//! Or depend on the engine directly:
+//!
+//! ```toml
+//! [dependencies]
+//! ignit = "1.7"
+//! ```
+//!
+//! Physics is opt-in: enable `physics2d`, `physics3d`, or both. See
+//! [Feature flags](guide::feature_flags).
+//!
+//! ## Quick start
+//!
+//! An application is an [`App`](app::App) plus one or more
+//! [`Module`](app::Module)s. A module's `setup` receives the ECS world and the
+//! `wgpu` device/queue once, then returns the systems that run every frame. The
+//! `#[ignit::main]` attribute generates the desktop, Android, and iOS entry
+//! points; applications normally use it instead of building the event loop by
+//! hand.
+//!
+//! ```no_run
+//! use ignit::app::{App, AppSettings, Module};
+//! use ignit::ecs::{System, World};
+//!
+//! struct Game;
+//!
+//! impl Module for Game {
+//!     fn setup(
+//!         &self,
+//!         _world: &mut World,
+//!         _device: &ignit::wgpu::Device,
+//!         _queue: &ignit::wgpu::Queue,
+//!     ) -> Vec<Box<dyn System>> {
+//!         Vec::new()
+//!     }
+//! }
+//!
+//! # fn main() -> Result<(), ignit::winit::error::EventLoopError> {
+//! let event_loop = ignit::winit::event_loop::EventLoop::builder().build()?;
+//! App::new()
+//!     .add_module(Game)
+//!     .liftoff(event_loop, AppSettings::default())
+//! # }
+//! ```
+//!
+//! The full scene example is in [Getting started](guide::getting_started).
+//!
+//! ## Guide
+//!
+//! - [Getting started](guide::getting_started)
+//! - [Modules and schedules](guide::modules_and_schedules)
+//! - [Rendering and assets](guide::rendering_and_assets)
+//! - [Physics](guide::physics)
+//! - [UI](guide::ui)
+//! - [Feature flags](guide::feature_flags)
+//!
+//! ## Crate map
+//!
+//! The most-used re-exports are [`app`], [`ecs`], [`ecs_bridge`], [`renderer`],
+//! [`resources`], [`twod`], [`ui`], [`ui_render`], [`text`], [`procgeo`],
+//! [`importer`], [`physics`], and the [`wgpu`], [`winit`], and [`cgmath`]
+//! re-exports used by application code. Feature-gated backends appear as
+//! `physics_2d` and `physics_3d`.
+//!
+//! [wgpu]: https://wgpu.rs
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+
+/// Long-form engine guide.
+///
+/// The chapters are included from `Crates/ignit/docs/` so they ship with the
+/// crate and render on docs.rs.
+pub mod guide {
+    /// Creating a project, the module pattern, and a complete scene.
+    #[doc = include_str!("../docs/getting-started.md")]
+    pub mod getting_started {}
+
+    /// Modules, systems, commands, intervals, and frame order.
+    #[doc = include_str!("../docs/modules-and-schedules.md")]
+    pub mod modules_and_schedules {}
+
+    /// Descriptors, render settings, overlays, and the asset pipeline.
+    #[doc = include_str!("../docs/rendering-and-assets.md")]
+    pub mod rendering_and_assets {}
+
+    /// The opt-in 2D and 3D physics backends.
+    #[doc = include_str!("../docs/physics.md")]
+    pub mod physics {}
+
+    /// The retained UI stack, documents, docking, and editors.
+    #[doc = include_str!("../docs/ui.md")]
+    pub mod ui {}
+
+    /// Cargo features, defaults, and docs.rs behavior.
+    #[doc = include_str!("../docs/feature-flags.md")]
+    pub mod feature_flags {}
+}
 
 pub use ignit_2d as twod;
 pub use ignit_animation as animation;
