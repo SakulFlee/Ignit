@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
@@ -63,6 +62,34 @@ mod tests {
                     .any(|entity| entity.label.as_deref() == Some(label)),
                 "scene is missing {label}"
             );
+        }
+    }
+
+    #[test]
+    fn bundled_scene_places_gltf_models() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        let imports = scene.model_imports();
+        let helmet = imports
+            .iter()
+            .find(|import| import.path == "Models/DamagedHelmet.glb")
+            .expect("helmet import");
+        assert_eq!(helmet.placements.len(), 2);
+        assert_eq!(helmet.placements[0].position, Vector3::new(10.0, 2.2, 0.0));
+        assert_eq!(helmet.placements[1].position, Vector3::new(20.0, 2.2, 0.0));
+
+        for (path, position) in [
+            ("Models/Fox-Survey.glb", Vector3::new(7.0, 0.0, 20.0)),
+            ("Models/Fox-Walk.glb", Vector3::new(10.0, 0.0, 20.0)),
+            ("Models/Fox-Run.glb", Vector3::new(13.0, 0.0, 20.0)),
+        ] {
+            let fox = imports
+                .iter()
+                .find(|import| import.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"));
+            assert_eq!(fox.placements[0].position, position);
+            assert_eq!(fox.placements[0].scale, Vector3::new(0.03, 0.03, 0.03));
         }
     }
 
@@ -1100,7 +1127,7 @@ pub fn entrypoint(
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
                 title: NAME.to_string(),
-                scene_path: Some("Assets/Scenes/procgeo_demo.ron".to_string()),
+                scene_path: Some("Scenes/procgeo_demo.ron".to_string()),
                 ui_path: None,
                 toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
                 start_visible: false,
@@ -1113,112 +1140,6 @@ pub fn entrypoint(
     {
         Ok(()) => info!("Cleanly exited!"),
         Err(e) => error!("Runtime failure: {e:?}"),
-    }
-}
-
-struct HelmetAdjuster {
-    adjusted: AtomicBool,
-    access: ComponentAccess,
-}
-
-impl HelmetAdjuster {
-    fn new() -> Self {
-        Self {
-            adjusted: AtomicBool::new(false),
-            access: ComponentAccess::new()
-                .reads::<ModelDescriptor>()
-                .reads::<ModelInstances>()
-                .writes::<ModelInstances>()
-                .writes::<ModelDirty>(),
-        }
-    }
-}
-
-impl System for HelmetAdjuster {
-    fn name(&self) -> &str {
-        "helmet_adjuster"
-    }
-
-    fn access(&self) -> &ComponentAccess {
-        &self.access
-    }
-
-    fn run(&mut self, world: &World, commands: &mut Commands) {
-        if self.adjusted.load(Ordering::Relaxed) {
-            return;
-        }
-
-        let descs = match world.get_component_store::<ModelDescriptor>() {
-            Some(s) => s,
-            None => return,
-        };
-
-        for &eid in descs.dense.as_slice() {
-            let idx = match descs.sparse.get(eid).and_then(|x| *x) {
-                Some(i) => i,
-                None => continue,
-            };
-            if !descs.components[idx]
-                .label
-                .to_lowercase()
-                .contains("helmet")
-            {
-                continue;
-            }
-
-            let generation = world.generation(eid);
-            let entity = ignit::ecs::Entity::new(eid, generation);
-
-            // Read original transform from imported glTF, only modify position
-            let original_transform = world
-                .get_component_store::<ModelInstances>()
-                .and_then(|store| {
-                    store.sparse.get(eid).and_then(|x| *x).map(|idx| {
-                        let map = &store.components[idx].0;
-                        map.values().next().copied().unwrap_or(Transform::new(
-                            Vector3::new(0.0, 0.0, 0.0),
-                            Quaternion::new(1.0, 0.0, 0.0, 0.0),
-                            Vector3::new(1.0, 1.0, 1.0),
-                        ))
-                    })
-                })
-                .unwrap_or(Transform::new(
-                    Vector3::new(10.0, 1.85, 0.0),
-                    Quaternion::new(
-                        std::f32::consts::FRAC_1_SQRT_2,
-                        0.0,
-                        -std::f32::consts::FRAC_1_SQRT_2,
-                        0.0,
-                    ),
-                    Vector3::new(1.0, 1.0, 1.0),
-                ));
-
-            // Rotate 90° Y so the helmet faces +Z (toward camera)
-            let correction = Quaternion::new(
-                std::f32::consts::FRAC_1_SQRT_2,
-                0.0,
-                std::f32::consts::FRAC_1_SQRT_2,
-                0.0,
-            );
-            let final_rot = correction * original_transform.rotation;
-
-            let mut new_instances = ModelInstances::new();
-            for x in [10.0, 20.0] {
-                new_instances.add_instance(Transform::new(
-                    Vector3::new(x, 2.2, 0.0),
-                    final_rot,
-                    original_transform.scale,
-                ));
-            }
-            commands.detach_component::<ModelInstances>(&entity);
-            commands.attach_component(&entity, new_instances);
-            commands.detach_component::<ModelDirty>(&entity);
-            commands.attach_component(&entity, ModelDirty(true));
-
-            self.adjusted.store(true, Ordering::Relaxed);
-            info!("Adjusted helmet instances in R4 and R5");
-            break;
-        }
     }
 }
 
@@ -1684,20 +1605,19 @@ impl Module for ProcgeoSceneModule {
             }
         };
 
-        // Import the DamagedHelmet and the three animated Fox variants. Each
-        // Fox file carries a single clip so the gallery shows all three.
+        // Import every glTF model declared by the scene. The scene file owns
+        // placement, including the two helmet instances and the three Foxes.
         if let Some(mut queue) = ecs.get_resource_mut::<ImportQueueResource>() {
-            queue.push(ImportTask::Gltf {
-                file_path: "Models/DamagedHelmet.glb".into(),
-                task: GltfImport::WholeFile,
-            });
-            for file in ["Fox-Survey.glb", "Fox-Walk.glb", "Fox-Run.glb"] {
-                queue.push(ImportTask::Gltf {
-                    file_path: format!("Models/{file}"),
+            let imports = scene.model_imports();
+            let count = imports.len();
+            for import in imports {
+                queue.push(ImportTask::GltfPlaced {
+                    file_path: import.path,
                     task: GltfImport::WholeFile,
+                    placements: import.placements,
                 });
             }
-            info!("Queued DamagedHelmet and Fox imports");
+            info!("Queued {count} scene model imports");
         }
 
         // ════════════════════════════════════════════════════════════
@@ -1882,7 +1802,6 @@ impl Module for ProcgeoSceneModule {
             sys_camera_controller(),
             sys_ortho_dolly(),
             Box::new(CursorToggle::new(true)),
-            Box::new(HelmetAdjuster::new()),
             Box::new(moving_spot),
             Box::new(PhysicsGalleryDriver::new(physics_gallery)),
         ];
