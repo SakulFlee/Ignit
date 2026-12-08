@@ -104,9 +104,9 @@ SceneBuilder(
     materials: {
         "wall":       Color(albedo: (0.7, 0.7, 0.72, 1.0), metallic: 0.0, roughness: 0.95),
         // Highly polished marble for the hallway and the R1/R6 gallery floor.
-        // The low roughness and light metallic sheen make screen-space
-        // reflections obvious while keeping the stone's warm grey colour.
-        "marble":     Color(albedo: (0.82, 0.81, 0.78, 1.0), metallic: 0.25, roughness: 0.04),
+        // The low roughness and metallic sheen make screen-space reflections
+        // obvious while keeping the stone's warm grey colour.
+        "marble":     Color(albedo: (0.82, 0.81, 0.78, 1.0), metallic: 0.6, roughness: 0.04),
         "pedestal":   Color(albedo: (0.6, 0.6, 0.65, 1.0), metallic: 0.0, roughness: 0.85),
         "stair_light": Color(albedo: (0.95, 0.95, 0.95, 1.0), metallic: 0.0, roughness: 0.55),
         "stair_dark":  Color(albedo: (0.04, 0.04, 0.05, 1.0), metallic: 0.0, roughness: 0.55),
