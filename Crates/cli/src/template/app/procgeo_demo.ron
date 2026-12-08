@@ -1,7 +1,7 @@
 SceneBuilder(
     entities: [
         // ── Shared hallway between the original and mirrored room rows ──
-        Entity(label: Some("Hall Floor"), shape: Plane(size: (60.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (5.0, 0.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Hall Floor"), shape: Plane(size: (60.0, 10.0), subdivisions: 2), material: "marble", transform: Transform(position: (5.0, 0.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Hall End Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-25.0, 5.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Hall End Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
@@ -39,7 +39,7 @@ SceneBuilder(
         Entity(label: Some("R3 Plane"),    shape: Plane(size: (1.0, 1.0), subdivisions: 2), material: "r3_lime", transform: Transform(position: (-7.6, 1.5, -1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 1: Object Showcase (x: -5 to 5) ──
-        Entity(label: Some("R1 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (0.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R1 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "marble", transform: Transform(position: (0.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R1 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (0.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R1 Right / R2 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (5.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
@@ -103,6 +103,10 @@ SceneBuilder(
     ],
     materials: {
         "wall":       Color(albedo: (0.7, 0.7, 0.72, 1.0), metallic: 0.0, roughness: 0.95),
+        // Highly polished marble for the hallway and the R1/R6 gallery floor.
+        // The low roughness and light metallic sheen make screen-space
+        // reflections obvious while keeping the stone's warm grey colour.
+        "marble":     Color(albedo: (0.82, 0.81, 0.78, 1.0), metallic: 0.25, roughness: 0.04),
         "pedestal":   Color(albedo: (0.6, 0.6, 0.65, 1.0), metallic: 0.0, roughness: 0.85),
         "stair_light": Color(albedo: (0.95, 0.95, 0.95, 1.0), metallic: 0.0, roughness: 0.55),
         "stair_dark":  Color(albedo: (0.04, 0.04, 0.05, 1.0), metallic: 0.0, roughness: 0.55),

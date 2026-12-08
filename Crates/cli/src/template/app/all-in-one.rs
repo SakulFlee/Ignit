@@ -999,6 +999,12 @@ pub fn entrypoint(
         name: NAME.to_string(),
         // Showcase the higher-quality LUT-based SMAA path in the flagship example.
         anti_aliasing: AntiAliasing::Smaa,
+        // The polished marble hallway and R1/R6 gallery floor are the
+        // screen-space reflection showcase. The trace and its extra HDR target
+        // are opt-in, and mobile GPUs keep the feature available but disabled
+        // at startup.
+        reflections_enabled: !cfg!(any(target_os = "android", target_os = "ios")),
+        reflection_intensity: 1.0,
         bloom_enabled: true,
         // The lit surfaces here reach a few units of radiance, not the dozens
         // an HDR light sprite would, so keep the threshold low enough to catch
