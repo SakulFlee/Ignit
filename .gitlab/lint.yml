@@ -72,6 +72,40 @@ lint:clippy:
       paths:
         - target
 
+lint:doc:
+  stage: lint
+  extends:
+    - .linux-medium
+    - .cache-zstd
+    - .cargo-test-profile
+  timeout: 45m
+  interruptible: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "web" && $RELEASE_VERSION != ""
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "web"
+  script:
+    # Rustdoc lints are shared through `[lints] workspace = true`; `-D warnings`
+    # additionally fails on broken links, invalid HTML, and rustdoc warnings
+    # that have no workspace-lint counterpart.
+    - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --keep-going
+  cache:
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-registry-mr
+      paths:
+        - .cargo/registry/index
+        - .cargo/registry/cache
+        - .cargo/git/db
+    - key:
+        files:
+          - Cargo.lock
+        prefix: cargo-target-lint-v2
+      paths:
+        - target
+
 lint:templates:
   stage: lint
   extends:

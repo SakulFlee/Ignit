@@ -2,7 +2,7 @@
 //!
 //! [`UiEditorDocument`] implements [`ignit_editor::EditorDocument`] for the
 //! versioned `.ui.ron`, `.ui.json`, `.ui.toml`, or `.ui.yaml` model. The module
-//! in [`crate::module`] renders the editor chrome with Ignit UI itself and
+//! in the module renders the editor chrome with Ignit UI itself and
 //! materializes the preview through the same [`ignit_ui::spawn_document`] path
 //! the game uses.
 

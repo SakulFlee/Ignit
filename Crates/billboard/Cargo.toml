@@ -22,3 +22,6 @@ ignit_math = { path = "../math", version = "1.6.3" }
 ignit_vertex = { path = "../vertex", version = "1.6.3" }
 cgmath = { workspace = true }
 wgpu = { workspace = true }
+
+[lints]
+workspace = true

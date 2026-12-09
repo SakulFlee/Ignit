@@ -15,7 +15,7 @@
 //!
 //! The process-wide instance is accessed via [`FileManager::global`]. On Android
 //! and iOS it must be initialized first from the platform entry point through
-//! [`FileManager::init_android_global`] / [`FileManager::init_ios_global`]
+//! the platform-specific `init_android_global` / `init_ios_global` helpers
 //! (wired up by the `#[ignit::main]` attribute).
 
 #[cfg(target_os = "android")]
@@ -109,8 +109,8 @@ impl FileManager {
     /// Returns the process-wide [`FileManager`].
     ///
     /// On desktop this lazily initializes a working-directory-backed backend.
-    /// On Android and iOS the backend must have been set up first via
-    /// [`FileManager::init_android_global`] / [`FileManager::init_ios_global`],
+    /// On Android and iOS the backend must have been set up first via the
+    /// platform-specific `init_android_global` / `init_ios_global` helpers,
     /// otherwise [`FsError::NotInitialized`] is returned.
     pub fn global() -> Result<&'static FileManager, FsError> {
         #[cfg(target_os = "android")]

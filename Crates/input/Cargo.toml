@@ -31,3 +31,10 @@ gilrs = { workspace = true, optional = true }
 # directly must enable these for standalone builds.
 
 winit = { workspace = true, features = ["x11", "wayland"] }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

@@ -4,12 +4,12 @@ pub struct ComponentStore<T> {
     /// Maps Entity ID to Component index in a sparse set.
     /// Used for accessing a Component of a given Entity identified by an ID.
     pub sparse: Vec<Option<usize>>,
-    /// [Component Index] -> [Entity ID]
-    /// Maps Component index back to Entity IDs in a dense set.
+    /// Component index -> entity ID.
+    /// Maps component indices back to entity IDs in a dense set.
     /// Used for detaching/removing components to have a "reverse lookup" available.
     pub dense: Vec<usize>,
-    /// [Component Index] -> [Component]
-    /// Stores the actual Components in a dense set.
+    /// Component index -> component.
+    /// Stores the actual components in a dense set.
     pub components: Vec<T>,
 }
 

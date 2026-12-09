@@ -24,3 +24,6 @@ ignit_world_environment = { path = "../world_environment", version = "1.6.3" }
 [dev-dependencies]
 ignit_ecs = { path = "../ecs", version = "1.6.3" }
 serde_json = "1"
+
+[lints]
+workspace = true

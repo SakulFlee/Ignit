@@ -188,7 +188,7 @@ impl TextStyleKey {
 ///
 /// The rendered [`Billboard`] contains the generated glyph mesh and atlas
 /// material; this component keeps the authoring values so the ECS inspector
-/// can edit the text without losing them. [`Text::dirty`] tells the billboard
+/// can edit the text without losing them. `Text::dirty` tells the billboard
 /// module when to rebuild the generated mesh.
 #[derive(Debug, Clone)]
 pub struct Text {

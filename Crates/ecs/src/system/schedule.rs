@@ -311,7 +311,7 @@ impl Schedule {
     /// ignoring intervals.
     ///
     /// Batches are grouped per set and never span two sets, so the result is
-    /// in execution order. See [`build_batches`].
+    /// in execution order. See `build_batches`.
     pub fn build_batches(&self) -> Vec<Vec<usize>> {
         let all: Vec<usize> = (0..self.entries.len()).collect();
         build_batches(&self.entries, &all, &self.resolve_set_order())

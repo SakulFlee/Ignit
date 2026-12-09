@@ -20,3 +20,6 @@ cgmath = { workspace = true }
 hashbrown = { workspace = true }
 ulid = { workspace = true }
 wgpu = { workspace = true }
+
+[lints]
+workspace = true

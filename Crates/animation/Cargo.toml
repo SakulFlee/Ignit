@@ -12,3 +12,6 @@ repository.workspace = true
 cgmath = { workspace = true }
 ignit_math = { path = "../math", version = "1.6.3" }
 ignit_vertex = { path = "../vertex", version = "1.6.3" }
+
+[lints]
+workspace = true

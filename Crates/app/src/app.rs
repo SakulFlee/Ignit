@@ -1,11 +1,30 @@
 //! App builder — combines modules and starts the engine.
 //!
-//! Usage:
-//! ```ignore
+//! ```no_run
+//! use ignit_app::{App, AppSettings, Module};
+//! use ignit_ecs::{System, World};
+//! use wgpu::{Device, Queue};
+//!
+//! struct MyModule;
+//!
+//! impl Module for MyModule {
+//!     fn setup(
+//!         &self,
+//!         _world: &mut World,
+//!         _device: &Device,
+//!         _queue: &Queue,
+//!     ) -> Vec<Box<dyn System>> {
+//!         Vec::new()
+//!     }
+//! }
+//!
+//! # fn main() -> Result<(), winit::error::EventLoopError> {
+//! let event_loop = winit::event_loop::EventLoop::builder().build()?;
+//!
 //! App::new()
 //!     .add_module(MyModule)
-//!     .add_module(OtherModule)
-//!     .liftoff(event_loop, settings)
+//!     .liftoff(event_loop, AppSettings::default())
+//! # }
 //! ```
 
 use ignit_ecs::{System, World};

@@ -11,6 +11,19 @@ license = "MIT OR Apache-2.0"
 repository = "https://forgejo.sakul-flee.de/SakulFlee/Ignit"
 rust-version = "1.95"
 
+# Documentation lints are shared by every crate through `[lints] workspace = true`.
+# Keep `cargo doc --workspace --no-deps` warning-free; CI enforces it.
+[workspace.lints.rustdoc]
+bare_urls = "deny"
+broken_intra_doc_links = "deny"
+invalid_html_tags = "deny"
+private_intra_doc_links = "deny"
+redundant_explicit_links = "deny"
+
+[workspace.lints.rust]
+# `missing_docs` is enabled per crate while the documentation sweep (#1408) is in
+# progress and becomes "deny" here once every crate's public API is documented.
+
 [workspace.dependencies]
 # Ignit crates
 wgpu = { version = "31.0.0", features = [

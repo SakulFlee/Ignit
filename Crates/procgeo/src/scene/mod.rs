@@ -219,7 +219,7 @@ impl From<Transform> for TransformDef {
 
 /// A glTF asset imported into the scene.
 ///
-/// `path` is relative to the asset root managed by the [`FileManager`], so a
+/// `path` is relative to the asset root managed by the file manager, so a
 /// model normally lives at `Models/<name>.glb`. `transform` is composed under
 /// the asset's own node transforms, which keeps authored node offsets intact
 /// while still placing the model in the scene.
