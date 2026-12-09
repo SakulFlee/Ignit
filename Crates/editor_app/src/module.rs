@@ -1316,7 +1316,19 @@ fn focus_dock_window(world: &mut World, window: &str) {
         return;
     };
     let mut layout = dock.layout.clone();
-    if layout.focus_window(&UiId::from(window)) {
+    let id = UiId::from(window);
+    if layout.contains(&id) {
+        if layout.focus_window(&id) {
+            dock.set_layout(layout);
+        }
+        return;
+    }
+    let side = if window == OUTLINER {
+        UiDockSide::Left
+    } else {
+        UiDockSide::Right
+    };
+    if layout.dock_root(id, side).is_ok() {
         dock.set_layout(layout);
     }
 }

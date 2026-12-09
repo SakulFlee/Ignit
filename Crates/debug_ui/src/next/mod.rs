@@ -292,6 +292,7 @@ impl UiSystem for DebugUiSystem {
             }
         }
 
+        sync_dock_closed_panels(world);
         sync_windows(world);
         handle_events(world, self.state.panel);
         if self.last_refresh.elapsed() < REFRESH {
@@ -2265,6 +2266,37 @@ pub(crate) fn panel_window_id(panel: PanelId) -> &'static str {
     }
 }
 
+/// Turns panels off when their dock tab was closed.
+///
+/// The dock closes the window widget, but a panel that keeps its own
+/// visibility flag would otherwise open it again as a floating window on the
+/// next sync.
+fn sync_dock_closed_panels(world: &mut World) {
+    let closed: Vec<UiId> = world
+        .get_resource::<UiDockState>()
+        .map(|dock| dock.closed_windows().to_vec())
+        .unwrap_or_default();
+    for window in closed {
+        let Some(panel) = panel_for_window(&window) else {
+            continue;
+        };
+        crate::handle_debug_message_world(DebugMessage::HideNextPanel(panel), world);
+    }
+}
+
+fn panel_for_window(window: &UiId) -> Option<PanelId> {
+    [
+        PanelId::Performance,
+        PanelId::Console,
+        PanelId::Rendering,
+        PanelId::Animation,
+        PanelId::Ecs,
+        PanelId::Pipeline,
+    ]
+    .into_iter()
+    .find(|panel| panel_window_id(*panel) == window.as_str())
+}
+
 /// Keeps every panel window aligned with the new overlay's panel flags.
 ///
 /// Content refreshes are skipped for disabled panels, so window open/close
@@ -2437,6 +2469,24 @@ mod tests {
             raise(animation) > raise(performance),
             "a newly opened panel must be raised above the existing window"
         );
+    }
+
+    #[test]
+    fn panel_windows_map_back_to_panels() {
+        for panel in [
+            PanelId::Performance,
+            PanelId::Console,
+            PanelId::Rendering,
+            PanelId::Animation,
+            PanelId::Ecs,
+            PanelId::Pipeline,
+        ] {
+            assert_eq!(
+                panel_for_window(&UiId::from(panel_window_id(panel))),
+                Some(panel)
+            );
+        }
+        assert_eq!(panel_for_window(&UiId::from("not_a_panel")), None);
     }
 
     #[test]
