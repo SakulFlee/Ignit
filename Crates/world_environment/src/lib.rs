@@ -737,20 +737,132 @@ impl WorldEnvironment {
             queue,
         )?;
 
-        // Phase 3: Generate specular mip maps for reflections.
-        let specular = Self::generate_specular_mip_maps_incremental(
-            &raw_specular,
-            sampling_type,
-            specular_mip_level_count,
-            device,
-            queue,
-        )?;
+        // Phase 3: Generate specular mip maps for reflections. Dynamic skies
+        // bake a sparse star field; blur its LoD 0 so sub-texel stars read as
+        // soft points instead of one-texel confetti in reflections.
+        let specular = if dynamic {
+            let blurred = Self::blur_star_cube(&raw_specular, device, queue)?;
+            Self::generate_specular_mip_maps_incremental(
+                &blurred,
+                sampling_type,
+                specular_mip_level_count,
+                device,
+                queue,
+            )?
+        } else {
+            Self::generate_specular_mip_maps_incremental(
+                &raw_specular,
+                sampling_type,
+                specular_mip_level_count,
+                device,
+                queue,
+            )?
+        };
 
         if dynamic && std::env::var_os("IGNIT_DUMP_SKY_STARS").is_some() {
             Self::dump_star_cube(&specular, device, queue);
         }
 
         Ok((diffuse, specular))
+    }
+
+    /// Blurs the static star cubemap's LoD 0 with a 5×5 box filter.
+    fn blur_star_cube(
+        src: &Texture,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Texture, Box<dyn Error>> {
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Star Blur Bind Group Layout"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba16Float,
+                        view_dimension: TextureViewDimension::D2Array,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let pipeline = Self::make_compute_pipeline(
+            &[Some(&layout)],
+            include_wgsl!("blur_cube.wgsl"),
+            "main",
+            device,
+        );
+
+        let size = src.texture().size();
+        let dst = Texture::create_empty_cube_texture(
+            Some("Blurred Sky Stars"),
+            Vector2 {
+                x: size.width,
+                y: size.height,
+            },
+            TextureFormat::Rgba16Float,
+            TextureUsages::STORAGE_BINDING
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC
+                | TextureUsages::COPY_DST,
+            1,
+            device,
+        );
+
+        let src_view = src.texture().create_view(&TextureViewDescriptor {
+            label: Some("Star Blur src"),
+            dimension: Some(TextureViewDimension::D2Array),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let dst_view = dst.texture().create_view(&TextureViewDescriptor {
+            label: Some("Star Blur dst"),
+            dimension: Some(TextureViewDimension::D2Array),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Star Blur Bind Group"),
+            layout: &layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&src_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&dst_view),
+                },
+            ],
+        });
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Star Blur"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 6);
+        }
+        queue.submit([encoder.finish()]);
+
+        Ok(dst)
     }
 
     /// Debug helper: writes the six star-cubemap faces to `Logs/sky_stars.png`.

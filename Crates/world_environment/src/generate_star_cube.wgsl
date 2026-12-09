@@ -57,14 +57,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let base_uv = vec2<f32>(gid.xy) / face_size * 2.0 - 1.0;
 
     var stars = vec3<f32>(0.0);
-    for (var j: u32 = 0u; j < 4u; j = j + 1u) {
-        for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-            let offset = (vec2<f32>(f32(i), f32(j)) + vec2<f32>(0.5)) / 4.0;
+    for (var j: u32 = 0u; j < 8u; j = j + 1u) {
+        for (var i: u32 = 0u; i < 8u; i = i + 1u) {
+            let offset = (vec2<f32>(f32(i), f32(j)) + vec2<f32>(0.5)) / 8.0;
             let cube_uv = base_uv + offset * texel_size;
             let D = normalize(face.forward + face.right * cube_uv.x - face.up * cube_uv.y);
             stars += star_color(D, params.star_density);
         }
     }
 
-    textureStore(dst, gid.xy, gid.z, vec4<f32>(stars / 16.0, 1.0));
+    textureStore(dst, gid.xy, gid.z, vec4<f32>(stars / 64.0, 1.0));
 }

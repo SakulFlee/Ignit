@@ -145,7 +145,7 @@ impl Default for GeneratedSkyParameters {
             moon_angular_radius: 0.012,
             moon_intensity: 2.0,
             star_intensity: 1.0,
-            star_density: 0.10,
+            star_density: 0.06,
             ground_albedo: [0.3, 0.3, 0.3],
             exposure: 1.0,
             palette: SkyPalette::default(),
