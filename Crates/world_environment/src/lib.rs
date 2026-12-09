@@ -377,7 +377,7 @@ impl WorldEnvironment {
                     *cube_face_size,
                     sampling_type,
                     Self::calculate_specular_mip_level_count(
-                        *cube_face_size,
+                        Self::dynamic_star_size(*cube_face_size),
                         custom_specular_mip_level_count.as_ref(),
                     ),
                     device,
@@ -404,6 +404,19 @@ impl WorldEnvironment {
         }
 
         Ok(s)
+    }
+
+    /// Size of the static star cubemap used by dynamic generated skies.
+    ///
+    /// A star's Gaussian footprint is sub-texel at the descriptor's 512² sky
+    /// cube. Doubling the star map keeps the reflected star field from looking
+    /// sparse; mobile keeps the descriptor size so the extra memory stays
+    /// bounded.
+    fn dynamic_star_size(cube_face_size: u32) -> u32 {
+        cube_face_size
+            .saturating_mul(2)
+            .min(1024)
+            .max(cube_face_size)
     }
 
     fn calculate_specular_mip_level_count(
@@ -490,8 +503,13 @@ impl WorldEnvironment {
                 dynamic,
                 ..
             } => {
+                let specular_size = if *dynamic {
+                    Self::dynamic_star_size(*cube_face_size)
+                } else {
+                    *cube_face_size
+                };
                 let clamped_mip_levels = Self::calculate_specular_mip_level_count(
-                    *cube_face_size,
+                    specular_size,
                     specular_mip_level_count.as_ref(),
                 );
 
@@ -499,7 +517,7 @@ impl WorldEnvironment {
                     parameters
                         .as_ref()
                         .unwrap_or(&GeneratedSkyParameters::default()),
-                    *cube_face_size,
+                    specular_size,
                     // Dynamic skies regenerate their diffuse every frame, so a
                     // smaller cube keeps the per-frame cost flat.
                     if *dynamic {
@@ -873,7 +891,7 @@ impl WorldEnvironment {
                     && (state.star_density - star_density).abs() < 1.0e-6
                     && state.specular_mip_level_count
                         == Self::calculate_specular_mip_level_count(
-                            *cube_face_size,
+                            Self::dynamic_star_size(*cube_face_size),
                             custom_specular_mip_level_count.as_ref(),
                         )
             }

@@ -98,7 +98,8 @@ The analytic skybox evaluates `sky_color` per pixel. For
 **static star field**; the gradient and the moving sun/moon are evaluated
 analytically by `sample_environment_specular` in the PBR and deferred shaders.
 The discs are widened with roughness and the star map is prefiltered by its mip
-chain.
+chain. The star map is baked at 1024² on desktop and 512² on mobile with a 4×4
+sample grid per texel, so sub-texel stars survive into reflections.
 
 The sky clock therefore only rewrites the `SkyParams` uniform and the small
 diffuse cube. No full-size cube or specular mip level is regenerated while the
