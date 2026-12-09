@@ -138,13 +138,15 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
                 fbm(p[0] * 3.1 + 11.7, p[1] * 3.1 + 4.3, 5),
                 fbm(p[0] * 3.1 + 27.1, p[1] * 3.1 + 19.9, 5),
             ];
-            let flow = p[0] * 2.4 + p[1] * 0.7 + warp[0] * 1.8 + warp[1] * 0.9;
+            let flow = p[0] * 6.0 + p[1] * 1.8 + warp[0] * 2.2 + warp[1] * 1.1;
 
-            // A sharp, slightly irregular vein sheet plus a softer second
-            // sheet that breaks up the regularity.
-            let primary = vein(flow, 0.82);
-            let secondary = vein(flow * 2.3 + 1.7 + warp[1] * 0.5, 0.93) * 0.45;
-            let cloud = fbm(p[0] * 9.0 + 3.0, p[1] * 9.0 + 8.0, 4);
+            // A sharp, slightly irregular vein sheet plus finer secondary and
+            // tertiary sheets. The higher frequencies keep the detail small
+            // relative to the 60 × 30 floor instead of looking zoomed in.
+            let primary = vein(flow, 1.05);
+            let secondary = vein(flow * 2.1 + 1.7 + warp[1] * 0.7, 1.15) * 0.32;
+            let fine = vein(flow * 4.1 + 3.1 + warp[0] * 0.9, 1.25) * 0.18;
+            let cloud = fbm(p[0] * 12.0 + 3.0, p[1] * 12.0 + 8.0, 4);
 
             let mut color = [0.86, 0.85, 0.82];
             // Warm and cool patches keep the base from reading as flat paint.
@@ -154,7 +156,7 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
 
             let gold = [0.66, 0.55, 0.38];
             let grey = [0.38, 0.39, 0.41];
-            let vein_amount = (primary + secondary).clamp(0.0, 1.0);
+            let vein_amount = (primary + secondary + fine).clamp(0.0, 1.0);
             let gold_mix = ((warp[0] * 1.3 + cloud * 0.7) - 0.55).clamp(0.0, 1.0);
 
             for channel in 0..3 {
@@ -171,10 +173,10 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
 
             albedo.extend_from_slice(&[encode(color[0]), encode(color[1]), encode(color[2]), 255]);
 
-            // Polished base, slightly rougher veins. The shader clamps
-            // roughness to 0.045, so the base matches that floor.
-            let polished = 0.045;
-            let vein_roughness = 0.095;
+            // Self-polished base with slightly rougher veins. The PBR surface
+            // clamps roughness to 0.02, so the 0.03 base stays glossy.
+            let polished = 0.03;
+            let vein_roughness = 0.065;
             let value = polished + (vein_roughness - polished) * vein_amount;
             roughness.extend_from_slice(&[encode(value), encode(value), encode(value), 255]);
         }
