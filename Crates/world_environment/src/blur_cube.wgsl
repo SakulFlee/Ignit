@@ -9,7 +9,7 @@
 @group(0) @binding(0) var src: texture_2d_array<f32>;
 @group(0) @binding(1) var dst: texture_storage_2d_array<rgba16float, write>;
 
-const SIGMA: f32 = 1.5;
+const SIGMA: f32 = 1.0;
 
 @compute
 @workgroup_size(8, 8, 1)
@@ -22,8 +22,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let max_xy = vec2<i32>(dims) - vec2<i32>(1);
     var sum = vec4<f32>(0.0);
     var total_weight = 0.0;
-    for (var dy: i32 = -3; dy <= 3; dy = dy + 1) {
-        for (var dx: i32 = -3; dx <= 3; dx = dx + 1) {
+    for (var dy: i32 = -2; dy <= 2; dy = dy + 1) {
+        for (var dx: i32 = -2; dx <= 2; dx = dx + 1) {
             let pixel = clamp(
                 vec2<i32>(gid.xy) + vec2<i32>(dx, dy),
                 vec2<i32>(0),

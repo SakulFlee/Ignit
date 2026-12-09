@@ -310,6 +310,13 @@ impl WorldEnvironment {
         // Generated skies use the analytic skybox (per-pixel `sky_color`);
         // file/data environments keep the texture-sampled skybox.
         let generated = matches!(descriptor, WorldEnvironmentDescriptor::Generated { .. });
+        // Debug aid: `IGNIT_SKYBOX_CUBE=1` renders a generated sky from its
+        // specular cubemap instead of the analytic shader, so the cubemap's
+        // angular scale can be compared directly with the in-game sky.
+        let analytic_skybox = generated && std::env::var_os("IGNIT_SKYBOX_CUBE").is_none();
+        if generated && !analytic_skybox {
+            info!("IGNIT_SKYBOX_CUBE: using the specular cubemap as the generated skybox");
+        }
 
         let cache_file = Self::find_cache_file(descriptor);
         debug!("Cache file: {:?}", cache_file);
@@ -349,7 +356,8 @@ impl WorldEnvironment {
             }
         };
 
-        let shader = Self::make_material_shader(generated, surface_texture_format, device, queue)?;
+        let shader =
+            Self::make_material_shader(analytic_skybox, surface_texture_format, device, queue)?;
 
         let mut s = Self {
             ibl_diffuse: pbr_ibl_diffuse,
