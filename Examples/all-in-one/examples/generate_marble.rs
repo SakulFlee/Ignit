@@ -148,14 +148,14 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
             let fine = vein(flow * 4.1 + 3.1 + warp[0] * 0.9, 1.25) * 0.18;
             let cloud = fbm(p[0] * 12.0 + 3.0, p[1] * 12.0 + 8.0, 4);
 
-            let mut color = [0.86, 0.85, 0.82];
+            let mut color = [0.68, 0.66, 0.62];
             // Warm and cool patches keep the base from reading as flat paint.
             color[0] += (warp[0] - 0.5) * 0.05;
             color[1] += (warp[1] - 0.5) * 0.035;
             color[2] += (cloud - 0.5) * 0.04;
 
-            let gold = [0.66, 0.55, 0.38];
-            let grey = [0.38, 0.39, 0.41];
+            let gold = [0.52, 0.43, 0.30];
+            let grey = [0.28, 0.29, 0.31];
             let vein_amount = (primary + secondary + fine).clamp(0.0, 1.0);
             let gold_mix = ((warp[0] * 1.3 + cloud * 0.7) - 0.55).clamp(0.0, 1.0);
 
@@ -166,7 +166,7 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
 
             // A tiny high-frequency grain keeps close-ups from looking
             // perfectly smooth without adding visible noise.
-            let grain = (hash01(x as i32, y as i32, 0x9e37_79b9) - 0.5) * 0.012;
+            let grain = (hash01(x as i32, y as i32, 0x9e37_79b9) - 0.5) * 0.008;
             for channel in &mut color {
                 *channel = (*channel + grain).clamp(0.0, 1.0);
             }
@@ -174,9 +174,9 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
             albedo.extend_from_slice(&[encode(color[0]), encode(color[1]), encode(color[2]), 255]);
 
             // Self-polished base with slightly rougher veins. The PBR surface
-            // clamps roughness to 0.02, so the 0.03 base stays glossy.
-            let polished = 0.03;
-            let vein_roughness = 0.065;
+            // clamps roughness to 0.02, so the base is nearly mirror-smooth.
+            let polished = 0.02;
+            let vein_roughness = 0.05;
             let value = polished + (vein_roughness - polished) * vein_amount;
             roughness.extend_from_slice(&[encode(value), encode(value), encode(value), 255]);
         }

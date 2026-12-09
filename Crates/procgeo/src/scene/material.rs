@@ -236,11 +236,12 @@ impl SceneMaterial {
                     },
                     albedo_factor: Vector3::new(1.0, 1.0, 1.0),
                     metallic: metallic_tex,
-                    // A tiny metallic sheen lifts the dielectric F0 from 0.04
-                    // to ~0.07 so the polished stone reads a little glossier
-                    // without turning into metal. The metallic texture is not
-                    // sampled (see `texture_flags`), so the factor applies.
-                    metallic_factor: 0.04,
+                    // A small metallic sheen lifts the dielectric F0 from 0.04
+                    // to ~0.14 so the polished stone reads glossier and the
+                    // reflections stay visible against the bright diffuse.
+                    // The metallic texture is not sampled (see `texture_flags`),
+                    // so the factor applies directly.
+                    metallic_factor: 0.12,
                     roughness: TextureDescriptor::FileLinear {
                         path: roughness.into(),
                         usages: mat_texture_usages(),
@@ -336,7 +337,7 @@ mod tests {
         };
 
         assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 1.0);
-        assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0.04);
+        assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0.12);
         assert_eq!(f32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1.0);
         assert_eq!(
             u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
