@@ -218,6 +218,7 @@ impl Module for EditorAppModule {
             install_docked_debug_state(ecs);
             sync_docked_panel_flags(ecs);
         }
+        close_orphaned_windows(ecs, debug_docked);
 
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
         let saved_camera_aspect = saved_camera.and_then(|camera| camera_aspect(ecs, camera));
@@ -712,6 +713,35 @@ fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
         );
     }
     keep
+}
+
+/// Hides editor windows that a restored layout does not contain.
+///
+/// Only the dock layout persists across runs. Windows are rebuilt with their
+/// default open state, so a panel closed in an earlier session would otherwise
+/// float over the editor at its default size instead of staying closed.
+fn close_orphaned_windows(world: &mut World, debug_docked: bool) {
+    let orphaned: Vec<UiId> = {
+        let Some(dock) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        editor_window_ids(debug_docked)
+            .into_iter()
+            .filter(|id| !dock.layout.contains(id) && !dock.layout.is_locked(id))
+            .collect()
+    };
+    for id in orphaned {
+        let Some(entity) = ui_entity(world, id.as_str()) else {
+            continue;
+        };
+        if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>()
+            && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+            && let ignit_ui::UiWidgetSpec::FloatingWindow { open, .. } = &mut widget.spec
+        {
+            *open = false;
+        }
+        set_node_visible(world, id.as_str(), false);
+    }
 }
 
 fn mode_layout_path(base: &str, standalone: bool) -> String {
@@ -2275,6 +2305,54 @@ mod tests {
         assert!(viewport.valid);
         assert!(viewport.width > 0.0);
         assert!(viewport.height > 0.0);
+    }
+
+    #[test]
+    fn restored_layout_hides_windows_it_omits() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::tabs([OUTLINER]));
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        close_orphaned_windows(&mut world, false);
+
+        let inspector = ui_entity(&world, INSPECTOR).expect("inspector");
+        let open = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(inspector.index)
+                    .and_then(|widget| match &widget.spec {
+                        ignit_ui::UiWidgetSpec::FloatingWindow { open, .. } => Some(*open),
+                        _ => None,
+                    })
+            });
+        assert_eq!(open, Some(false), "an omitted window must stay closed");
+        let visible = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(inspector.index)
+                .and_then(|style| style.visible)
+        });
+        assert_eq!(visible, Some(false));
+
+        let outliner = ui_entity(&world, OUTLINER).expect("outliner");
+        let open = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(outliner.index)
+                    .and_then(|widget| match &widget.spec {
+                        ignit_ui::UiWidgetSpec::FloatingWindow { open, .. } => Some(*open),
+                        _ => None,
+                    })
+            });
+        assert_eq!(open, Some(true), "a docked window stays open");
     }
 
     #[test]
