@@ -106,6 +106,11 @@ diffuse cube. No full-size cube or specular mip level is regenerated while the
 sun moves. Static generated skies and HDR file environments keep the full
 cubemap path (`environment_mode == 0`).
 
+LoD 0 of the specular cube is copied verbatim rather than filtered by the mip
+shader; the mip shader's sparse taps are fine for smooth HDR skies but would
+lose the sub-texel star field. Set `IGNIT_DUMP_SKY_STARS=1` to write the six
+star-cubemap faces to `Logs/sky_stars.png` for debugging.
+
 ## Planar reflections
 
 Insert a `PlanarReflectionSettings` resource to add a single mirror plane:

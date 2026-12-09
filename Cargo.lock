@@ -2674,6 +2674,7 @@ name = "ignit_world_environment"
 version = "1.7.0"
 dependencies = [
  "cgmath",
+ "half",
  "ignit_file_manager",
  "ignit_material_shader",
  "ignit_shader_engine",

@@ -260,7 +260,7 @@ fn main(
     let mip_dimensions = vec2<f32>(f32(mip_info.current_mip_width), f32(mip_info.current_mip_height));
 
     // Scale UV coordinates based on mip level
-    let cube_uv = vec2<f32>(gid.xy) / mip_dimensions * 2.0 - 1.0;
+    let cube_uv = (vec2<f32>(gid.xy) + 0.5) / mip_dimensions * 2.0 - 1.0;
     let face = gid_z_to_face(gid.z);
     let N = normalize(face.forward + face.right * cube_uv.x + face.up * cube_uv.y);
     // Re-add Nmod line to compensate for coordinate system mismatch

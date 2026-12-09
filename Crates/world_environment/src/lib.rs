@@ -746,7 +746,71 @@ impl WorldEnvironment {
             queue,
         )?;
 
+        if dynamic && std::env::var_os("IGNIT_DUMP_SKY_STARS").is_some() {
+            Self::dump_star_cube(&specular, device, queue);
+        }
+
         Ok((diffuse, specular))
+    }
+
+    /// Debug helper: writes the six star-cubemap faces to `Logs/sky_stars.png`.
+    ///
+    /// Set `IGNIT_DUMP_SKY_STARS=1` to enable. The image applies a gain and
+    /// gamma so the sparse stars are visible.
+    fn dump_star_cube(texture: &Texture, device: &Device, queue: &Queue) {
+        let data = match texture.read_as_binary(device, queue) {
+            Ok(data) => data,
+            Err(error) => {
+                warn!("Failed to read back the sky star cubemap: {error:?}");
+                return;
+            }
+        };
+
+        let size = texture.texture().size();
+        let face = size.width as usize;
+        const BYTES_PER_PIXEL: usize = 8;
+        let face_bytes = face * face * BYTES_PER_PIXEL;
+        if data.len() < face_bytes * 6 {
+            warn!("Sky star cubemap readback was too short");
+            return;
+        }
+
+        const TILE: usize = 256;
+        let sheet_width = TILE * 3;
+        let sheet_height = TILE * 2;
+        let mut pixels = vec![0u8; sheet_width * sheet_height * 4];
+
+        for face_index in 0..6 {
+            let face_data = &data[face_index * face_bytes..(face_index + 1) * face_bytes];
+            for ty in 0..TILE {
+                for tx in 0..TILE {
+                    let sx = tx * face / TILE;
+                    let sy = ty * face / TILE;
+                    let offset = (sy * face + sx) * BYTES_PER_PIXEL;
+                    let bits = u16::from_le_bytes([face_data[offset], face_data[offset + 1]]);
+                    let value = half::f16::from_bits(bits).to_f32();
+                    let value = (value * 4.0).clamp(0.0, 1.0).powf(0.45);
+                    let byte = (value * 255.0).round() as u8;
+                    let x = (face_index % 3) * TILE + tx;
+                    let y = (face_index / 3) * TILE + ty;
+                    let pixel = (y * sheet_width + x) * 4;
+                    pixels[pixel..pixel + 4].copy_from_slice(&[byte, byte, byte, 255]);
+                }
+            }
+        }
+
+        let _ = std::fs::create_dir_all("Logs");
+        let path = "Logs/sky_stars.png";
+        match image::save_buffer(
+            path,
+            &pixels,
+            sheet_width as u32,
+            sheet_height as u32,
+            image::ColorType::Rgba8,
+        ) {
+            Ok(()) => info!("Dumped sky star cubemap to {path}"),
+            Err(error) => warn!("Failed to write {path}: {error:?}"),
+        }
     }
 
     /// Builds the reusable GPU state needed by [`WorldEnvironment::update_sky_parameters`].
@@ -1139,14 +1203,38 @@ impl WorldEnvironment {
             TextureFormat::Rgba16Float,
             TextureUsages::STORAGE_BINDING
                 | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC,
+                | TextureUsages::COPY_SRC
+                | TextureUsages::COPY_DST,
             max_mip_levels,
             device,
         );
 
         let dst_size = dst_texture.texture().size();
 
-        for mip_level in 0..max_mip_levels {
+        // LoD 0 must be a copy, not a filtered tap. The mip shader's sparse
+        // Gaussian taps are fine for smooth HDR skies but lose sub-texel
+        // stars, which would make reflected star fields vanish at mip 0.
+        {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: src_specular_ibl.texture(),
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: dst_texture.texture(),
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                src_specular_ibl.texture().size(),
+            );
+            queue.submit([encoder.finish()]);
+        }
+
+        for mip_level in 1..max_mip_levels {
             let dst_view = dst_texture.texture().create_view(&TextureViewDescriptor {
                 label: Some("PBR IBL Specular LoD processing view"),
                 dimension: Some(TextureViewDimension::D2Array),
