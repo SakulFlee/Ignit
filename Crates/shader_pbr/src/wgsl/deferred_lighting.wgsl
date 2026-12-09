@@ -37,6 +37,14 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
 };
 
+struct DeferredOutput {
+    @location(0) color: vec4<f32>,
+    /// The exact environment specular term included in `color`. The
+    /// reflection trace subtracts this to replace it with a reflected
+    /// radiance, so the cancellation cannot drift from the lighting pass.
+    @location(1) environment_specular: vec4<f32>,
+};
+
 @vertex
 fn vs_main(@builtin(vertex_index) id: u32) -> VertexOutput {
     let uv = vec2<f32>(
@@ -53,7 +61,7 @@ fn vs_main(@builtin(vertex_index) id: u32) -> VertexOutput {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOutput) -> DeferredOutput {
     let pixel = vec2<i32>(in.position.xy);
     let depth = textureLoad(depth_texture, pixel, 0);
     if (depth >= 1.0) {
@@ -139,5 +147,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     output += direct_light;
     output += pbr.emissive;
 
-    return vec4<f32>(output, 1.0);
+    let environment_specular = calculate_specular_ibl(pbr)
+        * pbr.occlusion
+        * AMBIENT_INTENSITY;
+
+    return DeferredOutput(
+        vec4<f32>(output, 1.0),
+        vec4<f32>(environment_specular, 1.0),
+    );
 }

@@ -41,12 +41,21 @@ shadow -> prepare-world
 
 While SSR is active it adds these targets:
 
+- `EnvironmentSpecular`: full-resolution `Rgba16Float`, written by deferred
+  lighting. It is the exact specular IBL term (including occlusion and the
+  ambient scale) that the deferred pass added to scene color.
 - `ReflectionRaw`: full-resolution `Rgba16Float`; RGB is the reflection delta,
   alpha is the coverage weight.
 - `SceneColorComposite`: full-resolution HDR copy of scene color plus the
   reflection delta. Forward opaque, transparent, bloom, TAA, the tonemap, and
   the scene-color debug view read this target instead of the deferred scene
   color.
+
+The trace subtracts the stored `EnvironmentSpecular` value instead of
+re-evaluating the cubemap. That makes the replacement exact even when a bright
+IBL sun or star moves between frames or is occluded in the reflected image;
+recomputing the term from a slightly different direction or time used to leave
+a dark disc behind.
 
 The planar pass adds one more full-resolution HDR target (`PlanarReflection`)
 that holds the scene rendered from the mirrored camera. The trace samples it for
@@ -73,8 +82,9 @@ Reflectivity is not a separate material flag. The trace reconstructs the same
   metals reflect head-on while dielectrics (marble, tile, plastic) primarily
   reflect at grazing angles.
 - `occlusion` and the global ambient scale are applied identically to the
-  environment path, so the delta is the same specular term with the reflected
-  radiance substituted in.
+  environment path. The deferred pass stores that exact term, and the trace
+  subtracts it, so the reflected specular cleanly replaces the environment
+  specular instead of approximating the difference.
 - The delta is clamped so a pixel can never lose more light than it has.
 
 Consequently, changing a material's roughness or metallic value changes both
@@ -123,8 +133,8 @@ weight is zero.
 
 1. Read depth and the G-buffer. Pixels with `gbuffer_emissive.a < 0.5` are not
    deferred and are skipped, as is the sky.
-2. Rebuild the surface position, normal, `PBRData`, and the environment
-   specular term the deferred pass would have applied.
+2. Rebuild the surface position, normal, and `PBRData`, then read the stored
+   `EnvironmentSpecular` value for this pixel.
 3. If planar reflections are active and the surface lies on the reflector plane
    with a matching normal, sample the mirrored target and emit the same
    `(delta, coverage)` result. Otherwise continue with the screen-space path.
@@ -176,8 +186,8 @@ scene color and adds the reflection delta 1:1.
   accumulation, so thin highlights can show some stair-stepping.
 - **One bounce**: reflections do not contain other reflections.
 - **Cost**: the trace dominates; it is one ray with up to 48 depth fetches per
-  pixel, plus two full-resolution HDR targets (the reflection buffer and the
-  scene-color copy). The feature is opt-in for this reason, and disabled at
-  startup on mobile. The example's dynamic sky cube is 512 on desktop and 256 on mobile
+  pixel, plus three full-resolution HDR targets (the environment-specular copy,
+  the reflection buffer, and the scene-color copy). The feature is opt-in for
+  this reason, and disabled at startup on mobile. The example's dynamic sky cube is 512 on desktop and 256 on mobile
   with 3 specular mips; the larger cube is the fallback quality for off-screen
   sky reflections.

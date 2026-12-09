@@ -141,11 +141,18 @@ impl DeferredLighting {
             immediate_size: 0,
         });
 
-        let targets = [Some(ColorTargetState {
-            format: target_format,
-            blend: Some(BlendState::REPLACE),
-            write_mask: ColorWrites::ALL,
-        })];
+        let targets = [
+            Some(ColorTargetState {
+                format: target_format,
+                blend: Some(BlendState::REPLACE),
+                write_mask: ColorWrites::ALL,
+            }),
+            Some(ColorTargetState {
+                format: wgpu::TextureFormat::Rgba16Float,
+                blend: Some(BlendState::REPLACE),
+                write_mask: ColorWrites::ALL,
+            }),
+        ];
 
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("Ignit::DeferredLightingPipeline"),
@@ -196,6 +203,7 @@ impl DeferredLighting {
         tile_indices: &wgpu::Buffer,
         tile_params: &wgpu::Buffer,
         target_view: &TextureView,
+        environment_specular_view: &TextureView,
     ) {
         let cache_hit = self.bind_group_cache.as_ref().is_some_and(|cache| {
             cache.albedo == *gbuffer_albedo
@@ -262,15 +270,26 @@ impl DeferredLighting {
 
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("RenderPass::DeferredLighting"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: target_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
+            color_attachments: &[
+                Some(RenderPassColorAttachment {
+                    view: target_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                    depth_slice: None,
+                }),
+                Some(RenderPassColorAttachment {
+                    view: environment_specular_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                    depth_slice: None,
+                }),
+            ],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,

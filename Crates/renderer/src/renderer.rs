@@ -162,6 +162,7 @@ const RES_TAA: ResourceId = ResourceId::new(13);
 const RES_REFLECTION_RAW: ResourceId = ResourceId::new(14);
 const RES_SCENE_COLOR_COMPOSITE: ResourceId = ResourceId::new(15);
 const RES_PLANAR_REFLECTION: ResourceId = ResourceId::new(16);
+const RES_ENVIRONMENT_SPECULAR: ResourceId = ResourceId::new(17);
 
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
@@ -242,7 +243,7 @@ fn add_scene_passes(
                 RES_WORLD,
                 RES_LIGHT_GRID,
             ],
-            &[RES_SCENE_COLOR],
+            &[RES_SCENE_COLOR, RES_ENVIRONMENT_SPECULAR],
         );
     } else {
         graph.add_pass(ScenePass::ClearDepth, "clear-depth", &[], &[RES_DEPTH]);
@@ -260,7 +261,13 @@ fn add_scene_passes(
     };
 
     if has_reflections {
-        let mut reflection_inputs = vec![RES_SCENE_COLOR, RES_DEPTH, RES_GBUFFER, RES_WORLD];
+        let mut reflection_inputs = vec![
+            RES_SCENE_COLOR,
+            RES_DEPTH,
+            RES_GBUFFER,
+            RES_WORLD,
+            RES_ENVIRONMENT_SPECULAR,
+        ];
         if has_planar {
             reflection_inputs.push(RES_PLANAR_REFLECTION);
         }
@@ -2025,6 +2032,25 @@ impl Renderer {
                 ),
             )
         });
+        // The deferred pass always writes the environment specular target so
+        // the reflection trace can replace the exact term the lighting pass
+        // added. A 1x1 target keeps the attachment valid when reflections are
+        // disabled.
+        let environment_specular = has_deferred.then(|| {
+            let size = if has_reflections {
+                self.resolution
+            } else {
+                Vector2::new(1, 1)
+            };
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    size,
+                    TextureFormat::Rgba16Float,
+                    "Ignit::EnvironmentSpecular",
+                ),
+            )
+        });
         let planar_target = has_planar.then(|| {
             self.texture_pool.acquire(
                 device,
@@ -2275,9 +2301,11 @@ impl Renderer {
                         timestamps.write_until(context.encoder, 4);
                     }
                     ScenePass::DeferredLighting => {
-                        if let (Some(bind_group), Some(gbuffer)) =
-                            (world_bind_group.as_ref(), gbuffer.as_ref())
-                        {
+                        if let (Some(bind_group), Some(gbuffer), Some(environment_specular)) = (
+                            world_bind_group.as_ref(),
+                            gbuffer.as_ref(),
+                            environment_specular.as_ref(),
+                        ) {
                             let tile_counts = self.light_culling.counts().clone();
                             let tile_indices = self.light_culling.indices().clone();
                             let tile_params = self.light_culling.params().clone();
@@ -2293,15 +2321,22 @@ impl Renderer {
                                 &tile_indices,
                                 &tile_params,
                                 &scene_color.view,
+                                &environment_specular.view,
                             );
                         }
                         timestamps.write_until(context.encoder, 5);
                     }
                     ScenePass::Reflections => {
-                        if let (Some(bind_group), Some(gbuffer), Some(raw)) = (
+                        if let (
+                            Some(bind_group),
+                            Some(gbuffer),
+                            Some(raw),
+                            Some(environment_specular),
+                        ) = (
                             world_bind_group.as_ref(),
                             gbuffer.as_ref(),
                             reflection_raw.as_ref(),
+                            environment_specular.as_ref(),
                         ) {
                             self.reflection.record_trace(
                                 context.device,
@@ -2310,6 +2345,7 @@ impl Renderer {
                                 &scene_color.view,
                                 &depth.view,
                                 [&gbuffer[0].view, &gbuffer[1].view, &gbuffer[2].view],
+                                &environment_specular.view,
                                 trace_planar,
                                 &raw.view,
                             );

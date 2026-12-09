@@ -189,6 +189,7 @@ struct TraceBindGroup {
     scene_color: TextureView,
     depth: TextureView,
     gbuffer: [TextureView; 3],
+    environment_specular: TextureView,
     planar: TextureView,
     bind_group: BindGroup,
 }
@@ -235,6 +236,7 @@ impl ReflectionRenderer {
                 texture_entry(4, TextureSampleType::Float { filterable: false }),
                 params_entry(5),
                 texture_entry(6, TextureSampleType::Float { filterable: false }),
+                texture_entry(7, TextureSampleType::Float { filterable: false }),
             ],
         });
 
@@ -349,6 +351,7 @@ impl ReflectionRenderer {
         scene_color: &TextureView,
         depth: &TextureView,
         gbuffer: [&TextureView; 3],
+        environment_specular: &TextureView,
         planar: &TextureView,
         target: &TextureView,
     ) {
@@ -358,6 +361,7 @@ impl ReflectionRenderer {
                 && cache.gbuffer[0] == *gbuffer[0]
                 && cache.gbuffer[1] == *gbuffer[1]
                 && cache.gbuffer[2] == *gbuffer[2]
+                && cache.environment_specular == *environment_specular
                 && cache.planar == *planar
         });
 
@@ -394,12 +398,17 @@ impl ReflectionRenderer {
                         binding: 6,
                         resource: wgpu::BindingResource::TextureView(planar),
                     },
+                    BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(environment_specular),
+                    },
                 ],
             });
             self.trace_cache = Some(TraceBindGroup {
                 scene_color: scene_color.clone(),
                 depth: depth.clone(),
                 gbuffer: [gbuffer[0].clone(), gbuffer[1].clone(), gbuffer[2].clone()],
+                environment_specular: environment_specular.clone(),
                 planar: planar.clone(),
                 bind_group,
             });

@@ -43,6 +43,7 @@ struct ReflectionParams {
 @group(1) @binding(4) var gbuffer_emissive: texture_2d<f32>;
 @group(1) @binding(5) var<uniform> params: ReflectionParams;
 @group(1) @binding(6) var planar_texture: texture_2d<f32>;
+@group(1) @binding(7) var environment_specular_texture: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -210,18 +211,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    // The environment specular term this pixel received during deferred
-    // lighting. The same helper computes the replacement after the march, so
-    // the delta is exactly the reflection change.
+    // The exact environment specular term the deferred lighting pass added.
+    // Subtracting the stored value guarantees the reflection replaces exactly
+    // that light, even when a bright IBL sun or star moved between frames.
     let reflection_direction = normalize(reflect(-pbr.V, pbr.N));
-    let specular_mip_count = textureNumLevels(specular_env_map);
-    let specular_mip = pbr.roughness * pbr.roughness * f32(specular_mip_count - 1u);
-    pbr.ibl_specular = textureSampleLevel(
-        specular_env_map,
-        specular_sampler,
-        reflection_direction,
-        specular_mip,
-    ).rgb;
+    let environment_specular = textureLoad(environment_specular_texture, pixel, 0).rgb;
     pbr.brdf_lut = textureSampleLevel(
         ibl_brdf_lut_texture,
         ibl_brdf_lut_sampler,
@@ -231,7 +225,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         ),
         0.0,
     ).rg;
-    let environment_specular = calculate_specular_ibl(pbr);
 
     // Planar reflection. Surfaces on the reflector plane use the offscreen
     // mirrored view, whose coverage does not end at the camera frustum. The
@@ -255,10 +248,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             if (planar_weight > 0.0) {
                 pbr.ibl_specular = load_planar(pixel);
                 let reflected_specular = calculate_specular_ibl(pbr);
-                var planar_delta = (reflected_specular - environment_specular)
-                    * pbr.occlusion
-                    * AMBIENT_INTENSITY
-                    * planar_weight;
+                var planar_delta = (
+                    reflected_specular * pbr.occlusion * AMBIENT_INTENSITY
+                        - environment_specular
+                ) * planar_weight;
                 let planar_own_color = load_scene_color(pixel).rgb;
                 planar_delta = max(planar_delta, -planar_own_color);
                 return vec4<f32>(planar_delta, planar_weight);
@@ -386,10 +379,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     pbr.ibl_specular = sample_scene_color(hit_uv);
     let reflected_specular = calculate_specular_ibl(pbr);
-    var delta = (reflected_specular - environment_specular)
-        * pbr.occlusion
-        * AMBIENT_INTENSITY
-        * weight;
+    var delta = (
+        reflected_specular * pbr.occlusion * AMBIENT_INTENSITY
+            - environment_specular
+    ) * weight;
 
     // Never subtract more light than the pixel already has.
     let own_color = load_scene_color(pixel).rgb;
