@@ -138,6 +138,13 @@ pub fn pbr_library() -> NodeLibrary {
     );
     lib.add(
         ShaderNode::new(
+            "sample_environment_specular",
+            include_str!("wgsl/environment_specular.wgsl"),
+        )
+        .with_deps(["sky_params", "sky_color"]),
+    );
+    lib.add(
+        ShaderNode::new(
             "sample_shadow_2d_pcf",
             include_str!("wgsl/sample_shadow_2d_pcf.wgsl"),
         )

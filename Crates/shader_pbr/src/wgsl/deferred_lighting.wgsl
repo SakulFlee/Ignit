@@ -98,12 +98,13 @@ fn fs_main(in: VertexOutput) -> DeferredOutput {
 
     let specular_mip_count = textureNumLevels(specular_env_map);
     let specular_mip_level = pbr.roughness * pbr.roughness * f32(specular_mip_count - 1u);
-    pbr.ibl_specular = textureSampleLevel(
+    pbr.ibl_specular = sample_environment_specular(
         specular_env_map,
         specular_sampler,
         reflection,
-        specular_mip_level
-    ).rgb;
+        pbr.roughness,
+        specular_mip_level,
+    );
 
     pbr.brdf_lut = textureSample(
         ibl_brdf_lut_texture,

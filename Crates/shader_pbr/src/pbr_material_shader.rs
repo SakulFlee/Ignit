@@ -64,6 +64,10 @@ pub const DEFERRED_LIGHTING_NODES: &[&str] = &[
     "calculate_light_brdf",
     "calculate_ambient_ibl",
     "calculate_light_contribution",
+    "sample_environment_specular",
+    "star_hash",
+    "sky_params",
+    "sky_color",
     "octahedral_normal",
 ];
 
@@ -100,6 +104,10 @@ pub const PBR_NODES: &[&str] = &[
     "spot_bias_scale",
     "hdr_tone_map_gamma_correction",
     "sample_normal_from_map",
+    "sample_environment_specular",
+    "star_hash",
+    "sky_params",
+    "sky_color",
     "pbr_data",
     "calculate_light_brdf",
     "calculate_ambient_ibl",

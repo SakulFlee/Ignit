@@ -91,6 +91,20 @@ Consequently, changing a material's roughness or metallic value changes both
 its environment and its screen-space reflection response with no extra
 plumbing.
 
+## Dynamic generated sky
+
+The analytic skybox evaluates `sky_color` per pixel. For
+`Generated { dynamic: true }` environments the specular cubemap holds only the
+**static star field**; the gradient and the moving sun/moon are evaluated
+analytically by `sample_environment_specular` in the PBR and deferred shaders.
+The discs are widened with roughness and the star map is prefiltered by its mip
+chain.
+
+The sky clock therefore only rewrites the `SkyParams` uniform and the small
+diffuse cube. No full-size cube or specular mip level is regenerated while the
+sun moves. Static generated skies and HDR file environments keep the full
+cubemap path (`environment_mode == 0`).
+
 ## Planar reflections
 
 Insert a `PlanarReflectionSettings` resource to add a single mirror plane:

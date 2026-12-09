@@ -28,7 +28,10 @@ struct SkyParams {
     star_intensity: f32,
     star_density: f32,
     exposure: f32,
-    _pad1: f32,
+    /// 1 = dynamic generated sky (specular cube holds only the static star
+    /// field; the gradient and sun/moon are evaluated analytically).
+    /// 0 = full environment cubemap.
+    environment_mode: f32,
 
     // Row 3 (offset 48): ground_albedo (vec3) + 4 bytes pad
     ground_albedo: vec3<f32>,
@@ -52,6 +55,44 @@ fn star_hash(cx: u32, cy: u32, cz: u32) -> u32 {
     h = (h ^ (h >> 13u)) * 1103515245u;
     h = h ^ (h >> 16u);
     return h;
+}
+
+// ---------------------------------------------------------------------------
+// Star field.
+// ---------------------------------------------------------------------------
+
+/// Raw star brightness in `[0, 1]` for a world-space direction.
+///
+/// The field is a deterministic 3D hash grid. `star_density` selects the
+/// fraction of cells that contain a star. This is used both by the analytic
+/// skybox and by the static star cubemap that feeds reflections.
+fn star_color(D: vec3<f32>, star_density: f32) -> f32 {
+    const STAR_GRID: f32 = 90.0;
+    let bias = i32(STAR_GRID);
+    let cell = vec3<i32>(floor(D * STAR_GRID)) + vec3<i32>(bias);
+    let h = star_hash(u32(cell.x), u32(cell.y), u32(cell.z));
+    let bright = f32(h & 0xFFFFu) / 65535.0;
+
+    // Only a fraction of cells (star_density) actually contain a star.
+    let threshold = 1.0 - clamp(star_density, 0.0, 1.0);
+    if (bright <= threshold) {
+        return 0.0;
+    }
+
+    // Star centre offset inside the cell (also hashed → stable).
+    let off = star_hash(
+        u32(cell.x) + 0x9E3779B9u,
+        u32(cell.y) + 0x85EBCA6Bu,
+        u32(cell.z) + 0xC2B2AE35u,
+    );
+    let ox = f32(off & 0xFFu) / 255.0 - 0.5;
+    let oy = f32((off >> 8u) & 0xFFu) / 255.0 - 0.5;
+    let oz = f32((off >> 16u) & 0xFFu) / 255.0 - 0.5;
+    let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias))) + vec3<f32>(ox, oy, oz);
+    let dist = length(D * STAR_GRID - centre);
+
+    let star_val = exp(-dist * dist * 30.0);
+    return (bright - threshold) / (1.0 - threshold) * star_val;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,33 +181,9 @@ fn sky_color(
     colour += moon_color * moon_intensity * 0.1 * moon_halo * moon_visible;
 
     // --- Stars (deterministic, faded in at night) --------------------------
-    const STAR_GRID: f32 = 90.0;
-    let bias = i32(STAR_GRID);
-    let cell = vec3<i32>(floor(D * STAR_GRID)) + vec3<i32>(bias);
-    let h = star_hash(u32(cell.x), u32(cell.y), u32(cell.z));
-    let bright = f32(h & 0xFFFFu) / 65535.0;
-
-    // Only a fraction of cells (star_density) actually contain a star.
-    let threshold = 1.0 - clamp(star_density, 0.0, 1.0);
-    if bright > threshold {
-        // Star centre offset inside the cell (also hashed → stable).
-        let off = star_hash(
-            u32(cell.x) + 0x9E3779B9u,
-            u32(cell.y) + 0x85EBCA6Bu,
-            u32(cell.z) + 0xC2B2AE35u,
-        );
-        let ox = f32(off & 0xFFu) / 255.0 - 0.5;
-        let oy = f32((off >> 8u) & 0xFFu) / 255.0 - 0.5;
-        let oz = f32((off >> 16u) & 0xFFu) / 255.0 - 0.5;
-        let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias))) + vec3<f32>(ox, oy, oz);
-        let dist = length(D * STAR_GRID - centre);
-
-        let star_val = exp(-dist * dist * 30.0);
-        let star_bright = (bright - threshold) / (1.0 - threshold) * star_val;
-        let star_colour = vec3<f32>(0.85, 0.9, 1.0);
-        colour += star_colour * star_bright * star_intensity
-                * night_factor * 0.8;
-    }
+    let star_bright = star_color(D, star_density);
+    colour += vec3<f32>(0.85, 0.9, 1.0) * star_bright * star_intensity
+            * night_factor * 0.8;
 
     // --- Ground (below the horizon) ----------------------------------------
     // The ground is a flat albedo tint that fades into the sky across the

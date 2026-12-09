@@ -107,6 +107,14 @@ fn generate_sky_cube_is_valid_wgsl() {
 }
 
 #[test]
+fn generate_star_cube_is_valid_wgsl() {
+    validate_concatenated(&[
+        "Crates/world_environment/src/sky_common.wgsl",
+        "Crates/world_environment/src/generate_star_cube.wgsl",
+    ]);
+}
+
+#[test]
 fn ibl_brdf_shader_is_valid_wgsl() {
     validate_single("Crates/ibl_brdf/src/shaders/ibl_brdf.wgsl");
 }
