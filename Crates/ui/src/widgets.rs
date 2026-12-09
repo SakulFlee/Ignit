@@ -818,7 +818,13 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 if !tabs.is_empty() && rect.rect.width > 0.0 {
                     let width = rect.rect.width / tabs.len() as f32;
                     let index = ((input.pointer.x - rect.rect.x) / width).floor();
-                    if index >= 0.0 && (index as usize) < tabs.len() {
+                    let dock_strip = world
+                        .get_component_store::<crate::dock::UiDockStrip>()
+                        .is_some_and(|store| store.get_component(entity.index).is_some());
+                    let on_close = dock_strip
+                        && crate::dock::tab_close_at(rect.rect, tabs.len(), input.pointer)
+                            .is_some();
+                    if !on_close && index >= 0.0 && (index as usize) < tabs.len() {
                         *active = index as usize;
                         sync_tab_contents(world, contents, *active);
                     }
@@ -853,6 +859,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 // start a window drag from its hit box.
                 let on_dock_lock = crate::dock::dock_lock_visible(world, &id)
                     && crate::dock::dock_lock_rect(rect.rect).contains(input.pointer);
+                let on_close = crate::dock::window_close_rect(rect.rect).contains(input.pointer);
                 if input.primary_pressed
                     && rect.is_hit(input.pointer)
                     && top_floating == Some(entity.index)
@@ -863,7 +870,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         widget.resize_start = Some((input.pointer.x, input.pointer.y));
                         widget.resize_base = (rect.rect.width, rect.rect.height);
                         widget.dragging = false;
-                    } else if !tabbed && !on_dock_lock && input.pointer.y <= rect.rect.y + title_bar
+                    } else if !tabbed
+                        && !on_dock_lock
+                        && !on_close
+                        && input.pointer.y <= rect.rect.y + title_bar
                     {
                         widget.dragging = true;
                         widget.drag_start = Some((input.pointer.x, input.pointer.y));
@@ -1622,13 +1632,24 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     clip,
                 });
                 let text_style = style.text.clone().unwrap_or_else(|| default_text(theme));
+                let dock_strip = world
+                    .get_component_store::<crate::dock::UiDockStrip>()
+                    .is_some_and(|store| store.get_component(entity.index).is_some());
                 for (index, tab) in tabs.iter().enumerate() {
+                    let close = dock_strip
+                        .then(|| crate::dock::tab_close_rect(rect.rect, tabs.len(), index))
+                        .flatten();
+                    let reserve = if close.is_some() {
+                        crate::dock::TAB_CLOSE_SLOT
+                    } else {
+                        0.0
+                    };
                     draw.commands.push(UiDrawCommand::Text {
                         entity,
                         rect: UiRect::new(
                             rect.rect.x + index as f32 * tab_width + 6.0,
                             rect.content.y + (rect.content.height - 22.0).max(0.0) * 0.5,
-                            tab_width - 12.0,
+                            (tab_width - 12.0 - reserve).max(0.0),
                             rect.content.height,
                         ),
                         text: tab.clone(),
@@ -1637,6 +1658,27 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         selection: None,
                         clip,
                     });
+                    let tab_rect = UiRect::new(
+                        rect.rect.x + index as f32 * tab_width,
+                        rect.rect.y,
+                        tab_width,
+                        rect.rect.height,
+                    );
+                    let show_close = close.is_some()
+                        && (index == *active
+                            || pointer.is_some_and(|point| tab_rect.contains(point)));
+                    if show_close && let Some(close_rect) = close {
+                        let hovered = pointer.is_some_and(|point| close_rect.contains(point));
+                        paint_close_button(
+                            draw,
+                            entity,
+                            close_rect,
+                            &text_style,
+                            theme,
+                            clip,
+                            hovered,
+                        );
+                    }
                 }
             }
             UiWidgetSpec::FloatingWindow { title, .. } => {
@@ -1659,18 +1701,29 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 let title_width = if dock_lock.is_some() {
                     rect.rect.width - 60.0
                 } else {
-                    rect.rect.width - 20.0
+                    rect.rect.width - 46.0
                 };
                 let title_style = style.text.clone().unwrap_or_else(|| default_text(theme));
                 draw.commands.push(UiDrawCommand::Text {
                     entity,
                     rect: UiRect::new(rect.rect.x + 10.0, rect.rect.y + 6.0, title_width, 22.0),
                     text: title.clone(),
-                    style: title_style,
+                    style: title_style.clone(),
                     caret: None,
                     selection: None,
                     clip,
                 });
+                let close_rect = crate::dock::window_close_rect(rect.rect);
+                let close_hovered = pointer.is_some_and(|point| close_rect.contains(point));
+                paint_close_button(
+                    draw,
+                    entity,
+                    close_rect,
+                    &title_style,
+                    theme,
+                    clip,
+                    close_hovered,
+                );
                 if let Some(locked) = dock_lock {
                     let hovered = pointer.is_some_and(|point| {
                         crate::dock::dock_lock_rect(rect.rect).contains(point)
@@ -2363,6 +2416,50 @@ fn graph_palette(index: usize) -> [f32; 4] {
 /// The chip paints the title-bar surface behind the glyph so a long title never
 /// runs underneath the toggle. The padlock is accent-coloured when the window
 /// is locked and muted otherwise.
+fn paint_close_button(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    rect: UiRect,
+    style: &UiResolvedTextStyle,
+    theme: Option<&UiThemes>,
+    clip: Option<UiRect>,
+    hovered: bool,
+) {
+    if hovered {
+        draw.commands.push(UiDrawCommand::Rect {
+            entity,
+            rect,
+            color: with_alpha(token_color(theme, "accent", [0.30, 0.68, 0.96, 1.0]), 0.22),
+            radius: [4.0; 4],
+            clip,
+        });
+    }
+    let size = 18.0;
+    let glyph_width = size * 0.62;
+    let mut close_style = style.clone();
+    close_style.size = size;
+    close_style.wrap = UiTextWrap::NoWrap;
+    close_style.color = token_color(
+        theme,
+        if hovered { "text" } else { "text_muted" },
+        [0.70, 0.74, 0.82, 1.0],
+    );
+    draw.commands.push(UiDrawCommand::Text {
+        entity,
+        rect: UiRect::new(
+            rect.x + (rect.width - glyph_width) * 0.5,
+            rect.y - 2.0,
+            glyph_width,
+            rect.height,
+        ),
+        text: "×".to_string(),
+        style: close_style,
+        caret: None,
+        selection: None,
+        clip,
+    });
+}
+
 fn paint_dock_lock(
     draw: &mut UiDrawList,
     entity: Entity,

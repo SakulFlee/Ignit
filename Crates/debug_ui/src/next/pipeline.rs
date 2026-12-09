@@ -166,7 +166,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             ..Default::default()
         }))
         .child(content)
-        .child(super::close_button("debug_pipeline_close", RESPONSE_ACTION))
 }
 
 pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {

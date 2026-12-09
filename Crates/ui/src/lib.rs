@@ -35,10 +35,10 @@ pub use clipboard::{UiClipboard, UiClipboardResource, UiMemoryClipboard};
 pub use debug::{UiDebugSettings, UiTextStats};
 pub use dock::{
     DEBUG_VIEW_ATLAS_TEXTURE, FLOATING_VIEWPORT_BODY, FLOATING_VIEWPORT_WINDOW,
-    SCENE_VIEWPORT_TEXTURE, UiDockAxis, UiDockLayout, UiDockNode, UiDockRegion, UiDockRegions,
-    UiDockSide, UiDockSplitter, UiDockState, UiDockTabbed, UiDockViewportPlacement, UiDocked,
-    UiViewportMode, UiViewportRect, VIEWPORT_WINDOW, is_viewport_window, publish_floating_viewport,
-    window_at,
+    SCENE_VIEWPORT_TEXTURE, TAB_STRIP_HEIGHT, UiDockAxis, UiDockLayout, UiDockNode, UiDockRegion,
+    UiDockRegions, UiDockSide, UiDockSplitter, UiDockState, UiDockTabbed, UiDockViewportPlacement,
+    UiDocked, UiViewportMode, UiViewportRect, VIEWPORT_WINDOW, is_viewport_window,
+    publish_floating_viewport, window_at,
 };
 pub use document::{
     UI_DOCUMENT_VERSION, UiDocument, UiDocumentEntry, UiDocumentNode, UiDocumentRegistry,

@@ -610,7 +610,6 @@ fn help_window() -> UiDocumentNode {
         })
         .style(UiStyle::default().class("panel").visible(false))
         .child(content)
-        .child(close_button("debug_help_close", "debug_help_hide"))
 }
 
 fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
@@ -863,8 +862,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
             open: true,
         })
         .style(UiStyle::default().class("panel"))
-        .child(content)
-        .child(close_button("debug_perf_close", "debug_perf_hide"));
+        .child(content);
 
     let mut root = UiDocumentNode::new(ROOT_ID)
         .layout(UiLayout::column().width_full().height_full())
@@ -1564,28 +1562,6 @@ fn rolling_stats(
     (average, minimum, maximum)
 }
 
-fn close_button(id: &str, action: &str) -> UiDocumentNode {
-    UiDocumentNode::new(id)
-        .layout(
-            UiLayout::row()
-                .size(20.0, 20.0)
-                .justify(ignit_ui::UiJustify::Center)
-                .align_items(ignit_ui::UiAlign::Center)
-                .absolute()
-                .inset(ignit_ui::UiEdges {
-                    left: ignit_ui::UiDimension::Auto,
-                    right: ignit_ui::UiDimension::Length(6.0),
-                    top: ignit_ui::UiDimension::Length(5.0),
-                    bottom: ignit_ui::UiDimension::Auto,
-                }),
-        )
-        .widget(UiWidgetSpec::Button { label: "×".into() })
-        .action(UiAction::new(action))
-        .focusable()
-        .style(UiStyle::default().class("panel"))
-        .child(UiDocumentNode::new(format!("{id}_label")).text("×"))
-}
-
 fn small_style(muted: bool) -> UiStyle {
     UiStyle::default().padding_text(ignit_ui::UiTextStyle {
         size: 11.0,
@@ -2276,8 +2252,14 @@ fn sync_dock_closed_panels(world: &mut World) {
         .get_resource::<UiDockState>()
         .map(|dock| dock.closed_windows().to_vec())
         .unwrap_or_default();
-    for window in closed {
-        let Some(panel) = panel_for_window(&window) else {
+    for window in &closed {
+        if window.as_str() == HELP_WINDOW_ID {
+            if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
+                state.help_visible = false;
+            }
+            continue;
+        }
+        let Some(panel) = panel_for_window(window) else {
             continue;
         };
         crate::handle_debug_message_world(DebugMessage::HideNextPanel(panel), world);

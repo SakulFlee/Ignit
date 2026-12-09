@@ -642,10 +642,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             ..Default::default()
         }))
         .child(content)
-        .child(super::close_button(
-            "debug_render_close",
-            "debug_render_hide",
-        ))
 }
 
 fn heading(text: &str) -> UiDocumentNode {
