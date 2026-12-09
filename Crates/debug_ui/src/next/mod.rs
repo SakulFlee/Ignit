@@ -2490,6 +2490,51 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_dock_tab_turns_the_panel_off() {
+        let mut world = World::new();
+        let mut state = DebugUiState::new(KeyCode::F1);
+        state.next_visible = true;
+        state.next_panels[PanelId::Rendering.index()] = true;
+        world.insert_resource(state);
+
+        let window = UiId::from(rendering::WINDOW_ID);
+        let other = UiId::from("other_panel");
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = ignit_ui::UiDockLayout::new(ignit_ui::UiDockNode::tabs([
+            window.clone(),
+            other.clone(),
+        ]));
+        dock.regions = ignit_ui::UiDockRegions {
+            leaves: vec![ignit_ui::UiDockRegion {
+                path: Vec::new(),
+                rect: ignit_ui::UiRect::new(0.0, 0.0, 400.0, 300.0),
+                tabs: vec![window, other],
+                active: 0,
+                is_viewport: false,
+                viewport_active: false,
+            }],
+            ..Default::default()
+        };
+        world.insert_resource(dock);
+
+        let input = ignit_ui::UiInputState {
+            pointer: ignit_ui::UiPoint::new(50.0, 10.0),
+            middle_pressed: true,
+            middle_down: true,
+            ..Default::default()
+        };
+        ignit_ui::dock::interact(&mut world, &input);
+        sync_dock_closed_panels(&mut world);
+
+        let state = world.get_resource::<DebugUiState>().unwrap();
+        assert!(
+            !state.next_panels[PanelId::Rendering.index()],
+            "a closed dock tab must turn its panel off"
+        );
+    }
+
+    #[test]
     fn docked_panels_refresh_even_without_the_overlay_flag() {
         let mut world = World::new();
         let mut state = DebugUiState::new(KeyCode::F1);
