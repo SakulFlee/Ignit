@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn only_room_shells_are_mirrored() {
-        assert!(is_room_shell("R1 Floor"));
+        assert!(is_room_shell("R1 Back"));
         assert!(is_room_shell("R1 Right / R3 Left"));
         assert!(!is_room_shell("R6 Pane Red"));
         assert!(!is_room_shell("Stair 01"));
@@ -134,9 +134,9 @@ mod tests {
         assert!(!is_room_shell("Physics Back"));
         // R11 closes the first-row end of the hallway. It is already in the
         // first row, so mirroring it would duplicate the physics room.
-        assert!(is_room_shell("R11 Floor"));
+        assert!(is_room_shell("R11 Back"));
         assert!(mirrors_into_second_row("R5 Right", 25.0));
-        assert!(!mirrors_into_second_row("R11 Floor", 30.0));
+        assert!(!mirrors_into_second_row("R11 Back", 30.0));
         assert!(!mirrors_into_second_row("R11 Right", 35.0));
 
         assert_eq!(second_row_room_name(-20.0), "R6");
@@ -144,6 +144,34 @@ mod tests {
         assert_eq!(second_row_room_name(0.0), "R8");
         assert_eq!(second_row_room_name(10.0), "R9");
         assert_eq!(second_row_room_name(20.0), "R10");
+    }
+
+    #[test]
+    fn bundled_scene_has_one_gallery_floor() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        let floors: Vec<_> = scene
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity
+                    .label
+                    .as_deref()
+                    .is_some_and(|label| label.ends_with(" Floor"))
+            })
+            .collect();
+        assert_eq!(floors.len(), 1, "expected exactly one floor plane");
+        let floor = floors[0];
+        assert_eq!(floor.label.as_deref(), Some("Gallery Floor"));
+        assert_eq!(floor.transform.position, [5.0, 0.0, 10.0]);
+        match &floor.shape {
+            ignit::procgeo::scene::SceneShape::Plane { size, subdivisions } => {
+                assert_eq!(*size, [60.0, 30.0]);
+                assert_eq!(*subdivisions, 2);
+            }
+            other => panic!("gallery floor is not a plane: {other:?}"),
+        }
     }
 
     #[test]
@@ -184,7 +212,7 @@ mod tests {
         let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
             .expect("bundled all-in-one scene must parse");
 
-        for label in ["Physics Floor", "Physics Back", "Physics Right"] {
+        for label in ["Physics Back", "Physics Right"] {
             assert!(
                 scene
                     .entities
@@ -201,7 +229,6 @@ mod tests {
             .expect("bundled all-in-one scene must parse");
 
         for (label, position) in [
-            ("R11 Floor", [30.0, 0.0, 0.0]),
             ("R11 Back", [30.0, 5.0, -5.0]),
             ("R11 Right", [35.0, 5.0, 0.0]),
         ] {
