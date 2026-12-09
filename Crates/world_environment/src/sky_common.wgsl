@@ -61,12 +61,12 @@ fn star_hash(cx: u32, cy: u32, cz: u32) -> u32 {
 // Star field.
 // ---------------------------------------------------------------------------
 
-/// Raw star brightness in `[0, 1]` for a world-space direction.
+/// Raw star colour in `[0, 1]` for a world-space direction.
 ///
 /// The field is a deterministic 3D hash grid. `star_density` selects the
 /// fraction of cells that contain a star. This is used both by the analytic
 /// skybox and by the static star cubemap that feeds reflections.
-fn star_color(D: vec3<f32>, star_density: f32) -> f32 {
+fn star_color(D: vec3<f32>, star_density: f32) -> vec3<f32> {
     const STAR_GRID: f32 = 90.0;
     let bias = i32(STAR_GRID);
     let cell = vec3<i32>(floor(D * STAR_GRID)) + vec3<i32>(bias);
@@ -76,7 +76,7 @@ fn star_color(D: vec3<f32>, star_density: f32) -> f32 {
     // Only a fraction of cells (star_density) actually contain a star.
     let threshold = 1.0 - clamp(star_density, 0.0, 1.0);
     if (bright <= threshold) {
-        return 0.0;
+        return vec3<f32>(0.0);
     }
 
     // Star centre offset inside the cell (also hashed → stable).
@@ -91,8 +91,21 @@ fn star_color(D: vec3<f32>, star_density: f32) -> f32 {
     let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias))) + vec3<f32>(ox, oy, oz);
     let dist = length(D * STAR_GRID - centre);
 
-    let star_val = exp(-dist * dist * 30.0);
-    return (bright - threshold) / (1.0 - threshold) * star_val;
+    // A sharp core plus a soft halo reads as a star instead of a single
+    // aliased pixel, especially in the 1024² reflection cubemap.
+    let core = exp(-dist * dist * 60.0);
+    let glow = exp(-dist * dist * 6.0) * 0.22;
+
+    // Slight per-star colour temperature variation.
+    let hue = f32((off >> 24u) & 0xFFu) / 255.0;
+    let tint = mix(
+        vec3<f32>(1.0, 0.82, 0.62),
+        vec3<f32>(0.72, 0.84, 1.0),
+        hue,
+    );
+
+    let brightness = (bright - threshold) / (1.0 - threshold);
+    return tint * (brightness * (core + glow));
 }
 
 // ---------------------------------------------------------------------------
@@ -181,9 +194,7 @@ fn sky_color(
     colour += moon_color * moon_intensity * 0.1 * moon_halo * moon_visible;
 
     // --- Stars (deterministic, faded in at night) --------------------------
-    let star_bright = star_color(D, star_density);
-    colour += vec3<f32>(0.85, 0.9, 1.0) * star_bright * star_intensity
-            * night_factor * 0.8;
+    colour += star_color(D, star_density) * star_intensity * night_factor * 0.8;
 
     // --- Ground (below the horizon) ----------------------------------------
     // The ground is a flat albedo tint that fades into the sky across the

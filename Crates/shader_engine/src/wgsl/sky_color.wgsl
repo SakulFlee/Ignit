@@ -83,10 +83,16 @@ fn sky_color(
         let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias))) + vec3<f32>(ox, oy, oz);
         let dist = length(D * STAR_GRID - centre);
 
-        let star_val = exp(-dist * dist * 30.0);
-        let star_bright = (bright - threshold) / (1.0 - threshold) * star_val;
-        let star_colour = vec3<f32>(0.85, 0.9, 1.0);
-        colour += star_colour * star_bright * star_intensity
+        let core = exp(-dist * dist * 60.0);
+        let glow = exp(-dist * dist * 6.0) * 0.22;
+        let hue = f32((off >> 24u) & 0xFFu) / 255.0;
+        let tint = mix(
+            vec3<f32>(1.0, 0.82, 0.62),
+            vec3<f32>(0.72, 0.84, 1.0),
+            hue,
+        );
+        let star_bright = (bright - threshold) / (1.0 - threshold) * (core + glow);
+        colour += tint * star_bright * star_intensity
                 * night_factor * 0.8;
     }
 

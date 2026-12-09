@@ -29,13 +29,9 @@ fn sample_environment_specular(
         environment_sampler,
         direction,
         mip_level,
-    ).r;
+    ).rgb;
     let night = 1.0 - smoothstep(-0.1, 0.25, sky_params.sun_direction.y);
-    let star_radiance = vec3<f32>(0.85, 0.9, 1.0)
-        * stars
-        * sky_params.star_intensity
-        * night
-        * 0.8;
+    let star_radiance = stars * sky_params.star_intensity * night * 0.8;
 
     // Widen the sun/moon to roughly the roughness footprint and conserve
     // their energy. This replaces the baked disc that used to move through

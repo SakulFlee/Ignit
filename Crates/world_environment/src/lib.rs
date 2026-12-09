@@ -775,26 +775,29 @@ impl WorldEnvironment {
             return;
         }
 
-        const TILE: usize = 256;
-        let sheet_width = TILE * 3;
-        let sheet_height = TILE * 2;
+        let tile = face;
+        let sheet_width = tile * 3;
+        let sheet_height = tile * 2;
         let mut pixels = vec![0u8; sheet_width * sheet_height * 4];
+
+        let read_channel = |data: &[u8], offset: usize| {
+            let bits = u16::from_le_bytes([data[offset], data[offset + 1]]);
+            let value = half::f16::from_bits(bits).to_f32();
+            ((value * 4.0).clamp(0.0, 1.0).powf(0.45) * 255.0).round() as u8
+        };
 
         for face_index in 0..6 {
             let face_data = &data[face_index * face_bytes..(face_index + 1) * face_bytes];
-            for ty in 0..TILE {
-                for tx in 0..TILE {
-                    let sx = tx * face / TILE;
-                    let sy = ty * face / TILE;
-                    let offset = (sy * face + sx) * BYTES_PER_PIXEL;
-                    let bits = u16::from_le_bytes([face_data[offset], face_data[offset + 1]]);
-                    let value = half::f16::from_bits(bits).to_f32();
-                    let value = (value * 4.0).clamp(0.0, 1.0).powf(0.45);
-                    let byte = (value * 255.0).round() as u8;
-                    let x = (face_index % 3) * TILE + tx;
-                    let y = (face_index / 3) * TILE + ty;
+            for sy in 0..tile {
+                for sx in 0..tile {
+                    let offset = (sy * tile + sx) * BYTES_PER_PIXEL;
+                    let r = read_channel(face_data, offset);
+                    let g = read_channel(face_data, offset + 2);
+                    let b = read_channel(face_data, offset + 4);
+                    let x = (face_index % 3) * tile + sx;
+                    let y = (face_index / 3) * tile + sy;
                     let pixel = (y * sheet_width + x) * 4;
-                    pixels[pixel..pixel + 4].copy_from_slice(&[byte, byte, byte, 255]);
+                    pixels[pixel..pixel + 4].copy_from_slice(&[r, g, b, 255]);
                 }
             }
         }
