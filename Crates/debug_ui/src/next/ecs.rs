@@ -112,7 +112,6 @@ pub(super) fn build() -> UiDocumentNode {
         })
         .style(UiStyle::default().class("panel"))
         .child(content)
-        .child(super::close_button("debug_ecs_close", "debug_ecs_hide"))
 }
 
 fn filter_row() -> UiDocumentNode {

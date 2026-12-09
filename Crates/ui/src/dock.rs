@@ -714,7 +714,43 @@ impl UiDockNode {
 }
 
 const SPLITTER_HALF: f32 = 3.0;
-const TAB_STRIP_HEIGHT: f32 = 30.0;
+/// Height of a dock tab strip, in logical pixels.
+pub const TAB_STRIP_HEIGHT: f32 = 30.0;
+/// Width reserved for a close button at the right edge of a tab.
+pub(crate) const TAB_CLOSE_SLOT: f32 = 26.0;
+/// Edge length of the close button drawn in a tab.
+const TAB_CLOSE_SIZE: f32 = 20.0;
+
+/// Marker for a dock-owned tab strip rendered by the `Tabs` widget.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct UiDockStrip;
+
+/// Rectangle of the close button at the right edge of tab `index`.
+pub(crate) fn tab_close_rect(strip: UiRect, tabs: usize, index: usize) -> Option<UiRect> {
+    if tabs == 0 || index >= tabs {
+        return None;
+    }
+    let tab_width = strip.width / tabs as f32;
+    let x = strip.x + (index as f32 + 1.0) * tab_width - TAB_CLOSE_SLOT;
+    let y = strip.y + (strip.height - TAB_CLOSE_SIZE) * 0.5;
+    Some(UiRect::new(x, y, TAB_CLOSE_SIZE, TAB_CLOSE_SIZE))
+}
+
+/// Index of the tab close button under `point`.
+pub(crate) fn tab_close_at(strip: UiRect, tabs: usize, point: UiPoint) -> Option<usize> {
+    (0..tabs)
+        .find(|index| tab_close_rect(strip, tabs, *index).is_some_and(|rect| rect.contains(point)))
+}
+
+/// Rectangle of the close button in a non-tabbed window's title bar.
+pub(crate) fn window_close_rect(window: UiRect) -> UiRect {
+    UiRect::new(
+        window.x + window.width - TAB_CLOSE_SLOT,
+        window.y + (FLOATING_WINDOW_TITLE_HEIGHT - TAB_CLOSE_SIZE) * 0.5,
+        TAB_CLOSE_SIZE,
+        TAB_CLOSE_SIZE,
+    )
+}
 
 /// Edge length of the dock-lock toggle in a floating window's title bar.
 const DOCK_LOCK_SIZE: f32 = 20.0;
@@ -1907,6 +1943,13 @@ fn ensure_strip(
         entity
     });
 
+    let has_strip_marker = world
+        .get_component_store::<UiDockStrip>()
+        .is_some_and(|store| store.get_component(entity.index).is_some());
+    if !has_strip_marker {
+        let _ = world.attach_component(&entity, UiDockStrip);
+    }
+
     let titles: Vec<String> = tabs.iter().map(|id| window_title(world, id)).collect();
     let widget = UiWidgetSpec::Tabs {
         tabs: titles,
@@ -2738,10 +2781,15 @@ fn close_tab_hit(world: &mut World, path: &[usize], index: usize, window: &UiId)
     let mut closed = false;
     if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
         if is_viewport_window(window) {
-            state.saved_viewport = state.layout.remove_viewport();
+            let placement = state.layout.viewport_placement(path);
+            let removed = state.layout.close_tab(path, index).is_some()
+                || state.layout.remove_viewport().is_some();
+            if removed {
+                state.saved_viewport = Some(placement);
+            }
         } else {
-            state.layout.close_tab(path, index);
-            closed = true;
+            closed =
+                state.layout.close_tab(path, index).is_some() || state.layout.remove_window(window);
         }
         state.layout_dirty = true;
     }
@@ -2752,6 +2800,26 @@ fn close_tab_hit(world: &mut World, path: &[usize], index: usize, window: &UiId)
     // old dock geometry, or keep an empty frame when its tab content stays
     // hidden. Close the window as well and let the owning application decide
     // when to open it again.
+    if let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(window))
+    {
+        set_floating_open(world, entity, false);
+        set_window_visible(world, entity, false);
+    }
+    if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+        state.closed.push(window.clone());
+    }
+}
+
+/// Closes a floating window from its title-bar button.
+fn close_floating_hit(world: &mut World, window: &UiId) {
+    if window.as_str() == FLOATING_VIEWPORT_WINDOW {
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.close_viewport();
+        }
+        return;
+    }
     if let Some(entity) = world
         .get_resource::<UiForest>()
         .and_then(|forest| forest.find(window))
@@ -2794,6 +2862,12 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
 
     // The dock-lock toggle sits in the title bar of a floating window.
     if let Some((window, rect)) = &floating
+        && window_close_rect(*rect).contains(point)
+    {
+        close_floating_hit(world, window);
+        return;
+    }
+    if let Some((window, rect)) = &floating
         && dock_lock_visible(world, window)
         && dock_lock_rect(*rect).contains(point)
     {
@@ -2803,12 +2877,40 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
         return;
     }
 
-    // Tab strip interactions: middle-click or ctrl-click closes, drag reorders.
+    // A single docked window keeps its close button in its own title bar.
+    let title_close = world.get_resource::<UiDockState>().and_then(|state| {
+        state.regions.leaves.iter().find_map(|leaf| {
+            if leaf.tabs.len() != 1 || leaf.is_viewport {
+                return None;
+            }
+            let window = leaf.tabs.first()?.clone();
+            window_close_rect(leaf.rect)
+                .contains(point)
+                .then(|| (leaf.path.clone(), window))
+        })
+    });
+    if let Some((path, window)) = title_close {
+        close_tab_hit(world, &path, 0, &window);
+        return;
+    }
+
+    // Tab strip interactions: the close button removes a tab, middle-click or
+    // ctrl-click closes it, and dragging reorders.
     let tab_hit = world
         .get_resource::<UiDockState>()
         .and_then(|state| tab_at(&state, point));
     if let Some((path, index, window)) = tab_hit {
-        if input.modifiers.ctrl {
+        let on_close = world.get_resource::<UiDockState>().is_some_and(|state| {
+            state.regions.leaves.iter().any(|leaf| {
+                leaf.path == path
+                    && tab_close_at(
+                        UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT),
+                        leaf.tabs.len(),
+                        point,
+                    ) == Some(index)
+            })
+        });
+        if on_close || input.modifiers.ctrl {
             close_tab_hit(world, &path, index, &window);
             return;
         }
@@ -4303,6 +4405,84 @@ mod tests {
             state.layout.windows(),
             vec![UiId::from("first"), UiId::from("second")]
         );
+    }
+
+    #[test]
+    fn tab_close_button_closes_the_tab() {
+        let mut world = World::new();
+        let bounds = UiRect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT);
+        let mut state = UiDockState {
+            enabled: true,
+            layout: UiDockLayout::new(UiDockNode::tabs(["a", "b"])),
+            ..Default::default()
+        };
+        state.regions = state.layout.regions(bounds);
+        world.insert_resource(state);
+
+        let close = tab_close_rect(bounds, 2, 0).expect("close button");
+        let input = UiInputState {
+            pointer: UiPoint::new(close.x + close.width * 0.5, close.y + close.height * 0.5),
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(!state.layout.contains(&"a".into()));
+        assert!(state.layout.contains(&"b".into()));
+        assert!(state.tab_drag.is_none());
+    }
+
+    #[test]
+    fn viewport_tab_close_button_closes_the_viewport() {
+        let mut world = World::new();
+        let bounds = UiRect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT);
+        let mut state = UiDockState {
+            enabled: true,
+            layout: UiDockLayout::new(UiDockNode::tabs([viewport_id(), "a".into()])),
+            ..Default::default()
+        };
+        state.regions = state.layout.regions(bounds);
+        world.insert_resource(state);
+
+        let close = tab_close_rect(bounds, 2, 0).expect("close button");
+        let input = UiInputState {
+            pointer: UiPoint::new(close.x + close.width * 0.5, close.y + close.height * 0.5),
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(!state.layout.has_viewport());
+        assert_eq!(state.layout.viewport_mode, UiViewportMode::Closed);
+    }
+
+    #[test]
+    fn single_window_title_close_button_closes_it() {
+        let mut world = World::new();
+        let bounds = UiRect::new(0.0, 0.0, 400.0, 300.0);
+        let mut state = UiDockState {
+            enabled: true,
+            layout: UiDockLayout::new(UiDockNode::leaf("solo")),
+            ..Default::default()
+        };
+        state.regions = state.layout.regions(bounds);
+        world.insert_resource(state);
+
+        let close = window_close_rect(bounds);
+        let input = UiInputState {
+            pointer: UiPoint::new(close.x + close.width * 0.5, close.y + close.height * 0.5),
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(!state.layout.contains(&"solo".into()));
     }
 
     #[test]

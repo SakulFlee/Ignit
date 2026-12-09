@@ -247,8 +247,10 @@ dock.host = Some("editor_root".into());
 
 Drag a floating-window title onto the viewport edge or another dock panel to
 dock it, drag splitters to resize, middle-click or Ctrl-click a tab to close
-it, and drag tabs to reorder. Closing a tab also closes its window instead of
-leaving it floating behind the panel. Layouts serialize with
+it, and drag tabs to reorder. Every docked window has a close (X) button:
+single windows keep it in their title bar, and tab groups draw one at the right
+edge of the active tab (plus any hovered tab). Closing a tab also closes its
+window instead of leaving it floating behind the panel. Layouts serialize with
 `to_source`/`from_source` (the RON wrappers remain); `restore`/`save_if_dirty`
 persist them through the file manager and detect the format from the path.
 
