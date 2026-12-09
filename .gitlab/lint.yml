@@ -87,6 +87,7 @@ lint:templates:
     - if: $CI_PIPELINE_SOURCE == "web"
   script:
     - bash .ci/test-templates.sh
+    - bash .ci/check-marble-texture.sh
   cache:
     - key:
         files:

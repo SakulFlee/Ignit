@@ -248,6 +248,9 @@ impl Texture {
                     Self::from_path_srgb(path, *usages, device, queue)
                 }
             }
+            TextureDescriptor::FileLinear { path, usages } => {
+                Self::from_path(path, *usages, TextureFormat::Rgba8Unorm, device, queue)
+            }
             TextureDescriptor::Data {
                 pixels,
                 size,

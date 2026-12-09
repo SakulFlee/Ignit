@@ -19,3 +19,6 @@ crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
 ignit = { path = "../../Crates/ignit", features = ["physics3d"] }
+
+[dev-dependencies]
+png.workspace = true
