@@ -2675,12 +2675,55 @@ pub fn interact(world: &mut World, input: &UiInputState) {
     if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
         state.suppress_dock = suppress_dock;
     }
-    if input.primary_pressed {
+    let mut middle_closed = false;
+    if input.middle_pressed {
+        let hit = world.get_resource::<UiDockState>().and_then(|state| {
+            if state.drag.is_some() || state.tab_drag.is_some() {
+                return None;
+            }
+            tab_at(&state, input.pointer)
+        });
+        if let Some((path, index, window)) = hit {
+            close_tab_hit(world, &path, index, &window);
+            middle_closed = true;
+        }
+    }
+    if input.primary_pressed && !middle_closed {
         start_interaction(world, input);
     }
     update_interaction(world, input);
     if input.primary_released {
         finish_interaction(world, input);
+    }
+}
+
+/// Tab strip entry under `point`, as `(leaf path, tab index, window)`.
+fn tab_at(state: &UiDockState, point: UiPoint) -> Option<(Vec<usize>, usize, UiId)> {
+    state.regions.leaves.iter().find_map(|leaf| {
+        let has_strip = leaf.tabs.len() > 1 || leaf.is_viewport;
+        if !has_strip {
+            return None;
+        }
+        let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
+        if !strip.contains(point) {
+            return None;
+        }
+        let tab_width = strip.width / leaf.tabs.len() as f32;
+        let index = ((point.x - strip.x) / tab_width).floor().max(0.0) as usize;
+        let index = index.min(leaf.tabs.len().saturating_sub(1));
+        Some((leaf.path.clone(), index, leaf.tabs[index].clone()))
+    })
+}
+
+/// Closes a docked tab the same way a Ctrl-click does.
+fn close_tab_hit(world: &mut World, path: &[usize], index: usize, window: &UiId) {
+    if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+        if is_viewport_window(window) {
+            state.saved_viewport = state.layout.remove_viewport();
+        } else {
+            state.layout.close_tab(path, index);
+        }
+        state.layout_dirty = true;
     }
 }
 
@@ -2723,33 +2766,13 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
         return;
     }
 
-    // Tab strip interactions: ctrl-click closes, drag reorders.
-    let tab_hit = world.get_resource::<UiDockState>().and_then(|state| {
-        state.regions.leaves.iter().find_map(|leaf| {
-            let has_strip = leaf.tabs.len() > 1 || leaf.is_viewport;
-            if !has_strip {
-                return None;
-            }
-            let strip = UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT);
-            if !strip.contains(point) {
-                return None;
-            }
-            let tab_width = strip.width / leaf.tabs.len() as f32;
-            let index = ((point.x - strip.x) / tab_width).floor().max(0.0) as usize;
-            let index = index.min(leaf.tabs.len().saturating_sub(1));
-            Some((leaf.path.clone(), index, leaf.tabs[index].clone()))
-        })
-    });
+    // Tab strip interactions: middle-click or ctrl-click closes, drag reorders.
+    let tab_hit = world
+        .get_resource::<UiDockState>()
+        .and_then(|state| tab_at(&state, point));
     if let Some((path, index, window)) = tab_hit {
         if input.modifiers.ctrl {
-            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-                if is_viewport_window(&window) {
-                    state.saved_viewport = state.layout.remove_viewport();
-                } else {
-                    state.layout.close_tab(&path, index);
-                }
-                state.layout_dirty = true;
-            }
+            close_tab_hit(world, &path, index, &window);
             return;
         }
         if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
@@ -4065,6 +4088,115 @@ mod tests {
                 .unwrap()
                 .tab_drag
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn middle_click_closes_a_docked_tab() {
+        let mut world = World::new();
+        let state = UiDockState {
+            enabled: true,
+            layout: UiDockLayout::new(UiDockNode::tabs(["first", "second"])),
+            regions: UiDockRegions {
+                leaves: vec![UiDockRegion {
+                    path: Vec::new(),
+                    rect: UiRect::new(0.0, 0.0, 400.0, 300.0),
+                    tabs: vec!["first".into(), "second".into()],
+                    active: 0,
+                    is_viewport: false,
+                    viewport_active: false,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        world.insert_resource(state);
+
+        let input = UiInputState {
+            pointer: UiPoint::new(20.0, 10.0),
+            middle_pressed: true,
+            middle_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(
+            state.tab_drag.is_none(),
+            "middle click must not drag the tab"
+        );
+        assert!(state.layout_dirty);
+        assert_eq!(state.layout.windows(), vec![UiId::from("second")]);
+    }
+
+    #[test]
+    fn middle_click_closes_the_viewport_tab() {
+        let mut world = World::new();
+        let state = UiDockState {
+            enabled: true,
+            regions: UiDockRegions {
+                leaves: vec![UiDockRegion {
+                    path: Vec::new(),
+                    rect: UiRect::new(0.0, 0.0, 400.0, 300.0),
+                    tabs: vec![viewport_id()],
+                    active: 0,
+                    is_viewport: true,
+                    viewport_active: true,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        world.insert_resource(state);
+
+        let input = UiInputState {
+            pointer: UiPoint::new(20.0, 10.0),
+            middle_pressed: true,
+            middle_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(state.saved_viewport.is_some());
+        assert_eq!(state.layout.viewport_mode, UiViewportMode::Closed);
+        assert!(!state.layout.has_viewport());
+    }
+
+    #[test]
+    fn middle_click_outside_a_tab_strip_does_nothing() {
+        let mut world = World::new();
+        let state = UiDockState {
+            enabled: true,
+            layout: UiDockLayout::new(UiDockNode::tabs(["first", "second"])),
+            regions: UiDockRegions {
+                leaves: vec![UiDockRegion {
+                    path: Vec::new(),
+                    rect: UiRect::new(0.0, 0.0, 400.0, 300.0),
+                    tabs: vec!["first".into(), "second".into()],
+                    active: 0,
+                    is_viewport: false,
+                    viewport_active: false,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        world.insert_resource(state);
+
+        let input = UiInputState {
+            pointer: UiPoint::new(20.0, 200.0),
+            middle_pressed: true,
+            middle_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(!state.layout_dirty);
+        assert_eq!(
+            state.layout.windows(),
+            vec![UiId::from("first"), UiId::from("second")]
         );
     }
 

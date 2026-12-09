@@ -246,10 +246,10 @@ dock.host = Some("editor_root".into());
 ```
 
 Drag a floating-window title onto the viewport edge or another dock panel to
-dock it, drag splitters to resize, Ctrl-click a tab to close it, and drag tabs
-to reorder. Layouts serialize with `to_source`/`from_source` (the RON wrappers
-remain); `restore`/`save_if_dirty` persist them through the file manager and
-detect the format from the path.
+dock it, drag splitters to resize, middle-click or Ctrl-click a tab to close it,
+and drag tabs to reorder. Layouts serialize with `to_source`/`from_source` (the
+RON wrappers remain); `restore`/`save_if_dirty` persist them through the file
+manager and detect the format from the path.
 
 The padlock in a floating window's title bar pins the window: dropping it on a
 dock target keeps it floating. Holding Ctrl, Shift, Alt, or Super while the drag

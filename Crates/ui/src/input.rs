@@ -60,6 +60,9 @@ pub struct UiInputState {
     pub secondary_down: bool,
     pub secondary_pressed: bool,
     pub secondary_released: bool,
+    pub middle_down: bool,
+    pub middle_pressed: bool,
+    pub middle_released: bool,
     pub wheel: UiPoint,
     pub keys_pressed: Vec<UiKey>,
     /// Keys currently held down. Unlike [`keys_pressed`](Self::keys_pressed) this
@@ -92,6 +95,9 @@ impl Default for UiInputState {
             secondary_down: false,
             secondary_pressed: false,
             secondary_released: false,
+            middle_down: false,
+            middle_pressed: false,
+            middle_released: false,
             wheel: UiPoint::ZERO,
             keys_pressed: Vec::new(),
             keys_down: Vec::new(),
@@ -111,6 +117,8 @@ impl UiInputState {
         self.primary_released = false;
         self.secondary_pressed = false;
         self.secondary_released = false;
+        self.middle_pressed = false;
+        self.middle_released = false;
         self.wheel = UiPoint::ZERO;
         self.keys_pressed.clear();
         self.text.clear();
