@@ -765,8 +765,11 @@ impl WorldEnvironment {
 
     /// Size of the upper-hemisphere star map for a descriptor cube size.
     fn star_map_size(cube_face_size: u32) -> (u32, u32) {
-        let width = cube_face_size.saturating_mul(16).min(8192);
-        let height = cube_face_size.saturating_mul(4).min(2048);
+        // The map only feeds reflected stars; the analytic skybox does not
+        // sample it. 4096x1024 on desktop and 2048x512 on mobile keep the
+        // star field dense while cutting memory and generation cost 4x.
+        let width = cube_face_size.saturating_mul(8).min(4096);
+        let height = cube_face_size.saturating_mul(2).min(1024);
         (width.max(4), height.max(2))
     }
 
