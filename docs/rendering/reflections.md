@@ -55,7 +55,9 @@ The trace subtracts the stored `EnvironmentSpecular` value instead of
 re-evaluating the cubemap. That makes the replacement exact even when a bright
 IBL sun or star moves between frames or is occluded in the reflected image;
 recomputing the term from a slightly different direction or time used to leave
-a dark disc behind.
+a dark disc behind. Because the stored term is full precision, the scene color
+it is subtracted from must also be `Rgba16Float`; `Rg11b10Ufloat` quantizes the
+moon and stars to a 6-bit mantissa and leaves a residual of the same shape.
 
 The planar pass adds one more full-resolution HDR target (`PlanarReflection`)
 that holds the scene rendered from the mirrored camera. The trace samples it for
@@ -98,7 +100,7 @@ The analytic skybox evaluates `sky_color` per pixel. For
 uses an **upper-hemisphere star map** instead of a full cubemap. Only the
 visible hemisphere is stored, so the texel budget is not spent on the ground.
 
-- Map: equirectangular upper hemisphere, 8192×2048 on desktop / 4096×1024 on
+- Map: equirectangular upper hemisphere, 4096×1024 on desktop / 2048×512 on
   mobile, `Rgba8Unorm`, six mips.
 - Generation: 8×8 supersampled star cells plus a small Gaussian, once at
   environment creation.

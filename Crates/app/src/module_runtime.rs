@@ -48,10 +48,10 @@ use ignit_ecs_bridge::{
     STAGE_REALIZE_ENV, STAGE_REALIZE_LIGHTS, STAGE_REALIZE_MODELS, STAGE_RENDER_TOTAL,
     STAGE_SCENE_ENCODE, STAGE_SCENE_SUBMIT, STAGE_STAGGER, STAGE_SURFACE_ACQ,
     STAGE_SURFACE_ACQUIRE, STAGE_SURFACE_LOCK, STAGE_SURFACE_VIEW, STAGE_TIMESTAMP_READBACK,
-    STAGE_UI_EVENTS, STAGE_UPDATE, STAGE_VOLUMETRICS, ScenePresentationMode, SceneTargetSurface,
-    SceneViewport, ShadowCubeFaceCount, ShadowDebugData, ShadowLayerCount, ShadowSettings,
-    SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig, TotalTime, VolumetricSettings,
-    WindowEventQueue, WindowScaleFactor, WindowSize, gpu_stage_ms,
+    STAGE_UI_EVENTS, STAGE_UPDATE, STAGE_VOLUMETRICS, SceneColorFormatResource,
+    ScenePresentationMode, SceneTargetSurface, SceneViewport, ShadowCubeFaceCount, ShadowDebugData,
+    ShadowLayerCount, ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig,
+    TotalTime, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize, gpu_stage_ms,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -2210,12 +2210,24 @@ impl ApplicationHandler for ModuleRuntime {
                 .map(|settings| settings.render_scale)
                 .unwrap_or(1.0);
             let render_resolution = scaled_resolution(surface_resolution, render_scale);
-            self.renderer = Some(ignit_renderer::Renderer::new(
+            // Reflections subtract the full-precision specular term from the
+            // scene color, so keep that target in `Rgba16Float` while they are
+            // on. A 6-bit `Rg11b10Ufloat` base would leave a moon/star-shaped
+            // residual where the exact term is removed.
+            let scene_color_format = if self.settings.reflections_enabled {
+                ignit_renderer::SCENE_COLOR_FORMAT
+            } else {
+                ignit_renderer::preferred_scene_color_format(ctx_guard.device().features())
+            };
+            self.renderer = Some(ignit_renderer::Renderer::new_with_scene_color_format(
                 config.format,
                 render_resolution,
                 ctx_guard.device(),
                 ctx_guard.queue(),
+                scene_color_format,
             ));
+            self.ecs_world
+                .insert_resource(SceneColorFormatResource(scene_color_format));
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_surface_resolution(surface_resolution);
             }

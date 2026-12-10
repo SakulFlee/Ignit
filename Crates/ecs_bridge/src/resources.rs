@@ -1559,6 +1559,14 @@ pub struct PipelineCacheResource(pub Arc<std::sync::Mutex<ignit_material_shader:
 #[derive(Debug, Clone, Copy)]
 pub struct SurfaceFormatResource(pub wgpu::TextureFormat);
 
+/// Scene-color format the renderer was created with.
+///
+/// Material and skybox pipelines must target this format, so it is kept in a
+/// resource instead of being recomputed from live settings (the renderer fixes
+/// its scene-color format when it is created).
+#[derive(Debug, Clone, Copy)]
+pub struct SceneColorFormatResource(pub wgpu::TextureFormat);
+
 /// Unified light GPU buffer — all lights packed into a single storage buffer.
 /// Rebuilt by `realize_lights` when any light is dirty.
 #[derive(Debug, Clone)]

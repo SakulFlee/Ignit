@@ -1094,10 +1094,31 @@ impl Renderer {
         device: &Device,
         queue: &Queue,
     ) -> Self {
+        Self::new_with_scene_color_format(
+            surface_texture_format,
+            resolution,
+            device,
+            queue,
+            preferred_scene_color_format(device.features()),
+        )
+    }
+
+    /// Creates a renderer with an explicit scene-color format.
+    ///
+    /// Reflections subtract the stored `Rgba16Float` specular term from the
+    /// scene color, so a 6-bit `Rg11b10Ufloat` base leaves a visible residual
+    /// around bright IBL lights (the moon and stars). Callers that enable
+    /// reflections should pass [`SCENE_COLOR_FORMAT`].
+    pub fn new_with_scene_color_format(
+        surface_texture_format: TextureFormat,
+        resolution: Vector2<u32>,
+        device: &Device,
+        queue: &Queue,
+        scene_color_format: TextureFormat,
+    ) -> Self {
         let has_timestamps = device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
-        let scene_color_format = preferred_scene_color_format(device.features());
 
         let timestamp_query_set = if has_timestamps {
             Some(device.create_query_set(&wgpu::QuerySetDescriptor {
