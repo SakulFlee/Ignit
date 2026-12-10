@@ -91,8 +91,9 @@ fn star_color(D: vec3<f32>, star_density: f32) -> vec3<f32> {
     let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias))) + vec3<f32>(ox, oy, oz);
     let dist = length(D * STAR_GRID - centre);
 
-    let star_val = exp(-dist * dist * 30.0);
-    let brightness = (bright - threshold) / (1.0 - threshold) * star_val;
+    let core = exp(-dist * dist * 80.0);
+    let halo = exp(-dist * dist * 10.0) * 0.12;
+    let brightness = (bright - threshold) / (1.0 - threshold) * (core + halo);
     return vec3<f32>(0.85, 0.9, 1.0) * brightness;
 }
 

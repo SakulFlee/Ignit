@@ -124,9 +124,7 @@ struct DynamicSkyState {
     diffuse_bind_group: BindGroup,
     pipeline_diffuse: ComputePipeline,
     cube_face_size: u32,
-    specular_mip_level_count: u32,
-    sampling_type: SamplingType,
-    /// Star density baked into the static star cubemap. A different value
+    /// Star density baked into the static star map. A different value
     /// requires a full environment rebuild.
     star_density: f32,
 }
@@ -153,6 +151,10 @@ pub struct WorldEnvironment {
     /// reuse [`DynamicSkyState::params_buffer`]). Bound by the world bind group
     /// so the analytic skybox shader can evaluate `sky_color` per-pixel.
     sky_params_buffer: Option<wgpu::Buffer>,
+    /// Upper-hemisphere star map for dynamic generated skies. Only the visible
+    /// sky hemisphere is stored, so the texel budget is not wasted on the
+    /// ground.
+    star_map: Option<Texture>,
 }
 
 impl WorldEnvironment {
@@ -310,13 +312,6 @@ impl WorldEnvironment {
         // Generated skies use the analytic skybox (per-pixel `sky_color`);
         // file/data environments keep the texture-sampled skybox.
         let generated = matches!(descriptor, WorldEnvironmentDescriptor::Generated { .. });
-        // Debug aid: `IGNIT_SKYBOX_CUBE=1` renders a generated sky from its
-        // specular cubemap instead of the analytic shader, so the cubemap's
-        // angular scale can be compared directly with the in-game sky.
-        let analytic_skybox = generated && std::env::var_os("IGNIT_SKYBOX_CUBE").is_none();
-        if generated && !analytic_skybox {
-            info!("IGNIT_SKYBOX_CUBE: using the specular cubemap as the generated skybox");
-        }
 
         let cache_file = Self::find_cache_file(descriptor);
         debug!("Cache file: {:?}", cache_file);
@@ -356,8 +351,7 @@ impl WorldEnvironment {
             }
         };
 
-        let shader =
-            Self::make_material_shader(analytic_skybox, surface_texture_format, device, queue)?;
+        let shader = Self::make_material_shader(generated, surface_texture_format, device, queue)?;
 
         let mut s = Self {
             ibl_diffuse: pbr_ibl_diffuse,
@@ -365,6 +359,7 @@ impl WorldEnvironment {
             material_shader: shader,
             dynamic_state: None,
             sky_params_buffer: None,
+            star_map: None,
         };
 
         // Dynamic skies update their textures in place, so build the reusable
@@ -373,8 +368,6 @@ impl WorldEnvironment {
             let state = match descriptor {
                 WorldEnvironmentDescriptor::Generated {
                     cube_face_size,
-                    sampling_type,
-                    custom_specular_mip_level_count,
                     parameters,
                     ..
                 } => Some(Self::build_dynamic_state(
@@ -383,16 +376,29 @@ impl WorldEnvironment {
                         .as_ref()
                         .unwrap_or(&GeneratedSkyParameters::default()),
                     *cube_face_size,
-                    sampling_type,
-                    Self::calculate_specular_mip_level_count(
-                        Self::dynamic_star_size(*cube_face_size),
-                        custom_specular_mip_level_count.as_ref(),
-                    ),
                     device,
                 )),
                 _ => None,
             };
             s.dynamic_state = state;
+
+            if let WorldEnvironmentDescriptor::Generated {
+                cube_face_size,
+                parameters,
+                ..
+            } = descriptor
+            {
+                let default_params = GeneratedSkyParameters::default();
+                let params = parameters.as_ref().unwrap_or(&default_params);
+                s.star_map = Some(Self::make_star_map(params, *cube_face_size, device, queue)?);
+                if std::env::var_os("IGNIT_DUMP_SKY_STARS").is_some() {
+                    Self::dump_star_map(
+                        s.star_map.as_ref().expect("dynamic star map"),
+                        device,
+                        queue,
+                    );
+                }
+            }
         }
 
         // Static generated skies keep their `SkyParams` uniform for the
@@ -708,31 +714,7 @@ impl WorldEnvironment {
 
         let params_buffer = Self::make_sky_parameters_buffer(params, device);
 
-        // Phase 1: Generate the specular cube. Dynamic skies bake only the
-        // static star field; their gradient and moving sun/moon are evaluated
-        // analytically by the PBR shaders. Static skies keep the full bake.
-        let specular_source = if dynamic {
-            include_str!("generate_star_cube.wgsl")
-        } else {
-            include_str!("generate_sky_cube.wgsl")
-        };
-        let raw_specular = Self::dispatch_sky_cube(
-            dst_size,
-            if dynamic {
-                "Generated Sky Stars (direct-to-cube)"
-            } else {
-                "Generated Sky Specular (direct-to-cube)"
-            },
-            &bind_group_layout,
-            &params_buffer,
-            specular_source,
-            TextureFormat::Rgba16Float,
-            specular_mip_level_count,
-            device,
-            queue,
-        )?;
-
-        // Phase 2: Generate diffuse irradiance analytically, also direct-to-cube.
+        // Phase 1: Generate diffuse irradiance analytically, direct-to-cube.
         let diffuse = Self::dispatch_sky_cube(
             diffuse_size,
             "Generated Sky Diffuse (analytic)",
@@ -745,19 +727,30 @@ impl WorldEnvironment {
             queue,
         )?;
 
-        // Phase 3: Generate specular mip maps for reflections. Dynamic skies
-        // bake a sparse star field; blur its LoD 0 so sub-texel stars read as
-        // soft points instead of one-texel confetti in reflections.
+        // Dynamic skies use the separate upper-hemisphere star map; only the
+        // diffuse cube is baked into the IBL cube. A 1×1 placeholder keeps the
+        // world bind-group's cube binding valid for the mode-0 path.
         let specular = if dynamic {
-            let blurred = Self::blur_star_cube(&raw_specular, device, queue)?;
-            Self::generate_specular_mip_maps_incremental(
-                &blurred,
-                sampling_type,
+            Texture::create_empty_cube_texture(
+                Some("Dynamic Sky Specular Placeholder"),
+                Vector2::new(1, 1),
+                TextureFormat::Rgba16Float,
+                TextureUsages::TEXTURE_BINDING,
+                1,
+                device,
+            )
+        } else {
+            let raw_specular = Self::dispatch_sky_cube(
+                dst_size,
+                "Generated Sky Specular (direct-to-cube)",
+                &bind_group_layout,
+                &params_buffer,
+                include_str!("generate_sky_cube.wgsl"),
+                TextureFormat::Rgba16Float,
                 specular_mip_level_count,
                 device,
                 queue,
-            )?
-        } else {
+            )?;
             Self::generate_specular_mip_maps_incremental(
                 &raw_specular,
                 sampling_type,
@@ -767,28 +760,158 @@ impl WorldEnvironment {
             )?
         };
 
-        if dynamic && std::env::var_os("IGNIT_DUMP_SKY_STARS").is_some() {
-            Self::dump_star_cube(&specular, device, queue);
-        }
-
         Ok((diffuse, specular))
     }
 
-    /// Blurs the static star cubemap's LoD 0 with a 5×5 box filter.
-    fn blur_star_cube(
-        src: &Texture,
+    /// Size of the upper-hemisphere star map for a descriptor cube size.
+    fn star_map_size(cube_face_size: u32) -> (u32, u32) {
+        let width = cube_face_size.saturating_mul(16).min(8192);
+        let height = cube_face_size.saturating_mul(4).min(2048);
+        (width.max(4), height.max(2))
+    }
+
+    /// Builds the upper-hemisphere star map used by dynamic generated skies.
+    fn make_star_map(
+        params: &GeneratedSkyParameters,
+        cube_face_size: u32,
         device: &Device,
         queue: &Queue,
     ) -> Result<Texture, Box<dyn Error>> {
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Star Blur Bind Group Layout"),
+        let (width, height) = Self::star_map_size(cube_face_size);
+        let mip_count = 6u32.min(width.ilog2() + 1).min(height.ilog2() + 1);
+
+        let map_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Dynamic Sky Star Map"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::STORAGE_BINDING
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC
+                | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let map_view = map_texture.create_view(&TextureViewDescriptor {
+            label: Some("Dynamic Sky Star Map view"),
+            dimension: Some(TextureViewDimension::D2),
+            ..Default::default()
+        });
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("Dynamic Sky Star Map sampler"),
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: WFilterMode::Linear,
+            min_filter: WFilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let map = Texture::from_existing(map_texture, map_view, sampler, TextureViewDimension::D2);
+
+        let raw_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Dynamic Sky Star Map raw"),
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::STORAGE_BINDING
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let raw_view = raw_texture.create_view(&TextureViewDescriptor {
+            label: Some("Dynamic Sky Star Map raw view"),
+            dimension: Some(TextureViewDimension::D2),
+            ..Default::default()
+        });
+
+        let params_buffer = Self::make_sky_parameters_buffer(params, device);
+
+        let generate_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Sky Star Map Generate Layout"),
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba8Unorm,
+                        view_dimension: TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let generate_source = format!(
+            "{}\n{}",
+            include_str!("sky_common.wgsl"),
+            include_str!("generate_star_map.wgsl")
+        );
+        let generate_pipeline = Self::make_compute_pipeline(
+            &[Some(&generate_layout)],
+            ShaderModuleDescriptor {
+                label: Some("Dynamic Sky Star Map Generate"),
+                source: wgpu::ShaderSource::Wgsl(generate_source.into()),
+            },
+            "main",
+            device,
+        );
+        let generate_bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Sky Star Map Generate Bind Group"),
+            layout: &generate_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::Buffer(params_buffer.as_entire_buffer_binding()),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&raw_view),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Dynamic Sky Star Map Generate"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&generate_pipeline);
+            pass.set_bind_group(0, &generate_bind_group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+        queue.submit([encoder.finish()]);
+
+        let blur_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Sky Star Map Blur Layout"),
             entries: &[
                 BindGroupLayoutEntry {
                     binding: 0,
                     visibility: ShaderStages::COMPUTE,
                     ty: BindingType::Texture {
                         sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2Array,
+                        view_dimension: TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -798,140 +921,180 @@ impl WorldEnvironment {
                     visibility: ShaderStages::COMPUTE,
                     ty: BindingType::StorageTexture {
                         access: StorageTextureAccess::WriteOnly,
-                        format: TextureFormat::Rgba16Float,
-                        view_dimension: TextureViewDimension::D2Array,
+                        format: TextureFormat::Rgba8Unorm,
+                        view_dimension: TextureViewDimension::D2,
                     },
                     count: None,
                 },
             ],
         });
-
-        let pipeline = Self::make_compute_pipeline(
-            &[Some(&layout)],
-            include_wgsl!("blur_cube.wgsl"),
+        let blur_pipeline = Self::make_compute_pipeline(
+            &[Some(&blur_layout)],
+            include_wgsl!("blur_star_map.wgsl"),
             "main",
             device,
         );
-
-        let size = src.texture().size();
-        let dst = Texture::create_empty_cube_texture(
-            Some("Blurred Sky Stars"),
-            Vector2 {
-                x: size.width,
-                y: size.height,
-            },
-            TextureFormat::Rgba16Float,
-            TextureUsages::STORAGE_BINDING
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC
-                | TextureUsages::COPY_DST,
-            1,
-            device,
-        );
-
-        let src_view = src.texture().create_view(&TextureViewDescriptor {
-            label: Some("Star Blur src"),
-            dimension: Some(TextureViewDimension::D2Array),
+        let map_mip0_view = map.texture().create_view(&TextureViewDescriptor {
+            label: Some("Dynamic Sky Star Map mip0"),
+            dimension: Some(TextureViewDimension::D2),
             base_mip_level: 0,
             mip_level_count: Some(1),
             ..Default::default()
         });
-        let dst_view = dst.texture().create_view(&TextureViewDescriptor {
-            label: Some("Star Blur dst"),
-            dimension: Some(TextureViewDimension::D2Array),
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
-        let bind_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("Star Blur Bind Group"),
-            layout: &layout,
+        let blur_bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Sky Star Map Blur Bind Group"),
+            layout: &blur_layout,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::TextureView(&src_view),
+                    resource: BindingResource::TextureView(&raw_view),
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: BindingResource::TextureView(&dst_view),
+                    resource: BindingResource::TextureView(&map_mip0_view),
                 },
             ],
         });
-
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Star Blur"),
+                label: Some("Dynamic Sky Star Map Blur"),
                 ..Default::default()
             });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 6);
+            pass.set_pipeline(&blur_pipeline);
+            pass.set_bind_group(0, &blur_bind_group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
         queue.submit([encoder.finish()]);
 
-        Ok(dst)
+        let mip_pipeline = Self::make_compute_pipeline(
+            &[Some(&blur_layout)],
+            include_wgsl!("star_map_mips.wgsl"),
+            "main",
+            device,
+        );
+        for mip_level in 1..mip_count {
+            let source_view = map.texture().create_view(&TextureViewDescriptor {
+                label: Some("Dynamic Sky Star Map mip src"),
+                dimension: Some(TextureViewDimension::D2),
+                base_mip_level: mip_level - 1,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            let target_view = map.texture().create_view(&TextureViewDescriptor {
+                label: Some("Dynamic Sky Star Map mip dst"),
+                dimension: Some(TextureViewDimension::D2),
+                base_mip_level: mip_level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            let bind_group = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Sky Star Map Mip Bind Group"),
+                layout: &blur_layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(&source_view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::TextureView(&target_view),
+                    },
+                ],
+            });
+            let mip_width = (width >> mip_level).max(1);
+            let mip_height = (height >> mip_level).max(1);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("Dynamic Sky Star Map Mip"),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&mip_pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups(mip_width.div_ceil(8), mip_height.div_ceil(8), 1);
+            }
+            queue.submit([encoder.finish()]);
+        }
+
+        Ok(map)
     }
 
-    /// Debug helper: writes the six star-cubemap faces to `Logs/sky_stars.png`.
-    ///
-    /// Set `IGNIT_DUMP_SKY_STARS=1` to enable. The image applies a gain and
-    /// gamma so the sparse stars are visible.
-    fn dump_star_cube(texture: &Texture, device: &Device, queue: &Queue) {
-        let data = match texture.read_as_binary(device, queue) {
-            Ok(data) => data,
-            Err(error) => {
-                warn!("Failed to read back the sky star cubemap: {error:?}");
-                return;
-            }
-        };
-
-        let size = texture.texture().size();
-        let face = size.width as usize;
-        const BYTES_PER_PIXEL: usize = 8;
-        let face_bytes = face * face * BYTES_PER_PIXEL;
-        if data.len() < face_bytes * 6 {
-            warn!("Sky star cubemap readback was too short");
+    /// Debug helper: writes the upper-hemisphere star map to
+    /// `Logs/sky_stars.png`.
+    fn dump_star_map(map: &Texture, device: &Device, queue: &Queue) {
+        let size = map.texture().size();
+        let (width, height) = (size.width, size.height);
+        let row_bytes = width * 4;
+        let padded = row_bytes.div_ceil(256) * 256;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sky Star Map Readback"),
+            size: u64::from(padded) * u64::from(height),
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: map.texture(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        if poll_wait(device, "Sky star map readback").is_err() {
             return;
         }
 
-        let tile = face;
-        let sheet_width = tile * 3;
-        let sheet_height = tile * 2;
-        let mut pixels = vec![0u8; sheet_width * sheet_height * 4];
-
-        let read_channel = |data: &[u8], offset: usize| {
-            let bits = u16::from_le_bytes([data[offset], data[offset + 1]]);
-            let value = half::f16::from_bits(bits).to_f32();
-            ((value * 4.0).clamp(0.0, 1.0).powf(0.45) * 255.0).round() as u8
-        };
-
-        for face_index in 0..6 {
-            let face_data = &data[face_index * face_bytes..(face_index + 1) * face_bytes];
-            for sy in 0..tile {
-                for sx in 0..tile {
-                    let offset = (sy * tile + sx) * BYTES_PER_PIXEL;
-                    let r = read_channel(face_data, offset);
-                    let g = read_channel(face_data, offset + 2);
-                    let b = read_channel(face_data, offset + 4);
-                    let x = (face_index % 3) * tile + sx;
-                    let y = (face_index / 3) * tile + sy;
-                    let pixel = (y * sheet_width + x) * 4;
-                    pixels[pixel..pixel + 4].copy_from_slice(&[r, g, b, 255]);
-                }
-            }
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        if poll_wait(device, "Sky star map map").is_err() {
+            return;
         }
+        if !matches!(receiver.recv(), Ok(Ok(()))) {
+            warn!("Failed to map the sky star map");
+            return;
+        }
+
+        let data = match slice.get_mapped_range() {
+            Ok(data) => data,
+            Err(error) => {
+                warn!("Failed to read the mapped sky star map: {error:?}");
+                return;
+            }
+        };
+        let row_bytes = row_bytes as usize;
+        let padded = padded as usize;
+        let mut pixels = vec![0u8; row_bytes * height as usize];
+        for row in 0..height as usize {
+            let src = row * padded;
+            let dst = row * row_bytes;
+            pixels[dst..dst + row_bytes].copy_from_slice(&data[src..src + row_bytes]);
+        }
+        drop(data);
+        buffer.unmap();
 
         let _ = std::fs::create_dir_all("Logs");
         let path = "Logs/sky_stars.png";
-        match image::save_buffer(
-            path,
-            &pixels,
-            sheet_width as u32,
-            sheet_height as u32,
-            image::ColorType::Rgba8,
-        ) {
-            Ok(()) => info!("Dumped sky star cubemap to {path}"),
+        match image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8) {
+            Ok(()) => info!("Dumped sky star map to {path} ({width}x{height})"),
             Err(error) => warn!("Failed to write {path}: {error:?}"),
         }
     }
@@ -946,8 +1109,6 @@ impl WorldEnvironment {
         env: &WorldEnvironment,
         params: &GeneratedSkyParameters,
         cube_face_size: u32,
-        sampling_type: &SamplingType,
-        specular_mip_level_count: u32,
         device: &Device,
     ) -> DynamicSkyState {
         let sky_layout =
@@ -999,8 +1160,6 @@ impl WorldEnvironment {
             diffuse_bind_group,
             pipeline_diffuse,
             cube_face_size,
-            specular_mip_level_count,
-            sampling_type: sampling_type.clone(),
             star_density: params.star_density,
         }
     }
@@ -1063,8 +1222,6 @@ impl WorldEnvironment {
         match descriptor {
             WorldEnvironmentDescriptor::Generated {
                 cube_face_size,
-                sampling_type,
-                custom_specular_mip_level_count,
                 dynamic: true,
                 parameters,
                 ..
@@ -1074,13 +1231,7 @@ impl WorldEnvironment {
                     .map(|params| params.star_density)
                     .unwrap_or_else(|| GeneratedSkyParameters::default().star_density);
                 state.cube_face_size == *cube_face_size
-                    && state.sampling_type == *sampling_type
                     && (state.star_density - star_density).abs() < 1.0e-6
-                    && state.specular_mip_level_count
-                        == Self::calculate_specular_mip_level_count(
-                            Self::dynamic_star_size(*cube_face_size),
-                            custom_specular_mip_level_count.as_ref(),
-                        )
             }
             _ => false,
         }
@@ -1684,6 +1835,11 @@ impl WorldEnvironment {
 
     pub fn ibl_specular(&self) -> &Texture {
         &self.ibl_specular
+    }
+
+    /// The upper-hemisphere star map used by dynamic generated skies.
+    pub fn star_map(&self) -> Option<&Texture> {
+        self.star_map.as_ref()
     }
 
     pub fn material_shader(&self) -> &MaterialShader {

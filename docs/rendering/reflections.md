@@ -94,24 +94,27 @@ plumbing.
 ## Dynamic generated sky
 
 The analytic skybox evaluates `sky_color` per pixel. For
-`Generated { dynamic: true }` environments the specular cubemap holds only the
-**static star field**; the gradient and the moving sun/moon are evaluated
-analytically by `sample_environment_specular` in the PBR and deferred shaders.
-The discs are widened with roughness and the star map is prefiltered by its mip
-chain. The analytic skybox sums a 3×3×3 star-cell neighbourhood so a star halo
-is not clipped at its hash-cell boundary. The star map is baked at 1024² on
-desktop and 512² on mobile with an 8×8 sample grid per texel and a small
-Gaussian blur, so sub-texel stars survive into reflections as soft points.
+`Generated { dynamic: true }` environments the reflected specular environment
+uses an **upper-hemisphere star map** instead of a full cubemap. Only the
+visible hemisphere is stored, so the texel budget is not spent on the ground.
+
+- Map: equirectangular upper hemisphere, 8192×2048 on desktop / 4096×1024 on
+  mobile, `Rgba8Unorm`, six mips.
+- Generation: 8×8 supersampled star cells plus a small Gaussian, once at
+  environment creation.
+- Sampling: `sample_environment_specular` reads the map with
+  `uv = (atan2(z, x)/2π + 0.5, y)` and a roughness-derived mip. Directions below
+  the horizon contribute no stars.
+- The analytic skybox sums a 3×3×3 star-cell neighbourhood for the direct sky,
+  so star halos are not clipped at cell boundaries.
 
 The sky clock therefore only rewrites the `SkyParams` uniform and the small
-diffuse cube. No full-size cube or specular mip level is regenerated while the
-sun moves. Static generated skies and HDR file environments keep the full
+diffuse cube. No full-size cubemap or specular mip level is regenerated while
+the sun moves. Static generated skies and HDR file environments keep the full
 cubemap path (`environment_mode == 0`).
 
-LoD 0 of the specular cube is copied verbatim rather than filtered by the mip
-shader; the mip shader's sparse taps are fine for smooth HDR skies but would
-lose the sub-texel star field. Set `IGNIT_DUMP_SKY_STARS=1` to write the six
-star-cubemap faces to `Logs/sky_stars.png` for debugging.
+Set `IGNIT_DUMP_SKY_STARS=1` to write the upper-hemisphere map to
+`Logs/sky_stars.png` for debugging.
 
 ## Planar reflections
 

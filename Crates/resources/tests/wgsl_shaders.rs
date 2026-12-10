@@ -107,11 +107,21 @@ fn generate_sky_cube_is_valid_wgsl() {
 }
 
 #[test]
-fn generate_star_cube_is_valid_wgsl() {
+fn generate_star_map_is_valid_wgsl() {
     validate_concatenated(&[
         "Crates/world_environment/src/sky_common.wgsl",
-        "Crates/world_environment/src/generate_star_cube.wgsl",
+        "Crates/world_environment/src/generate_star_map.wgsl",
     ]);
+}
+
+#[test]
+fn blur_star_map_is_valid_wgsl() {
+    validate_single("Crates/world_environment/src/blur_star_map.wgsl");
+}
+
+#[test]
+fn star_map_mips_is_valid_wgsl() {
+    validate_single("Crates/world_environment/src/star_map_mips.wgsl");
 }
 
 #[test]

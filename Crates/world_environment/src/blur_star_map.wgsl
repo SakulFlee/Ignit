@@ -1,20 +1,19 @@
-// Gaussian blur for the static star cubemap.
+// Small Gaussian blur for the upper-hemisphere star map.
 //
-// The star field is sub-texel at the cubemap resolution. Generating the cube
-// with supersampling captures the energy, but individual stars can still land
-// on one or two texels and look like broken confetti. A small Gaussian makes
-// the reflected star field read as soft round points without touching the
-// direct analytic skybox, which stays sharp.
+// The star field is sub-texel; supersampling captures its energy but leaves
+// blocky edges. A one-texel Gaussian turns each star into a soft point. The
+// angular blur is much smaller than the old 1024² cubemap blur because the map
+// has far more texels per degree.
 
-@group(0) @binding(0) var src: texture_2d_array<f32>;
-@group(0) @binding(1) var dst: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;
 
 const SIGMA: f32 = 1.0;
 
 @compute
 @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let dims = textureDimensions(src).xy;
+    let dims = textureDimensions(dst);
     if gid.x >= dims.x || gid.y >= dims.y {
         return;
     }
@@ -31,10 +30,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             );
             let distance_sq = f32(dx * dx + dy * dy);
             let weight = exp(-distance_sq / (2.0 * SIGMA * SIGMA));
-            sum += textureLoad(src, pixel, i32(gid.z), 0) * weight;
+            sum += textureLoad(src, pixel, 0) * weight;
             total_weight += weight;
         }
     }
 
-    textureStore(dst, gid.xy, gid.z, sum / total_weight);
+    textureStore(dst, gid.xy, sum / total_weight);
 }

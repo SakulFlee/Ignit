@@ -1,11 +1,13 @@
 @group(0) @binding(14) var<uniform> sky_params: SkyParams;
+@group(0) @binding(15) var star_map: texture_2d<f32>;
+@group(0) @binding(16) var star_map_sampler: sampler;
 
 /// Samples the specular environment for a reflection direction.
 ///
 /// For a full environment cubemap (`environment_mode == 0`), this is a plain
 /// prefiltered cube fetch. For a dynamic generated sky (`environment_mode ==
-/// 1`), the cube holds only the static star field: the gradient and the moving
-/// sun/moon are evaluated analytically from `sky_params`, with the discs
+/// 1`), the upper-hemisphere star map supplies the stars and the gradient and
+/// moving sun/moon are evaluated analytically from `sky_params`, with the discs
 /// widened to approximate the roughness lobe.
 fn sample_environment_specular(
     environment_map: texture_cube<f32>,
@@ -23,15 +25,23 @@ fn sample_environment_specular(
         ).rgb;
     }
 
-    // Stars are static and prefiltered by the cube's mip chain.
-    let stars = textureSampleLevel(
-        environment_map,
-        environment_sampler,
-        direction,
-        mip_level,
-    ).rgb;
+    // Stars live on the upper-hemisphere map. Directions below the horizon
+    // show the ground, not stars.
     let night = 1.0 - smoothstep(-0.1, 0.25, sky_params.sun_direction.y);
-    let star_radiance = stars * sky_params.star_intensity * night * 0.8;
+    var star_radiance = vec3<f32>(0.0);
+    if (direction.y > 0.0) {
+        let longitude = atan2(direction.z, direction.x) / 6.28318530718 + 0.5;
+        let uv = vec2<f32>(longitude, clamp(direction.y, 0.0, 1.0));
+        let star_mip = roughness * roughness
+            * f32(textureNumLevels(star_map) - 1u);
+        let stars = textureSampleLevel(
+            star_map,
+            star_map_sampler,
+            uv,
+            star_mip,
+        ).rgb;
+        star_radiance = stars * sky_params.star_intensity * night * 0.8;
+    }
 
     // Widen the sun/moon to roughly the roughness footprint and conserve
     // their energy. This replaces the baked disc that used to move through

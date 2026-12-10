@@ -37,8 +37,10 @@ fn star_color_smooth(D: vec3<f32>, star_density: f32) -> vec3<f32> {
                     let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias)))
                         + vec3<f32>(ox, oy, oz);
                     let dist = length(D * STAR_GRID - centre);
+                    let core = exp(-dist * dist * 80.0);
+                    let halo = exp(-dist * dist * 10.0) * 0.12;
                     let brightness = (bright - threshold) / (1.0 - threshold)
-                        * exp(-dist * dist * 30.0);
+                        * (core + halo);
                     result += star_colour * brightness;
                 }
             }

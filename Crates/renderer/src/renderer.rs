@@ -573,6 +573,7 @@ struct RendererFallbacks {
     env_diffuse: Texture,
     env_specular: Texture,
     sky_params: wgpu::Buffer,
+    star_map: Texture,
     light_count: wgpu::Buffer,
     shadow: ShadowFallbacks,
     world_bind_group_layout: wgpu::BindGroupLayout,
@@ -608,6 +609,23 @@ impl RendererFallbacks {
             &GeneratedSkyParameters::default(),
             device,
         );
+        let star_map = ignit_texture::Texture::from_data(
+            &[0, 0, 0, 255],
+            &ignit_texture::TextureSize {
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                ..Default::default()
+            },
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            TextureFormat::Rgba8Unorm,
+            wgpu::TextureDimension::D2,
+            TextureViewDimension::D2,
+            ignit_texture::FilterMode::default(),
+            device,
+            queue,
+        )
+        .expect("fallback star map");
         let light_count = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Ignit::Fallback::LightCount"),
             size: 16,
@@ -624,6 +642,7 @@ impl RendererFallbacks {
             env_diffuse,
             env_specular,
             sky_params,
+            star_map,
             light_count,
             shadow,
             world_bind_group_layout,
@@ -641,6 +660,7 @@ struct WorldBindGroupKey {
     light_buffer: usize,
     environment: usize,
     sky_params: usize,
+    star_map: usize,
     shadow_generation: Option<u64>,
 }
 
@@ -1339,6 +1359,12 @@ impl Renderer {
             .and_then(|environment| environment.sky_parameters_buffer())
             .map(|buffer| buffer as *const wgpu::Buffer as usize)
             .unwrap_or_else(|| &self.fallbacks.sky_params as *const wgpu::Buffer as usize);
+        let star_map = scene
+            .environment
+            .as_ref()
+            .and_then(|environment| environment.star_map())
+            .map(|map| map as *const ignit_texture::Texture as usize)
+            .unwrap_or(0);
         let shadow_generation = self
             .shadow_renderer
             .as_ref()
@@ -1349,6 +1375,7 @@ impl Renderer {
             light_buffer,
             environment,
             sky_params,
+            star_map,
             shadow_generation,
         }
     }
@@ -1455,6 +1482,18 @@ impl Renderer {
             ),
         };
 
+        let (star_map_view, star_map_sampler) = match scene
+            .environment
+            .as_ref()
+            .and_then(|environment| environment.star_map())
+        {
+            Some(map) => (map.view(), map.sampler()),
+            None => (
+                self.fallbacks.star_map.view(),
+                self.fallbacks.star_map.sampler(),
+            ),
+        };
+
         let brdf_texture = self.fallbacks.brdf.texture_ref();
 
         let (
@@ -1553,6 +1592,14 @@ impl Renderer {
                 BindGroupEntry {
                     binding: 14,
                     resource: wgpu::BindingResource::Buffer(sky_params.as_entire_buffer_binding()),
+                },
+                BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(star_map_view),
+                },
+                BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::Sampler(star_map_sampler),
                 },
             ],
         })
