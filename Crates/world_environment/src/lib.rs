@@ -814,25 +814,11 @@ impl WorldEnvironment {
         });
         let map = Texture::from_existing(map_texture, map_view, sampler, TextureViewDimension::D2);
 
-        let raw_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Dynamic Sky Star Map raw"),
-            size: Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::STORAGE_BINDING
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let raw_view = raw_texture.create_view(&TextureViewDescriptor {
-            label: Some("Dynamic Sky Star Map raw view"),
+        let map_mip0_view = map.texture().create_view(&TextureViewDescriptor {
+            label: Some("Dynamic Sky Star Map mip0"),
             dimension: Some(TextureViewDimension::D2),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
             ..Default::default()
         });
 
@@ -887,7 +873,7 @@ impl WorldEnvironment {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: BindingResource::TextureView(&raw_view),
+                    resource: BindingResource::TextureView(&map_mip0_view),
                 },
             ],
         });
@@ -903,8 +889,8 @@ impl WorldEnvironment {
         }
         queue.submit([encoder.finish()]);
 
-        let blur_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Sky Star Map Blur Layout"),
+        let mip_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Sky Star Map Mip Layout"),
             entries: &[
                 BindGroupLayoutEntry {
                     binding: 0,
@@ -928,47 +914,8 @@ impl WorldEnvironment {
                 },
             ],
         });
-        let blur_pipeline = Self::make_compute_pipeline(
-            &[Some(&blur_layout)],
-            include_wgsl!("blur_star_map.wgsl"),
-            "main",
-            device,
-        );
-        let map_mip0_view = map.texture().create_view(&TextureViewDescriptor {
-            label: Some("Dynamic Sky Star Map mip0"),
-            dimension: Some(TextureViewDimension::D2),
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
-        let blur_bind_group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("Sky Star Map Blur Bind Group"),
-            layout: &blur_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&raw_view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&map_mip0_view),
-                },
-            ],
-        });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Dynamic Sky Star Map Blur"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&blur_pipeline);
-            pass.set_bind_group(0, &blur_bind_group, &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
-        }
-        queue.submit([encoder.finish()]);
-
         let mip_pipeline = Self::make_compute_pipeline(
-            &[Some(&blur_layout)],
+            &[Some(&mip_layout)],
             include_wgsl!("star_map_mips.wgsl"),
             "main",
             device,
@@ -990,7 +937,7 @@ impl WorldEnvironment {
             });
             let bind_group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Sky Star Map Mip Bind Group"),
-                layout: &blur_layout,
+                layout: &mip_layout,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
@@ -1090,6 +1037,15 @@ impl WorldEnvironment {
         }
         drop(data);
         buffer.unmap();
+
+        // Match the old cubemap dump so faint stars are visible: the map is
+        // linear Rgba8, and a raw save would look almost black.
+        for pixel in pixels.chunks_mut(4) {
+            for channel in &mut pixel[..3] {
+                let value = (*channel as f32 / 255.0 * 4.0).clamp(0.0, 1.0);
+                *channel = (value.powf(0.45) * 255.0).round() as u8;
+            }
+        }
 
         let _ = std::fs::create_dir_all("Logs");
         let path = "Logs/sky_stars.png";

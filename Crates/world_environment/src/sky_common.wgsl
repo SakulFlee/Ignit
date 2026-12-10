@@ -64,37 +64,58 @@ fn star_hash(cx: u32, cy: u32, cz: u32) -> u32 {
 /// Raw star colour in `[0, 1]` for a world-space direction.
 ///
 /// The field is a deterministic 3D hash grid. `star_density` selects the
-/// fraction of cells that contain a star. This is used both by the analytic
-/// skybox and by the static star cubemap that feeds reflections.
+/// fraction of cells that contain a star. This must stay in sync with
+/// `star_color_smooth` in `shader_engine`'s `sky_color.wgsl`, which the
+/// analytic skybox uses, so the generated star map and the direct sky show the
+/// same stars.
 fn star_color(D: vec3<f32>, star_density: f32) -> vec3<f32> {
-    const STAR_GRID: f32 = 90.0;
-    let bias = i32(STAR_GRID);
-    let cell = vec3<i32>(floor(D * STAR_GRID)) + vec3<i32>(bias);
-    let h = star_hash(u32(cell.x), u32(cell.y), u32(cell.z));
-    let bright = f32(h & 0xFFFFu) / 65535.0;
-
-    // Only a fraction of cells (star_density) actually contain a star.
     let threshold = 1.0 - clamp(star_density, 0.0, 1.0);
-    if (bright <= threshold) {
+    if (threshold >= 1.0) {
         return vec3<f32>(0.0);
     }
 
-    // Star centre offset inside the cell (also hashed → stable).
-    let off = star_hash(
-        u32(cell.x) + 0x9E3779B9u,
-        u32(cell.y) + 0x85EBCA6Bu,
-        u32(cell.z) + 0xC2B2AE35u,
-    );
-    let ox = f32(off & 0xFFu) / 255.0 - 0.5;
-    let oy = f32((off >> 8u) & 0xFFu) / 255.0 - 0.5;
-    let oz = f32((off >> 16u) & 0xFFu) / 255.0 - 0.5;
-    let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias))) + vec3<f32>(ox, oy, oz);
-    let dist = length(D * STAR_GRID - centre);
+    const STAR_GRID: f32 = 90.0;
+    let bias = i32(STAR_GRID);
+    let base = vec3<i32>(floor(D * STAR_GRID)) + vec3<i32>(bias);
+    let star_colour = vec3<f32>(0.85, 0.9, 1.0);
+    var result = vec3<f32>(0.0);
 
-    let core = exp(-dist * dist * 80.0);
-    let halo = exp(-dist * dist * 10.0) * 0.12;
-    let brightness = (bright - threshold) / (1.0 - threshold) * (core + halo);
-    return vec3<f32>(0.85, 0.9, 1.0) * brightness;
+    // Sum the 3×3×3 neighbourhood so a star is not clipped at its hash-cell
+    // boundary and stars in adjacent cells are visible. This is what makes the
+    // analytic sky's star density; the star map must use the same function or
+    // it looks far sparser.
+    for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
+        for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+            for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+                let cell = base + vec3<i32>(dx, dy, dz);
+                let h = star_hash(u32(cell.x), u32(cell.y), u32(cell.z));
+                let bright = f32(h & 0xFFFFu) / 65535.0;
+                if (bright > threshold) {
+                    let off = star_hash(
+                        u32(cell.x) + 0x9E3779B9u,
+                        u32(cell.y) + 0x85EBCA6Bu,
+                        u32(cell.z) + 0xC2B2AE35u,
+                    );
+                    let ox = f32(off & 0xFFu) / 255.0 - 0.5;
+                    let oy = f32((off >> 8u) & 0xFFu) / 255.0 - 0.5;
+                    let oz = f32((off >> 16u) & 0xFFu) / 255.0 - 0.5;
+                    let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias)))
+                        + vec3<f32>(ox, oy, oz);
+                    let dist = length(D * STAR_GRID - centre);
+
+                    // A tight core with a faint, narrow halo. The halo keeps
+                    // faint stars visible without the soft wide glow that a
+                    // flat `exp(-dist²·80)` profile produced.
+                    let core = exp(-dist * dist * 260.0)
+                        + 0.10 * exp(-dist * dist * 60.0);
+                    let brightness = (bright - threshold) / (1.0 - threshold) * core;
+                    result += star_colour * brightness;
+                }
+            }
+        }
+    }
+
+    return result;
 }
 
 // ---------------------------------------------------------------------------
