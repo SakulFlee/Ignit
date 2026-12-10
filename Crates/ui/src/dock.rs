@@ -2724,6 +2724,11 @@ pub fn interact(world: &mut World, input: &UiInputState) {
     if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
         state.closed.clear();
     }
+    // A floating window's title-bar close button is not a docking feature;
+    // it must keep working when docking is disabled.
+    if input.primary_pressed && close_floating_at(world, input.pointer) {
+        return;
+    }
     if !world
         .get_resource::<UiDockState>()
         .is_some_and(|state| state.enabled)
@@ -2832,6 +2837,24 @@ fn close_floating_hit(world: &mut World, window: &UiId) {
     }
 }
 
+/// Closes a standalone floating window from its title-bar button.
+///
+/// Docked windows are closed through their leaf or tab strip, and tabbed
+/// floating windows use the tab strip's close button, so both are skipped here.
+fn close_floating_at(world: &mut World, point: UiPoint) -> bool {
+    let Some((window, rect)) = top_floating_at(world, point) else {
+        return false;
+    };
+    if is_docked_window(world, &window) || is_tabbed_window(world, &window) {
+        return false;
+    }
+    if !window_close_rect(rect).contains(point) {
+        return false;
+    }
+    close_floating_hit(world, &window);
+    true
+}
+
 fn start_interaction(world: &mut World, input: &UiInputState) {
     let point = input.pointer;
     let floating = top_floating_at(world, point);
@@ -2862,12 +2885,6 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
 
     // The dock-lock toggle sits in the title bar of a floating window.
     if let Some((window, rect)) = &floating
-        && window_close_rect(*rect).contains(point)
-    {
-        close_floating_hit(world, window);
-        return;
-    }
-    if let Some((window, rect)) = &floating
         && dock_lock_visible(world, window)
         && dock_lock_rect(*rect).contains(point)
     {
@@ -2884,6 +2901,11 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
                 return None;
             }
             let window = leaf.tabs.first()?.clone();
+            // Only close the window that is actually under the pointer, so an
+            // overlapping floating window keeps its own clicks.
+            if floating.as_ref().is_none_or(|(top, _)| top != &window) {
+                return None;
+            }
             window_close_rect(leaf.rect)
                 .contains(point)
                 .then(|| (leaf.path.clone(), window))
@@ -3522,6 +3544,54 @@ mod tests {
 
     fn bounds() -> UiRect {
         UiRect::new(0.0, 0.0, 1280.0, 720.0)
+    }
+
+    fn floating_window(id: &str, title: &str) -> crate::UiDocumentNode {
+        crate::UiDocumentNode::new(id)
+            .layout(crate::UiLayout::default().absolute().size(200.0, 150.0))
+            .widget(UiWidgetSpec::FloatingWindow {
+                title: title.to_string(),
+                open: true,
+            })
+    }
+
+    fn dock_host(world: &mut World, children: impl IntoIterator<Item = crate::UiDocumentNode>) {
+        let mut root = crate::UiDocumentNode::new("dock_host")
+            .layout(crate::UiLayout::column().size(400.0, 300.0));
+        root.children.extend(children);
+        root.view = Some(crate::UiView::new(400.0, 300.0));
+        crate::UiBuilder::new().root(root).build(world).unwrap();
+    }
+
+    fn window_entity(world: &World, id: &str) -> Entity {
+        world
+            .get_resource::<UiForest>()
+            .unwrap()
+            .find(&UiId::from(id))
+            .expect("window")
+    }
+
+    fn window_rect(world: &World, id: &str) -> UiRect {
+        let entity = window_entity(world, id);
+        let computed = world
+            .get_component_store::<crate::node::UiComputed>()
+            .expect("computed store");
+        computed
+            .get_component(entity.index)
+            .expect("window layout")
+            .rect
+    }
+
+    fn window_open(world: &World, entity: Entity) -> bool {
+        let widgets = world.get_component_store::<UiWidget>().unwrap();
+        match &widgets
+            .get_component(entity.index)
+            .expect("window widget")
+            .spec
+        {
+            UiWidgetSpec::FloatingWindow { open, .. } => *open,
+            _ => panic!("window is not a floating window"),
+        }
     }
 
     #[test]
@@ -4463,16 +4533,20 @@ mod tests {
     #[test]
     fn single_window_title_close_button_closes_it() {
         let mut world = World::new();
-        let bounds = UiRect::new(0.0, 0.0, 400.0, 300.0);
-        let mut state = UiDockState {
+        crate::init(&mut world);
+        dock_host(&mut world, [floating_window("solo", "Solo")]);
+        world.insert_resource(UiDockState {
             enabled: true,
+            host: Some("dock_host".into()),
             layout: UiDockLayout::new(UiDockNode::leaf("solo")),
             ..Default::default()
-        };
-        state.regions = state.layout.regions(bounds);
-        world.insert_resource(state);
+        });
 
-        let close = window_close_rect(bounds);
+        let mut measure = crate::UiFallbackTextMeasure;
+        crate::update(&mut world, &mut measure);
+
+        let entity = window_entity(&world, "solo");
+        let close = window_close_rect(window_rect(&world, "solo"));
         let input = UiInputState {
             pointer: UiPoint::new(close.x + close.width * 0.5, close.y + close.height * 0.5),
             primary_pressed: true,
@@ -4483,6 +4557,97 @@ mod tests {
 
         let state = world.get_resource::<UiDockState>().unwrap();
         assert!(!state.layout.contains(&"solo".into()));
+        drop(state);
+
+        assert!(
+            !window_open(&world, entity),
+            "the title-bar close button must close the window"
+        );
+        let styles = world.get_component_store::<UiStyle>().unwrap();
+        assert_eq!(
+            styles
+                .get_component(entity.index)
+                .expect("solo style")
+                .visible,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn floating_window_close_button_works_without_docking() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        dock_host(&mut world, [floating_window("solo", "Solo")]);
+
+        let mut measure = crate::UiFallbackTextMeasure;
+        crate::update(&mut world, &mut measure);
+
+        let entity = window_entity(&world, "solo");
+        let close = window_close_rect(window_rect(&world, "solo"));
+        world.insert_resource(UiInputState {
+            pointer: UiPoint::new(close.x + close.width * 0.5, close.y + close.height * 0.5),
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        });
+        crate::update(&mut world, &mut measure);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(
+            !state.enabled,
+            "this test covers the docking-disabled fast path"
+        );
+        assert_eq!(state.closed_windows(), [UiId::from("solo")]);
+        drop(state);
+        assert!(
+            !window_open(&world, entity),
+            "the close button must work without docking"
+        );
+
+        // The next frame must not reopen the window.
+        world.insert_resource(UiInputState::default());
+        crate::update(&mut world, &mut measure);
+        assert!(!window_open(&world, entity));
+    }
+
+    #[test]
+    fn tabbed_window_content_corner_is_not_a_close_button() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        dock_host(
+            &mut world,
+            [
+                floating_window("first", "First"),
+                floating_window("second", "Second"),
+            ],
+        );
+        world.insert_resource(UiDockState {
+            enabled: true,
+            host: Some("dock_host".into()),
+            layout: UiDockLayout::new(UiDockNode::tabs(["first", "second"])),
+            ..Default::default()
+        });
+
+        let mut measure = crate::UiFallbackTextMeasure;
+        crate::update(&mut world, &mut measure);
+
+        let hidden_close = window_close_rect(window_rect(&world, "first"));
+        let input = UiInputState {
+            pointer: UiPoint::new(
+                hidden_close.x + hidden_close.width * 0.5,
+                hidden_close.y + hidden_close.height * 0.5,
+            ),
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        interact(&mut world, &input);
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(state.closed_windows().is_empty());
+        assert!(state.tab_drag.is_none());
+        assert!(state.layout.contains(&"first".into()));
+        assert!(state.layout.contains(&"second".into()));
     }
 
     #[test]
