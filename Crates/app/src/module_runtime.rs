@@ -2226,6 +2226,7 @@ impl ApplicationHandler for ModuleRuntime {
                 ctx_guard.queue(),
                 scene_color_format,
             ));
+            info!("Renderer scene color format: {scene_color_format:?}");
             self.ecs_world
                 .insert_resource(SceneColorFormatResource(scene_color_format));
             if let Some(renderer) = &mut self.renderer {

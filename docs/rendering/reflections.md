@@ -143,6 +143,13 @@ When reflections are enabled, the renderer:
    the plane and whose normal faces the same way as the plane. For those pixels
    it samples the mirrored target instead of marching.
 
+Deferred lighting also receives the plane through the world bind group. Pixels
+on the reflector use the exact plane normal for the IBL specular direction
+instead of the octahedral G-buffer normal, whose quantization tilts `(0, 1, 0)`
+by a fraction of a degree. Without that, the environment moon and stars are
+subtracted a few pixels away from the planar reflection and leave a dark
+residual of their shape.
+
 `clip_x_flip` negates clip-space X in the mirrored projection. Mirroring the
 camera reverses triangle winding, so without the flip the material cull modes
 would draw the wrong faces. The flip makes the mirrored image horizontally

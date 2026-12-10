@@ -25,7 +25,7 @@ use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
 use crate::reflection::{ReflectionParams, ReflectionRenderer};
-use crate::scene::RenderScene;
+use crate::scene::{PlanarReflection, RenderScene};
 use crate::smaa::{SmaaQuality, SmaaTarget};
 use crate::taa::TaaTarget;
 use crate::timestamp_readback::{
@@ -802,6 +802,9 @@ pub struct Renderer {
     reflection_intensity: f32,
     /// Mirrored camera uniform used by the planar reflection pass.
     planar_camera: Camera,
+    /// Plane point/normal consumed by deferred lighting for the flat IBL
+    /// specular direction on the reflector.
+    planar_params: wgpu::Buffer,
     shadow_renderer: Option<ShadowRenderer>,
     fallbacks: RendererFallbacks,
     world_bind_group_cache: Option<CachedWorldBindGroup>,
@@ -1172,6 +1175,15 @@ impl Renderer {
         // The planar pass mirrors this camera across the reflector plane every
         // frame; the initial descriptor only allocates the uniform buffer.
         let planar_camera = Camera::from_descriptor(CameraDescriptor::default(), device, queue);
+        // Plane point/normal used by deferred lighting so the IBL specular
+        // direction matches the flat planar reflection for pixels on the
+        // reflector. The initial state has reflections disabled.
+        let planar_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Ignit::PlanarParams"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         Self {
             surface_texture_format,
@@ -1213,6 +1225,7 @@ impl Renderer {
             reflections_enabled: false,
             reflection_intensity: 1.0,
             planar_camera,
+            planar_params,
             shadow_renderer: None,
             fallbacks,
             world_bind_group_cache: None,
@@ -1361,6 +1374,37 @@ impl Renderer {
             .as_ref()
             .map(|camera| camera.buffer())
             .unwrap_or_else(|| self.fallbacks.camera.camera_buffer())
+    }
+
+    /// Uploads the reflector plane so deferred lighting can use the flat plane
+    /// normal for the IBL specular direction. Without this, the octahedral
+    /// G-buffer normal quantizes `(0, 1, 0)` to a slightly tilted normal and
+    /// the environment moon/star is subtracted a few pixels away from the
+    /// planar reflection.
+    fn write_planar_params(&self, planar: Option<PlanarReflection>, queue: &Queue) {
+        let (plane, normal) = match planar {
+            Some(planar) => (
+                [
+                    planar.plane_point.x,
+                    planar.plane_point.y,
+                    planar.plane_point.z,
+                    1.0,
+                ],
+                [
+                    planar.plane_normal.x,
+                    planar.plane_normal.y,
+                    planar.plane_normal.z,
+                    planar.plane_tolerance,
+                ],
+            ),
+            None => ([0.0; 4], [0.0; 4]),
+        };
+
+        let mut data = [0u8; 32];
+        for (index, value) in plane.iter().chain(normal.iter()).enumerate() {
+            data[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        queue.write_buffer(&self.planar_params, 0, &data);
     }
 
     fn world_bind_group_key(&self, scene: &RenderScene, camera: usize) -> WorldBindGroupKey {
@@ -1621,6 +1665,12 @@ impl Renderer {
                 BindGroupEntry {
                     binding: 16,
                     resource: wgpu::BindingResource::Sampler(star_map_sampler),
+                },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: wgpu::BindingResource::Buffer(
+                        self.planar_params.as_entire_buffer_binding(),
+                    ),
                 },
             ],
         })
@@ -2028,6 +2078,7 @@ impl Renderer {
             None
         };
         let has_planar = planar.is_some();
+        self.write_planar_params(planar, queue);
         if !has_planar {
             self.planar_world_bind_group_cache = None;
         }
