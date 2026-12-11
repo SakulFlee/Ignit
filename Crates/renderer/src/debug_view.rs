@@ -27,12 +27,15 @@ pub enum DebugView {
     Bloom,
     Glare,
     Reflections,
+    ReflectionDelta,
+    EnvironmentSpecular,
+    PlanarReflection,
     ShadowMap,
     PointShadowMap,
 }
 
 impl DebugView {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Off,
         Self::SceneColor,
         Self::Depth,
@@ -42,6 +45,9 @@ impl DebugView {
         Self::Bloom,
         Self::Glare,
         Self::Reflections,
+        Self::ReflectionDelta,
+        Self::EnvironmentSpecular,
+        Self::PlanarReflection,
         Self::ShadowMap,
         Self::PointShadowMap,
     ];
@@ -57,6 +63,9 @@ impl DebugView {
             Self::Bloom => "Bloom",
             Self::Glare => "Light glare",
             Self::Reflections => "Reflection coverage",
+            Self::ReflectionDelta => "Reflection delta",
+            Self::EnvironmentSpecular => "Environment specular",
+            Self::PlanarReflection => "Planar reflection",
             Self::ShadowMap => "Shadow map",
             Self::PointShadowMap => "Point shadow map",
         }
@@ -296,20 +305,14 @@ impl DebugViewRenderer {
         depth: bool,
         target_size: [u32; 2],
         uv_scale: f32,
-        coverage: bool,
+        mode: u32,
         composite: crate::renderer::SurfaceComposite,
     ) {
         let width = target_size[0].max(1) as f32;
         let height = target_size[1].max(1) as f32;
         // Offset 8 is `uv_scale` for depth views and the display mode for color
         // views; the two shaders read the same uniform slot for different ends.
-        let channel = if depth {
-            uv_scale
-        } else if coverage {
-            1.0
-        } else {
-            0.0
-        };
+        let channel = if depth { uv_scale } else { mode as f32 };
         let mut params = [0u8; 16];
         params[0..4].copy_from_slice(&width.to_le_bytes());
         params[4..8].copy_from_slice(&height.to_le_bytes());

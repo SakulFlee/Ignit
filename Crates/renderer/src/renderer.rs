@@ -2688,6 +2688,18 @@ impl Renderer {
                                 .as_ref()
                                 .map(|raw| (&raw.view, false))
                                 .or(Some((color_view, false))),
+                            DebugView::ReflectionDelta => reflection_raw
+                                .as_ref()
+                                .map(|raw| (&raw.view, false))
+                                .or(Some((color_view, false))),
+                            DebugView::EnvironmentSpecular => environment_specular
+                                .as_ref()
+                                .map(|target| (&target.view, false))
+                                .or(Some((color_view, false))),
+                            DebugView::PlanarReflection => planar_target
+                                .as_ref()
+                                .map(|target| (&target.view, false))
+                                .or(Some((color_view, false))),
                             DebugView::ShadowMap => self
                                 .shadow_renderer
                                 .as_ref()
@@ -2740,6 +2752,12 @@ impl Renderer {
                             } else {
                                 1.0
                             };
+                            let debug_mode = match self.debug_view {
+                                DebugView::Reflections if reflection_raw.is_some() => 1,
+                                DebugView::EnvironmentSpecular | DebugView::PlanarReflection => 2,
+                                DebugView::ReflectionDelta if reflection_raw.is_some() => 3,
+                                _ => 0,
+                            };
                             self.debug_view_renderer.record(
                                 context.encoder,
                                 context.device,
@@ -2749,8 +2767,7 @@ impl Renderer {
                                 is_depth,
                                 [self.surface_resolution.x, self.surface_resolution.y],
                                 uv_scale,
-                                self.debug_view == DebugView::Reflections
-                                    && reflection_raw.is_some(),
+                                debug_mode,
                                 self.surface_composite(),
                             );
                         }
