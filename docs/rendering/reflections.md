@@ -51,13 +51,19 @@ While SSR is active it adds these targets:
   the scene-color debug view read this target instead of the deferred scene
   color.
 
-The trace subtracts the stored `EnvironmentSpecular` value instead of
-re-evaluating the cubemap. That makes the replacement exact even when a bright
+The screen-space trace subtracts the stored `EnvironmentSpecular` value instead
+of re-evaluating the cubemap. That makes the replacement exact even when a bright
 IBL sun or star moves between frames or is occluded in the reflected image;
-recomputing the term from a slightly different direction or time used to leave
-a dark disc behind. Because the stored term is full precision, the scene color
-it is subtracted from must also be `Rgba16Float`; `Rg11b10Ufloat` quantizes the
+recomputing the term from a slightly different direction or time used to leave a
+dark disc behind. Because the stored term is full precision, the scene color it
+is subtracted from must also be `Rgba16Float`; `Rg11b10Ufloat` quantizes the
 moon and stars to a 6-bit mantissa and leaves a residual of the same shape.
+
+Pixels on a planar reflector do **not** use that subtraction. Deferred lighting
+scales its specular IBL by `1 - planar_weight` there, and the trace adds
+`planar_weight` of the mirrored radiance directly. The final specular is
+`(1 - w) · IBL + w · planar`, which avoids the quantization, widening and
+alignment residuals that an exact subtraction leaves around bright lights.
 
 The planar pass adds one more full-resolution HDR target (`PlanarReflection`)
 that holds the scene rendered from the mirrored camera. The trace samples it for
@@ -84,10 +90,11 @@ Reflectivity is not a separate material flag. The trace reconstructs the same
   metals reflect head-on while dielectrics (marble, tile, plastic) primarily
   reflect at grazing angles.
 - `occlusion` and the global ambient scale are applied identically to the
-  environment path. The deferred pass stores that exact term, and the trace
-  subtracts it, so the reflected specular cleanly replaces the environment
-  specular instead of approximating the difference.
-- The delta is clamped so a pixel can never lose more light than it has.
+  environment path. The deferred pass stores that exact term for screen-space
+  reflections and the trace subtracts it. Planar pixels instead scale the IBL
+  by `1 - planar_weight` and add the mirrored radiance, so the blend is exact
+  without a subtraction.
+- The SSR delta is clamped so a pixel can never lose more light than it has.
 
 Consequently, changing a material's roughness or metallic value changes both
 its environment and its screen-space reflection response with no extra
@@ -158,6 +165,8 @@ mirrored as well, and the trace compensates by reading the planar target at
 
 The planar branch still runs the same `calculate_specular_ibl` math, so
 roughness, metallic, Fresnel, and occlusion behave exactly like the SSR path.
+Deferred lighting removes `planar_weight` of the IBL specular and the trace adds
+the same weight of the planar radiance, giving `(1 - w) · IBL + w · planar`.
 Matte floors stay on their environment reflection because the roughness fade
 weight is zero.
 

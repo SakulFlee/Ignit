@@ -42,9 +42,9 @@ const MAX_DISTANCE: f32 = 30.0;
 /// How far behind a depth sample a ray still counts as a hit.
 const SURFACE_THICKNESS: f32 = 0.35;
 /// Roughness below which reflections are applied at full strength.
-const ROUGHNESS_FADE_START: f32 = 0.12;
+pub(crate) const ROUGHNESS_FADE_START: f32 = 0.12;
 /// Roughness at which reflections hand back to IBL.
-const ROUGHNESS_FADE_END: f32 = 0.45;
+pub(crate) const ROUGHNESS_FADE_END: f32 = 0.45;
 /// Maximum march steps per pixel.
 const MAX_STEPS: u32 = 48;
 /// Bisection steps used to refine a hit or a surface crossing.

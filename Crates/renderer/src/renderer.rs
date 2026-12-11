@@ -1180,7 +1180,7 @@ impl Renderer {
         // reflector. The initial state has reflections disabled.
         let planar_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Ignit::PlanarParams"),
-            size: 32,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1399,9 +1399,20 @@ impl Renderer {
             ),
             None => ([0.0; 4], [0.0; 4]),
         };
+        let fade = [
+            crate::reflection::ROUGHNESS_FADE_START,
+            crate::reflection::ROUGHNESS_FADE_END,
+            self.reflection_intensity,
+            0.0,
+        ];
 
-        let mut data = [0u8; 32];
-        for (index, value) in plane.iter().chain(normal.iter()).enumerate() {
+        let mut data = [0u8; 48];
+        for (index, value) in plane
+            .iter()
+            .chain(normal.iter())
+            .chain(fade.iter())
+            .enumerate()
+        {
             data[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&self.planar_params, 0, &data);

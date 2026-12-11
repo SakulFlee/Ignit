@@ -248,12 +248,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             if (planar_weight > 0.0) {
                 pbr.ibl_specular = load_planar(pixel);
                 let reflected_specular = calculate_specular_ibl(pbr);
-                var planar_delta = (
-                    reflected_specular * pbr.occlusion * AMBIENT_INTENSITY
-                        - environment_specular
-                ) * planar_weight;
-                let planar_own_color = load_scene_color(pixel).rgb;
-                planar_delta = max(planar_delta, -planar_own_color);
+                // Deferred lighting already removed `planar_weight` of the IBL
+                // specular from the scene color, so add the planar radiance
+                // directly. Subtracting the stored IBL term here would leave a
+                // residual around bright IBL lights (the moon and stars)
+                // because the scene color and the stored term are quantized
+                // separately.
+                let planar_delta = reflected_specular * pbr.occlusion
+                    * AMBIENT_INTENSITY * planar_weight;
                 return vec4<f32>(planar_delta, planar_weight);
             }
             return vec4<f32>(0.0);

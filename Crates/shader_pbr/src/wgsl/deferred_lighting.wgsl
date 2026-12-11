@@ -22,6 +22,8 @@ struct PlanarParams {
     plane: vec4<f32>,
     /// xyz = plane normal, w = plane tolerance.
     normal: vec4<f32>,
+    /// x = roughness fade start, y = fade end, z = reflection intensity.
+    fade: vec4<f32>,
 };
 
 @group(0) @binding(17) var<uniform> planar_params: PlanarParams;
@@ -101,15 +103,26 @@ fn fs_main(in: VertexOutput) -> DeferredOutput {
     // The planar reflection is sampled at the same pixel for a flat mirror, so
     // pixels on the reflector must use the exact plane normal for the IBL
     // specular. The octahedral G-buffer normal quantizes `(0, 1, 0)` to a
-    // slightly tilted normal, which would subtract the moon/stars a few pixels
-    // away from the planar reflection and leave a dark residual.
+    // slightly tilted normal, which would shift the moon/stars a few pixels
+    // away from the planar reflection.
+    //
+    // The trace blends the IBL out instead of subtracting it, so scale the
+    // specular here by the same planar weight the trace will add. That avoids
+    // an exact-subtraction residual around bright IBL lights.
     var reflection_normal = pbr.N;
+    var planar_weight = 0.0;
     if (planar_params.plane.w > 0.5) {
         let plane_normal = normalize(planar_params.normal.xyz);
         let plane_distance = abs(dot(world_position - planar_params.plane.xyz, plane_normal));
         if (plane_distance <= max(planar_params.normal.w, 0.001)
             && dot(pbr.N, plane_normal) > 0.5) {
             reflection_normal = plane_normal;
+            let fade = 1.0 - smoothstep(
+                planar_params.fade.x,
+                planar_params.fade.y,
+                pbr.roughness,
+            );
+            planar_weight = clamp(fade * planar_params.fade.z, 0.0, 1.0);
         }
     }
     let reflection = normalize(reflect(-pbr.V, reflection_normal));
@@ -127,7 +140,7 @@ fn fs_main(in: VertexOutput) -> DeferredOutput {
         reflection,
         pbr.roughness,
         specular_mip_level,
-    );
+    ) * (1.0 - planar_weight);
 
     pbr.brdf_lut = textureSample(
         ibl_brdf_lut_texture,
