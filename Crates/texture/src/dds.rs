@@ -2,11 +2,11 @@
 //!
 //! Only BC1, BC3, BC5, and BC7 are supported. The file must be a single 2D
 //! image; cube maps, volume textures, and texture arrays are rejected because
-//! the engine's `TextureDescriptor::File` path creates 2D textures.
+//! the engine's file and compressed descriptor paths create 2D textures.
 
 use wgpu::TextureFormat;
 
-use crate::{TextureError, mip::mip_level_count};
+use crate::{TextureError, compressed::chain_len, mip::mip_level_count};
 
 const MAGIC: &[u8; 4] = b"DDS ";
 const HEADER_SIZE: u32 = 124;
@@ -26,19 +26,6 @@ pub struct DdsImage {
     pub mip_levels: u32,
     /// Tightly packed image data, base level first.
     pub data: Vec<u8>,
-}
-
-/// The upload layout of one block-compressed mip level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DdsLevel {
-    /// Physical width: the virtual width rounded up to whole blocks.
-    pub width: u32,
-    /// Physical height: the virtual height rounded up to whole blocks.
-    pub height: u32,
-    pub bytes_per_row: u32,
-    pub rows: u32,
-    /// Number of tightly packed bytes this level occupies.
-    pub bytes: usize,
 }
 
 fn dds_error(message: impl Into<String>) -> TextureError {
@@ -117,6 +104,14 @@ pub fn parse_dds(bytes: &[u8]) -> Result<DdsImage, TextureError> {
         (format, 128usize)
     };
 
+    let (block_width, block_height) = format.block_dimensions();
+    if !width.is_multiple_of(block_width) || !height.is_multiple_of(block_height) {
+        return Err(dds_error(format!(
+            "DDS dimensions {width}x{height} are not multiples of the {format:?} block size \
+             {block_width}x{block_height}"
+        )));
+    }
+
     let max_levels = mip_level_count(width, height);
     let mip_flag = read_u32(bytes, 8) & DDSD_MIPMAPCOUNT != 0;
     let mip_levels = if mip_flag {
@@ -124,7 +119,8 @@ pub fn parse_dds(bytes: &[u8]) -> Result<DdsImage, TextureError> {
     } else {
         1
     };
-    let total = chain_len(format, width, height, mip_levels)?;
+    let total = chain_len(format, width, height, mip_levels)
+        .ok_or_else(|| dds_error(format!("{format:?} is not a block-compressed format")))?;
     let end = data_start
         .checked_add(total)
         .ok_or_else(|| dds_error("DDS payload size overflowed"))?;
@@ -142,17 +138,6 @@ pub fn parse_dds(bytes: &[u8]) -> Result<DdsImage, TextureError> {
         mip_levels,
         data: bytes[data_start..end].to_vec(),
     })
-}
-
-impl DdsImage {
-    /// Upload layout of `level`, including the block-rounded extents.
-    pub(crate) fn level(&self, level: u32) -> Option<DdsLevel> {
-        level_layout(
-            self.format,
-            (self.width >> level).max(1),
-            (self.height >> level).max(1),
-        )
-    }
 }
 
 fn legacy_format(fourcc: &[u8; 4]) -> Option<TextureFormat> {
@@ -177,39 +162,6 @@ fn dxgi_format(dxgi: u32) -> Option<TextureFormat> {
         99 => Some(TextureFormat::Bc7RgbaUnormSrgb),
         _ => None,
     }
-}
-
-/// Block-rounded layout of one mip level.
-pub(crate) fn level_layout(format: TextureFormat, width: u32, height: u32) -> Option<DdsLevel> {
-    let (block_width, block_height) = format.block_dimensions();
-    let block_bytes = format.block_copy_size(None)? as usize;
-    let blocks_x = width.div_ceil(block_width).max(1);
-    let blocks_y = height.div_ceil(block_height).max(1);
-
-    Some(DdsLevel {
-        width: blocks_x * block_width,
-        height: blocks_y * block_height,
-        bytes_per_row: blocks_x * block_bytes as u32,
-        rows: blocks_y,
-        bytes: blocks_x as usize * blocks_y as usize * block_bytes,
-    })
-}
-
-fn chain_len(
-    format: TextureFormat,
-    width: u32,
-    height: u32,
-    mip_levels: u32,
-) -> Result<usize, TextureError> {
-    let mut total = 0usize;
-    for level in 0..mip_levels.max(1) {
-        let layout = level_layout(format, (width >> level).max(1), (height >> level).max(1))
-            .ok_or_else(|| dds_error(format!("{format:?} is not a block-compressed format")))?;
-        total = total
-            .checked_add(layout.bytes)
-            .ok_or_else(|| dds_error("DDS mip chain size overflowed"))?;
-    }
-    Ok(total)
 }
 
 #[cfg(test)]
@@ -307,16 +259,6 @@ mod tests {
     }
 
     #[test]
-    fn level_layout_rounds_extents_to_blocks() {
-        let layout = level_layout(TextureFormat::Bc1RgbaUnorm, 5, 3).expect("BC1");
-        assert_eq!(layout.width, 8);
-        assert_eq!(layout.height, 4);
-        assert_eq!(layout.bytes_per_row, 16);
-        assert_eq!(layout.rows, 1);
-        assert_eq!(layout.bytes, 16);
-    }
-
-    #[test]
     fn rejects_bad_headers_and_unsupported_files() {
         assert!(parse_dds(&[]).is_err());
 
@@ -328,6 +270,11 @@ mod tests {
         assert!(parse_dds(&with_payload(header(b"DXT1", 4, 4, 1, CAPS2_CUBEMAP), 8)).is_err());
         assert!(parse_dds(&with_payload(header(b"DXT1", 4, 4, 1, CAPS2_VOLUME), 8)).is_err());
         assert!(parse_dds(&with_payload(header(b"DXT1", 4, 4, 1, 0), 4)).is_err());
+    }
+
+    #[test]
+    fn rejects_non_block_aligned_dimensions() {
+        assert!(parse_dds(&with_payload(header(b"DXT1", 5, 3, 1, 0), 8)).is_err());
     }
 
     #[test]

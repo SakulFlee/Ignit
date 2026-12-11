@@ -227,5 +227,6 @@ pub struct UiRoot;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct UiScrollContainer;
 
-/// Inline style component, resolved by the style pass into [`UiResolvedStyle`].
+/// Inline style component, resolved by the style pass into
+/// [`UiResolvedStyle`](crate::style::UiResolvedStyle).
 pub type UiStyleComponent = UiStyle;

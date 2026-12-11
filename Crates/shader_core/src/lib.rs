@@ -53,7 +53,7 @@ pub trait ShaderDescriptor {
     }
 
     fn stages(&self) -> ShaderStages {
-        ShaderStages::all()
+        ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE
     }
 
     fn shader_module(&self, device: &Device) -> Result<ShaderModule, ShaderError> {
@@ -177,7 +177,7 @@ pub trait ShaderDescriptor {
                     binding += 1;
                 }
                 VariableType::Texture { descriptor, .. } => {
-                    let texture = Texture::from_descriptor(descriptor, device, queue)
+                    let texture = Texture::from_descriptor_or_fallback(descriptor, device, queue)
                         .map_err(ShaderError::Texture)?;
                     variables.insert(binding, Variable::Texture(texture));
                     binding += 2;

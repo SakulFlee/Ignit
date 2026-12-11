@@ -87,6 +87,7 @@ impl HistoryTargets {
                 format: wgpu::TextureFormat::Rgba16Float,
                 usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&Default::default());
             (texture, view)
@@ -127,6 +128,7 @@ impl PrefixTargets {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         Self {

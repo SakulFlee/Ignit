@@ -39,6 +39,7 @@ From the repository root:
 cargo fmt --all -- --check
 cargo clippy -- -D warnings
 cargo test --no-fail-fast
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
 - GitLab is canonical and runs the merge-request and release pipelines (see section 7). GitHub keeps its mirror workflows; treat GitHub results as supporting evidence, not proof.
@@ -51,7 +52,7 @@ cargo test --no-fail-fast
 
 - [ ] I have read and understood every line in this change.
 - [ ] I can explain and maintain the change without relying on the tool that produced it.
-- [ ] I ran formatting, clippy, and tests, and they pass.
+- [ ] I ran formatting, clippy, tests, and the rustdoc build, and they pass.
 - [ ] I ran or otherwise verified the affected example/app.
 - [ ] The diff is focused and contains no unrelated or generated files.
 - [ ] There is no AI/model attribution in commits, code, docs, or MR metadata.
@@ -94,7 +95,7 @@ The `ignit-gfx` GitLab group also hosts the forks the engine needed. Only one is
 
 | Repository | Status |
 |------------|--------|
-| [`Ignit-Winit`](https://gitlab.com/ignit-gfx/Ignit-Winit) | **Active.** Published as `ignit-winit 0.30.8-ignit.1` and consumed from crates.io; carries a Wayland cursor-grab backport and `handleUrl` support. The fork hardcodes `smol_str 0.2`, which is why `renovate.json` caps `smol_str` below `0.3`. |
+| [`Ignit-Winit`](https://gitlab.com/ignit-gfx/Ignit-Winit) | **Active.** Published as `ignit-winit 0.30.13-ignit.1` and consumed from crates.io; based on rust-windowing `v0.30.13` and carries Android mouse/gamepad input routing and iOS indirect-pointer routing. The fork hardcodes `smol_str 0.2`, which is why `renovate.json` caps `smol_str` below `0.3`. |
 | [`Ignit-Cosmic-Text`](https://gitlab.com/ignit-gfx/Ignit-Cosmic-Text) | Archival. `Crates/ui_text` resolves upstream `cosmic-text 0.19` from crates.io. |
 | [`Ignit-Cryoglyph`](https://gitlab.com/ignit-gfx/Ignit-Cryoglyph) | Archival. No crate in this workspace resolves it. |
 | [`Ignit-Iced`](https://gitlab.com/ignit-gfx/Ignit-Iced) | Archival. The v1.7 ECS-native UI replaced iced; kept for v1.6 consumers. |
@@ -143,7 +144,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/ui_editor` | WYSIWYG UI document editor, preview materialization, outliner/inspector/canvas/theme panels, docking chrome. |
 | `Crates/scene_editor` | Procedural scene editor: `SceneEditorDocument`, scene chrome, 3D preview spawning, picking, and camera orbit. |
 | `Crates/editor_app` | Unified editor application: one shell for UI and scene documents, shared panels, document tabs, and a document-aware centre viewport. Supports a toggle-key overlay mode for games and templates. |
-| `Crates/debug_ui` | ECS-native debug panels: Performance, ECS, Console, Rendering, and Animation. The editor hosts them as optional windows; the legacy floating overlay remains for apps without the editor. |
+| `Crates/debug_ui` | ECS-native debug panels: Performance, ECS, Console, Rendering, Animation, and Pipeline. The editor hosts them as optional windows; the legacy floating overlay remains for apps without the editor. |
 | `Crates/touch_ui`, `Crates/debug_render` | Touch controls and debug overlays. |
 | `Crates/importer_gltf` | glTF 2.0 importer with `KHR_lights_punctual`, async rayon tasks. |
 | `Crates/cli` | `ignit-cli` package with the `ignit` binary. Project scaffolding (`init`, `init-android`, `init-ios`), templates, desktop/Android/iOS build and run, and `Ignit.toml` handling. |
@@ -229,6 +230,7 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
 - Volumetrics are opt-in through a `VolumetricSettings` ECS resource. When enabled, a compute pass injects height fog, diffuse environment/sky radiance, and shadowed light scattering into a froxel grid, another pass pre-integrates each froxel column into cumulative in-scattering and transmittance, and a fullscreen pass composites the prefix once per pixel after forward transparency and before tonemapping. Froxel slices are distributed linearly in view-space distance rather than NDC depth. A separate compute pass reprojects and blends previous-frame volumetric history to reduce view-aligned froxel shimmer.
 - Anti-aliasing is selected with `AppSettings::anti_aliasing`: `Off`, `Fxaa`, `Smaa` (SMAA 1x), or `Taa`. SMAA quality is selected with `AppSettings::smaa_quality` (`Low`/`Medium`/`High`/`Ultra`); FXAA and SMAA run on the LDR post-chain output. TAA resolves HDR scene color before tonemapping using a per-frame subpixel camera jitter, previous-frame color and depth history, depth-based reprojection, disocclusion rejection, and a neighborhood color clamp; history resets on mode changes, resizes, and detected camera cuts. TAA currently has no per-object velocity buffer, so moving geometry falls back to the depth/discard path. 2D, UI, and text render afterward and stay sharp. At runtime, `RenderSettings` is the live AA/quality resource; `ModuleRuntime` applies it each redraw. See `docs/rendering/anti-aliasing.md` for the trade-offs.
 - Screen-space reflections are opt-in through `AppSettings::reflections_enabled` / `RenderSettings` and only run for deferred opaque pixels. A full-resolution trace replaces the PBR specular IBL term on polished surfaces (roughness-faded, sharing `calculate_specular_ibl` with the lighting path), and a 1:1 composite writes the HDR target the post chain reads. Deferred lighting stores its exact specular IBL term in a separate target, and the trace subtracts that stored value so the replacement cannot drift. A `PlanarReflectionSettings` ECS resource adds one offscreen mirrored view for a single reflector plane (the all-in-one marble floor), removing the camera-frustum limit on that plane; the planar pass is desktop-only in the example. See `docs/rendering/reflections.md`.
+- Block-compressed textures load from `.dds` files (BC1/BC3/BC5/BC7) or from `TextureDescriptor::Compressed` for in-memory data. `AppContext` requests `TEXTURE_COMPRESSION_BC` when the adapter exposes it; material realization substitutes a neutral 1x1 texture when it does not. DDS is 2D-only, requires block-aligned base extents, and uploads the mip chain stored in the file. See `docs/rendering/compressed-textures.md` for format mappings, mip/row-pitch rules, fallback behaviour, and the KTX2/Basis evaluation.
 - 2D, text, and UI have separate renderer paths. Most WGSL is embedded in crates with `include_str!`; the shadow depth shader lives in `Crates/shadow/src/shadow_depth.wgsl`.
 
 ### Import pipeline
@@ -251,8 +253,17 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport (or the floating viewport's offscreen target).
 - `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document. `EditorAppSettings::toggle_key` makes it a toggleable in-game overlay; `manage_debug_ui` docks the regular debug panels into the editor as optional windows.
 - `ignit_ui::menu` provides the resource-driven `UiMenuBar`/`UiMenu`/`UiMenuItem` model, generated menu buttons and nested popups, outside-click/Escape dismissal, hover submenus, and action emission. The editor top bar uses it for File/Edit/Scene/View/Help.
-- `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, and Animation panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, raw render-stage debug views, and the debug-overlay toggles including skeleton bones. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
+- `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, Animation, and Pipeline panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, and the debug-overlay toggles including skeleton bones. Pipeline shows a live atlas of every render stage with GPU timings, channel blending, exposure, and bloom-mip/volume-slice/shadow-layer selection; see `docs/rendering/debug-views.md`. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization.
 - `ignit_touch_ui` renders a virtual joystick overlay.
+
+### Documentation
+
+- Rustdoc is the API reference and is published to docs.rs for `ignit` and every `ignit_*` crate. The root `docs/` tree holds deep-dive design notes; user-facing guides live with the crate they document.
+- Every crate inherits `[lints] workspace = true`. The root `[workspace.lints.rustdoc]` denies broken intra-doc links, links to private items, bare URLs, invalid HTML tags, and redundant explicit link targets. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` is part of the pre-commit gate and the `lint:doc` CI job.
+- Document public items in their own module. Use a short intra-doc link such as ``[`Type`]`` and add an explicit target only when the label does not resolve; never link to a private item from public documentation.
+- Doc examples must compile. Use a plain `rust` fence when the example runs without a GPU or window, `no_run` when it needs a device, event loop, or filesystem, and `text` for pseudo-code. Do not leave Rust examples as `ignore`.
+- Feature-gated items in crates with `[package.metadata.docs.rs] all-features = true` use `#[cfg_attr(docsrs, doc(cfg(feature = "…")))]` so docs.rs shows the required feature.
+- New public modules and items are expected to ship with doc comments; `missing_docs` is enabled crate by crate as parts of the documentation sweep (#1408) and becomes workspace-wide once every crate is covered.
 
 ---
 
@@ -264,7 +275,7 @@ Every example owns the assets it needs; there is no repository-wide `Assets/` tr
 
 | Path | Contents |
 |------|----------|
-| `Examples/all-in-one/Assets/` | Scene, PBR helmet, animated Fox variants, and generated marble textures used by the all-in-one example. |
+| `Examples/all-in-one/Assets/` | Scene, PBR helmet, animated Fox variants, generated marble textures, and a generated BC1 DDS test sign used by the all-in-one example. |
 
 Asset conversion is driven by the CLI, never by `build.rs`.
 
@@ -298,7 +309,8 @@ cargo run -p ignit_editor_demo
 
 The minimal/ui/all-in-one templates install the unified editor overlay with
 `F1`; it starts hidden. The standalone `Examples/editor` starts visible and also
-uses `F1` to toggle. `F2`–`F6` open the optional debug panel windows.
+uses `F1` to toggle. `F2`–`F7` open the optional debug panel windows; `F8`
+opens the shortcut help window.
 
 | Directory | Package | Notes |
 |-----------|---------|-------|
@@ -387,7 +399,7 @@ GitLab runs CI for merge requests and releases. The Forgejo workflows are remove
 
 | System | Files | Behavior |
 |--------|-------|----------|
-| GitLab (canonical) | `.gitlab-ci.yml`, `.gitlab/*.yml` | MR pipelines run `lint:quick` (README check, UI F16, fmt), `lint:clippy` (clippy, physics feature matrix, optional auto-fix commit), `lint:templates` when relevant, and `test:smart` (nextest + doctests, scoped to directly changed crates). Tag pipelines build the full desktop matrix (Linux x86_64/aarch64, Windows x86_64/aarch64, macOS aarch64), the Android APKs, and the iOS simulator check; they package artifacts, create the GitLab Release, rebuild the CLI container image, and publish to crates.io after the release succeeds. |
+| GitLab (canonical) | `.gitlab-ci.yml`, `.gitlab/*.yml` | MR pipelines run `lint:quick` (README check, UI F16, fmt), `lint:clippy` (clippy, physics feature matrix, optional auto-fix commit), `lint:doc` (rustdoc with `-D warnings`), `lint:templates` when relevant, and `test:smart` (nextest + doctests, scoped to directly changed crates). Tag pipelines build the full desktop matrix (Linux x86_64/aarch64, Windows x86_64/aarch64, macOS aarch64), the Android APKs, and the iOS simulator check; they package artifacts, create the GitLab Release, rebuild the CLI container image, and publish to crates.io after the release succeeds. |
 | GitHub (mirror) | `.github/workflows/main.yml`, `.github/workflows/release.yml`, `.github/workflows/release-github.yml` | `main.yml` runs fmt, clippy, the UI `F16` check, UI example smoke builds, and the physics feature matrix. Tests run on pushes and `release/*` pull requests only (`if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')`). The macOS iOS simulator check runs on a `macos-latest` runner. Release tags use `release.yml` → `release-github.yml`. |
 | TeamCity (legacy) | `.teamcity/settings.kts` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings`, `cargo test --no-fail-fast`. |
 
@@ -466,6 +478,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **The shadow depth shader is embedded.** It lives in `Crates/shadow/src/shadow_depth.wgsl`.
 - **iOS is simulator-only.** `ignit build ios` builds for the iOS Simulator, and `ignit run ios --device` takes a simulator UDID, not a physical device. Device builds and code signing are not wired up; macOS with Xcode is required and engine rendering on iOS is not verified yet. iOS app crates need `staticlib` in `[lib] crate-type`.
 - **`App` state hooks.** `CombinedModule` forwards `setup` and `register_overlays`, but not per-module `save_state`/`restore_state`/`clear_state`.
+- **Compressed textures need adapter support.** `TEXTURE_COMPRESSION_BC` is requested conditionally; direct DDS/BC loads return `UnsupportedFormat` when the adapter lacks it. Material realization uses `Texture::from_descriptor_or_fallback` and substitutes a neutral 1x1 texture. DDS is 2D-only, requires block-aligned base extents, and does not generate mips.
 - **CI coverage is uneven.** Linux is the primary target; Windows/macOS/Android/iOS paths exist but are not equally covered. GitLab builds and tests the full desktop/Android matrix plus an iOS simulator check; GitHub keeps its own lint/test and release workflows.
 - **`core.1479326` is tracked.** A 0-byte core-dump placeholder was committed in `89bfde32`; remove it in a dedicated cleanup, not inside a feature change.
 
@@ -512,10 +525,15 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/ecs_bridge/src/resources.rs` | Engine ECS resources. |
 | `Crates/shader_preprocessor/src/registry.rs` | WGSL node registry. |
 | `Crates/shader_core/src/lib.rs` | `ShaderDescriptor` and pipeline plumbing. |
+| `Crates/texture/src/dds.rs` | DDS header parsing and block-compressed format mapping. |
+| `Crates/texture/src/compressed.rs` | Shared block layout, mip-chain length, and compressed upload helpers. |
+| `docs/rendering/compressed-textures.md` | DDS formats, mip/row-pitch rules, adapter fallback, and KTX2 evaluation. |
 | `Crates/shader_compute/src/lib.rs` | Compute shader descriptors, bind groups, and pipeline cache. |
 | `Crates/animation/src/skeleton.rs` | Skeleton hierarchy and skinning-matrix evaluation. |
 | `Crates/app/src/systems/animation.rs` | Animation advancement and CPU skinning. |
 | `Crates/renderer/src/renderer.rs` | Pass ordering, models, overlays, 2D/UI/text. |
+| `Crates/renderer/src/debug_view.rs` | Render-stage debug views and the pipeline-overview tile atlas. |
+| `docs/rendering/debug-views.md` | Stage list, availability, controls, and limitations. |
 | `Crates/renderer/src/volumetric.rs` | Froxel injection/composite pipelines for volumetric lighting and height fog. |
 | `Crates/renderer/src/reflection.rs` | Screen-space reflection trace and composite pipelines, the mirrored planar pass, and their shared parameters. |
 | `Crates/importer_gltf/src/lib.rs` | Async glTF importer, including opt-in collider generation. |
@@ -566,7 +584,7 @@ Pushes go over SSH. Everything else — assignee, milestone, labels, pipeline st
 - Open the MR without a token: `git push -u origin pr-<id> -o merge_request.create -o merge_request.target=main -o merge_request.title="..." -o merge_request.remove_source_branch`.
 - Then open the MR page in the browser, confirm the assignee is `@SakulFlee`, set the milestone copied from the issue, and use the Pipelines tab for CI state.
 - The browser inherits the user's login; never ask for credentials or read them from another tool. If no browser is attached to the session, say so and ask how to proceed.
-- A personal access token is optional and should not be requested by default. If the user supplies one at `${XDG_CONFIG_HOME:-$HOME/.config}/ignit/gitlab-pat` (mode `600`), it is only for bulk metadata updates or structured reads; never print it, copy it into the repository, or commit it. Use only the permissions the task needs on `ignit-gfx/Ignit` (merge requests, issues/milestones, pipelines).
+- A personal access token is optional and should not be requested by default. When supplied, it lives at `~/.opencode/gitlab-pat`, with `${XDG_CONFIG_HOME:-$HOME/.config}/ignit/gitlab-pat` as a fallback; both are mode `600`. It is only for bulk metadata updates or structured reads; never print it, copy it into the repository, or commit it. Use only the permissions the task needs on `ignit-gfx/Ignit` (merge requests, issues/milestones, pipelines).
 
 ### Commit and MR hygiene
 
@@ -587,6 +605,7 @@ Audited 2026-12-05 at `b879fe40`. CI migrated to GitLab on 2026-12-06; re-run th
 cargo fmt --all -- --check                          # clean
 cargo check -p ignit --no-default-features           # clean
 cargo test -p ignit_ecs -p ignit_ui -p ignit_math    # all pass
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps   # clean
 ```
 
 These do not cover the full workspace. `cargo clippy -- -D warnings` and the full test suite are the real gates but take considerably longer.

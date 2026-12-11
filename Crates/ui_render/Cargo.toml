@@ -21,3 +21,6 @@ winit = { workspace = true }
 
 [dev-dependencies]
 cgmath = { workspace = true }
+
+[lints]
+workspace = true

@@ -11,7 +11,12 @@ trap 'rm -rf "$TMP"' EXIT
 
 required_example_assets=(
     "Examples/all-in-one/Assets/Models/DamagedHelmet.glb"
+    "Examples/all-in-one/Assets/Models/Fox-Survey.glb"
+    "Examples/all-in-one/Assets/Models/Fox-Walk.glb"
+    "Examples/all-in-one/Assets/Models/Fox-Run.glb"
+    "Examples/all-in-one/Assets/Models/CREDITS.md"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron"
+    "Examples/all-in-one/Assets/Textures/ignit-bc1.dds"
     "Examples/all-in-one/Assets/Textures/marble_albedo.png"
     "Examples/all-in-one/Assets/Textures/marble_roughness.png"
 )
@@ -32,6 +37,11 @@ vendored_templates=(
     "Examples/all-in-one/src/custom_shader.wgsl:Crates/cli/src/template/app/all-in-one-custom-shader.wgsl"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron:Crates/cli/src/template/app/procgeo_demo.ron"
     "Examples/all-in-one/Assets/Models/DamagedHelmet.glb:Crates/cli/src/template/app/DamagedHelmet.glb"
+    "Examples/all-in-one/Assets/Models/Fox-Survey.glb:Crates/cli/src/template/app/Fox-Survey.glb"
+    "Examples/all-in-one/Assets/Models/Fox-Walk.glb:Crates/cli/src/template/app/Fox-Walk.glb"
+    "Examples/all-in-one/Assets/Models/Fox-Run.glb:Crates/cli/src/template/app/Fox-Run.glb"
+    "Examples/all-in-one/Assets/Models/CREDITS.md:Crates/cli/src/template/app/CREDITS.md"
+    "Examples/all-in-one/Assets/Textures/ignit-bc1.dds:Crates/cli/src/template/app/ignit-bc1.dds"
     "Examples/all-in-one/Assets/Textures/marble_albedo.png:Crates/cli/src/template/app/marble_albedo.png"
     "Examples/all-in-one/Assets/Textures/marble_roughness.png:Crates/cli/src/template/app/marble_roughness.png"
 )
@@ -84,6 +94,11 @@ for template in minimal-3d all-in-one minimal-2d; do
             src/custom_shader.wgsl \
             Assets/Scenes/procgeo_demo.ron \
             Assets/Models/DamagedHelmet.glb \
+            Assets/Models/Fox-Survey.glb \
+            Assets/Models/Fox-Walk.glb \
+            Assets/Models/Fox-Run.glb \
+            Assets/Models/CREDITS.md \
+            Assets/Textures/ignit-bc1.dds \
             Assets/Textures/marble_albedo.png \
             Assets/Textures/marble_roughness.png; do
             if [[ ! -s "$project/$file" ]]; then

@@ -140,6 +140,11 @@ fn write_all_in_one_assets(project_dir: &Path) -> Result<()> {
         fs::write(assets.join("Textures").join(name), bytes)
             .with_context(|| format!("Failed to write Assets/Textures/{name}"))?;
     }
+    fs::write(
+        assets.join("Textures").join("ignit-bc1.dds"),
+        ALL_IN_ONE_DDS,
+    )
+    .context("Failed to write Assets/Textures/ignit-bc1.dds")?;
 
     Ok(())
 }
@@ -302,6 +307,7 @@ const ALL_IN_ONE_FOX_SURVEY: &[u8] = include_bytes!("../template/app/Fox-Survey.
 const ALL_IN_ONE_FOX_WALK: &[u8] = include_bytes!("../template/app/Fox-Walk.glb");
 const ALL_IN_ONE_FOX_RUN: &[u8] = include_bytes!("../template/app/Fox-Run.glb");
 const ALL_IN_ONE_CREDITS: &str = include_str!("../template/app/CREDITS.md");
+const ALL_IN_ONE_DDS: &[u8] = include_bytes!("../template/app/ignit-bc1.dds");
 
 const ALL_IN_ONE_CUSTOM_SHADER: &str =
     include_str!("../template/app/all-in-one-custom-shader.wgsl");

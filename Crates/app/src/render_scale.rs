@@ -77,7 +77,7 @@ impl AdaptiveRenderScale {
     /// appropriate.
     ///
     /// `fps` is the completed one-second frame count. Scales are clamped to the
-    /// supplied range and quantized to [`ADAPTIVE_SCALE_STEP`] so the reported
+    /// supplied range and quantized to `ADAPTIVE_SCALE_STEP` so the reported
     /// value stays readable.
     pub fn update(
         &mut self,

@@ -54,6 +54,23 @@ pub enum TextureDescriptor {
         size: Extent3d,
         data: Vec<u8>,
     },
+    /// Defines a block-compressed 2D texture from tightly packed mip data.
+    ///
+    /// `pixels` is the concatenated mip chain, base level first. Every level is
+    /// tightly packed: `ceil(width / 4) * ceil(height / 4) * block_bytes` for
+    /// BC formats. `size.width` and `size.height` are the virtual (logical)
+    /// extents, not the block-rounded physical extents.
+    ///
+    /// This is the direct counterpart to a `.dds` file. Use it when the bytes
+    /// come from an asset pipeline, an importer, or a runtime encoder instead
+    /// of the file system.
+    Compressed {
+        pixels: Vec<u8>,
+        size: TextureSize,
+        format: TextureFormat,
+        usages: TextureUsages,
+        filter_mode: FilterMode,
+    },
 }
 
 impl TextureDescriptor {
@@ -69,6 +86,7 @@ impl TextureDescriptor {
             } => *texture_view_dimension,
             Self::File { .. } => TextureViewDimension::D2,
             Self::FileLinear { .. } => TextureViewDimension::D2,
+            Self::Compressed { .. } => TextureViewDimension::D2,
             Self::Custom {
                 view_descriptor, ..
             } => view_descriptor
@@ -272,6 +290,19 @@ impl Hash for TextureDescriptor {
                 data.hash(state);
                 size.hash(state);
             }
+            TextureDescriptor::Compressed {
+                pixels,
+                size,
+                format,
+                usages,
+                filter_mode,
+            } => {
+                pixels.hash(state);
+                size.hash(state);
+                format.hash(state);
+                usages.hash(state);
+                filter_mode.hash(state);
+            }
         }
     }
 }
@@ -310,6 +341,19 @@ mod tests {
         let descriptor = TextureDescriptor::FileLinear {
             path: OsString::from("test.png"),
             usages: TextureUsages::TEXTURE_BINDING,
+        };
+
+        assert_eq!(descriptor.view_dimension(), TextureViewDimension::D2);
+    }
+
+    #[test]
+    fn compressed_descriptor_defaults_to_2d() {
+        let descriptor = TextureDescriptor::Compressed {
+            pixels: Vec::new(),
+            size: TextureSize::default(),
+            format: TextureFormat::Bc1RgbaUnormSrgb,
+            usages: TextureUsages::TEXTURE_BINDING,
+            filter_mode: FilterMode::nearest(),
         };
 
         assert_eq!(descriptor.view_dimension(), TextureViewDimension::D2);

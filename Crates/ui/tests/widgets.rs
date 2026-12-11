@@ -1,9 +1,9 @@
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
-    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiDimension, UiDocumentNode,
-    UiDrawCommand, UiDrawList, UiEdges, UiFocusState, UiInputCapture, UiInputState, UiLayout,
-    UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes,
-    UiView, UiWidget, UiWidgetSpec, init, update,
+    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiDimension, UiDockLayout, UiDockNode,
+    UiDockState, UiDocumentNode, UiDrawCommand, UiDrawList, UiEdges, UiFocusState, UiForest,
+    UiInputCapture, UiInputState, UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText,
+    UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget, UiWidgetSpec, init, update,
 };
 
 struct TenPixelMeasure;
@@ -1941,4 +1941,379 @@ fn tabs_in_scroll_content_draw_their_labels() {
         })
         .collect::<Vec<_>>();
     assert_eq!(labels, vec!["Overview", "Rendering", "Console"]);
+}
+
+#[test]
+fn a_locked_docked_window_can_still_be_dragged_out() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("dock_host")
+        .layout(UiLayout::column().size(600.0, 400.0))
+        .child(
+            UiDocumentNode::new("dock_panel")
+                .layout(
+                    UiLayout::column()
+                        .size(300.0, 200.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: UiDimension::Length(10.0),
+                            right: UiDimension::Auto,
+                            top: UiDimension::Length(10.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Docked".into(),
+                    open: true,
+                }),
+        );
+    root.view = Some(UiView::new(600.0, 400.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut dock = ignit_ui::UiDockState::default();
+    dock.enabled = true;
+    dock.host = Some("dock_host".into());
+    dock.layout = ignit_ui::UiDockLayout::new(ignit_ui::UiDockNode::split_with(
+        ignit_ui::UiDockAxis::Horizontal,
+        0.5,
+        ignit_ui::UiDockNode::leaf("dock_panel"),
+        ignit_ui::UiDockNode::viewport(),
+    ));
+    world.insert_resource(dock);
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let panel: ignit_ui::UiId = "dock_panel".into();
+    assert!(
+        world
+            .get_resource::<ignit_ui::UiDockState>()
+            .unwrap()
+            .layout
+            .contains(&panel),
+        "the panel should start docked"
+    );
+    if let Some(mut dock) = world.get_resource_mut::<ignit_ui::UiDockState>() {
+        dock.layout.set_locked(panel.clone(), true);
+    }
+
+    let docked = computed(&world, "dock_panel").rect;
+    let title = UiPoint::new(docked.x + 40.0, docked.y + 10.0);
+
+    // A pinned window still starts a dock drag from its title bar, so it can
+    // be pulled out of the layout.
+    world.insert_resource(UiInputState {
+        pointer: title,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(5000.0, 5000.0),
+        primary_down: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(5000.0, 5000.0),
+        primary_released: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+
+    let dock = world.get_resource::<ignit_ui::UiDockState>().unwrap();
+    assert!(
+        !dock.layout.contains(&panel),
+        "a pinned docked window must undock when it is dragged out"
+    );
+    assert!(dock.layout.is_locked(&panel));
+}
+
+#[test]
+fn dock_tabs_show_close_buttons_for_the_active_and_hovered_tab() {
+    fn window(id: &str, title: &str) -> UiDocumentNode {
+        UiDocumentNode::new(id)
+            .layout(
+                UiLayout::column()
+                    .size(300.0, 200.0)
+                    .absolute()
+                    .inset(UiEdges {
+                        left: UiDimension::Length(10.0),
+                        right: UiDimension::Auto,
+                        top: UiDimension::Length(10.0),
+                        bottom: UiDimension::Auto,
+                    }),
+            )
+            .widget(UiWidgetSpec::FloatingWindow {
+                title: title.into(),
+                open: true,
+            })
+    }
+
+    fn close_count(world: &World, entity: Entity) -> usize {
+        let draw = world.get_resource::<UiDrawList>().unwrap();
+        draw.commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    UiDrawCommand::Text {
+                        entity: command_entity,
+                        text,
+                        ..
+                    } if *command_entity == entity && text.as_str() == "×"
+                )
+            })
+            .count()
+    }
+
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("dock_host")
+        .layout(UiLayout::column().size(600.0, 400.0))
+        .child(window("win_a", "A"))
+        .child(window("win_b", "B"));
+    root.view = Some(UiView::new(600.0, 400.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut dock = UiDockState::default();
+    dock.enabled = true;
+    dock.host = Some("dock_host".into());
+    dock.layout = UiDockLayout::new(UiDockNode::tabs(["win_a", "win_b"]));
+    world.insert_resource(dock);
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let strip = world
+        .get_resource::<UiForest>()
+        .unwrap()
+        .find(&"__dock_tabs:root".into())
+        .expect("tab strip");
+    assert_eq!(close_count(&world, strip), 1, "only the active tab");
+
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(450.0, 15.0),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    assert_eq!(close_count(&world, strip), 2, "hovered tab adds its close");
+}
+
+#[test]
+fn a_single_docked_window_draws_a_title_close_button() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("dock_host")
+        .layout(UiLayout::column().size(600.0, 400.0))
+        .child(
+            UiDocumentNode::new("solo")
+                .layout(UiLayout::column().size(300.0, 200.0))
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Solo".into(),
+                    open: true,
+                }),
+        );
+    root.view = Some(UiView::new(600.0, 400.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut dock = UiDockState::default();
+    dock.enabled = true;
+    dock.host = Some("dock_host".into());
+    dock.layout = UiDockLayout::new(UiDockNode::leaf("solo"));
+    world.insert_resource(dock);
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let window = world
+        .get_resource::<UiForest>()
+        .unwrap()
+        .find(&"solo".into())
+        .expect("window");
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let closes = draw
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                UiDrawCommand::Text {
+                    entity,
+                    text,
+                    ..
+                } if *entity == window && text.as_str() == "×"
+            )
+        })
+        .count();
+    assert_eq!(closes, 1);
+}
+
+#[test]
+fn clicking_the_dock_lock_pins_a_floating_window() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("dock_host")
+        .layout(UiLayout::column().size(600.0, 400.0))
+        .child(
+            UiDocumentNode::new("dock_window")
+                .layout(
+                    UiLayout::column()
+                        .size(300.0, 200.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: UiDimension::Length(20.0),
+                            right: UiDimension::Auto,
+                            top: UiDimension::Length(20.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Pinned".into(),
+                    open: true,
+                }),
+        );
+    root.view = Some(UiView::new(600.0, 400.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+
+    let mut dock = ignit_ui::UiDockState::default();
+    dock.enabled = true;
+    dock.host = Some("dock_host".into());
+    world.insert_resource(dock);
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let before = computed(&world, "dock_window").rect;
+    let lock = ignit_ui::dock::dock_lock_rect(before);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    assert!(
+        draw.commands
+            .iter()
+            .any(|command| matches!(command, UiDrawCommand::Border { rect, .. } if *rect == lock)),
+        "the dock lock chip should be painted"
+    );
+    drop(draw);
+
+    let point = UiPoint::new(lock.x + lock.width * 0.5, lock.y + lock.height * 0.5);
+
+    // The press pins the window instead of starting a title-bar drag.
+    world.insert_resource(UiInputState {
+        pointer: point,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    assert!(
+        world
+            .get_resource::<ignit_ui::UiDockState>()
+            .unwrap()
+            .layout
+            .is_locked(&"dock_window".into())
+    );
+
+    // Moving with the button still down must not move the window.
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(point.x - 80.0, point.y + 60.0),
+        primary_down: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(point.x - 80.0, point.y + 60.0),
+        primary_released: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    assert_eq!(computed(&world, "dock_window").rect, before);
+
+    // A second click on the same chip releases the window again.
+    world.insert_resource(UiInputState {
+        pointer: point,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    assert!(
+        !world
+            .get_resource::<ignit_ui::UiDockState>()
+            .unwrap()
+            .layout
+            .is_locked(&"dock_window".into())
+    );
+}
+
+#[test]
+fn dropdown_flips_up_and_scrolls_when_space_runs_out() {
+    let mut world = World::new();
+    init(&mut world);
+    let options = (0..10).map(|index| format!("option {index}")).collect();
+    let mut root = UiDocumentNode::new("flip_root")
+        .layout(UiLayout::column().size(400.0, 200.0).padding(20.0).gap(8.0))
+        .child(UiDocumentNode::new("spacer").layout(UiLayout::default().height(100.0)))
+        .child(
+            UiDocumentNode::new("flip_dropdown")
+                .layout(UiLayout::default().size(240.0, 38.0))
+                .widget(UiWidgetSpec::Dropdown {
+                    options,
+                    selected: 0,
+                    open: false,
+                })
+                .focusable(),
+        );
+    root.view = Some(UiView::new(400.0, 200.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let dropdown = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"flip_dropdown".into())
+        .unwrap();
+
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let closed = rect(&world, dropdown);
+
+    // Open the dropdown with a click on its header.
+    let pointer = UiPoint::new(closed.rect.x + 5.0, closed.rect.y + 5.0);
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut input = world.get_resource::<UiInputState>().unwrap().clone();
+    input.primary_down = false;
+    input.primary_pressed = false;
+    input.primary_released = true;
+    world.insert_resource(input);
+    update(&mut world, &mut text);
+    update(&mut world, &mut text);
+
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(dropdown.index).cloned())
+        .expect("dropdown widget");
+    assert!(widget.dropdown_up, "the list must flip above the header");
+    assert_eq!(widget.dropdown_visible, 5);
+    let open = rect(&world, dropdown);
+    assert!(open.rect.y < closed.rect.y, "the node shifted upward");
+    assert!(open.rect.y >= 0.0);
+    assert!(open.rect.y + open.rect.height <= 200.0);
+
+    // The wheel scrolls the open list instead of the surrounding view.
+    world.insert_resource(UiInputState {
+        pointer,
+        wheel: UiPoint::new(0.0, 24.0),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(dropdown.index).cloned())
+        .expect("dropdown widget");
+    assert_eq!(widget.dropdown_scroll, 1);
+    assert_eq!(rect(&world, dropdown).rect.y, open.rect.y);
 }

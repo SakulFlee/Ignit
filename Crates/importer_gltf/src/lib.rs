@@ -5,13 +5,24 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 use ignit_camera::CameraDescriptor;
 use ignit_light::LightDescriptor;
+use ignit_math::Transform;
 use ignit_model::ModelDescriptor;
 
 pub use gltf::{GltfImport, GltfImportResult, GltfImportTask, GltfImporter, ImportedCollider3D};
 
 #[derive(Debug)]
 pub enum ImportTask {
-    Gltf { file_path: String, task: GltfImport },
+    Gltf {
+        file_path: String,
+        task: GltfImport,
+    },
+    /// Like [`Self::Gltf`], but composes scene-space placements under every
+    /// imported model instance. Multiple placements create multiple instances.
+    GltfPlaced {
+        file_path: String,
+        task: GltfImport,
+        placements: Vec<Transform>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -141,20 +152,30 @@ impl Importer {
             self.pool.spawn(move || {
                 let _guard = InFlightGuard(in_flight);
 
-                let result = match task_desc {
-                    ImportTask::Gltf { file_path, task } => {
-                        let gltf_result = GltfImporter::import(GltfImportTask {
+                let gltf_result = match task_desc {
+                    ImportTask::Gltf { file_path, task } => GltfImporter::import(GltfImportTask {
+                        file: file_path,
+                        import: task,
+                    }),
+                    ImportTask::GltfPlaced {
+                        file_path,
+                        task,
+                        placements,
+                    } => {
+                        let mut result = GltfImporter::import(GltfImportTask {
                             file: file_path,
                             import: task,
                         });
-
-                        ImportResult {
-                            models: gltf_result.models,
-                            cameras: gltf_result.cameras,
-                            lights: gltf_result.lights,
-                            animations: gltf_result.animations,
-                        }
+                        result.apply_placements(&placements);
+                        result
                     }
+                };
+
+                let result = ImportResult {
+                    models: gltf_result.models,
+                    cameras: gltf_result.cameras,
+                    lights: gltf_result.lights,
+                    animations: gltf_result.animations,
                 };
 
                 // Only reachable if the `Importer` is being torn down without

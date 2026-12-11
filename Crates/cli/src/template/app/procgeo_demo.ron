@@ -136,4 +136,39 @@ SceneBuilder(
         "r3_pink":   Color(albedo: (0.95, 0.4, 0.65, 1.0), metallic: 0.0, roughness: 0.95),
         "r3_lime":   Color(albedo: (0.6, 0.9, 0.1, 1.0), metallic: 0.0, roughness: 0.95),
     },
+    // glTF models are imported through FileManager from Assets/Models. Their
+    // transforms are composed under each asset's own node hierarchy, so no
+    // post-import positioning system is needed.
+    models: [
+        Model(
+            id: Some("helmet_r2"),
+            label: Some("Helmet R2"),
+            path: "Models/DamagedHelmet.glb",
+            transform: Transform(position: (10.0, 2.2, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+        Model(
+            id: Some("helmet_r5"),
+            label: Some("Helmet R5"),
+            path: "Models/DamagedHelmet.glb",
+            transform: Transform(position: (20.0, 2.2, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+        ),
+        Model(
+            id: Some("fox_survey"),
+            label: Some("Fox Survey"),
+            path: "Models/Fox-Survey.glb",
+            transform: Transform(position: (7.0, 0.0, 20.0), rotation: (0.0, 0.0, 1.0, 0.0), scale: (0.03, 0.03, 0.03)),
+        ),
+        Model(
+            id: Some("fox_walk"),
+            label: Some("Fox Walk"),
+            path: "Models/Fox-Walk.glb",
+            transform: Transform(position: (10.0, 0.0, 20.0), rotation: (0.0, 0.0, 1.0, 0.0), scale: (0.03, 0.03, 0.03)),
+        ),
+        Model(
+            id: Some("fox_run"),
+            label: Some("Fox Run"),
+            path: "Models/Fox-Run.glb",
+            transform: Transform(position: (13.0, 0.0, 20.0), rotation: (0.0, 0.0, 1.0, 0.0), scale: (0.03, 0.03, 0.03)),
+        ),
+    ],
 )

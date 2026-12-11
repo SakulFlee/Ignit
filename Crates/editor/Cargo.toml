@@ -11,3 +11,6 @@ repository.workspace = true
 [dependencies]
 ignit_serialization = { path = "../serialization", version = "1.7.0" }
 serde = { workspace = true }
+
+[lints]
+workspace = true

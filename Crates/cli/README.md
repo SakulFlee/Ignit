@@ -120,6 +120,9 @@ See [`docs/physics/2d.md`](docs/physics/2d.md) and
 
 `minimal-3d` and `minimal-2d` need no asset files. `all-in-one` ships the scene, the PBR
 helmet, and the animated Fox gallery it uses in `Examples/all-in-one/Assets/`.
+It also renders a small BC1 DDS sign; see
+[`docs/rendering/compressed-textures.md`](docs/rendering/compressed-textures.md)
+for DDS formats, mip/row-pitch rules, and adapter fallback.
 `ui` documents the new ECS-native stack: see
 [`docs/ui/README.md`](docs/ui/README.md) for authoring, themes, RON documents,
 hot reload, and the iced migration note. `editor` is a developer tool rather

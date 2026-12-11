@@ -22,3 +22,6 @@ ignit = { path = "../../Crates/ignit", features = ["physics3d"] }
 
 [dev-dependencies]
 png.workspace = true
+
+[lints]
+workspace = true

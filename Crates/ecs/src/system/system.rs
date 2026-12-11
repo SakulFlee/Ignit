@@ -99,7 +99,7 @@ impl System for WithInterval {
 /// `Schedule::add_system_boxed` and thus cannot use
 /// `Schedule::add_system_with_interval` directly:
 ///
-/// ```ignore
+/// ```text
 /// vec![with_interval(my_system, Duration::from_millis(250))]
 /// ```
 pub fn with_interval(system: Box<dyn System>, interval: Duration) -> Box<dyn System> {

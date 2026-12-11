@@ -183,6 +183,21 @@ impl UiStyle {
         self
     }
 
+    pub fn image(mut self, image: UiImageStyle) -> Self {
+        self.image = Some(image);
+        self
+    }
+
+    pub fn border(mut self, border: UiBorder) -> Self {
+        self.border = Some(border);
+        self
+    }
+
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = Some(opacity);
+        self
+    }
+
     pub fn class(mut self, class: impl Into<String>) -> Self {
         self.classes.push(class.into());
         self

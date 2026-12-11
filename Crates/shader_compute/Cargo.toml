@@ -15,3 +15,6 @@ wgpu = { workspace = true }
 
 [dev-dependencies]
 wgpu = { workspace = true, features = ["noop"] }
+
+[lints]
+workspace = true

@@ -191,6 +191,10 @@ toggle/checkbox, slider, progress, single- and multi-line text editing with
 clipboard, dropdown, tabs, collapsible, scroll list, a resizable floating
 window, modal, sparkline, and notifications.
 
+Open dropdown lists flip above their header when there is more room there,
+clamp their height to the surrounding scroll viewport, and scroll with the
+wheel; the options stay reachable inside short panels.
+
 ## Editor and docking (v1.8)
 
 `ignit_editor` is a headless shell. Editors implement `EditorDocument` for their
@@ -242,10 +246,24 @@ dock.host = Some("editor_root".into());
 ```
 
 Drag a floating-window title onto the viewport edge or another dock panel to
-dock it, drag splitters to resize, Ctrl-click a tab to close it, and drag tabs
-to reorder. Layouts serialize with `to_source`/`from_source` (the RON wrappers
-remain); `restore`/`save_if_dirty` persist them through the file manager and
-detect the format from the path. The viewport carries a tab strip, so its
+dock it, drag splitters to resize, middle-click or Ctrl-click a tab to close
+it, and drag tabs to reorder. Every docked window has a close (X) button:
+single windows keep it in their title bar, and tab groups draw one at the right
+edge of the active tab (plus any hovered tab). Floating windows keep the same
+title-bar button, even when docking is disabled. Closing a tab also closes its
+window instead of leaving it floating behind the panel. Layouts serialize with
+`to_source`/`from_source` (the RON wrappers remain); `restore`/`save_if_dirty`
+persist them through the file manager and detect the format from the path.
+
+The padlock in a floating window's title bar pins the window: dropping it on a
+dock target keeps it floating. Holding Ctrl, Shift, Alt, or Super while the drag
+is released does the same without changing the window. The modifier mask is
+`UiDockState::no_dock_modifiers`, and pinned windows are stored in
+`UiDockLayout::locked`, so they persist with the layout. A pinned window can
+still be dragged out of a dock, and reopening a pinned editor panel restores it
+floating instead of returning it to the dock.
+
+The viewport carries a tab strip, so its
 “Viewport” tab can be dragged to another leaf or off the dock to float it;
 **View > Viewport** and **View > Float Viewport** (or the standalone toolbar
 button) close, reopen, and float it without dragging.

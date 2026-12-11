@@ -596,6 +596,7 @@ impl WorldEnvironment {
                     | TextureUsages::TEXTURE_BINDING
                     | TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             &TextureViewDescriptor::default(),
             &SamplerDescriptor {
@@ -1596,7 +1597,7 @@ impl WorldEnvironment {
 
     /// The `SkyParams` uniform backing the analytic skybox — `Some` for all
     /// `Generated` skies (static generated own one, dynamic ones reuse the
-    /// per-frame-updated [`DynamicSkyState::params_buffer`]).
+    /// per-frame-updated dynamic-sky parameter buffer).
     pub fn sky_parameters_buffer(&self) -> Option<&wgpu::Buffer> {
         self.sky_params_buffer
             .as_ref()

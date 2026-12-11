@@ -11,3 +11,6 @@ repository.workspace = true
 [dependencies]
 ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
 log = { workspace = true }
+
+[lints]
+workspace = true

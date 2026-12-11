@@ -24,3 +24,6 @@ ignit_procgeo = { path = "../procgeo", version = "1.6.3" }
 ignit_scene_editor = { path = "../scene_editor", version = "1.7.0" }
 ignit_ui = { path = "../ui", version = "1.7.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.7.0" }
+
+[lints]
+workspace = true

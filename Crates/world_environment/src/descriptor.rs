@@ -342,8 +342,8 @@ pub enum WorldEnvironmentDescriptor {
         /// frame light stagger). This keeps the per-frame GPU cost flat so a
         /// dynamic sky can be animated at full frame rate.
         ///
-        /// See [`WorldEnvironment::update_sky_parameters`] and
-        /// [`WorldEnvironment::can_update_dynamic_sky`].
+        /// See [`WorldEnvironment::update_sky_parameters`](crate::WorldEnvironment::update_sky_parameters)
+        /// and [`WorldEnvironment::can_update_dynamic_sky`](crate::WorldEnvironment::can_update_dynamic_sky).
         dynamic: bool,
     },
     /// Explicitly disable the environment — no skybox, no IBL lighting.

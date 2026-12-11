@@ -38,7 +38,7 @@ pub trait WorldComponentStorage: Debug + Send + Sync {
     /// The stored value for `entity_id`, as a type-erased [`Any`].
     ///
     /// Returns `None` when the entity does not hold this component. Callers can
-    /// [`downcast_ref`](Any::downcast_ref) to a concrete type when they know it.
+    /// use `Any::downcast_ref` to a concrete type when they know it.
     fn component_any(&self, entity_id: usize) -> Option<&dyn Any>;
 
     /// The stored value for `entity_id`, as a mutable type-erased [`Any`].
