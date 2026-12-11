@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex};
 use bytemuck::{Pod, Zeroable};
 use ignit_app::{LayerRenderer, OverlaySubmission, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::SceneTargetSurface;
+use ignit_ecs_bridge::{DebugViewAtlas, SceneTargetSurface};
 use ignit_ui::{
-    SCENE_VIEWPORT_TEXTURE, UiComputed, UiDebugSettings, UiDrawCommand, UiDrawList, UiFocusState,
-    UiInteraction, UiNode, UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView,
+    DEBUG_VIEW_ATLAS_TEXTURE, SCENE_VIEWPORT_TEXTURE, UiComputed, UiDebugSettings, UiDrawCommand,
+    UiDrawList, UiFocusState, UiInteraction, UiNode, UiPoint, UiRect, UiResolvedTextStyle,
+    UiTextStyle, UiView,
 };
 use ignit_ui_text::{GlyphAtlas, TextEngine};
 use wgpu::{
@@ -959,6 +960,8 @@ pub struct UiLayerRenderer {
     pub text: Arc<Mutex<TextEngine>>,
     scene_texture: Option<u64>,
     scene_revision: u64,
+    debug_atlas_texture: Option<u64>,
+    debug_atlas_revision: u64,
 }
 
 impl UiLayerRenderer {
@@ -978,6 +981,8 @@ impl UiLayerRenderer {
             text,
             scene_texture: None,
             scene_revision: u64::MAX,
+            debug_atlas_texture: None,
+            debug_atlas_revision: u64::MAX,
         }
     }
 }
@@ -1015,6 +1020,7 @@ impl LayerRenderer for UiLayerRenderer {
 
     fn render_main_submit(&mut self, ctx: RenderOverlayContext) -> Vec<wgpu::CommandBuffer> {
         self.sync_scene_texture(ctx.device, ctx.ecs);
+        self.sync_debug_atlas(ctx.device, ctx.ecs);
         let Some(draw) = ctx.ecs.get_resource::<UiDrawList>() else {
             return Vec::new();
         };
@@ -1059,6 +1065,30 @@ impl UiLayerRenderer {
                     .register_texture(device, SCENE_VIEWPORT_TEXTURE, view)
             });
         self.scene_revision = revision;
+    }
+
+    /// Keeps the render-stage atlas registered with the UI renderer.
+    ///
+    /// The runtime republishes the resource every frame; the revision check
+    /// keeps the bind group stable until the renderer recreates the atlas.
+    fn sync_debug_atlas(&mut self, device: &Device, world: &World) {
+        let atlas = world.get_resource::<DebugViewAtlas>();
+        let revision = atlas.as_ref().map_or(u64::MAX, |atlas| atlas.revision);
+        if revision == self.debug_atlas_revision {
+            return;
+        }
+        if let Some(id) = self.debug_atlas_texture.take() {
+            self.renderer.unregister_texture(id);
+        }
+        self.debug_atlas_texture =
+            atlas
+                .as_ref()
+                .and_then(|atlas| atlas.view.clone())
+                .map(|view| {
+                    self.renderer
+                        .register_texture(device, DEBUG_VIEW_ATLAS_TEXTURE, view)
+                });
+        self.debug_atlas_revision = revision;
     }
 
     /// Records the UI pass into `encoder`.
@@ -1202,6 +1232,7 @@ fn make_texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

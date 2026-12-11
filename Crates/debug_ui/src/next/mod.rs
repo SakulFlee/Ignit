@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use ignit_app::{Module, UiSystem};
+use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, IntoSystem, System, World};
 use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
@@ -27,6 +27,7 @@ use crate::state::{DebugMessage, DebugUiState, GraphMetric, GraphSeries, PanelId
 mod animation;
 mod console;
 mod ecs;
+mod pipeline;
 mod rendering;
 
 const REFRESH: Duration = Duration::from_millis(33);
@@ -44,12 +45,13 @@ const MOBILE_TOGGLE_ACTION: &str = "debug_next_mobile_toggle";
 ///
 /// Editors that host the panels in their own dock use these IDs to place and
 /// reparent the existing floating windows.
-pub const EDITOR_PANEL_IDS: [&str; 5] = [
+pub const EDITOR_PANEL_IDS: [&str; 6] = [
     PANEL_ID,
     console::WINDOW_ID,
     rendering::WINDOW_ID,
     animation::WINDOW_ID,
     ecs::WINDOW_ID,
+    pipeline::WINDOW_ID,
 ];
 /// One slot per selectable series, hidden until it is pinned.
 const GRAPH_SLOTS: usize = ignit_ecs_bridge::TIMING_STAGES.len() + 2;
@@ -118,7 +120,7 @@ impl DebugUiModule {
         self
     }
 
-    /// Disables the debug overlay's own toggle and F1-F7 shortcuts.
+    /// Disables the debug overlay's own toggle and F1-F8 shortcuts.
     ///
     /// Use when a host (for example the editor) owns panel visibility.
     pub fn without_toggle(mut self) -> Self {
@@ -169,7 +171,7 @@ impl Module for DebugUiModule {
         };
         if !shared_state {
             let mut state = DebugUiState::new(self.toggle_key);
-            state.panels = [true, false, false, false, false];
+            state.panels = [true, false, false, false, false, false];
             state.next_toggle_key = self.toggle_key;
             ecs.insert_resource(state);
         }
@@ -261,6 +263,7 @@ impl UiSystem for DebugUiSystem {
     }
 
     fn run(&mut self, world: &mut World) {
+        sync_debug_overview(world);
         let (visible, root_managed) = world
             .get_resource::<DebugUiState>()
             .map(|state| (state.next_visible, state.root_managed))
@@ -289,6 +292,7 @@ impl UiSystem for DebugUiSystem {
             }
         }
 
+        sync_dock_closed_panels(world);
         sync_windows(world);
         handle_events(world, self.state.panel);
         if self.last_refresh.elapsed() < REFRESH {
@@ -311,6 +315,7 @@ impl UiSystem for DebugUiSystem {
                         panel_needs_refresh(&state, dock, PanelId::Rendering),
                         panel_needs_refresh(&state, dock, PanelId::Animation),
                         panel_needs_refresh(&state, dock, PanelId::Ecs),
+                        panel_needs_refresh(&state, dock, PanelId::Pipeline),
                     )
                 })
                 .unwrap_or_default()
@@ -330,6 +335,9 @@ impl UiSystem for DebugUiSystem {
         if panels.4 {
             ecs::refresh(world);
         }
+        if panels.5 {
+            pipeline::refresh(world);
+        }
     }
 }
 
@@ -339,7 +347,10 @@ fn handle_events(world: &mut World, panel: Entity) {
         .map(|events| events.read().cloned().collect())
         .unwrap_or_default();
     for event in events {
-        if animation::handle_event(world, &event) || rendering::handle_event(world, &event) {
+        if animation::handle_event(world, &event)
+            || rendering::handle_event(world, &event)
+            || pipeline::handle_event(world, &event)
+        {
             continue;
         }
         if ecs::handle_event(world, &event) {
@@ -451,6 +462,12 @@ fn handle_events(world: &mut World, panel: Entity) {
                     world,
                 );
             }
+            UiEvent::Action { action, .. } if action.name == "debug_toggle_pipeline" => {
+                crate::handle_debug_message_world(
+                    DebugMessage::ToggleNextPanel(PanelId::Pipeline),
+                    world,
+                );
+            }
             UiEvent::Action { action, .. } if action.name == "debug_toggle_help" => {
                 if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
                     state.toggle_help();
@@ -555,7 +572,8 @@ fn help_window() -> UiDocumentNode {
         ("F4", "Console panel"),
         ("F5", "Rendering panel"),
         ("F6", "Animation panel"),
-        ("F7", "This shortcut window"),
+        ("F7", "Pipeline panel"),
+        ("F8", "This shortcut window"),
         ("Shift+F1", "Freeze the culling frustum"),
         ("Shift+F2", "Debug render overlay"),
     ]
@@ -592,7 +610,6 @@ fn help_window() -> UiDocumentNode {
         })
         .style(UiStyle::default().class("panel").visible(false))
         .child(content)
-        .child(close_button("debug_help_close", "debug_help_hide"))
 }
 
 fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
@@ -845,8 +862,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
             open: true,
         })
         .style(UiStyle::default().class("panel"))
-        .child(content)
-        .child(close_button("debug_perf_close", "debug_perf_hide"));
+        .child(content);
 
     let mut root = UiDocumentNode::new(ROOT_ID)
         .layout(UiLayout::column().width_full().height_full())
@@ -857,6 +873,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
         .child(rendering::build(world))
         .child(animation::build())
         .child(ecs::build())
+        .child(pipeline::build(world))
         .child(help_window());
     root.view = Some(UiView::new(1280.0, 720.0));
 
@@ -1545,28 +1562,6 @@ fn rolling_stats(
     (average, minimum, maximum)
 }
 
-fn close_button(id: &str, action: &str) -> UiDocumentNode {
-    UiDocumentNode::new(id)
-        .layout(
-            UiLayout::row()
-                .size(20.0, 20.0)
-                .justify(ignit_ui::UiJustify::Center)
-                .align_items(ignit_ui::UiAlign::Center)
-                .absolute()
-                .inset(ignit_ui::UiEdges {
-                    left: ignit_ui::UiDimension::Auto,
-                    right: ignit_ui::UiDimension::Length(6.0),
-                    top: ignit_ui::UiDimension::Length(5.0),
-                    bottom: ignit_ui::UiDimension::Auto,
-                }),
-        )
-        .widget(UiWidgetSpec::Button { label: "×".into() })
-        .action(UiAction::new(action))
-        .focusable()
-        .style(UiStyle::default().class("panel"))
-        .child(UiDocumentNode::new(format!("{id}_label")).text("×"))
-}
-
 fn small_style(muted: bool) -> UiStyle {
     UiStyle::default().padding_text(ignit_ui::UiTextStyle {
         size: 11.0,
@@ -2204,6 +2199,23 @@ fn set_visible_by_id(world: &mut World, id: &str, visible: bool) {
     }
 }
 
+/// Tells the renderer whether the pipeline overview panel is visible.
+///
+/// The atlas costs a handful of small passes, so it is only drawn while the
+/// panel can actually show it.
+fn sync_debug_overview(world: &mut World) {
+    let visible = {
+        let state = world.get_resource::<DebugUiState>();
+        let dock = world.get_resource::<UiDockState>();
+        state.is_some_and(|state| {
+            state.next_visible && panel_needs_refresh(&state, dock.as_deref(), PanelId::Pipeline)
+        })
+    };
+    if let Some(mut settings) = world.get_resource_mut::<RenderSettings>() {
+        settings.debug_overview = visible;
+    }
+}
+
 /// Whether a panel should refresh this frame.
 ///
 /// A docked panel can be visible without its overlay flag being set, for
@@ -2226,7 +2238,45 @@ pub(crate) fn panel_window_id(panel: PanelId) -> &'static str {
         PanelId::Rendering => EDITOR_PANEL_IDS[2],
         PanelId::Animation => EDITOR_PANEL_IDS[3],
         PanelId::Ecs => EDITOR_PANEL_IDS[4],
+        PanelId::Pipeline => EDITOR_PANEL_IDS[5],
     }
+}
+
+/// Turns panels off when their dock tab was closed.
+///
+/// The dock closes the window widget, but a panel that keeps its own
+/// visibility flag would otherwise open it again as a floating window on the
+/// next sync.
+fn sync_dock_closed_panels(world: &mut World) {
+    let closed: Vec<UiId> = world
+        .get_resource::<UiDockState>()
+        .map(|dock| dock.closed_windows().to_vec())
+        .unwrap_or_default();
+    for window in &closed {
+        if window.as_str() == HELP_WINDOW_ID {
+            if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
+                state.help_visible = false;
+            }
+            continue;
+        }
+        let Some(panel) = panel_for_window(window) else {
+            continue;
+        };
+        crate::handle_debug_message_world(DebugMessage::HideNextPanel(panel), world);
+    }
+}
+
+fn panel_for_window(window: &UiId) -> Option<PanelId> {
+    [
+        PanelId::Performance,
+        PanelId::Console,
+        PanelId::Rendering,
+        PanelId::Animation,
+        PanelId::Ecs,
+        PanelId::Pipeline,
+    ]
+    .into_iter()
+    .find(|panel| panel_window_id(*panel) == window.as_str())
 }
 
 /// Keeps every panel window aligned with the new overlay's panel flags.
@@ -2241,6 +2291,7 @@ fn sync_windows(world: &mut World) {
         (PanelId::Rendering, rendering::WINDOW_ID),
         (PanelId::Animation, animation::WINDOW_ID),
         (PanelId::Ecs, ecs::WINDOW_ID),
+        (PanelId::Pipeline, pipeline::WINDOW_ID),
     ] {
         let open = world
             .get_resource::<DebugUiState>()
@@ -2399,6 +2450,69 @@ mod tests {
         assert!(
             raise(animation) > raise(performance),
             "a newly opened panel must be raised above the existing window"
+        );
+    }
+
+    #[test]
+    fn panel_windows_map_back_to_panels() {
+        for panel in [
+            PanelId::Performance,
+            PanelId::Console,
+            PanelId::Rendering,
+            PanelId::Animation,
+            PanelId::Ecs,
+            PanelId::Pipeline,
+        ] {
+            assert_eq!(
+                panel_for_window(&UiId::from(panel_window_id(panel))),
+                Some(panel)
+            );
+        }
+        assert_eq!(panel_for_window(&UiId::from("not_a_panel")), None);
+    }
+
+    #[test]
+    fn closing_a_dock_tab_turns_the_panel_off() {
+        let mut world = World::new();
+        let mut state = DebugUiState::new(KeyCode::F1);
+        state.next_visible = true;
+        state.next_panels[PanelId::Rendering.index()] = true;
+        world.insert_resource(state);
+
+        let window = UiId::from(rendering::WINDOW_ID);
+        let other = UiId::from("other_panel");
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = ignit_ui::UiDockLayout::new(ignit_ui::UiDockNode::tabs([
+            window.clone(),
+            other.clone(),
+        ]));
+        dock.regions = ignit_ui::UiDockRegions {
+            leaves: vec![ignit_ui::UiDockRegion {
+                path: Vec::new(),
+                rect: ignit_ui::UiRect::new(0.0, 0.0, 400.0, 300.0),
+                tabs: vec![window, other],
+                active: 0,
+                is_viewport: false,
+                viewport_active: false,
+            }],
+            ..Default::default()
+        };
+        world.insert_resource(dock);
+
+        let input = ignit_ui::UiInputState {
+            pointer: ignit_ui::UiPoint::new(50.0, 10.0),
+            middle_pressed: true,
+            middle_down: true,
+            ..Default::default()
+        };
+        ignit_ui::dock::interact(&mut world, &input);
+        sync_dock_closed_panels(&mut world);
+
+        let state = world.get_resource::<DebugUiState>().unwrap();
+        assert!(
+            !state.next_panels[PanelId::Rendering.index()],
+            "a closed dock tab must turn its panel off"
         );
     }
 
@@ -2591,6 +2705,9 @@ mod tests {
             DebugMessage::HideNextPanel(PanelId::Animation),
             &mut world,
         );
+        if let Some(entity) = find(&mut world, pipeline::WINDOW_ID) {
+            set_panel_open(&mut world, entity, false);
+        }
         set_visible(&mut world, root, true);
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);
@@ -2975,6 +3092,9 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(DebugUiState::new(KeyCode::F1));
         let (root, panel) = build_document(&mut world).expect("document");
+        if let Some(entity) = find(&mut world, pipeline::WINDOW_ID) {
+            set_panel_open(&mut world, entity, false);
+        }
         set_visible(&mut world, root, true);
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);

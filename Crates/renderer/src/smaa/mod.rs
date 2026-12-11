@@ -238,7 +238,10 @@ impl Pipelines {
         });
 
         let edge_constants = [
-            ("SMAA_SRGB_INPUT", if format.is_srgb() { 1.0 } else { 0.0 }),
+            (
+                "SMAA_SRGB_INPUT",
+                if format.has_srgb_suffix() { 1.0 } else { 0.0 },
+            ),
             ("SMAA_THRESHOLD", quality.threshold()),
         ];
         let edge_compilation = PipelineCompilationOptions {
@@ -333,6 +336,7 @@ impl Resources {
                 format: TextureFormat::Rg8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             AREATEX_BYTES,
@@ -352,6 +356,7 @@ impl Resources {
                 format: TextureFormat::R8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             SEARCHTEX_BYTES,
@@ -412,6 +417,7 @@ impl Targets {
                     format,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -556,6 +562,16 @@ impl SmaaTarget {
         &self.inner.targets.color
     }
 
+    /// Edge-detection mask produced by the first SMAA pass.
+    pub fn edges_target(&self) -> &TextureView {
+        &self.inner.targets.edges
+    }
+
+    /// Blending-weight target produced by the second SMAA pass.
+    pub fn blend_target(&self) -> &TextureView {
+        &self.inner.targets.blend
+    }
+
     /// Record the edge, weight, and neighborhood-blending passes.
     pub fn record(
         &self,
@@ -668,6 +684,7 @@ mod tests {
                 format: wgpu::TextureFormat::Bgra8UnormSrgb,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
 

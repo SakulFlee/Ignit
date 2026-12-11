@@ -15,9 +15,13 @@ use syn::{FnArg, Ident, ItemFn, Pat, parse_macro_input};
 /// Applied to a function taking
 /// `Result<ignit::winit::event_loop::EventLoop<()>, ignit::winit::error::EventLoopError>`
 /// as its first parameter, this emits a desktop `run()` plus the Android and
-/// iOS entrypoints:
+/// iOS entrypoints.
 ///
-/// ```ignore
+/// The example below cannot run as a doctest here because this crate does not
+/// depend on the `ignit` facade; see the `ignit` crate documentation for a
+/// compiling application example.
+///
+/// ```text
 /// #[ignit::main]
 /// pub fn entrypoint(
 ///     event_loop: Result<
@@ -41,7 +45,7 @@ use syn::{FnArg, Ident, ItemFn, Pat, parse_macro_input};
 /// Parameters after the event loop result become parameters of the generated
 /// desktop `run()`, which forwards them to the entrypoint:
 ///
-/// ```ignore
+/// ```text
 /// #[ignit::main]
 /// pub fn entrypoint(
 ///     event_loop: Result<
@@ -220,7 +224,7 @@ fn extra_arguments(signature: &syn::Signature) -> syn::Result<Vec<ExtraArgument>
         .collect()
 }
 
-/// Derives [`ignit_ecs_bridge::EditableFields`] for a struct with named fields.
+/// Derives `ignit_ecs_bridge::EditableFields` for a struct with named fields.
 ///
 /// Every included field's type must implement
 /// `ignit_ecs_bridge::EditableValue`. Mark fields to leave out with

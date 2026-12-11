@@ -19,7 +19,7 @@ use crate::id::UiId;
 use crate::input::UiInputState;
 use crate::layout::{UiDimension, UiLayout, UiPosition};
 use crate::layout_engine::UiTextMeasure;
-use crate::node::{UiComputed, UiDirty};
+use crate::node::{UiComputed, UiDirty, UiNode, UiScroll};
 use crate::style::{
     UiColor, UiResolvedStyle, UiResolvedTextStyle, UiStyle, UiText, UiTextStyle, UiTextWrap,
     UiThemes,
@@ -196,6 +196,14 @@ pub struct UiWidget {
     pub resize_base: (f32, f32),
     /// Monotonic raise offset for floating-window stacking.
     pub raise: i32,
+    /// First visible option in an open dropdown.
+    pub dropdown_scroll: usize,
+    /// Header height captured when a dropdown opens.
+    pub dropdown_header: f32,
+    /// Whether an open dropdown list is drawn above its header.
+    pub dropdown_up: bool,
+    /// Number of option rows that fit in the available space.
+    pub dropdown_visible: usize,
 }
 
 /// Allocates stable raise offsets so a clicked floating window stays above
@@ -227,6 +235,10 @@ impl UiWidget {
             resize_start: None,
             resize_base: (0.0, 0.0),
             raise: 0,
+            dropdown_scroll: 0,
+            dropdown_header: 0.0,
+            dropdown_up: false,
+            dropdown_visible: 0,
         }
     }
 }
@@ -691,53 +703,88 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 selected,
                 open,
             } if clicks.contains(&id) => {
-                let header = dropdown_header_height(*open, options.len(), rect.rect.height);
                 if *open {
-                    let option_index = ((input.pointer.y - (rect.rect.y + header))
-                        / DROPDOWN_OPTION_HEIGHT)
-                        .floor();
-                    if option_index >= 0.0 && (option_index as usize) < options.len() {
-                        let next = option_index as usize;
-                        if next != *selected {
-                            *selected = next;
-                            event = Some(UiEvent::ValueChanged {
-                                entity,
-                                id: id.clone(),
-                                value: selected.to_string(),
-                            });
+                    let (header, header_top, list_top) = dropdown_geometry(&widget, rect.rect);
+                    let on_header =
+                        input.pointer.y >= header_top && input.pointer.y <= header_top + header;
+                    if !on_header {
+                        let row = ((input.pointer.y - list_top) / DROPDOWN_OPTION_HEIGHT).floor();
+                        if row >= 0.0 && (row as usize) < widget.dropdown_visible {
+                            let next = widget.dropdown_scroll + row as usize;
+                            if next < options.len() && next != *selected {
+                                *selected = next;
+                                event = Some(UiEvent::ValueChanged {
+                                    entity,
+                                    id: id.clone(),
+                                    value: selected.to_string(),
+                                });
+                            }
                         }
                     }
                     *open = false;
+                    let header = widget.dropdown_header.max(20.0);
+                    set_dropdown_layout(world, entity, header, 0, false);
+                    widget.dropdown_scroll = 0;
+                    widget.dropdown_visible = 0;
+                    widget.dropdown_up = false;
                 } else {
-                    *open = true;
-                }
-                set_widget_height(
-                    world,
-                    entity,
-                    if *open {
-                        header + options.len() as f32 * DROPDOWN_OPTION_HEIGHT
+                    let header = rect.rect.height.max(20.0);
+                    widget.dropdown_header = header;
+                    let clip = dropdown_clip_rect(world, entity, rect.rect);
+                    let needed = options.len() as f32 * DROPDOWN_OPTION_HEIGHT;
+                    let below = (clip.y + clip.height - (rect.rect.y + header)).max(0.0);
+                    let above = (rect.rect.y - clip.y).max(0.0);
+                    let up =
+                        dropdown_can_flip(world, entity) && below + 0.5 < needed && above > below;
+                    let available = (if up { above } else { below } - 2.0).max(0.0);
+                    let visible = if options.is_empty() {
+                        0
                     } else {
-                        header
-                    },
-                    header,
-                );
+                        ((available / DROPDOWN_OPTION_HEIGHT).floor() as usize)
+                            .max(1)
+                            .min(options.len())
+                    };
+                    let scroll = (*selected)
+                        .saturating_sub(visible / 2)
+                        .min(options.len().saturating_sub(visible));
+                    widget.dropdown_up = up;
+                    widget.dropdown_visible = visible;
+                    widget.dropdown_scroll = scroll;
+                    *open = true;
+                    set_dropdown_layout(world, entity, header, visible, up);
+                }
             }
             UiWidgetSpec::Dropdown { options, open, .. } => {
                 if *open && input.primary_pressed && !rect.rect.contains(input.pointer) {
                     *open = false;
-                    let header = dropdown_header_height(true, options.len(), rect.rect.height);
-                    set_widget_height(world, entity, header, header);
+                    let header = widget.dropdown_header.max(20.0);
+                    set_dropdown_layout(world, entity, header, 0, false);
+                    widget.dropdown_scroll = 0;
+                    widget.dropdown_visible = 0;
+                    widget.dropdown_up = false;
                 }
                 widget.hovered_option = if *open {
-                    let header = dropdown_header_height(true, options.len(), rect.rect.height);
-                    let option_index = ((input.pointer.y - (rect.rect.y + header))
-                        / DROPDOWN_OPTION_HEIGHT)
-                        .floor();
-                    (option_index >= 0.0 && (option_index as usize) < options.len())
-                        .then_some(option_index as usize)
+                    let (header, header_top, list_top) = dropdown_geometry(&widget, rect.rect);
+                    let on_header =
+                        input.pointer.y >= header_top && input.pointer.y <= header_top + header;
+                    let row = ((input.pointer.y - list_top) / DROPDOWN_OPTION_HEIGHT).floor();
+                    (!on_header && row >= 0.0 && (row as usize) < widget.dropdown_visible)
+                        .then_some(widget.dropdown_scroll + row as usize)
+                        .filter(|index| *index < options.len())
                 } else {
                     None
                 };
+                if *open && input.wheel.y != 0.0 && rect.rect.contains(input.pointer) {
+                    let direction = if input.wheel.y > 0.0 { 1 } else { -1 };
+                    let max = options.len().saturating_sub(widget.dropdown_visible);
+                    let next = (widget.dropdown_scroll as isize + direction).clamp(0, max as isize)
+                        as usize;
+                    if next != widget.dropdown_scroll {
+                        widget.dropdown_scroll = next;
+                        widget.hovered_option = None;
+                        mark_dirty(world, entity, UiDirty::PAINT);
+                    }
+                }
             }
             UiWidgetSpec::RadioGroup {
                 options,
@@ -771,7 +818,13 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 if !tabs.is_empty() && rect.rect.width > 0.0 {
                     let width = rect.rect.width / tabs.len() as f32;
                     let index = ((input.pointer.x - rect.rect.x) / width).floor();
-                    if index >= 0.0 && (index as usize) < tabs.len() {
+                    let dock_strip = world
+                        .get_component_store::<crate::dock::UiDockStrip>()
+                        .is_some_and(|store| store.get_component(entity.index).is_some());
+                    let on_close = dock_strip
+                        && crate::dock::tab_close_at(rect.rect, tabs.len(), input.pointer)
+                            .is_some();
+                    if !on_close && index >= 0.0 && (index as usize) < tabs.len() {
                         *active = index as usize;
                         sync_tab_contents(world, contents, *active);
                     }
@@ -802,6 +855,11 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 let grip = 18.0;
                 let on_grip = input.pointer.x >= rect.rect.x + rect.rect.width - grip
                     && input.pointer.y >= rect.rect.y + rect.rect.height - grip;
+                // The dock lock is owned by the dock interaction pass; do not
+                // start a window drag from its hit box.
+                let on_dock_lock = crate::dock::dock_lock_visible(world, &id)
+                    && crate::dock::dock_lock_rect(rect.rect).contains(input.pointer);
+                let on_close = crate::dock::window_close_rect(rect.rect).contains(input.pointer);
                 if input.primary_pressed
                     && rect.is_hit(input.pointer)
                     && top_floating == Some(entity.index)
@@ -812,7 +870,11 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         widget.resize_start = Some((input.pointer.x, input.pointer.y));
                         widget.resize_base = (rect.rect.width, rect.rect.height);
                         widget.dragging = false;
-                    } else if !tabbed && input.pointer.y <= rect.rect.y + title_bar {
+                    } else if !tabbed
+                        && !on_dock_lock
+                        && !on_close
+                        && input.pointer.y <= rect.rect.y + title_bar
+                    {
                         widget.dragging = true;
                         widget.drag_start = Some((input.pointer.x, input.pointer.y));
                         let layout = world
@@ -894,6 +956,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 resize_start: widget.resize_start,
                 resize_base: widget.resize_base,
                 raise: widget.raise,
+                dropdown_scroll: widget.dropdown_scroll,
+                dropdown_header: widget.dropdown_header,
+                dropdown_up: widget.dropdown_up,
+                dropdown_visible: widget.dropdown_visible,
             },
             event,
         ));
@@ -918,6 +984,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 current.resize_start = widget.resize_start;
                 current.resize_base = widget.resize_base;
                 current.raise = widget.raise;
+                current.dropdown_scroll = widget.dropdown_scroll;
+                current.dropdown_header = widget.dropdown_header;
+                current.dropdown_up = widget.dropdown_up;
+                current.dropdown_visible = widget.dropdown_visible;
             }
         }
         if let Some(event) = event
@@ -966,29 +1036,75 @@ fn set_entity_visible(world: &mut World, entity: Entity, visible: bool) {
 /// Row height of one option in an open dropdown.
 const DROPDOWN_OPTION_HEIGHT: f32 = 24.0;
 
-/// The closed header height of a dropdown.
+/// Header height, header top, and option-list top for a dropdown.
 ///
-/// The header is whatever height the document gave the closed widget, so the
-/// same widget serves compact inline editors and taller panel controls. When
-/// open, the option list is appended and the original header is recovered from
-/// the total height.
-fn dropdown_header_height(open: bool, options: usize, rect_height: f32) -> f32 {
-    if open {
-        (rect_height - options as f32 * DROPDOWN_OPTION_HEIGHT).max(20.0)
+/// An open dropdown is laid out as `[option list][header]` when flipped above
+/// the widget and as `[header][option list]` otherwise. The node rect already
+/// includes the relative offset used for the flipped case.
+fn dropdown_geometry(widget: &UiWidget, rect: UiRect) -> (f32, f32, f32) {
+    let header = if widget.dropdown_header > 0.0 {
+        widget.dropdown_header
     } else {
-        rect_height.max(20.0)
+        rect.height.max(20.0)
+    };
+    let list = widget.dropdown_visible as f32 * DROPDOWN_OPTION_HEIGHT;
+    if widget.dropdown_up {
+        (header, rect.y + list, rect.y)
+    } else {
+        (header, rect.y, rect.y + header)
     }
 }
 
-fn set_widget_height(world: &mut World, entity: Entity, height: f32, header: f32) {
+/// The rect an open dropdown may use: the nearest scroll viewport, or the
+/// topmost ancestor window/view.
+fn dropdown_clip_rect(world: &World, entity: Entity, fallback: UiRect) -> UiRect {
+    let nodes = world.get_component_store::<UiNode>();
+    let computed = world.get_component_store::<UiComputed>();
+    let scrolls = world.get_component_store::<UiScroll>();
+    let mut current = nodes
+        .as_ref()
+        .and_then(|store| store.get_component(entity.index))
+        .and_then(|node| node.parent);
+    let mut outermost = fallback;
+    while let Some(candidate) = current {
+        if let Some(rect) = computed
+            .as_ref()
+            .and_then(|store| store.get_component(candidate.index))
+        {
+            outermost = rect.rect;
+            if scrolls
+                .as_ref()
+                .is_some_and(|store| store.get_component(candidate.index).is_some())
+            {
+                return rect.rect;
+            }
+        }
+        current = nodes
+            .as_ref()
+            .and_then(|store| store.get_component(candidate.index))
+            .and_then(|node| node.parent);
+    }
+    outermost
+}
+
+fn dropdown_can_flip(world: &World, entity: Entity) -> bool {
+    world
+        .get_component_store::<UiLayout>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .is_some_and(|layout| layout.position == UiPosition::Relative)
+}
+
+fn set_dropdown_layout(world: &mut World, entity: Entity, header: f32, visible: usize, up: bool) {
     let Some(mut layout) = world
         .get_component_store::<UiLayout>()
         .and_then(|store| store.get_component(entity.index).cloned())
     else {
         return;
     };
-    layout.height = UiDimension::Length(height);
-    layout.margin.bottom = UiDimension::Length(-(height - header).max(0.0));
+    let list = visible as f32 * DROPDOWN_OPTION_HEIGHT;
+    layout.height = UiDimension::Length(header + list);
+    layout.margin.bottom = UiDimension::Length(-list);
+    layout.inset.top = UiDimension::Length(if up { -list } else { 0.0 });
     let _ = world.attach_component(&entity, layout);
     mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
 }
@@ -1077,6 +1193,10 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
     };
     let computed = world.get_component_store::<UiComputed>();
     let styles = world.get_component_store::<UiResolvedStyle>();
+    let nodes = world.get_component_store::<crate::node::UiNode>();
+    let pointer = world
+        .get_resource::<UiInputState>()
+        .map(|input| input.pointer);
     let themes = world.get_resource::<UiThemes>();
     let theme = themes.as_deref();
 
@@ -1260,14 +1380,16 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     });
                 }
 
-                let header = dropdown_header_height(*open, options.len(), rect.rect.height);
-                let popup = UiRect::new(
-                    rect.rect.x,
-                    rect.rect.y + header,
-                    rect.rect.width,
-                    options.len() as f32 * DROPDOWN_OPTION_HEIGHT,
-                );
-                if *open {
+                let (header, header_top, list_top) = dropdown_geometry(widget, rect.rect);
+                let visible = widget.dropdown_visible.min(options.len());
+                let text_style = style.text.clone().unwrap_or_else(|| default_text(theme));
+                if *open && visible > 0 {
+                    let popup = UiRect::new(
+                        rect.rect.x,
+                        list_top,
+                        rect.rect.width,
+                        visible as f32 * DROPDOWN_OPTION_HEIGHT,
+                    );
                     draw.commands.push(UiDrawCommand::Rect {
                         entity,
                         rect: popup,
@@ -1286,42 +1408,12 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         radius: [0.0, 0.0, 6.0, 6.0],
                         clip,
                     });
-                }
-
-                let arrow = UiRect::new(
-                    rect.rect.x + rect.rect.width - 22.0,
-                    rect.rect.y + header * 0.5 - 4.0,
-                    8.0,
-                    8.0,
-                );
-                draw.commands.push(UiDrawCommand::Rect {
-                    entity,
-                    rect: arrow,
-                    color: token_color(theme, "text_muted", [0.78, 0.82, 0.92, 1.0]),
-                    radius: [2.0; 4],
-                    clip,
-                });
-                let text_style = style.text.clone().unwrap_or_else(|| default_text(theme));
-                if let Some(option) = options.get(*selected) {
-                    let line_height = text_style.line_height.unwrap_or(text_style.size * 1.25);
-                    draw.commands.push(UiDrawCommand::Text {
-                        entity,
-                        rect: UiRect::new(
-                            rect.rect.x + 10.0,
-                            rect.rect.y + ((header - line_height) * 0.5).max(0.0),
-                            rect.rect.width - 34.0,
-                            20.0,
-                        ),
-                        text: option.clone(),
-                        style: text_style.clone(),
-                        caret: None,
-                        selection: None,
-                        clip,
-                    });
-                }
-                if *open {
-                    for (index, option) in options.iter().enumerate() {
-                        let y = rect.rect.y + header + index as f32 * DROPDOWN_OPTION_HEIGHT;
+                    for row in 0..visible {
+                        let index = widget.dropdown_scroll + row;
+                        let Some(option) = options.get(index) else {
+                            continue;
+                        };
+                        let y = list_top + row as f32 * DROPDOWN_OPTION_HEIGHT;
                         if index == *selected || Some(index) == widget.hovered_option {
                             let color = if Some(index) == widget.hovered_option {
                                 with_alpha(
@@ -1336,7 +1428,12 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                             };
                             draw.commands.push(UiDrawCommand::Rect {
                                 entity,
-                                rect: UiRect::new(rect.rect.x, y, rect.rect.width, 22.0),
+                                rect: UiRect::new(
+                                    rect.rect.x,
+                                    y,
+                                    rect.rect.width,
+                                    DROPDOWN_OPTION_HEIGHT - 2.0,
+                                ),
                                 color,
                                 radius: [3.0; 4],
                                 clip,
@@ -1357,6 +1454,66 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                             clip,
                         });
                     }
+                    let hint = token_color(theme, "text_muted", [0.78, 0.82, 0.92, 1.0]);
+                    if widget.dropdown_scroll > 0 {
+                        draw.commands.push(UiDrawCommand::Rect {
+                            entity,
+                            rect: UiRect::new(
+                                list_top + popup.width * 0.35,
+                                list_top + 1.0,
+                                popup.width * 0.3,
+                                2.0,
+                            ),
+                            color: hint,
+                            radius: [1.0; 4],
+                            clip,
+                        });
+                    }
+                    if widget.dropdown_scroll + visible < options.len() {
+                        draw.commands.push(UiDrawCommand::Rect {
+                            entity,
+                            rect: UiRect::new(
+                                list_top + popup.width * 0.35,
+                                list_top + popup.height - 3.0,
+                                popup.width * 0.3,
+                                2.0,
+                            ),
+                            color: hint,
+                            radius: [1.0; 4],
+                            clip,
+                        });
+                    }
+                }
+
+                let arrow = UiRect::new(
+                    rect.rect.x + rect.rect.width - 22.0,
+                    header_top + header * 0.5 - 4.0,
+                    8.0,
+                    8.0,
+                );
+                draw.commands.push(UiDrawCommand::Rect {
+                    entity,
+                    rect: arrow,
+                    color: token_color(theme, "text_muted", [0.78, 0.82, 0.92, 1.0]),
+                    radius: [2.0; 4],
+                    clip,
+                });
+                if let Some(option) = options.get(*selected) {
+                    let line_height = text_style.line_height.unwrap_or(text_style.size * 1.25);
+                    draw.commands.push(UiDrawCommand::Text {
+                        entity,
+                        rect: UiRect::new(
+                            rect.rect.x + 10.0,
+                            header_top + ((header - line_height) * 0.5).max(0.0),
+                            rect.rect.width - 34.0,
+                            20.0,
+                        ),
+                        text: option.clone(),
+                        style: text_style.clone(),
+                        caret: None,
+                        selection: None,
+                        clip,
+                    });
                 }
             }
             UiWidgetSpec::RadioGroup {
@@ -1475,13 +1632,24 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     clip,
                 });
                 let text_style = style.text.clone().unwrap_or_else(|| default_text(theme));
+                let dock_strip = world
+                    .get_component_store::<crate::dock::UiDockStrip>()
+                    .is_some_and(|store| store.get_component(entity.index).is_some());
                 for (index, tab) in tabs.iter().enumerate() {
+                    let close = dock_strip
+                        .then(|| crate::dock::tab_close_rect(rect.rect, tabs.len(), index))
+                        .flatten();
+                    let reserve = if close.is_some() {
+                        crate::dock::TAB_CLOSE_SLOT
+                    } else {
+                        0.0
+                    };
                     draw.commands.push(UiDrawCommand::Text {
                         entity,
                         rect: UiRect::new(
                             rect.rect.x + index as f32 * tab_width + 6.0,
                             rect.content.y + (rect.content.height - 22.0).max(0.0) * 0.5,
-                            tab_width - 12.0,
+                            (tab_width - 12.0 - reserve).max(0.0),
                             rect.content.height,
                         ),
                         text: tab.clone(),
@@ -1490,6 +1658,27 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         selection: None,
                         clip,
                     });
+                    let tab_rect = UiRect::new(
+                        rect.rect.x + index as f32 * tab_width,
+                        rect.rect.y,
+                        tab_width,
+                        rect.rect.height,
+                    );
+                    let show_close = close.is_some()
+                        && (index == *active
+                            || pointer.is_some_and(|point| tab_rect.contains(point)));
+                    if show_close && let Some(close_rect) = close {
+                        let hovered = pointer.is_some_and(|point| close_rect.contains(point));
+                        paint_close_button(
+                            draw,
+                            entity,
+                            close_rect,
+                            &text_style,
+                            theme,
+                            clip,
+                            hovered,
+                        );
+                    }
                 }
             }
             UiWidgetSpec::FloatingWindow { title, .. } => {
@@ -1499,21 +1688,48 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 if tabbed {
                     continue;
                 }
+                let dock_lock = nodes
+                    .as_ref()
+                    .and_then(|store| store.get_component(entity.index))
+                    .map(|node| node.id.clone())
+                    .filter(|id| crate::dock::dock_lock_visible(world, id))
+                    .map(|id| {
+                        world
+                            .get_resource::<crate::dock::UiDockState>()
+                            .is_some_and(|state| state.dock_locked(&id))
+                    });
+                let title_width = if dock_lock.is_some() {
+                    rect.rect.width - 60.0
+                } else {
+                    rect.rect.width - 46.0
+                };
                 let title_style = style.text.clone().unwrap_or_else(|| default_text(theme));
                 draw.commands.push(UiDrawCommand::Text {
                     entity,
-                    rect: UiRect::new(
-                        rect.rect.x + 10.0,
-                        rect.rect.y + 6.0,
-                        rect.rect.width - 20.0,
-                        22.0,
-                    ),
+                    rect: UiRect::new(rect.rect.x + 10.0, rect.rect.y + 6.0, title_width, 22.0),
                     text: title.clone(),
-                    style: title_style,
+                    style: title_style.clone(),
                     caret: None,
                     selection: None,
                     clip,
                 });
+                let close_rect = crate::dock::window_close_rect(rect.rect);
+                let close_hovered = pointer.is_some_and(|point| close_rect.contains(point));
+                paint_close_button(
+                    draw,
+                    entity,
+                    close_rect,
+                    &title_style,
+                    theme,
+                    clip,
+                    close_hovered,
+                );
+                if let Some(locked) = dock_lock {
+                    let hovered = pointer.is_some_and(|point| {
+                        crate::dock::dock_lock_rect(rect.rect).contains(point)
+                    });
+                    paint_dock_lock(draw, entity, rect.rect, theme, clip, locked, hovered);
+                }
                 draw.commands.push(UiDrawCommand::Line {
                     entity,
                     rect: UiRect::new(rect.rect.x, rect.rect.y + 30.0, rect.rect.width, 1.0),
@@ -2193,6 +2409,120 @@ fn graph_palette(index: usize) -> [f32; 4] {
     ];
 
     PALETTE[index % PALETTE.len()]
+}
+
+/// Paints the dock-lock toggle in a floating window's title bar.
+///
+/// The chip paints the title-bar surface behind the glyph so a long title never
+/// runs underneath the toggle. The padlock is accent-coloured when the window
+/// is locked and muted otherwise.
+fn paint_close_button(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    rect: UiRect,
+    style: &UiResolvedTextStyle,
+    theme: Option<&UiThemes>,
+    clip: Option<UiRect>,
+    hovered: bool,
+) {
+    if hovered {
+        draw.commands.push(UiDrawCommand::Rect {
+            entity,
+            rect,
+            color: with_alpha(token_color(theme, "accent", [0.30, 0.68, 0.96, 1.0]), 0.22),
+            radius: [4.0; 4],
+            clip,
+        });
+    }
+    let size = 18.0;
+    let glyph_width = size * 0.62;
+    let mut close_style = style.clone();
+    close_style.size = size;
+    close_style.wrap = UiTextWrap::NoWrap;
+    close_style.color = token_color(
+        theme,
+        if hovered { "text" } else { "text_muted" },
+        [0.70, 0.74, 0.82, 1.0],
+    );
+    draw.commands.push(UiDrawCommand::Text {
+        entity,
+        rect: UiRect::new(
+            rect.x + (rect.width - glyph_width) * 0.5,
+            rect.y - 2.0,
+            glyph_width,
+            rect.height,
+        ),
+        text: "×".to_string(),
+        style: close_style,
+        caret: None,
+        selection: None,
+        clip,
+    });
+}
+
+fn paint_dock_lock(
+    draw: &mut UiDrawList,
+    entity: Entity,
+    window: UiRect,
+    theme: Option<&UiThemes>,
+    clip: Option<UiRect>,
+    locked: bool,
+    hovered: bool,
+) {
+    let chip = crate::dock::dock_lock_rect(window);
+    let surface = token_color(theme, "surface", [0.085, 0.10, 0.14, 1.0]);
+    let accent = token_color(theme, "accent", [0.26, 0.62, 0.92, 1.0]);
+    let border = token_color(theme, "border", [0.22, 0.25, 0.33, 1.0]);
+    let glyph = if locked || hovered {
+        accent
+    } else {
+        token_color(theme, "text_muted", [0.60, 0.64, 0.74, 1.0])
+    };
+    let center_x = chip.x + chip.width * 0.5;
+    let center_y = chip.y + chip.height * 0.5;
+
+    draw.commands.push(UiDrawCommand::Rect {
+        entity,
+        rect: chip,
+        color: if hovered {
+            token_color(theme, "surface_alt", [0.11, 0.13, 0.18, 1.0])
+        } else {
+            surface
+        },
+        radius: [4.0; 4],
+        clip,
+    });
+    draw.commands.push(UiDrawCommand::Border {
+        entity,
+        rect: chip,
+        width: 1.0,
+        color: if locked || hovered { accent } else { border },
+        radius: [4.0; 4],
+        clip,
+    });
+    // Shackle, then body over its lower half, then the keyhole.
+    draw.commands.push(UiDrawCommand::Border {
+        entity,
+        rect: UiRect::new(center_x - 4.0, center_y - 6.5, 8.0, 8.0),
+        width: 1.5,
+        color: glyph,
+        radius: [4.0; 4],
+        clip,
+    });
+    draw.commands.push(UiDrawCommand::Rect {
+        entity,
+        rect: UiRect::new(center_x - 5.0, center_y - 2.0, 10.0, 7.0),
+        color: glyph,
+        radius: [1.5; 4],
+        clip,
+    });
+    draw.commands.push(UiDrawCommand::Rect {
+        entity,
+        rect: UiRect::new(center_x - 1.0, center_y + 0.5, 2.0, 3.0),
+        color: surface,
+        radius: [1.0; 4],
+        clip,
+    });
 }
 
 fn token_color(theme: Option<&UiThemes>, name: &str, fallback: [f32; 4]) -> [f32; 4] {

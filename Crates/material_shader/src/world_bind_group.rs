@@ -15,7 +15,7 @@ pub fn make_world_bind_group_layout(device: &Device) -> BindGroupLayout {
         entries: &[
             BindGroupLayoutEntry {
                 binding: 0,
-                visibility: ShaderStages::all(),
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -35,7 +35,7 @@ pub fn make_world_bind_group_layout(device: &Device) -> BindGroupLayout {
             },
             BindGroupLayoutEntry {
                 binding: 2,
-                visibility: ShaderStages::all(),
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: true },
                     view_dimension: TextureViewDimension::Cube,
@@ -45,13 +45,13 @@ pub fn make_world_bind_group_layout(device: &Device) -> BindGroupLayout {
             },
             BindGroupLayoutEntry {
                 binding: 3,
-                visibility: ShaderStages::all(),
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Sampler(SamplerBindingType::Filtering),
                 count: None,
             },
             BindGroupLayoutEntry {
                 binding: 4,
-                visibility: ShaderStages::all(),
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: true },
                     view_dimension: TextureViewDimension::Cube,
@@ -61,13 +61,13 @@ pub fn make_world_bind_group_layout(device: &Device) -> BindGroupLayout {
             },
             BindGroupLayoutEntry {
                 binding: 5,
-                visibility: ShaderStages::all(),
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Sampler(SamplerBindingType::Filtering),
                 count: None,
             },
             BindGroupLayoutEntry {
                 binding: 6,
-                visibility: ShaderStages::all(),
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Texture {
                     sample_type: TextureSampleType::Float { filterable: false },
                     view_dimension: TextureViewDimension::D2,
@@ -77,7 +77,7 @@ pub fn make_world_bind_group_layout(device: &Device) -> BindGroupLayout {
             },
             BindGroupLayoutEntry {
                 binding: 7,
-                visibility: ShaderStages::all(),
+                visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                 ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
                 count: None,
             },

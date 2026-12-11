@@ -6,9 +6,9 @@ use wgpu::{
     Adapter, BackendOptions, Backends, CompositeAlphaMode, CreateSurfaceError,
     CurrentSurfaceTexture, Device, DeviceDescriptor, ExperimentalFeatures, Features, Instance,
     InstanceDescriptor, InstanceFlags, Limits, MemoryBudgetThresholds, MemoryHints,
-    PowerPreference, PresentMode, Queue, RequestAdapterError, RequestAdapterOptions,
-    RequestDeviceError, Surface, SurfaceCapabilities, SurfaceColorSpace, SurfaceConfiguration,
-    TextureFormat, TextureUsages, Trace,
+    PowerPreference, PresentMode, Queue, QueueDescriptor, RequestAdapterError,
+    RequestAdapterOptions, RequestDeviceError, Surface, SurfaceCapabilities, SurfaceColorSpace,
+    SurfaceConfiguration, TextureFormat, TextureUsages, Trace,
 };
 use winit::{
     dpi::Size,
@@ -221,16 +221,30 @@ impl AppContext {
             Features::TIMESTAMP_QUERY,
             Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
             Features::RG11B10UFLOAT_RENDERABLE,
+            Features::TEXTURE_COMPRESSION_BC,
         ] {
             if adapter.features().contains(feature) {
                 features |= feature;
             }
         }
 
+        if !adapter
+            .features()
+            .contains(Features::TEXTURE_COMPRESSION_BC)
+        {
+            log::info!(
+                "[ignit] BC texture compression is unavailable on this adapter; \
+                 DDS textures fall back to a 1x1 placeholder"
+            );
+        }
+
         block_on(adapter.request_device(&DeviceDescriptor {
             label: Some("Ignit GPU"),
             required_features: features,
             required_limits: Limits::default(),
+            default_queue: QueueDescriptor {
+                label: Some("Ignit GPU Queue"),
+            },
             memory_hints: MemoryHints::Performance,
             trace: Trace::Off,
             experimental_features: ExperimentalFeatures::disabled(),

@@ -309,6 +309,121 @@ struct SceneTargetTexture {
     format: wgpu::TextureFormat,
 }
 
+/// Consecutive `Suboptimal` acquisitions before the swapchain is recreated.
+///
+/// A single suboptimal acquire is normal while a resize or fullscreen
+/// transition settles; recreating the swapchain for every one of those would
+/// stall presentation for no benefit. A persistent streak is the case wgpu
+/// recommends reconfiguring for.
+const SUBOPTIMAL_RECOVERY_STREAK: u32 = 5;
+
+/// Healthy acquisitions required before another automatic recovery attempt.
+///
+/// This bounds swapchain churn on drivers that keep reporting `Suboptimal`: a
+/// recovery that did not help is not retried every few frames.
+const SURFACE_RECOVERY_REARM_FRAMES: u32 = 120;
+
+/// Why the runtime wants to recreate the swapchain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SurfaceReconfigure {
+    /// The driver handed out a usable but suboptimal texture.
+    Suboptimal,
+    /// The swapchain no longer matches the surface and cannot be presented.
+    Outdated,
+}
+
+/// Tracks surface acquisition problems that need a swapchain recreation.
+///
+/// wgpu hands out a usable texture for `Suboptimal`, but the swapchain no
+/// longer matches the surface; on some Wayland compositors and drivers the
+/// condition persists until the swapchain is recreated. `Outdated` cannot be
+/// presented at all. Both are recovered by reconfiguring the surface, which
+/// must happen between frames because `Surface::configure` panics while a
+/// `SurfaceTexture` is alive.
+#[derive(Debug, Default)]
+struct SurfaceRecovery {
+    /// Consecutive `Suboptimal` acquisitions since the last healthy one.
+    suboptimal_streak: u32,
+    /// Consecutive healthy acquisitions, used to re-arm recovery.
+    healthy_streak: u32,
+    /// Whether a recovery `configure` was already attempted for the current
+    /// suboptimal episode.
+    recovery_attempted: bool,
+    /// Whether the current `Outdated` episode was already logged.
+    outdated_logged: bool,
+    /// Whether an acquisition problem is currently being handled.
+    episode_active: bool,
+    /// The pending swapchain recreation, if any.
+    pending: Option<SurfaceReconfigure>,
+}
+
+impl SurfaceRecovery {
+    /// Records a `Suboptimal` acquisition.
+    ///
+    /// The runtime keeps rendering with the texture it received; once the
+    /// streak is long enough (and recovery was not attempted yet) the next
+    /// frame recreates the swapchain.
+    ///
+    /// Returns `true` on the first frame of an episode so the caller can log
+    /// the acquisition once.
+    fn on_suboptimal(&mut self) -> bool {
+        let first = self.suboptimal_streak == 0;
+        self.healthy_streak = 0;
+        self.outdated_logged = false;
+        self.episode_active = true;
+        self.suboptimal_streak = self.suboptimal_streak.saturating_add(1);
+        if self.suboptimal_streak >= SUBOPTIMAL_RECOVERY_STREAK
+            && !self.recovery_attempted
+            && self.pending.is_none()
+        {
+            self.recovery_attempted = true;
+            self.pending = Some(SurfaceReconfigure::Suboptimal);
+        }
+        first
+    }
+
+    /// Records an `Outdated` acquisition, which cannot be presented.
+    ///
+    /// Returns `true` the first time in an episode so the caller warns once.
+    fn on_outdated(&mut self) -> bool {
+        self.healthy_streak = 0;
+        self.suboptimal_streak = 0;
+        self.recovery_attempted = true;
+        self.episode_active = true;
+        // `Outdated` is always recovered on the next frame, even if a
+        // suboptimal recovery is already pending.
+        self.pending = Some(SurfaceReconfigure::Outdated);
+        let first = !self.outdated_logged;
+        self.outdated_logged = true;
+        first
+    }
+
+    /// Records a healthy acquisition.
+    ///
+    /// Returns `true` when this ends an acquisition-problem episode.
+    fn on_success(&mut self) -> bool {
+        let ended = std::mem::take(&mut self.episode_active);
+        self.suboptimal_streak = 0;
+        self.outdated_logged = false;
+        self.healthy_streak = self.healthy_streak.saturating_add(1);
+        if self.healthy_streak >= SURFACE_RECOVERY_REARM_FRAMES {
+            self.recovery_attempted = false;
+        }
+        ended
+    }
+
+    /// Takes the pending swapchain recreation, if the surface may be
+    /// reconfigured now.
+    fn take_pending(&mut self) -> Option<SurfaceReconfigure> {
+        self.pending.take()
+    }
+
+    /// Puts a recreation back because it could not be performed yet.
+    fn restore_pending(&mut self, reason: SurfaceReconfigure) {
+        self.pending = Some(reason);
+    }
+}
+
 pub struct ModuleRuntime {
     module: Box<dyn Module>,
     settings: AppSettings,
@@ -328,6 +443,8 @@ pub struct ModuleRuntime {
     performance_csv: Option<PerformanceCsvRecorder>,
     performance_metadata: Option<serde_json::Value>,
     surface_status: SurfaceStatusCounters,
+    /// Swapchain recreation requests raised by surface acquisition.
+    surface_recovery: SurfaceRecovery,
     gpu_complete_pending: VecDeque<Arc<OnceLock<f64>>>,
     gpu_complete_ms: f64,
     perf_detail: bool,
@@ -444,6 +561,7 @@ impl ModuleRuntime {
             performance_csv: None,
             performance_metadata: None,
             surface_status: SurfaceStatusCounters::default(),
+            surface_recovery: SurfaceRecovery::default(),
             gpu_complete_pending: VecDeque::new(),
             gpu_complete_ms: 0.0,
             perf_detail,
@@ -588,6 +706,41 @@ impl ModuleRuntime {
         self.frame_latency = config.desired_maximum_frame_latency;
         self.scale_factor = window.scale_factor();
         self.refresh_rate_mhz = query_refresh_rate_mhz(window);
+    }
+
+    /// Applies a surface size to input, ECS state, scene targets, and the
+    /// active camera.
+    ///
+    /// Shared by `WindowEvent::Resized` and swapchain recovery so both paths
+    /// leave the runtime consistent with the surface.
+    fn apply_surface_size(&mut self, ctx: &AppContext, size: winit::dpi::PhysicalSize<u32>) {
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+
+        self.input_state.surface_resize(size);
+        self.ecs_world
+            .insert_resource(WindowSize(cgmath::Vector2::new(size.width, size.height)));
+
+        // Recreate scene targets at the render scale for the new surface size.
+        // 2D and UI keep the full surface resolution.
+        self.sync_render_resolution(ctx.device(), ctx.queue());
+
+        // Update camera aspect ratio so the projection isn't stretched.
+        let aspect = size.width as f32 / size.height as f32;
+        if let Some(active_camera) = self.ecs_world.get_resource::<ActiveCamera>() {
+            let eid = active_camera.0.index;
+            if let Some(desc_store) = self.ecs_world.get_component_store_mut::<CameraDescriptor>()
+                && let Some(idx) = desc_store.sparse.get(eid).copied().flatten()
+            {
+                desc_store.get_mut_store().components[idx].aspect = aspect;
+            }
+            if let Some(dirty_store) = self.ecs_world.get_component_store_mut::<CameraDirty>()
+                && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
+            {
+                dirty_store.get_mut_store().components[idx].0 = true;
+            }
+        }
     }
 
     /// Samples the per-row display and resolution fields for a capture.
@@ -763,6 +916,23 @@ impl ModuleRuntime {
         }
     }
 
+    /// Publishes the render-stage atlas view for the UI layer.
+    ///
+    /// The renderer owns the texture; the revision only changes when the
+    /// renderer is recreated, so the UI re-registers its bind group at most
+    /// once per format change.
+    fn sync_debug_atlas(&mut self) {
+        let (view, revision) = match self.renderer.as_ref() {
+            Some(renderer) => (
+                Some(renderer.debug_atlas_view().clone()),
+                renderer.debug_atlas_revision(),
+            ),
+            None => (None, 0),
+        };
+        self.ecs_world
+            .insert_resource(ignit_ecs_bridge::DebugViewAtlas { view, revision });
+    }
+
     /// Creates or reuses the offscreen scene target for the floating viewport.
     ///
     /// Returns the view the scene should render into, and publishes the target
@@ -815,6 +985,7 @@ impl ModuleRuntime {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             self.scene_target = Some(SceneTargetTexture {
@@ -856,31 +1027,66 @@ impl ModuleRuntime {
         let lock = ctx_lock!(ctx);
         let d_surface_lock = t_start.elapsed();
 
-        // Apply a runtime VSync toggle before acquiring the next frame. This
-        // must happen between frames, not while a surface texture is held.
+        // Recreate the swapchain when the previous acquisition reported a
+        // suboptimal or outdated surface. This must happen between frames
+        // because `Surface::configure` panics while a `SurfaceTexture` is
+        // alive; the recovery request is only raised after a frame has been
+        // presented. A runtime VSync toggle uses the same path so both changes
+        // share one configuration.
         let vsync = self.vsync_enabled();
-        if vsync != self.last_vsync {
-            let configuration = lock.make_surface_configuration(vsync, self.settings.present_mode);
-            lock.reconfigure_surface(&configuration);
-            self.last_vsync = vsync;
-            self.present_mode = configuration.present_mode;
-            self.frame_latency = configuration.desired_maximum_frame_latency;
-            info!(
-                "Runtime VSync {} (present mode {:?})",
-                if vsync { "enabled" } else { "disabled" },
-                configuration.present_mode,
-            );
+        let surface_recovery = self.surface_recovery.take_pending();
+        let vsync_changed = vsync != self.last_vsync;
+        if surface_recovery.is_some() || vsync_changed {
+            let window_size = lock.window().inner_size();
+            if window_size.width == 0 || window_size.height == 0 {
+                // A zero-sized surface cannot be configured; retry once the
+                // window has a size again.
+                if let Some(reason) = surface_recovery {
+                    self.surface_recovery.restore_pending(reason);
+                }
+            } else {
+                let configuration =
+                    lock.make_surface_configuration(vsync, self.settings.present_mode);
+                lock.reconfigure_surface(&configuration);
+                self.update_display_info(lock.window(), &configuration);
+                self.apply_surface_size(&lock, window_size);
+                self.last_vsync = vsync;
+                match surface_recovery {
+                    Some(SurfaceReconfigure::Suboptimal) => warn!(
+                        "Recreated the swapchain after a suboptimal surface texture ({}x{}, {:?})",
+                        configuration.width, configuration.height, configuration.present_mode
+                    ),
+                    Some(SurfaceReconfigure::Outdated) => debug!(
+                        "Recreated the swapchain after the surface texture became outdated \
+                         ({}x{}, {:?})",
+                        configuration.width, configuration.height, configuration.present_mode
+                    ),
+                    None => {}
+                }
+                if vsync_changed {
+                    info!(
+                        "Runtime VSync {} (present mode {:?})",
+                        if vsync { "enabled" } else { "disabled" },
+                        configuration.present_mode,
+                    );
+                }
+            }
         }
 
         let t_surface_acquire_start = std::time::Instant::now();
         let frame = match lock.current_surface_texture() {
             CurrentSurfaceTexture::Success(surface_texture) => {
                 self.surface_status.success += 1;
+                if self.surface_recovery.on_success() {
+                    debug!("Surface texture acquisition recovered");
+                }
                 surface_texture
             }
             CurrentSurfaceTexture::Suboptimal(surface_texture) => {
                 self.surface_status.suboptimal += 1;
-                warn!("Suboptimal surface texture acquired!");
+                if self.surface_recovery.on_suboptimal() {
+                    debug!("Suboptimal surface texture acquired");
+                }
                 surface_texture
             }
             CurrentSurfaceTexture::Timeout => {
@@ -895,7 +1101,9 @@ impl ModuleRuntime {
             }
             CurrentSurfaceTexture::Outdated => {
                 self.surface_status.outdated += 1;
-                warn!("Acquired next surface texture, but its already outdated!");
+                if self.surface_recovery.on_outdated() {
+                    warn!("Surface texture is outdated; recreating the swapchain");
+                }
                 return;
             }
             CurrentSurfaceTexture::Lost => {
@@ -989,6 +1197,14 @@ impl ModuleRuntime {
             if renderer.debug_shadow_layer() != settings.debug_shadow_layer {
                 renderer.set_debug_shadow_layer(settings.debug_shadow_layer);
             }
+            if renderer.debug_point_face() != settings.debug_point_face {
+                renderer.set_debug_point_face(settings.debug_point_face);
+            }
+            renderer.set_debug_overview(settings.debug_overview);
+            renderer.set_debug_channels(settings.debug_channels);
+            renderer.set_debug_exposure(settings.debug_exposure);
+            renderer.set_debug_bloom_mip(settings.debug_bloom_mip);
+            renderer.set_debug_volume_slice(settings.debug_volume_slice);
             renderer.set_glare_stars(
                 settings.glare_stars,
                 settings.glare_star_arms,
@@ -1215,6 +1431,7 @@ impl ModuleRuntime {
 
         // Decide where the scene renders before borrowing the cull resource:
         // the floating viewport uses an offscreen target published to the UI.
+        self.sync_debug_atlas();
         let scene_target = self.sync_scene_target(device);
 
         // Keep a borrow of the cull resource for the render call below.
@@ -2182,7 +2399,13 @@ impl ApplicationHandler for ModuleRuntime {
                     anti_aliasing: self.settings.anti_aliasing,
                     smaa_quality: self.settings.smaa_quality,
                     debug_view: ignit_renderer::DebugView::Off,
+                    debug_overview: false,
+                    debug_channels: ignit_renderer::DebugChannels::RGB,
+                    debug_exposure: 1.0,
+                    debug_bloom_mip: 0,
+                    debug_volume_slice: 0,
                     debug_shadow_layer: 0,
+                    debug_point_face: 0,
                     exposure: self.settings.exposure,
                     bloom_enabled: self.settings.bloom_enabled,
                     bloom_threshold: self.settings.bloom_threshold,
@@ -2683,35 +2906,8 @@ impl ApplicationHandler for ModuleRuntime {
                     .make_surface_configuration(self.vsync_enabled(), self.settings.present_mode);
                 ctx_lock.reconfigure_surface(&configuration);
                 self.update_display_info(ctx_lock.window(), &configuration);
-
-                self.input_state.surface_resize(new_size);
-                self.ecs_world
-                    .insert_resource(WindowSize(cgmath::Vector2::new(
-                        new_size.width,
-                        new_size.height,
-                    )));
-
-                // Recreate scene targets at the render scale for the new
-                // surface size. 2D and UI keep the full surface resolution.
-                self.sync_render_resolution(ctx_lock.device(), ctx_lock.queue());
-
-                // Update camera aspect ratio so the projection isn't stretched.
-                let new_aspect = new_size.width as f32 / new_size.height as f32;
-                if let Some(active_camera) = self.ecs_world.get_resource::<ActiveCamera>() {
-                    let eid = active_camera.0.index;
-                    if let Some(desc_store) =
-                        self.ecs_world.get_component_store_mut::<CameraDescriptor>()
-                        && let Some(idx) = desc_store.sparse.get(eid).copied().flatten()
-                    {
-                        desc_store.get_mut_store().components[idx].aspect = new_aspect;
-                    }
-                    if let Some(dirty_store) =
-                        self.ecs_world.get_component_store_mut::<CameraDirty>()
-                        && let Some(idx) = dirty_store.sparse.get(eid).copied().flatten()
-                    {
-                        dirty_store.get_mut_store().components[idx].0 = true;
-                    }
-                }
+                self.last_vsync = self.vsync_enabled();
+                self.apply_surface_size(&ctx_lock, new_size);
 
                 None
             }
@@ -2793,5 +2989,69 @@ mod tests {
 
         assert_eq!(scratch.durations[STAGE_GPU_SHADOW], 0.0);
         assert_eq!(scratch.durations[STAGE_GPU_SCENE_TOTAL], 0.0);
+    }
+
+    #[test]
+    fn suboptimal_streak_recreates_the_swapchain_once() {
+        let mut recovery = SurfaceRecovery::default();
+
+        for _ in 0..SUBOPTIMAL_RECOVERY_STREAK - 1 {
+            recovery.on_suboptimal();
+            assert_eq!(recovery.take_pending(), None);
+        }
+        recovery.on_suboptimal();
+        assert_eq!(
+            recovery.take_pending(),
+            Some(SurfaceReconfigure::Suboptimal)
+        );
+        assert_eq!(recovery.take_pending(), None);
+
+        // A recovery that did not help must not recreate the swapchain again.
+        for _ in 0..SUBOPTIMAL_RECOVERY_STREAK * 3 {
+            recovery.on_suboptimal();
+            assert_eq!(recovery.take_pending(), None);
+        }
+    }
+
+    #[test]
+    fn sustained_success_re_arms_recovery() {
+        let mut recovery = SurfaceRecovery::default();
+        for _ in 0..SUBOPTIMAL_RECOVERY_STREAK {
+            recovery.on_suboptimal();
+        }
+        assert_eq!(
+            recovery.take_pending(),
+            Some(SurfaceReconfigure::Suboptimal)
+        );
+
+        assert!(recovery.on_success(), "the episode ends on a healthy frame");
+        assert!(!recovery.on_success(), "the episode only ends once");
+
+        // Recovery is re-armed only after a sustained healthy run.
+        for _ in 0..SURFACE_RECOVERY_REARM_FRAMES - 1 {
+            recovery.on_success();
+        }
+        for _ in 0..SUBOPTIMAL_RECOVERY_STREAK - 1 {
+            recovery.on_suboptimal();
+            assert_eq!(recovery.take_pending(), None);
+        }
+        recovery.on_suboptimal();
+        assert_eq!(
+            recovery.take_pending(),
+            Some(SurfaceReconfigure::Suboptimal)
+        );
+    }
+
+    #[test]
+    fn outdated_recreates_the_swapchain_and_warns_once_per_episode() {
+        let mut recovery = SurfaceRecovery::default();
+
+        assert!(recovery.on_outdated(), "the first frame warns");
+        assert_eq!(recovery.take_pending(), Some(SurfaceReconfigure::Outdated));
+        assert!(!recovery.on_outdated(), "repeats are not logged");
+        assert_eq!(recovery.take_pending(), Some(SurfaceReconfigure::Outdated));
+
+        assert!(recovery.on_success());
+        assert!(recovery.on_outdated(), "a new episode warns again");
     }
 }

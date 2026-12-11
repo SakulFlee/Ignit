@@ -17,3 +17,5 @@ ignit_core = { path = "../core", version = "1.6.3" }
 ignit_ecs = { path = "../ecs", version = "1.6.3" }
 ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.6.3" }
 ignit_input = { path = "../input", version = "1.6.3" }
+[lints]
+workspace = true

@@ -1,27 +1,50 @@
 test:smart:
   stage: test
-  extends: .linux-medium
+  extends:
+    - .linux-medium
+    - .cache-zstd
+    - .cargo-test-profile
+  # The tests do not depend on the lint stage. Starting at pipeline creation
+  # overlaps them with clippy instead of waiting for it to finish.
+  needs: []
+  interruptible: true
   timeout: 60m
   variables:
     # Changed-file detection needs the merge base of the target branch.
     GIT_DEPTH: "0"
+    # sccache hits survive a fresh checkout, so workspace crates are not
+    # recompiled on every run the way a mtime-based target cache forces.
+    RUSTC_WRAPPER: sccache
+    SCCACHE_DIR: "$CI_PROJECT_DIR/.sccache"
+    SCCACHE_CACHE_SIZE: "2G"
   cache:
+    # Merge-request caches use the zstd format, so this job keeps its own
+    # registry key instead of sharing the zip-format release cache.
     - key:
         files:
           - Cargo.lock
-        prefix: cargo-registry
+        prefix: cargo-registry-mr
       paths:
         - .cargo/registry/index
         - .cargo/registry/cache
         - .cargo/git/db
+    - key: sccache-test
+      paths:
+        - .sccache
     - key:
         files:
           - Cargo.lock
-        prefix: cargo-target-test
+        prefix: cargo-target-test-v2
       paths:
         - target
   script:
-    - node .ci/smart-test.mjs
+    # Keep the stats in the same shell so they reach the sccache server that
+    # the build used; after_script starts after that server is torn down.
+    - |
+      status=0
+      node .ci/smart-test.mjs || status=$?
+      sccache --show-stats || true
+      exit "$status"
   artifacts:
     when: always
     expire_in: 1 week

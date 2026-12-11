@@ -181,6 +181,7 @@ impl TaaTarget {
                     format,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -199,6 +200,7 @@ impl TaaTarget {
                     format: HISTORY_DEPTH_FORMAT,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -234,6 +236,11 @@ impl TaaTarget {
         &self.history[self.current]
     }
 
+    /// The previous frame's resolved color, used for reprojection this frame.
+    pub fn history_view(&self) -> &TextureView {
+        &self.history[1 - self.current]
+    }
+
     /// Reallocates the history textures after a resize.
     pub fn resize(&mut self, device: &Device, width: u32, height: u32) {
         let width = width.max(1);
@@ -258,6 +265,7 @@ impl TaaTarget {
                     format,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -276,6 +284,7 @@ impl TaaTarget {
                     format: HISTORY_DEPTH_FORMAT,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };

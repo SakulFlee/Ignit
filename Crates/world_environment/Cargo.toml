@@ -20,3 +20,6 @@ image = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 wgpu = { workspace = true }
+
+[lints]
+workspace = true

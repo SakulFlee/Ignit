@@ -30,42 +30,42 @@ pub struct ModelDescriptor {
 }
 
 impl ModelDescriptor {
-    /// Sets one or multiple [Transform]s for this [Model].
-    /// Will **replace** _any_ [Transform]s with the given [Transform]s.
+    /// Sets one or multiple [`Transform`]s for this [`ModelDescriptor`].
+    /// Will **replace** _any_ [`Transform`]s with the given [`Transform`]s.
     ///
-    /// If this [Model] has multiple [Instance]s defined, all will be
-    /// effectively removed with this.
+    /// If this [`ModelDescriptor`] has multiple transform instances defined,
+    /// all will be effectively removed with this.
     pub fn set_transforms(&mut self, transforms: HashMap<Ulid, Transform>) {
         self.transforms = transforms;
     }
 
-    /// Sets a specific [Transform] on this [Model].
-    /// Will **replace** the selected [Transform] with the given [Transform],
-    /// if found.
+    /// Sets a specific [`Transform`] on this [`ModelDescriptor`].
+    /// Will **replace** the selected [`Transform`] with the given
+    /// [`Transform`], if found.
     pub fn set_specific_transform(&mut self, transform: Transform, ulid: Ulid) {
         if let Some(model_transform) = self.transforms.get_mut(&ulid) {
             *model_transform = transform;
         }
     }
 
-    /// Adds a [Transform] to the [Model] with a new ULID.
-    /// Effectively, instancing the [Model].
+    /// Adds a [`Transform`] to the [`ModelDescriptor`] with a new ULID.
+    /// Effectively, instancing the model.
     pub fn add_transform(&mut self, transform: Transform) -> Ulid {
         let ulid = Ulid::generate();
         self.transforms.insert(ulid, transform);
         ulid
     }
 
-    /// Removes a [Transform] from the [Model].
+    /// Removes a [`Transform`] from the [`ModelDescriptor`].
     ///
-    /// ⚠️ Make sure at least one [Transform] is present!
+    /// ⚠️ Make sure at least one [`Transform`] is present!
     pub fn remove_transform(&mut self, ulid: &Ulid) -> Option<Transform> {
         self.transforms.remove(ulid)
     }
 
-    /// Applies the given [Transform] to the [Model].
-    /// _All_ defined [Transform]s will be offset by the given
-    /// [Transform].
+    /// Applies the given [`Transform`] to the [`ModelDescriptor`].
+    /// _All_ defined [`Transform`]s will be offset by the given
+    /// [`Transform`].
     pub fn apply_transform(&mut self, mode: Mode<Transform>) {
         self.transforms.values_mut().for_each(|x| match mode {
             Mode::Overwrite(transform) => *x = transform,
@@ -75,10 +75,10 @@ impl ModelDescriptor {
         });
     }
 
-    /// Applies the given [Transform] to the [Model] given a specific ULID for
-    /// the [Transform] selection.
-    /// _Only_ the defined [Transform] will be offset by the given
-    /// [Transform].
+    /// Applies the given [`Transform`] to the [`ModelDescriptor`] given a
+    /// specific ULID for the [`Transform`] selection.
+    /// _Only_ the defined [`Transform`] will be offset by the given
+    /// [`Transform`].
     pub fn apply_transform_specific(&mut self, mode: Mode<Transform>, ulid: &Ulid) {
         if let Some(model_transform) = self.transforms.get_mut(ulid) {
             match mode {

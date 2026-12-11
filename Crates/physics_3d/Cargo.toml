@@ -22,3 +22,6 @@ winit = { workspace = true }
 
 [dev-dependencies]
 ignit_math = { path = "../math", version = "1.6.3" }
+
+[lints]
+workspace = true

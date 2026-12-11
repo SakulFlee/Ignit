@@ -502,12 +502,12 @@ impl Tonemap {
             ..Default::default()
         });
 
-        let gamma: f32 = if target_format.is_srgb() {
+        let gamma: f32 = if target_format.has_srgb_suffix() {
             1.0
         } else {
             1.0 / 2.2
         };
-        let params = TonemapParams::new(device, target_format.is_srgb());
+        let params = TonemapParams::new(device, target_format.has_srgb_suffix());
 
         // Tonemap always binds a 3D volume so the layout is fixed. The shader
         // ignores it while `volumetric_enabled` is clear.
@@ -524,6 +524,7 @@ impl Tonemap {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let volumetric_fallback_view =
             volumetric_fallback.create_view(&wgpu::TextureViewDescriptor::default());
@@ -541,6 +542,7 @@ impl Tonemap {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let bloom_fallback_view =
             bloom_fallback.create_view(&wgpu::TextureViewDescriptor::default());
@@ -558,6 +560,7 @@ impl Tonemap {
             format: wgpu::TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let glare_fallback_view =
             glare_fallback.create_view(&wgpu::TextureViewDescriptor::default());
@@ -568,7 +571,7 @@ impl Tonemap {
             sampler,
             params,
             gamma,
-            srgb_target: target_format.is_srgb(),
+            srgb_target: target_format.has_srgb_suffix(),
             _volumetric_fallback: volumetric_fallback,
             volumetric_fallback_view,
             _bloom_fallback: bloom_fallback,

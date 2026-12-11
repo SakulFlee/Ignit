@@ -77,8 +77,8 @@ mod ios_gamepad;
 
 /// Key used by the freeze-frustum toggle (default F4).
 ///
-/// Set by [`DebugModule`](ignit_debug_render::DebugModule) during setup.
-/// Read in [`ModuleRuntime::redraw`].
+/// Set by the debug render module during setup and read by the runtime's
+/// redraw path.
 #[derive(Debug, Clone)]
 pub struct FreezeKeyConfig {
     pub key: winit::keyboard::KeyCode,

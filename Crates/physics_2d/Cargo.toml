@@ -23,3 +23,6 @@ ignit_renderer = { path = "../renderer", version = "1.6.3" }
 rapier2d = { workspace = true, features = ["profiler"] }
 wgpu = { workspace = true }
 winit = { workspace = true }
+
+[lints]
+workspace = true

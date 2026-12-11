@@ -78,7 +78,7 @@ enum Commands {
     Init {
         /// Project name (optional, will prompt if not provided)
         name: Option<String>,
-        /// Parent directory for the project (creates <path>/<name>/)
+        /// Parent directory for the project (creates a subdirectory named after it)
         #[arg(long)]
         parent_path: Option<PathBuf>,
         /// Exact project directory (files placed directly here)

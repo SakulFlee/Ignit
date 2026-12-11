@@ -100,7 +100,7 @@ pub struct EditorAppState {
     /// Whether the editor chrome is currently shown.
     pub visible: bool,
     toggle_was_pressed: bool,
-    shortcut_was_pressed: [bool; 5],
+    shortcut_was_pressed: [bool; 6],
     saved_camera: Option<Entity>,
     saved_camera_aspect: Option<f32>,
     debug_docked: bool,
@@ -128,7 +128,7 @@ impl Default for EditorAppState {
             status: "Ready".to_string(),
             visible: true,
             toggle_was_pressed: false,
-            shortcut_was_pressed: [false; 5],
+            shortcut_was_pressed: [false; 6],
             saved_camera: None,
             saved_camera_aspect: None,
             debug_docked: false,
@@ -218,6 +218,7 @@ impl Module for EditorAppModule {
             install_docked_debug_state(ecs);
             sync_docked_panel_flags(ecs);
         }
+        close_orphaned_windows(ecs, debug_docked);
 
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
         let saved_camera_aspect = saved_camera.and_then(|camera| camera_aspect(ecs, camera));
@@ -439,14 +440,15 @@ fn adopt_debug_panels(world: &mut World) {
 }
 
 fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState) {
-    const KEYS: [KeyCode; 5] = [
+    const KEYS: [KeyCode; 6] = [
         KeyCode::F2,
         KeyCode::F3,
         KeyCode::F4,
         KeyCode::F5,
         KeyCode::F6,
+        KeyCode::F7,
     ];
-    let pressed: [bool; 5] = {
+    let pressed: [bool; 6] = {
         let Some(input) = world.get_resource::<InputSnapshot>() else {
             return;
         };
@@ -471,9 +473,14 @@ fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usiz
         return;
     };
     let window = UiId::from(*panel);
-    let open = world
-        .get_resource::<UiDockState>()
-        .is_some_and(|dock| dock.layout.contains(&window));
+    // A floating panel is open while absent from the dock tree, so the debug
+    // state is authoritative here. Layout containment only describes panels
+    // that are currently docked.
+    let open = debug_panel_id(index).is_some_and(|panel_id| {
+        world
+            .get_resource::<ignit_debug_ui::state::DebugUiState>()
+            .is_some_and(|debug| debug.next_panels[panel_id.index()])
+    });
     if open {
         hide_debug_panel(world, state, index, &window, panel);
     } else {
@@ -484,8 +491,9 @@ fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usiz
 /// Debug-state slot for an index into [`ignit_debug_ui::EDITOR_PANEL_IDS`].
 ///
 /// The editor orders its panels Performance, Console, Rendering, Animation,
-/// ECS, but `PanelId`'s slots are Performance, ECS, Console, Rendering,
-/// Animation. Using the editor index directly toggled a different window.
+/// ECS, Pipeline, but `PanelId`'s slots are Performance, ECS, Console,
+/// Rendering, Animation, Pipeline. Using the editor index directly toggled a
+/// different window.
 fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
     use ignit_debug_ui::state::PanelId;
 
@@ -495,6 +503,7 @@ fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
         2 => Some(PanelId::Rendering),
         3 => Some(PanelId::Animation),
         4 => Some(PanelId::Ecs),
+        5 => Some(PanelId::Pipeline),
         _ => None,
     }
 }
@@ -532,7 +541,9 @@ fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize)
         return;
     };
     let mut layout = dock.layout.clone();
-    if !layout.contains(&window) {
+    // A pinned window keeps its floating placement. Docking it again because
+    // it is missing from the tree would undo the user's lock.
+    if !layout.contains(&window) && !layout.is_locked(&window) {
         let debug_ids: HashSet<UiId> = ignit_debug_ui::EDITOR_PANEL_IDS
             .iter()
             .map(|id| UiId::from(*id))
@@ -587,7 +598,7 @@ fn install_docked_debug_state(world: &mut World) {
 /// must stay closed. Panels the user drags out of the dock afterwards keep
 /// their flag and float, as before.
 fn sync_docked_panel_flags(world: &mut World) {
-    let open: [bool; 5] = {
+    let open: [bool; ignit_debug_ui::state::PANEL_COUNT] = {
         let Some(dock) = world.get_resource::<UiDockState>() else {
             return;
         };
@@ -704,6 +715,35 @@ fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
     keep
 }
 
+/// Hides editor windows that a restored layout does not contain.
+///
+/// Only the dock layout persists across runs. Windows are rebuilt with their
+/// default open state, so a panel closed in an earlier session would otherwise
+/// float over the editor at its default size instead of staying closed.
+fn close_orphaned_windows(world: &mut World, debug_docked: bool) {
+    let orphaned: Vec<UiId> = {
+        let Some(dock) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        editor_window_ids(debug_docked)
+            .into_iter()
+            .filter(|id| !dock.layout.contains(id) && !dock.layout.is_locked(id))
+            .collect()
+    };
+    for id in orphaned {
+        let Some(entity) = ui_entity(world, id.as_str()) else {
+            continue;
+        };
+        if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>()
+            && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+            && let ignit_ui::UiWidgetSpec::FloatingWindow { open, .. } = &mut widget.spec
+        {
+            *open = false;
+        }
+        set_node_visible(world, id.as_str(), false);
+    }
+}
+
 fn mode_layout_path(base: &str, standalone: bool) -> String {
     let suffix = if standalone { "standalone" } else { "overlay" };
     match base.rsplit_once('.') {
@@ -771,6 +811,7 @@ fn editor_menus() -> Vec<UiMenu> {
                         UiMenuItem::action("Rendering", "view.rendering").shortcut("F4"),
                         UiMenuItem::action("Animation", "view.animation").shortcut("F5"),
                         UiMenuItem::action("ECS", "view.ecs").shortcut("F6"),
+                        UiMenuItem::action("Pipeline", "view.pipeline").shortcut("F7"),
                     ],
                 ),
             ],
@@ -938,8 +979,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             &[
                 ("F1", "Show or hide the editor"),
                 (
-                    "F2 – F6",
-                    "Toggle the Performance, Console, Rendering, Animation and ECS panels",
+                    "F2 – F7",
+                    "Toggle the Performance, Console, Rendering, Animation, ECS and Pipeline panels",
                 ),
                 ("Ctrl+S", "Save the active document"),
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
@@ -959,7 +1000,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Engine", "Ignit — a cross-platform real-time 3D engine"),
                 ("Editor", "Unified scene and UI editor"),
                 ("Docs", "See docs/editor/README.md"),
-                ("Panels", "View → Debug Panels, or press F2 – F6"),
+                ("Panels", "View → Debug Panels, or press F2 – F7"),
             ],
         ));
     root.view = Some(UiView {
@@ -1260,6 +1301,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.rendering" => toggle_debug_panel(world, state, 2),
         "view.animation" => toggle_debug_panel(world, state, 3),
         "view.ecs" => toggle_debug_panel(world, state, 4),
+        "view.pipeline" => toggle_debug_panel(world, state, 5),
         "editor.help.shortcuts" => open_help(world, state, HELP_SHORTCUTS),
         "editor.help.about" => open_help(world, state, HELP_ABOUT),
         _ => {}
@@ -1304,7 +1346,19 @@ fn focus_dock_window(world: &mut World, window: &str) {
         return;
     };
     let mut layout = dock.layout.clone();
-    if layout.focus_window(&UiId::from(window)) {
+    let id = UiId::from(window);
+    if layout.contains(&id) {
+        if layout.focus_window(&id) {
+            dock.set_layout(layout);
+        }
+        return;
+    }
+    let side = if window == OUTLINER {
+        UiDockSide::Left
+    } else {
+        UiDockSide::Right
+    };
+    if layout.dock_root(id, side).is_ok() {
         dock.set_layout(layout);
     }
 }
@@ -2254,6 +2308,54 @@ mod tests {
     }
 
     #[test]
+    fn restored_layout_hides_windows_it_omits() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::tabs([OUTLINER]));
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        close_orphaned_windows(&mut world, false);
+
+        let inspector = ui_entity(&world, INSPECTOR).expect("inspector");
+        let open = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(inspector.index)
+                    .and_then(|widget| match &widget.spec {
+                        ignit_ui::UiWidgetSpec::FloatingWindow { open, .. } => Some(*open),
+                        _ => None,
+                    })
+            });
+        assert_eq!(open, Some(false), "an omitted window must stay closed");
+        let visible = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(inspector.index)
+                .and_then(|style| style.visible)
+        });
+        assert_eq!(visible, Some(false));
+
+        let outliner = ui_entity(&world, OUTLINER).expect("outliner");
+        let open = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(outliner.index)
+                    .and_then(|widget| match &widget.spec {
+                        ignit_ui::UiWidgetSpec::FloatingWindow { open, .. } => Some(*open),
+                        _ => None,
+                    })
+            });
+        assert_eq!(open, Some(true), "a docked window stays open");
+    }
+
+    #[test]
     fn help_dialogs_start_hidden_and_open_from_the_help_menu() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
@@ -2399,6 +2501,62 @@ mod tests {
             let debug = world.get_resource::<DebugUiState>().unwrap();
             assert!(debug.next_panels.iter().all(|open| !open));
         }
+    }
+
+    #[test]
+    fn reopening_a_locked_panel_keeps_it_floating() {
+        use ignit_debug_ui::state::{DebugUiState, PanelId};
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let performance = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0]);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::viewport());
+        dock.layout.set_locked(performance.clone(), true);
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let mut state = EditorAppState::default();
+
+        show_debug_panel(&mut world, &mut state, 0);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(
+            !dock.layout.contains(&performance),
+            "a pinned panel must not rejoin the dock when it is reopened"
+        );
+        drop(dock);
+        let debug = world.get_resource::<DebugUiState>().unwrap();
+        assert!(debug.next_panels[PanelId::Performance.index()]);
+    }
+
+    #[test]
+    fn the_panel_shortcut_hides_a_floating_panel_instead_of_docking_it() {
+        use ignit_debug_ui::state::{DebugUiState, PanelId};
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let performance = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0]);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::viewport());
+        dock.layout.set_locked(performance.clone(), true);
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        let mut debug = DebugUiState::new(KeyCode::F1);
+        debug.next_panels[PanelId::Performance.index()] = true;
+        world.insert_resource(debug);
+        let mut state = EditorAppState::default();
+
+        toggle_debug_panel(&mut world, &mut state, 0);
+
+        let debug = world.get_resource::<DebugUiState>().unwrap();
+        assert!(
+            !debug.next_panels[PanelId::Performance.index()],
+            "the shortcut should close the floating panel"
+        );
+        drop(debug);
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(!dock.layout.contains(&performance));
     }
 
     #[test]

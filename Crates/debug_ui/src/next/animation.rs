@@ -253,7 +253,6 @@ pub(super) fn build() -> UiDocumentNode {
         })
         .style(UiStyle::default().class("panel"))
         .child(body)
-        .child(super::close_button("debug_anim_close", "debug_anim_hide"))
 }
 
 fn text_style() -> UiStyle {

@@ -249,6 +249,11 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                         &mut input.secondary_pressed,
                         &mut input.secondary_released,
                     )),
+                    winit::event::MouseButton::Middle => Some((
+                        &mut input.middle_down,
+                        &mut input.middle_pressed,
+                        &mut input.middle_released,
+                    )),
                     _ => None,
                 };
                 if let Some((down, pressed, released)) = target {
@@ -302,6 +307,8 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
             WindowEvent::Focused(focused) => {
                 if !focused {
                     input.primary_down = false;
+                    input.secondary_down = false;
+                    input.middle_down = false;
                     input.keys_pressed.clear();
                     // A blurred window never delivers the matching releases.
                     input.keys_down.clear();
@@ -439,6 +446,47 @@ mod tests {
         assert!(input.primary_down);
         assert!(input.primary_pressed);
         assert_eq!(input.wheel.y, -40.0);
+    }
+
+    #[test]
+    fn middle_mouse_button_updates_its_own_edges() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowEventQueue::default());
+        world.insert_resource(WindowScaleFactor(1.0));
+        world.insert_resource(InputCapture::default());
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: winit::event::MouseButton::Middle,
+            });
+        }
+        let mut touch = None;
+        apply_window_events(&mut world, &mut touch);
+        {
+            let input = world.get_resource::<UiInputState>().unwrap();
+            assert!(input.middle_down);
+            assert!(input.middle_pressed);
+            assert!(!input.middle_released);
+            assert!(!input.primary_down);
+            assert!(!input.secondary_down);
+        }
+
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .end_frame();
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: winit::event::MouseButton::Middle,
+            });
+        }
+        apply_window_events(&mut world, &mut touch);
+        let input = world.get_resource::<UiInputState>().unwrap();
+        assert!(!input.middle_down);
+        assert!(input.middle_released);
+        assert!(!input.middle_pressed);
     }
 
     #[test]

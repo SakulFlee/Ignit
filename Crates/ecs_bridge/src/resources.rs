@@ -909,6 +909,18 @@ pub struct SceneTargetSurface {
     pub revision: u64,
 }
 
+/// Render-stage atlas published for the debug UI's pipeline overview.
+///
+/// The renderer owns the texture; the runtime republishes this resource when
+/// the renderer is recreated. The UI samples individual tiles through their UV
+/// rectangles rather than registering one texture per stage.
+#[derive(Clone, Debug, Default)]
+pub struct DebugViewAtlas {
+    pub view: Option<wgpu::TextureView>,
+    /// Bumped whenever `view` changes so the UI can re-register its bind group.
+    pub revision: u64,
+}
+
 /// Controls whether the mouse cursor is grabbed and hidden on startup.
 ///
 /// Set this resource during `Module::setup()` to have the engine
@@ -916,7 +928,7 @@ pub struct SceneTargetSurface {
 #[derive(Debug, Clone, Copy)]
 pub struct CursorGrabConfig(pub bool);
 
-/// Live cursor grab state — updated by [`CursorToggle`](ignit_app::systems::CursorToggle)
+/// Live cursor grab state — updated by the engine's cursor toggle system
 /// and read by the camera controller to skip mouse rotation when the cursor is free.
 #[derive(Debug, Clone, Copy)]
 pub struct CursorGrabState(pub bool);
@@ -934,7 +946,7 @@ pub struct InputSnapshot(pub ignit_input::InputState);
 // GPU device / queue wrappers
 // ---------------------------------------------------------------------------
 
-/// Shared reference to the wgpu [`Device`].
+/// Shared reference to the wgpu [`Device`](wgpu::Device).
 ///
 /// Wrapped in `Arc` because `Device` implements neither `Clone` nor `Copy`,
 /// but systems only need shared access for resource creation / queries
@@ -942,14 +954,14 @@ pub struct InputSnapshot(pub ignit_input::InputState);
 #[derive(Debug, Clone)]
 pub struct DeviceResource(pub Arc<wgpu::Device>);
 
-/// Shared reference to the wgpu [`Queue`].
+/// Shared reference to the wgpu [`Queue`](wgpu::Queue).
 ///
 /// Wrapped in `Arc` — `Queue::write_buffer` and friends take `&self`,
 /// so shared access suffices for most use cases.
 #[derive(Debug, Clone)]
 pub struct QueueResource(pub Arc<wgpu::Queue>);
 
-/// Shared reference to the wgpu [`Adapter`].
+/// Shared reference to the wgpu [`Adapter`](wgpu::Adapter).
 ///
 /// Kept for tooling that needs the selected adapter after startup.
 #[derive(Debug, Clone)]
@@ -1818,7 +1830,8 @@ impl std::fmt::Debug for IblBrdfResource {
 
 /// GPU culling state managed by the culling system.
 ///
-/// `Some` holds the [`CullResources`] instance (GPU buffers + pipelines)
+/// `Some` holds the [`CullResources`](ignit_cull::CullResources) instance
+/// (GPU buffers + pipelines)
 /// after the first frame of culling. `None` means culling is not active.
 ///
 /// The renderer reads from this resource to issue indirect draws.
@@ -1872,7 +1885,7 @@ pub struct FrozenFrustumData {
 
 /// A frozen frustum captured at a specific camera position.
 ///
-/// When `Some`, [`sys_frustum_cull`] uses it instead of the live camera
+/// When `Some`, the frustum culling system uses it instead of the live camera
 /// frustum. This lets you move the camera around and see exactly which
 /// instances are culled.
 ///

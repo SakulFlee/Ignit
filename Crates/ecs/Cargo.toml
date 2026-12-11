@@ -25,3 +25,10 @@ wasm-threads = ["wasm-bindgen-rayon"]
 [dev-dependencies]
 rand = { workspace = true }
 criterion = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true
