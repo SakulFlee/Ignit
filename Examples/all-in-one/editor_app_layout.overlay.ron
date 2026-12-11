@@ -15,14 +15,12 @@
                     "__ignit_viewport",
                 ],
             ),
-            second: Tabs(
-                active: 0,
-                tabs: [
-                    "editor_app_inspector",
-                ],
+            second: Leaf(
+                window: Some("editor_app_inspector"),
             ),
         ),
     ),
     minimum: 140.0,
     viewport_mode: Docked,
+    locked: [],
 )
