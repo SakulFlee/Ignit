@@ -16,3 +16,6 @@ ignit_shader_math = { path = "../shader_math", version = "1.6.3" }
 ignit_material_shader = { path = "../material_shader", version = "1.6.3" }
 wgpu = { workspace = true }
 log = { workspace = true }
+
+[lints]
+workspace = true

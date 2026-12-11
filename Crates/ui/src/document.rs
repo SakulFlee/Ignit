@@ -78,6 +78,11 @@ impl UiDocumentNode {
         self
     }
 
+    pub fn image(mut self, image: UiImage) -> Self {
+        self.image = Some(image);
+        self
+    }
+
     pub fn child(mut self, child: UiDocumentNode) -> Self {
         self.children.push(child);
         self

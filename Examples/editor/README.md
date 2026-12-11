@@ -20,8 +20,9 @@ cargo run
   resize, alt-drag to pan, and use the wheel to zoom the canvas.
 - Undo/redo history is per document, so switching tabs never mixes histories.
 - `F1` toggles the editor overlay in the editor example and in the templates.
-- `F2`–`F6` open the optional Performance, Console, Rendering, Animation, and
-  ECS windows. They start closed and dock next to the Outliner and Inspector.
+- `F2`–`F7` open the optional Performance, Console, Rendering, Animation,
+  ECS, and Pipeline windows. They start closed and dock next to the Outliner
+  and Inspector.
 - There is no separate Diagnostics panel; load/save failures post notifications
   and are written to the Console log.
 - On Android and iOS the hidden editor shows a touch `Editor` button.

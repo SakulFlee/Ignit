@@ -365,10 +365,12 @@ fn push_circle(
 
 /// Module that registers the on-screen virtual joystick overlay.
 ///
-/// ```ignore
-/// App::new()
-///     .add_module(TouchUiModule)
-///     .liftoff(...);
+/// ```
+/// use ignit_app::App;
+/// use ignit_touch_ui::TouchUiModule;
+///
+/// let app = App::new().add_module(TouchUiModule);
+/// # drop(app);
 /// ```
 ///
 /// Safe to add alongside other overlay modules (e.g. `DebugModule`) — overlays

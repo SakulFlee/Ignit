@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ffi::OsString;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +10,7 @@ use ignit::app::{
 use ignit::billboard::{
     Billboard, BillboardMode, BillboardModule, SharedTextAtlas, Text, text_billboard_with_atlas,
 };
-use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector3};
+use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector2, Vector3};
 use ignit::debug_render::DebugModule;
 use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
@@ -35,10 +35,11 @@ use ignit::renderer::{AntiAliasing, Camera2DUniform, Renderer2D};
 use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::resources::{
     AlphaMode, GeneratedSkyParameters, MaterialShaderDescriptor, SamplingType, ShadowCaster,
-    Transform, VertexStageLayout,
+    TextureDescriptor, Transform, VertexStageLayout,
 };
 use ignit::text::{DefaultFont, TextConfig};
 use ignit::twod::Vertex2D;
+use ignit::wgpu::TextureUsages;
 use ignit::winit::keyboard::{KeyCode, PhysicalKey};
 
 pub const NAME: &str = env!("CARGO_PKG_NAME");
@@ -61,6 +62,34 @@ mod tests {
                     .any(|entity| entity.label.as_deref() == Some(label)),
                 "scene is missing {label}"
             );
+        }
+    }
+
+    #[test]
+    fn bundled_scene_places_gltf_models() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        let imports = scene.model_imports();
+        let helmet = imports
+            .iter()
+            .find(|import| import.path == "Models/DamagedHelmet.glb")
+            .expect("helmet import");
+        assert_eq!(helmet.placements.len(), 2);
+        assert_eq!(helmet.placements[0].position, Vector3::new(10.0, 2.2, 0.0));
+        assert_eq!(helmet.placements[1].position, Vector3::new(20.0, 2.2, 0.0));
+
+        for (path, position) in [
+            ("Models/Fox-Survey.glb", Vector3::new(7.0, 0.0, 20.0)),
+            ("Models/Fox-Walk.glb", Vector3::new(10.0, 0.0, 20.0)),
+            ("Models/Fox-Run.glb", Vector3::new(13.0, 0.0, 20.0)),
+        ] {
+            let fox = imports
+                .iter()
+                .find(|import| import.path == path)
+                .unwrap_or_else(|| panic!("missing {path}"));
+            assert_eq!(fox.placements[0].position, position);
+            assert_eq!(fox.placements[0].scale, Vector3::new(0.03, 0.03, 0.03));
         }
     }
 
@@ -198,6 +227,46 @@ mod tests {
         assert_eq!(position.x, 0.0);
         assert_eq!(position.z, HALLWAY_MIRROR_Z);
         assert_eq!(mode, BillboardMode::Full);
+    }
+
+    #[test]
+    fn dds_showcase_uses_a_compressed_file() {
+        let billboard = dds_showcase_billboard();
+        let uses_dds = billboard.material.variables.iter().any(|variable| {
+            matches!(
+                variable,
+                ignit::resources::VariableType::Texture { descriptor, .. }
+                    if matches!(
+                        descriptor.as_ref(),
+                        TextureDescriptor::File { path, .. }
+                            if path.to_string_lossy().ends_with(".dds")
+                    )
+            )
+        });
+
+        assert!(uses_dds, "DDS showcase must use a .dds texture file");
+        assert_eq!(billboard.position, Point3::new(20.0, 5.0, 20.0));
+        assert_eq!(billboard.mode, BillboardMode::YAxis);
+    }
+
+    #[test]
+    fn bundled_dds_parses_as_bc1() {
+        let bytes = include_bytes!("../Assets/Textures/ignit-bc1.dds");
+        let image = ignit::resources::parse_dds(bytes).expect("bundled DDS must parse");
+
+        assert_eq!((image.width, image.height), (256, 256));
+        assert_eq!(image.format, ignit::wgpu::TextureFormat::Bc1RgbaUnormSrgb);
+        assert_eq!(image.mip_levels, 1);
+    }
+
+    #[test]
+    fn dds_room_is_labelled() {
+        assert!(room_labels().iter().any(|(text, position, mode)| {
+            *text == "DDS Textures"
+                && position.x == 20.0
+                && position.z == 14.75
+                && *mode == BillboardMode::YAxis
+        }));
     }
 
     #[test]
@@ -478,7 +547,7 @@ fn room_shell_kind(label: &str) -> &'static str {
 }
 
 /// Floating room labels, as authored positions and orientations.
-fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 11] {
+fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 12] {
     [
         (
             "Metallic Materials",
@@ -523,6 +592,11 @@ fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 11] {
         (
             "Animation Gallery",
             Point3::new(10.0, 6.4, 14.75),
+            BillboardMode::YAxis,
+        ),
+        (
+            "DDS Textures",
+            Point3::new(20.0, 6.4, 14.75),
             BillboardMode::YAxis,
         ),
         (
@@ -594,6 +668,27 @@ fn build_room_labels() -> Vec<(Text, Billboard)> {
             build_text_label(&mut font, &shared_atlas, text, position, mode)
         })
         .collect()
+}
+
+/// A billboard sign that exercises the block-compressed DDS path.
+///
+/// It sits in R10, the empty room at the end of the second-row gallery (next to
+/// the Animation Gallery and the Physics room). The matching "DDS Textures"
+/// room label comes from [`room_labels`]. On adapters without
+/// `TEXTURE_COMPRESSION_BC` the material realization substitutes a neutral 1x1
+/// texture, so the sign stays visible instead of dropping the billboard.
+fn dds_showcase_billboard() -> Billboard {
+    Billboard::unlit_textured(
+        Vector2::new(3.0, 3.0),
+        TextureDescriptor::File {
+            path: OsString::from("Textures/ignit-bc1.dds"),
+            usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        },
+        [1.0, 1.0, 1.0, 1.0],
+        AlphaMode::Opaque,
+    )
+    .with_position(Point3::new(20.0, 5.0, 20.0))
+    .with_mode(BillboardMode::YAxis)
 }
 
 fn spawn_scene_model(
@@ -1058,7 +1153,7 @@ pub fn entrypoint(
         .add_module(DebugModule::new())
         // F9 toggles collider, axis, and contact overlays for the physics room.
         .add_module(PhysicsDebug3D::new())
-        // F1 toggles the editor overlay; F2-F6 toggle its panel windows;
+        // F1 toggles the editor overlay; F2-F7 toggle its panel windows;
         // Shift+F1/F2 drive the debug renderer.
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
         // The editor opens the AIO scene and owns the debug panels.
@@ -1066,7 +1161,7 @@ pub fn entrypoint(
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
                 title: NAME.to_string(),
-                scene_path: Some("Assets/Scenes/procgeo_demo.ron".to_string()),
+                scene_path: Some("Scenes/procgeo_demo.ron".to_string()),
                 ui_path: None,
                 toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
                 start_visible: false,
@@ -1079,112 +1174,6 @@ pub fn entrypoint(
     {
         Ok(()) => info!("Cleanly exited!"),
         Err(e) => error!("Runtime failure: {e:?}"),
-    }
-}
-
-struct HelmetAdjuster {
-    adjusted: AtomicBool,
-    access: ComponentAccess,
-}
-
-impl HelmetAdjuster {
-    fn new() -> Self {
-        Self {
-            adjusted: AtomicBool::new(false),
-            access: ComponentAccess::new()
-                .reads::<ModelDescriptor>()
-                .reads::<ModelInstances>()
-                .writes::<ModelInstances>()
-                .writes::<ModelDirty>(),
-        }
-    }
-}
-
-impl System for HelmetAdjuster {
-    fn name(&self) -> &str {
-        "helmet_adjuster"
-    }
-
-    fn access(&self) -> &ComponentAccess {
-        &self.access
-    }
-
-    fn run(&mut self, world: &World, commands: &mut Commands) {
-        if self.adjusted.load(Ordering::Relaxed) {
-            return;
-        }
-
-        let descs = match world.get_component_store::<ModelDescriptor>() {
-            Some(s) => s,
-            None => return,
-        };
-
-        for &eid in descs.dense.as_slice() {
-            let idx = match descs.sparse.get(eid).and_then(|x| *x) {
-                Some(i) => i,
-                None => continue,
-            };
-            if !descs.components[idx]
-                .label
-                .to_lowercase()
-                .contains("helmet")
-            {
-                continue;
-            }
-
-            let generation = world.generation(eid);
-            let entity = ignit::ecs::Entity::new(eid, generation);
-
-            // Read original transform from imported glTF, only modify position
-            let original_transform = world
-                .get_component_store::<ModelInstances>()
-                .and_then(|store| {
-                    store.sparse.get(eid).and_then(|x| *x).map(|idx| {
-                        let map = &store.components[idx].0;
-                        map.values().next().copied().unwrap_or(Transform::new(
-                            Vector3::new(0.0, 0.0, 0.0),
-                            Quaternion::new(1.0, 0.0, 0.0, 0.0),
-                            Vector3::new(1.0, 1.0, 1.0),
-                        ))
-                    })
-                })
-                .unwrap_or(Transform::new(
-                    Vector3::new(10.0, 1.85, 0.0),
-                    Quaternion::new(
-                        std::f32::consts::FRAC_1_SQRT_2,
-                        0.0,
-                        -std::f32::consts::FRAC_1_SQRT_2,
-                        0.0,
-                    ),
-                    Vector3::new(1.0, 1.0, 1.0),
-                ));
-
-            // Rotate 90° Y so the helmet faces +Z (toward camera)
-            let correction = Quaternion::new(
-                std::f32::consts::FRAC_1_SQRT_2,
-                0.0,
-                std::f32::consts::FRAC_1_SQRT_2,
-                0.0,
-            );
-            let final_rot = correction * original_transform.rotation;
-
-            let mut new_instances = ModelInstances::new();
-            for x in [10.0, 20.0] {
-                new_instances.add_instance(Transform::new(
-                    Vector3::new(x, 2.2, 0.0),
-                    final_rot,
-                    original_transform.scale,
-                ));
-            }
-            commands.detach_component::<ModelInstances>(&entity);
-            commands.attach_component(&entity, new_instances);
-            commands.detach_component::<ModelDirty>(&entity);
-            commands.attach_component(&entity, ModelDirty(true));
-
-            self.adjusted.store(true, Ordering::Relaxed);
-            info!("Adjusted helmet instances in R4 and R5");
-            break;
-        }
     }
 }
 
@@ -1593,6 +1582,11 @@ impl Module for ProcgeoSceneModule {
             }
         }
 
+        // Block-compressed DDS showcase. This is the only in-tree consumer of
+        // the `.dds` file path; it keeps the desktop BC upload and the mobile
+        // fallback observable in the example.
+        ecs.spawn_bundle((dds_showcase_billboard(),));
+
         // Custom material shader from the standalone example. R8 is one of the
         // empty mirrored shells, so it gets a dedicated exhibit in the middle
         // of the second row.
@@ -1658,20 +1652,19 @@ impl Module for ProcgeoSceneModule {
             }
         };
 
-        // Import the DamagedHelmet and the three animated Fox variants. Each
-        // Fox file carries a single clip so the gallery shows all three.
+        // Import every glTF model declared by the scene. The scene file owns
+        // placement, including the two helmet instances and the three Foxes.
         if let Some(mut queue) = ecs.get_resource_mut::<ImportQueueResource>() {
-            queue.push(ImportTask::Gltf {
-                file_path: "Models/DamagedHelmet.glb".into(),
-                task: GltfImport::WholeFile,
-            });
-            for file in ["Fox-Survey.glb", "Fox-Walk.glb", "Fox-Run.glb"] {
-                queue.push(ImportTask::Gltf {
-                    file_path: format!("Models/{file}"),
+            let imports = scene.model_imports();
+            let count = imports.len();
+            for import in imports {
+                queue.push(ImportTask::GltfPlaced {
+                    file_path: import.path,
                     task: GltfImport::WholeFile,
+                    placements: import.placements,
                 });
             }
-            info!("Queued DamagedHelmet and Fox imports");
+            info!("Queued {count} scene model imports");
         }
 
         // ════════════════════════════════════════════════════════════
@@ -1789,21 +1782,19 @@ impl Module for ProcgeoSceneModule {
             LightDirty(true),
         ));
 
-        // ── R9/R10 — shadow-casting omni lights over the Fox gallery ─
+        // ── R9 — shadow-casting omni light over the Fox gallery ─────
         // The foxes are the only animated models in the scene. Without a
         // shadow caster here the room is lit but the animals have no contact
         // shadows, which makes the animation look like it floats.
-        for room_x in [10.0, 20.0f32] {
-            ecs.spawn_bundle((
-                LightDescriptor::new_point(Vector3::new(1.0, 0.98, 0.92), 40.0),
-                Position(Point3::new(room_x, 5.5, 20.0)),
-                LightDirty(true),
-                ShadowCaster {
-                    bias: 0.0002,
-                    ..Default::default()
-                },
-            ));
-        }
+        ecs.spawn_bundle((
+            LightDescriptor::new_point(Vector3::new(1.0, 0.98, 0.92), 40.0),
+            Position(Point3::new(10.0, 5.5, 20.0)),
+            LightDirty(true),
+            ShadowCaster {
+                bias: 0.0002,
+                ..Default::default()
+            },
+        ));
 
         // ── Physics gallery — shadow-casting key light ──────────────
         // The falling crates and bouncing balls only read as 3D when their
@@ -1858,7 +1849,6 @@ impl Module for ProcgeoSceneModule {
             sys_camera_controller(),
             sys_ortho_dolly(),
             Box::new(CursorToggle::new(true)),
-            Box::new(HelmetAdjuster::new()),
             Box::new(moving_spot),
             Box::new(PhysicsGalleryDriver::new(physics_gallery)),
         ];

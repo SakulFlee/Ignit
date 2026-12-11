@@ -11,3 +11,6 @@ repository.workspace = true
 [dependencies]
 cgmath = { workspace = true }
 wgpu = { workspace = true }
+
+[lints]
+workspace = true

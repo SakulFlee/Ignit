@@ -70,10 +70,6 @@ pub(super) fn build() -> UiDocumentNode {
         })
         .style(UiStyle::default().class("panel"))
         .child(content)
-        .child(super::close_button(
-            "debug_console_close",
-            "debug_console_hide",
-        ))
 }
 
 fn header() -> UiDocumentNode {

@@ -8,25 +8,26 @@ use std::marker::PhantomData;
 /// to remove processed events.
 ///
 /// # Example
-/// ```ignore
-/// // Define an event
+/// ```
+/// use ignit_ecs::Events;
+///
 /// #[derive(Debug)]
 /// struct ButtonPressed {
 ///     pub id: String,
 /// }
 ///
-/// // In UI system: send event
-/// fn ui_system(mut events: ResMut<Events<ButtonPressed>>) {
-///     events.send(ButtonPressed { id: "play".into() });
-/// }
+/// let mut events = Events::<ButtonPressed>::new();
 ///
-/// // In game system: read events
-/// fn game_system(mut events: ResMut<Events<ButtonPressed>>) {
-///     for e in events.read() {
-///         println!("Button pressed: {}", e.id);
-///     }
-///     events.clear();
+/// // A system that reacts to input sends an event.
+/// events.send(ButtonPressed { id: "play".into() });
+///
+/// // Other systems read everything queued this frame, then clear it.
+/// for event in events.read() {
+///     println!("Button pressed: {}", event.id);
 /// }
+/// events.clear();
+///
+/// assert!(events.is_empty());
 /// ```
 pub struct Events<T: 'static + Send + Sync> {
     events: VecDeque<T>,

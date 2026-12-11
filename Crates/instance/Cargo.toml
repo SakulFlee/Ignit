@@ -12,3 +12,6 @@ repository.workspace = true
 ignit_math = { path = "../math", version = "1.6.3" }
 cgmath = { workspace = true }
 wgpu = { workspace = true }
+
+[lints]
+workspace = true

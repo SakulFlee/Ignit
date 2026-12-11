@@ -8,9 +8,11 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
+use cgmath::{Quaternion, Vector3};
 use ignit_file_manager::{DesktopAssetSource, DirStorage, FileManager};
 use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
 use ignit_material_shader::MaterialShaderDescriptor;
+use ignit_math::Transform;
 use ignit_shader_core::VariableType;
 use ignit_shader_pbr::{
     MATERIAL_TEXTURE_METALLIC, MATERIAL_TEXTURE_METALLIC_ROUGHNESS, MATERIAL_TEXTURE_OCCLUSION,
@@ -586,13 +588,13 @@ fn imports_primitive_without_index_accessor() {
 
     let mesh = &result.models[0].mesh;
     assert_eq!(mesh.vertices.len(), 3, "expected one vertex per position");
-    // The implicit index list 0..3, flipped to reverse winding for the
-    // Y-up-to-Z-up handedness change: [0, 1, 2] becomes [0, 2, 1].
+    // The implicit index list 0..3, flipped to reverse winding for Ignit's
+    // front-face convention: [0, 1, 2] becomes [0, 2, 1].
     assert_eq!(mesh.indices, vec![0, 2, 1]);
 
-    // The triangle's face normal is +Z in glTF space, which the importer maps
-    // to +Y when converting to Z-up. All three vertices share the face normal.
-    let expected = [0.0f32, 1.0, 0.0];
+    // The triangle's face normal is +Z in glTF space, which is also +Z in
+    // Ignit's Y-up space. All three vertices share the face normal.
+    let expected = [0.0f32, 0.0, 1.0];
     for (i, vertex) in mesh.vertices.iter().enumerate() {
         let normal = [vertex.normal.x, vertex.normal.y, vertex.normal.z];
         let matches = normal
@@ -611,7 +613,8 @@ fn imports_primitive_without_index_accessor() {
 ///
 /// The quad is laid out as a triangle strip, which is also a valid fan once the
 /// fan's centre vertex is first. Both modes must be expanded to a triangle list
-/// before the importer flips the winding for Ignit's Z-up coordinate system.
+/// before the importer flips the winding to match Ignit's front-face
+/// convention.
 fn import_quad_primitive_mode(mode: u32, tag: &str) -> Vec<u32> {
     let root = temp_assets(tag);
     let models_dir = root.join("Assets").join("Models");
@@ -731,4 +734,93 @@ fn build_glb(json: &[u8], bin: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&0x004E4942u32.to_le_bytes()); // "BIN\0"
     out.extend_from_slice(&bin_padded);
     out
+}
+
+#[test]
+fn composes_ancestor_and_scene_placement_transforms() {
+    let root = temp_assets("nested_transforms");
+    let models_dir = root.join("Assets").join("Models");
+
+    let mut bin = mesh_bin();
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    std::fs::write(models_dir.join("triangle.bin"), &bin).expect("write bin");
+
+    let mut json = base_json();
+    json["buffers"] = json!([{ "uri": "triangle.bin", "byteLength": 102 }]);
+    // The transform fixture only needs geometry, not a textured material.
+    json["materials"] = json!([]);
+    json["textures"] = json!([]);
+    json["meshes"][0]["primitives"][0]
+        .as_object_mut()
+        .expect("primitive object")
+        .remove("material");
+    json["nodes"] = json!([
+        {
+            "name": "Root",
+            "translation": [10.0, 0.0, 0.0],
+            "rotation": [0.0, 0.7071068, 0.0, 0.7071068],
+            "children": [1]
+        },
+        {
+            "name": "Triangle",
+            "mesh": 0,
+            "translation": [0.0, 2.0, 2.0]
+        }
+    ]);
+    std::fs::write(
+        models_dir.join("nested.gltf"),
+        serde_json::to_vec_pretty(&json).expect("serialize gltf"),
+    )
+    .expect("write gltf");
+
+    let file_manager = make_file_manager(&root);
+    let mut result = GltfImporter::import_with_file_manager(
+        &file_manager,
+        GltfImportTask {
+            file: "Models/nested.gltf".into(),
+            import: GltfImport::WholeFile,
+        },
+    );
+
+    assert!(
+        result.errors.is_empty(),
+        "import errors: {:?}",
+        result.errors
+    );
+    assert_eq!(result.models.len(), 1, "expected exactly one model");
+
+    let imported = result.models[0]
+        .transforms
+        .values()
+        .next()
+        .copied()
+        .expect("imported transform");
+    // Root +90° Y turns the child's +Z offset into +X; the Y offset is kept
+    // and the root's +X translation applies on top.
+    assert!((imported.position.x - 12.0).abs() < 1e-5, "{imported:?}");
+    assert!((imported.position.y - 2.0).abs() < 1e-5, "{imported:?}");
+    assert!(imported.position.z.abs() < 1e-5, "{imported:?}");
+
+    result.apply_placements(&[Transform::new(
+        Vector3::new(1.0, 0.0, 0.0),
+        Quaternion::new(1.0, 0.0, 0.0, 0.0),
+        Vector3::new(2.0, 2.0, 2.0),
+    )]);
+
+    let placed = result.models[0]
+        .transforms
+        .values()
+        .next()
+        .copied()
+        .expect("placed transform");
+    assert!((placed.position.x - 25.0).abs() < 1e-5, "{placed:?}");
+    assert!((placed.position.y - 4.0).abs() < 1e-5, "{placed:?}");
+    assert!(placed.position.z.abs() < 1e-5, "{placed:?}");
+    assert!((placed.scale.x - 2.0).abs() < 1e-5, "{placed:?}");
+    assert!((placed.scale.y - 2.0).abs() < 1e-5, "{placed:?}");
+    assert!((placed.scale.z - 2.0).abs() < 1e-5, "{placed:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
 }

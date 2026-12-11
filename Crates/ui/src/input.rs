@@ -60,6 +60,9 @@ pub struct UiInputState {
     pub secondary_down: bool,
     pub secondary_pressed: bool,
     pub secondary_released: bool,
+    pub middle_down: bool,
+    pub middle_pressed: bool,
+    pub middle_released: bool,
     pub wheel: UiPoint,
     pub keys_pressed: Vec<UiKey>,
     /// Keys currently held down. Unlike [`keys_pressed`](Self::keys_pressed) this
@@ -92,6 +95,9 @@ impl Default for UiInputState {
             secondary_down: false,
             secondary_pressed: false,
             secondary_released: false,
+            middle_down: false,
+            middle_pressed: false,
+            middle_released: false,
             wheel: UiPoint::ZERO,
             keys_pressed: Vec::new(),
             keys_down: Vec::new(),
@@ -111,6 +117,8 @@ impl UiInputState {
         self.primary_released = false;
         self.secondary_pressed = false;
         self.secondary_released = false;
+        self.middle_pressed = false;
+        self.middle_released = false;
         self.wheel = UiPoint::ZERO;
         self.keys_pressed.clear();
         self.text.clear();
@@ -250,6 +258,32 @@ fn interactive_ancestor(world: &World, entity: Entity) -> Option<Entity> {
     None
 }
 
+/// Whether an open dropdown owns the wheel for this hit entity.
+///
+/// The dropdown scrolls its own option list instead of the surrounding panel.
+fn open_dropdown_at(world: &World, entity: Entity) -> bool {
+    let nodes = world.get_component_store::<UiNode>();
+    let widgets = world.get_component_store::<crate::widgets::UiWidget>();
+    let mut current = Some(entity);
+    while let Some(candidate) = current {
+        if widgets.as_ref().is_some_and(|store| {
+            store.get_component(candidate.index).is_some_and(|widget| {
+                matches!(
+                    widget.spec,
+                    crate::widgets::UiWidgetSpec::Dropdown { open: true, .. }
+                )
+            })
+        }) {
+            return true;
+        }
+        current = nodes
+            .as_ref()
+            .and_then(|store| store.get_component(candidate.index))
+            .and_then(|node| node.parent);
+    }
+    false
+}
+
 fn scroll_ancestor(world: &World, entity: Entity) -> Option<Entity> {
     let nodes = world.get_component_store::<UiNode>()?;
     let scrolls = world.get_component_store::<UiScroll>()?;
@@ -326,6 +360,7 @@ pub fn process_pointer(
         }
 
         if input.wheel != UiPoint::ZERO
+            && !open_dropdown_at(world, hit.entity)
             && let Some(scroll_entity) = scroll_ancestor(world, hit.entity)
             && let Some(mut scroll) = world
                 .get_component_store_mut::<UiScroll>()

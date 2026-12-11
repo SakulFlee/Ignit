@@ -268,6 +268,16 @@ impl LightCulling {
         &self.counts
     }
 
+    /// Tile columns in the light grid.
+    pub fn tiles_x(&self) -> u32 {
+        self.tiles_x
+    }
+
+    /// Tile rows in the light grid.
+    pub fn tiles_y(&self) -> u32 {
+        self.tiles_y
+    }
+
     pub fn indices(&self) -> &Buffer {
         &self.indices
     }

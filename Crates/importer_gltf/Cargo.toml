@@ -36,3 +36,6 @@ urlencoding = "2.1"
 serde_json = "1"
 ignit_shader_core = { path = "../shader_core", version = "1.6.3" }
 ignit_shader_pbr = { path = "../shader_pbr", version = "1.6.3" }
+
+[lints]
+workspace = true

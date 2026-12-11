@@ -878,10 +878,12 @@ impl LayerRenderer for DebugRenderOverlay {
 
 /// Module that adds debug overlay rendering to an application.
 ///
-/// ```ignore
-/// App::new()
-///     .add_module(DebugModule::new())
-///     .liftoff(...);
+/// ```
+/// use ignit_app::App;
+/// use ignit_debug_render::DebugModule;
+///
+/// let app = App::new().add_module(DebugModule::new());
+/// # drop(app);
 /// ```
 pub struct DebugModule {
     toggle_key: Option<KeyCode>,

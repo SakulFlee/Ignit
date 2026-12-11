@@ -1,7 +1,7 @@
 //! Collider, body-axis, and contact-point debug rendering for 3D.
 //!
 //! [`PhysicsDebug3D`] is an opt-in module. It fills
-//! [`DebugLineSegments`](ignit_debug_render::DebugLineSegments) with world-space
+//! [`DebugLineSegments`] with world-space
 //! line vertices; `DebugModule` appends them to its normal debug pass. The
 //! overlay reads snapshots taken from Rapier after the last completed step, not
 //! the interpolated render pose.

@@ -11,6 +11,18 @@ pub enum TextureError {
     Dds(String),
     /// The adapter does not support the required compressed format.
     UnsupportedFormat(TextureFormat),
+    /// A compressed descriptor asked for a layout the block uploader cannot
+    /// represent, for example a cube map or a non-block format.
+    InvalidDescriptor(String),
+    /// The compressed pixel data is smaller than the block-rounded mip chain
+    /// requires. Writing it would leave the tail of the texture undefined.
+    CompressedDataSizeMismatch {
+        expected: usize,
+        actual: usize,
+        width: u32,
+        height: u32,
+        mip_levels: u32,
+    },
     /// The supplied pixel data is smaller than the `width x height x
     /// depth_or_array_layers` extent requires. Writing it would leave the tail
     /// of the texture undefined, so this is rejected instead of uploaded.
@@ -34,8 +46,27 @@ impl Display for TextureError {
             Self::FsError(e) => write!(f, "File system error: {e}"),
             Self::Dds(message) => write!(f, "DDS error: {message}"),
             Self::UnsupportedFormat(format) => {
-                write!(f, "Adapter does not support texture format {format:?}")
+                let required = format.required_features();
+                write!(
+                    f,
+                    "Adapter does not support texture format {format:?} \
+                     (requires {required:?})"
+                )
             }
+            Self::InvalidDescriptor(message) => {
+                write!(f, "Invalid texture descriptor: {message}")
+            }
+            Self::CompressedDataSizeMismatch {
+                expected,
+                actual,
+                width,
+                height,
+                mip_levels,
+            } => write!(
+                f,
+                "Compressed texture data size mismatch: expected at least {expected} bytes \
+                 ({width}x{height} over {mip_levels} mip levels), got {actual} bytes"
+            ),
             Self::DataSizeMismatch {
                 expected,
                 actual,
@@ -62,6 +93,8 @@ impl std::error::Error for TextureError {
             Self::FsError(e) => Some(e),
             Self::Dds(_)
             | Self::UnsupportedFormat(_)
+            | Self::InvalidDescriptor(_)
+            | Self::CompressedDataSizeMismatch { .. }
             | Self::DataSizeMismatch { .. }
             | Self::Readback(_) => None,
         }
