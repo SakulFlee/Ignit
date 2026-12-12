@@ -228,6 +228,10 @@ impl DebugView {
             Self::PointShadowMap => "Point shadow",
             Self::SmaaBlend => "SMAA blend",
             Self::FxaaInput => "FXAA input",
+            Self::Reflections => "Reflections",
+            Self::ReflectionDelta => "Delta",
+            Self::EnvironmentSpecular => "Env specular",
+            Self::PlanarReflection => "Planar",
             _ => self.label(),
         }
     }
@@ -248,6 +252,8 @@ impl DebugView {
                 | Self::TaaColor
                 | Self::TaaHistory
                 | Self::FxaaInput
+                | Self::EnvironmentSpecular
+                | Self::PlanarReflection
         )
     }
 

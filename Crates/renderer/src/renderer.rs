@@ -2818,9 +2818,7 @@ impl Renderer {
                         let mut tiles = Vec::with_capacity(DebugView::TILES.len());
                         tiles.push(DebugTile {
                             stage: DebugView::SceneColor,
-                            source: DebugTileSource::Color {
-                                view: &scene_color.view,
-                            },
+                            source: DebugTileSource::Color { view: color_view },
                         });
                         tiles.push(DebugTile {
                             stage: DebugView::Depth,
@@ -2969,9 +2967,9 @@ impl Renderer {
 
                         let source = match stage {
                             DebugView::Off => None,
-                            DebugView::SceneColor => Some(DebugTileSource::Color {
-                                view: &scene_color.view,
-                            }),
+                            DebugView::SceneColor => {
+                                Some(DebugTileSource::Color { view: color_view })
+                            }
                             DebugView::Depth => Some(DebugTileSource::Depth {
                                 view: &depth.view,
                                 crop: 1.0,
@@ -2980,21 +2978,21 @@ impl Renderer {
                                 view: gbuffer
                                     .as_ref()
                                     .map(|gbuffer| &gbuffer[0].view)
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::GbufferNormal | DebugView::GbufferMaterial => {
                                 Some(DebugTileSource::Color {
                                     view: gbuffer
                                         .as_ref()
                                         .map(|gbuffer| &gbuffer[1].view)
-                                        .unwrap_or(&scene_color.view),
+                                        .unwrap_or(color_view),
                                 })
                             }
                             DebugView::GbufferEmissive => Some(DebugTileSource::Color {
                                 view: gbuffer
                                     .as_ref()
                                     .map(|gbuffer| &gbuffer[2].view)
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::LightGrid => Some(if has_deferred {
                                 DebugTileSource::Grid {
@@ -3004,50 +3002,46 @@ impl Renderer {
                                     max_lights: crate::light_culling::MAX_LIGHTS_PER_TILE,
                                 }
                             } else {
-                                DebugTileSource::Color {
-                                    view: &scene_color.view,
-                                }
+                                DebugTileSource::Color { view: color_view }
                             }),
                             DebugView::Bloom => Some(DebugTileSource::Color {
                                 view: bloom_targets
                                     .as_ref()
                                     .and_then(|targets| targets.get(bloom_mip))
                                     .map(|target| &target.view)
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::Glare => Some(DebugTileSource::Color {
                                 view: glare_target
                                     .as_ref()
                                     .map(|target| &target.view)
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::Volumetrics => Some(
                                 volumetric_targets
                                     .as_ref()
                                     .map(|target| DebugTileSource::Volume { view: &target.view })
-                                    .unwrap_or(DebugTileSource::Color {
-                                        view: &scene_color.view,
-                                    }),
+                                    .unwrap_or(DebugTileSource::Color { view: color_view }),
                             ),
                             DebugView::Reflections | DebugView::ReflectionDelta => {
                                 Some(DebugTileSource::Color {
                                     view: reflection_raw
                                         .as_ref()
                                         .map(|raw| &raw.view)
-                                        .unwrap_or(&scene_color.view),
+                                        .unwrap_or(color_view),
                                 })
                             }
                             DebugView::EnvironmentSpecular => Some(DebugTileSource::Color {
                                 view: environment_specular
                                     .as_ref()
                                     .map(|target| &target.view)
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::PlanarReflection => Some(DebugTileSource::Color {
                                 view: planar_target
                                     .as_ref()
                                     .map(|target| &target.view)
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::ShadowMap => Some(shadow_map.map_or(
                                 DebugTileSource::Depth {
@@ -3065,31 +3059,31 @@ impl Renderer {
                                     }),
                             ),
                             DebugView::TaaColor => Some(DebugTileSource::Color {
-                                view: taa_output_view.as_ref().unwrap_or(&scene_color.view),
+                                view: taa_output_view.as_ref().unwrap_or(color_view),
                             }),
                             DebugView::TaaHistory => Some(DebugTileSource::Color {
                                 view: taa
                                     .as_ref()
                                     .map(|taa| taa.history_view())
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::SmaaEdges => Some(DebugTileSource::Color {
                                 view: smaa
                                     .as_ref()
                                     .map(|smaa| smaa.edges_target())
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::SmaaBlend => Some(DebugTileSource::Color {
                                 view: smaa
                                     .as_ref()
                                     .map(|smaa| smaa.blend_target())
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                             DebugView::FxaaInput => Some(DebugTileSource::Color {
                                 view: post_ldr
                                     .as_ref()
                                     .map(|post_ldr| &post_ldr.view)
-                                    .unwrap_or(&scene_color.view),
+                                    .unwrap_or(color_view),
                             }),
                         };
 

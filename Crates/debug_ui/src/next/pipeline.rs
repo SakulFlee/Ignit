@@ -7,9 +7,9 @@
 use ignit_app::RenderSettings;
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    FrameTimings, STAGE_GPU_AA, STAGE_GPU_GBUFFER, STAGE_GPU_LIGHT_CULLING, STAGE_GPU_SCENE_TOTAL,
-    STAGE_GPU_SHADOW, STAGE_GPU_VOLUMETRICS, ShadowCubeFaceCount, ShadowLayerCount,
-    VolumetricSettings,
+    FrameTimings, PlanarReflectionSettings, STAGE_GPU_AA, STAGE_GPU_GBUFFER,
+    STAGE_GPU_LIGHT_CULLING, STAGE_GPU_REFLECTIONS, STAGE_GPU_SCENE_TOTAL, STAGE_GPU_SHADOW,
+    STAGE_GPU_VOLUMETRICS, ShadowCubeFaceCount, ShadowLayerCount, VolumetricSettings,
 };
 use ignit_renderer::{AntiAliasing, BLOOM_MIP_LEVELS, DebugChannel, DebugView};
 use ignit_ui::{
@@ -72,13 +72,11 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
     content = content.child(grid_node);
 
     content = content.child(heading("Inspection"));
+    let views = available_views(world, &settings);
     content = content.child(dropdown(
         "debug_pipeline_view",
-        &DebugView::ALL
-            .iter()
-            .map(|view| view.label())
-            .collect::<Vec<_>>(),
-        DebugView::ALL
+        &views.iter().map(|view| view.label()).collect::<Vec<_>>(),
+        views
             .iter()
             .position(|view| *view == settings.debug_view)
             .unwrap_or(0),
@@ -172,7 +170,12 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
     match event {
         UiEvent::ValueChanged { id, value, .. } => match id.as_str() {
             "debug_pipeline_view" => parse_index(value)
-                .and_then(|index| DebugView::ALL.get(index).copied())
+                .and_then(|index| dropdown_label(world, "debug_pipeline_view", index))
+                .and_then(|label| {
+                    DebugView::ALL
+                        .into_iter()
+                        .find(|view| view.label() == label)
+                })
                 .map(DebugMessage::SetDebugView),
             "debug_pipeline_exposure" => parse_f32(value).map(DebugMessage::SetDebugExposure),
             "debug_pipeline_bloom_mip" => {
@@ -243,17 +246,15 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
 
 pub(super) fn refresh(world: &mut World) {
     let settings = render_settings(world);
-    let view_index = DebugView::ALL
-        .iter()
-        .position(|view| *view == settings.debug_view)
-        .unwrap_or(0);
     // Sync rather than poll: the dropdown and the stage tiles also change the
     // fullscreen selection, so a stale widget must follow the settings instead
     // of writing its old value back.
-    let view_labels = DebugView::ALL
+    let views = available_views(world, &settings);
+    let view_labels = views.iter().map(|view| view.label()).collect::<Vec<_>>();
+    let view_index = views
         .iter()
-        .map(|view| view.label())
-        .collect::<Vec<_>>();
+        .position(|view| *view == settings.debug_view)
+        .unwrap_or(0);
     super::rendering::sync_dropdown(world, "debug_pipeline_view", &view_labels, view_index);
 
     for channel in DebugChannel::ALL {
@@ -344,7 +345,8 @@ pub(super) fn refresh(world: &mut World) {
                             .and_then(|timings| timings.samples().get(stage_index))
                     })
                     .map(|sample| sample.last_ms)
-                    .filter(|ms| *ms > 0.0)
+                    // Values that would render as "0.00 ms" are not useful.
+                    .filter(|ms| *ms >= 0.005)
             })
             .collect::<Vec<_>>()
     };
@@ -583,6 +585,12 @@ fn render_settings(world: &World) -> RenderSettings {
         .unwrap_or_default()
 }
 
+fn planar_reflection_enabled(world: &World) -> bool {
+    world
+        .get_resource::<PlanarReflectionSettings>()
+        .is_some_and(|settings| settings.enabled)
+}
+
 fn volumetrics_enabled(world: &World) -> bool {
     world
         .get_resource::<VolumetricSettings>()
@@ -650,6 +658,25 @@ fn volume_status(world: &World, settings: &RenderSettings) -> String {
     )
 }
 
+fn available_views(world: &World, settings: &RenderSettings) -> Vec<DebugView> {
+    DebugView::ALL
+        .into_iter()
+        .filter(|view| *view == DebugView::Off || stage_available(world, settings, *view))
+        .collect()
+}
+
+fn dropdown_label(world: &World, id: &str, index: usize) -> Option<String> {
+    let entity = find(world, id)?;
+    world.get_component_store::<UiWidget>().and_then(|store| {
+        store
+            .get_component(entity.index)
+            .and_then(|widget| match &widget.spec {
+                UiWidgetSpec::Dropdown { options, .. } => options.get(index).cloned(),
+                _ => None,
+            })
+    })
+}
+
 fn stage_available(world: &World, settings: &RenderSettings, stage: DebugView) -> bool {
     match stage {
         DebugView::Off => false,
@@ -663,10 +690,14 @@ fn stage_available(world: &World, settings: &RenderSettings, stage: DebugView) -
             settings.bloom_enabled && settings.bloom_intensity > 0.0 && settings.light_glare
         }
         DebugView::Volumetrics => volumetrics_enabled(world),
-        DebugView::Reflections
-        | DebugView::ReflectionDelta
-        | DebugView::EnvironmentSpecular
-        | DebugView::PlanarReflection => settings.reflections_enabled,
+        DebugView::Reflections | DebugView::ReflectionDelta | DebugView::EnvironmentSpecular => {
+            settings.reflections_enabled && settings.deferred_enabled
+        }
+        DebugView::PlanarReflection => {
+            settings.reflections_enabled
+                && settings.deferred_enabled
+                && planar_reflection_enabled(world)
+        }
         DebugView::ShadowMap => world
             .get_resource::<ShadowLayerCount>()
             .is_some_and(|count| count.0 > 0),
@@ -691,10 +722,10 @@ fn gpu_stage_index(stage: DebugView) -> Option<usize> {
         DebugView::LightGrid => Some(STAGE_GPU_LIGHT_CULLING),
         DebugView::Bloom | DebugView::Glare => None,
         DebugView::Volumetrics => Some(STAGE_GPU_VOLUMETRICS),
-        DebugView::Reflections
-        | DebugView::ReflectionDelta
-        | DebugView::EnvironmentSpecular
-        | DebugView::PlanarReflection => Some(STAGE_GPU_SCENE_TOTAL),
+        DebugView::Reflections | DebugView::ReflectionDelta | DebugView::EnvironmentSpecular => {
+            Some(STAGE_GPU_REFLECTIONS)
+        }
+        DebugView::PlanarReflection => None,
         DebugView::ShadowMap | DebugView::PointShadowMap => Some(STAGE_GPU_SHADOW),
         DebugView::TaaColor | DebugView::TaaHistory => Some(STAGE_GPU_AA),
         DebugView::SmaaEdges | DebugView::SmaaBlend | DebugView::FxaaInput => Some(STAGE_GPU_AA),
@@ -893,7 +924,10 @@ mod tests {
     #[test]
     fn every_stage_has_a_gpu_stage_or_is_explicitly_untimed() {
         for stage in DebugView::TILES {
-            if matches!(stage, DebugView::Bloom | DebugView::Glare) {
+            if matches!(
+                stage,
+                DebugView::Bloom | DebugView::Glare | DebugView::PlanarReflection
+            ) {
                 assert!(gpu_stage_index(stage).is_none());
             } else {
                 assert!(gpu_stage_index(stage).is_some(), "{}", stage.label());
