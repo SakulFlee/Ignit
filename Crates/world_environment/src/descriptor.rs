@@ -150,7 +150,7 @@ impl Default for CloudLayerParameters {
             scale: 0.0006,
             altitude: 1800.0,
             offset: [0.0, 0.0],
-            wind_speed: 12.0,
+            wind_speed: 8.0,
             wind_direction: 0.6,
             detail: 0.6,
             lit_color: [1.0, 0.98, 0.94],
@@ -828,6 +828,25 @@ mod tests {
             "the default generated sky must stay cloudless"
         );
         assert!(CloudLayerParameters::scattered().coverage > 0.0);
+    }
+
+    #[test]
+    fn cloud_wind_velocity_uses_metres_and_freezes_at_zero() {
+        let still = CloudLayerParameters {
+            wind_speed: 0.0,
+            ..CloudLayerParameters::scattered()
+        };
+        assert_eq!(still.wind_velocity(), [0.0, 0.0]);
+
+        let east = CloudLayerParameters {
+            wind_speed: 12.0,
+            wind_direction: 0.0,
+            scale: 0.0006,
+            ..CloudLayerParameters::scattered()
+        };
+        let wind = east.wind_velocity();
+        assert!((wind[0] - 0.0072).abs() < 1.0e-7, "{wind:?}");
+        assert!(wind[1].abs() < 1.0e-7, "{wind:?}");
     }
 
     #[test]
