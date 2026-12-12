@@ -529,7 +529,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         "Wind speed (m/s)",
         "debug_render_cloud_wind_speed",
         0.0,
-        60.0,
+        30.0,
         clouds.layer.wind_speed,
     ));
     content = content.child(slider(
@@ -1967,7 +1967,8 @@ mod tests {
             azimuth: 0.5,
             speed: 0.1,
             paused: true,
-            cloud_time: 0.0,
+            cloud_drift: [0.0; 2],
+            cloud_phase: 0.0,
         });
         world.insert_resource(ShadowSettings {
             pcf: ShadowPcf::Four,

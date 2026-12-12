@@ -38,9 +38,16 @@ fn step(world: &World, accumulator: &mut f32) {
         return;
     }
 
+    let clouds = last.clouds();
     if !clock.paused {
-        clock.hours = (clock.hours + delta.0 as f32 * clock.speed).rem_euclid(24.0);
-        clock.cloud_time += delta.0 as f32;
+        let dt = delta.0 as f32;
+        clock.hours = (clock.hours + dt * clock.speed).rem_euclid(24.0);
+        if let Some(clouds) = clouds {
+            let wind = clouds.wind_velocity();
+            clock.cloud_drift[0] += wind[0] * dt;
+            clock.cloud_drift[1] += wind[1] * dt;
+            clock.cloud_phase += clouds.wind_speed * 0.001 * dt;
+        }
     }
 
     *accumulator += delta.0 as f32;
@@ -64,7 +71,7 @@ fn step(world: &World, accumulator: &mut f32) {
 mod tests {
     use super::*;
     use ignit_world_environment::{
-        GeneratedSkyParameters, SunPosition, WorldEnvironmentDescriptor,
+        CloudLayerParameters, GeneratedSkyParameters, SunPosition, WorldEnvironmentDescriptor,
     };
 
     fn dynamic_sky(hours: f32) -> EnvironmentDescriptorLast {
@@ -75,6 +82,26 @@ mod tests {
             parameters: Some(GeneratedSkyParameters {
                 sun_position: SunPosition::TimeOfDay { hours },
                 sun_azimuth: 0.0,
+                ..GeneratedSkyParameters::default()
+            }),
+            dynamic: true,
+        }))
+    }
+
+    fn dynamic_sky_with_wind(hours: f32, wind_speed: f32) -> EnvironmentDescriptorLast {
+        EnvironmentDescriptorLast(Some(WorldEnvironmentDescriptor::Generated {
+            cube_face_size: 32,
+            sampling_type: WorldEnvironmentDescriptor::DEFAULT_SAMPLING_TYPE,
+            custom_specular_mip_level_count: None,
+            parameters: Some(GeneratedSkyParameters {
+                sun_position: SunPosition::TimeOfDay { hours },
+                sun_azimuth: 0.0,
+                clouds: CloudLayerParameters {
+                    wind_speed,
+                    wind_direction: 0.0,
+                    scale: 0.0006,
+                    ..CloudLayerParameters::scattered()
+                },
                 ..GeneratedSkyParameters::default()
             }),
             dynamic: true,
@@ -100,7 +127,8 @@ mod tests {
             azimuth: 0.3,
             speed: 0.2,
             paused: true,
-            cloud_time: 0.0,
+            cloud_drift: [0.0; 2],
+            cloud_phase: 0.0,
         });
 
         let mut accumulator = UPDATE_INTERVAL;
@@ -109,11 +137,45 @@ mod tests {
         let (hours, azimuth) = queued_sky(&world);
         assert!((hours - 5.0).abs() < 1e-5);
         assert!((azimuth - 0.3).abs() < 1e-5);
-        let cloud_time = world
+        let clock = world.get_resource::<SkyClock>().expect("sky clock");
+        assert_eq!(
+            clock.cloud_drift, [0.0; 2],
+            "paused clock must freeze the deck"
+        );
+        assert_eq!(clock.cloud_phase, 0.0);
+    }
+
+    #[test]
+    fn changing_wind_speed_does_not_jump_the_cloud_drift() {
+        let mut world = World::new();
+        world.insert_resource(DeltaTime(1.0));
+        world.insert_resource(dynamic_sky_with_wind(14.0, 8.0));
+        world.insert_resource(EnvironmentDescriptorResource(None));
+        world.insert_resource(SkyClock {
+            hours: 14.0,
+            speed: 0.0,
+            ..SkyClock::default()
+        });
+
+        let mut accumulator = UPDATE_INTERVAL;
+        step(&world, &mut accumulator);
+        let first = world
             .get_resource::<SkyClock>()
             .expect("sky clock")
-            .cloud_time;
-        assert_eq!(cloud_time, 0.0, "paused clock must freeze the deck");
+            .cloud_drift[0];
+        assert!((first - 0.0048).abs() < 1.0e-6, "{first}");
+
+        world.insert_resource(dynamic_sky_with_wind(14.0, 60.0));
+        let mut accumulator = UPDATE_INTERVAL;
+        step(&world, &mut accumulator);
+        let second = world
+            .get_resource::<SkyClock>()
+            .expect("sky clock")
+            .cloud_drift[0];
+
+        // The second step adds 60 m/s worth of drift; it must not re-scale the
+        // already accumulated offset.
+        assert!((second - 0.0408).abs() < 1.0e-6, "{second}");
     }
 
     #[test]
@@ -133,11 +195,13 @@ mod tests {
 
         let (hours, _) = queued_sky(&world);
         assert!((hours - 14.2).abs() < 1e-5, "{hours}");
-        let cloud_time = world
-            .get_resource::<SkyClock>()
-            .expect("sky clock")
-            .cloud_time;
-        assert!(cloud_time > 0.9, "cloud clock advanced to {cloud_time}");
+        let clock = world.get_resource::<SkyClock>().expect("sky clock");
+        assert!(
+            clock.cloud_drift[0].abs() + clock.cloud_drift[1].abs() > 0.0,
+            "cloud drift advanced to {:?}",
+            clock.cloud_drift
+        );
+        assert!(clock.cloud_phase > 0.0, "cloud phase {}", clock.cloud_phase);
     }
 
     #[test]

@@ -54,9 +54,9 @@ struct SkyParams {
     cloud_sun: f32,          // direct sun strength
     cloud_shadow: vec3<f32>, // shaded colour
     _pad3: f32,
-    // Row 15 (offset 240): cloud animation. `xy` is the drift velocity in
-    // noise cells per second, `z` the slow shape-morph rate, `w` the clock.
-    cloud_wind: vec4<f32>,
+    // Row 15 (offset 240): accumulated cloud motion. `xy` is the drift in
+    // noise cells, `z` the shape-morph phase, `w` padding.
+    cloud_motion: vec4<f32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -300,7 +300,7 @@ fn cloud_layer(
     scale: f32,
     altitude: f32,
     offset: vec2<f32>,
-    wind_time: vec4<f32>,
+    cloud_motion: vec4<f32>,
     detail: f32,
     lit_color: vec3<f32>,
     shadow_color: vec3<f32>,
@@ -322,9 +322,8 @@ fn cloud_layer(
     // noise into an aliased band along the horizon.
     const CLOUD_FAR: f32 = 120000.0;
     let travel = min(distance, CLOUD_FAR);
-    let drift = wind_time.xy * wind_time.w;
-    let phase = wind_time.z * wind_time.w;
-    let uv = (camera_position.xz + D.xz * travel) * scale + offset + drift;
+    let uv = (camera_position.xz + D.xz * travel) * scale + offset + cloud_motion.xy;
+    let phase = cloud_motion.z;
 
     // Far clouds lose their high-frequency detail before the deck reaches the
     // horizon, which hides the compression of a plane projection.

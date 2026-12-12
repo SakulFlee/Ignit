@@ -806,11 +806,10 @@ mod tests {
         w(&mut b, p.clouds.shadow_color[1]);
         w(&mut b, p.clouds.shadow_color[2]);
         w(&mut b, 0.0);
-        // Row 15: cloud wind x/y, morph rate, clock
-        let wind = p.clouds.wind_velocity();
-        w(&mut b, wind[0]);
-        w(&mut b, wind[1]);
-        w(&mut b, p.clouds.wind_speed * 0.001);
+        // Row 15: accumulated cloud drift x/y, morph phase, pad
+        w(&mut b, 0.0);
+        w(&mut b, 0.0);
+        w(&mut b, 0.0);
         w(&mut b, 0.0);
 
         assert_eq!(

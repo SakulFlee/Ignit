@@ -1677,10 +1677,13 @@ pub struct SkyClock {
     pub speed: f32,
     /// Whether time stands still.
     pub paused: bool,
-    /// Seconds of sky time accumulated while the clock is running.
+    /// Accumulated cloud drift in noise cells, world XZ.
     ///
-    /// Drives cloud drift independently of the sun speed.
-    pub cloud_time: f32,
+    /// Integrated from the layer's wind velocity while the clock runs, so
+    /// changing the wind speed does not jump the deck.
+    pub cloud_drift: [f32; 2],
+    /// Accumulated cloud shape-morph phase.
+    pub cloud_phase: f32,
 }
 
 impl Default for SkyClock {
@@ -1691,7 +1694,8 @@ impl Default for SkyClock {
             // A full day/night cycle every twenty minutes.
             speed: 0.02,
             paused: false,
-            cloud_time: 0.0,
+            cloud_drift: [0.0; 2],
+            cloud_phase: 0.0,
         }
     }
 }
@@ -1706,6 +1710,17 @@ pub struct EnvironmentDescriptorLast(
 );
 
 impl EnvironmentDescriptorLast {
+    /// Cloud layer of a generated sky, if the descriptor has one.
+    pub fn clouds(&self) -> Option<ignit_world_environment::CloudLayerParameters> {
+        match self.0.as_ref()? {
+            ignit_world_environment::WorldEnvironmentDescriptor::Generated {
+                parameters: Some(parameters),
+                ..
+            } => Some(parameters.clouds),
+            _ => None,
+        }
+    }
+
     /// Hours since midnight and sun azimuth, for a dynamic generated sky.
     pub fn dynamic_sky_time(&self) -> Option<(f32, f32)> {
         use ignit_world_environment::{SunPosition, WorldEnvironmentDescriptor};

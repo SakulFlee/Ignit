@@ -61,11 +61,12 @@ above it renders as a flat sheet, which is the intended low-end behaviour.
 
 ## Motion
 
-The deck drifts and slowly morphs while the sky clock runs. The cloud clock is
-written into the `SkyParams` uniform, the wind vector scrolls the noise
-coordinates, and the shape-morph rate follows the wind speed. `Wind speed = 0`
-freezes the deck completely; pausing the sky clock freezes it with the sun and
-stars. Setting the clock speed to zero keeps the sun fixed while the deck keeps
+The deck drifts and slowly morphs while the sky clock runs. The CPU integrates
+the layer's wind velocity into an accumulated drift and shape phase, which are
+written into the `SkyParams` uniform; changing the wind speed therefore changes
+only future motion instead of teleporting the deck. `Wind speed = 0` freezes the
+deck completely; pausing the sky clock freezes it with the sun and stars.
+Setting the clock speed to zero keeps the sun fixed while the deck keeps
 drifting.
 
 ## Cost

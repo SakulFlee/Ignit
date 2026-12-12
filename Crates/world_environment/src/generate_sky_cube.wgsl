@@ -95,7 +95,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         params.cloud_a.w,
         params.cloud_b.x,
         vec2<f32>(params.cloud_b.y, params.cloud_b.z),
-        params.cloud_wind,
+        params.cloud_motion,
         params.cloud_b.w,
         params.cloud_lit,
         params.cloud_shadow,
