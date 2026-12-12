@@ -13,6 +13,7 @@
 //! check stays stable across platforms whose `sin`/`powf` implementations
 //! round differently.
 
+use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
@@ -132,31 +133,33 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
             // is twice as wide as it is deep.
             let p = [u * 2.0, v];
 
-            // Domain-warped Voronoi network. Cell edges form veins in every
-            // direction, and the warp turns the straight polygon edges into
-            // organic curves instead of one set of parallel ripples.
-            let warp_x = fbm(p[0] * 1.8 + 11.7, p[1] * 1.8 + 4.3, 5) - 0.5;
-            let warp_y = fbm(p[0] * 1.8 + 27.1, p[1] * 1.8 + 19.9, 5) - 0.5;
-            let warp_z = fbm(p[0] * 3.5 + 3.7, p[1] * 3.5 + 15.2, 4) - 0.5;
-            let cloud = fbm(p[0] * 1.2 + 3.0, p[1] * 1.2 + 8.0, 3) - 0.5;
+            // Domain-warped flow fields at three distinct angles. Layered
+            // sheets read as marble; combining them with `max` keeps the
+            // crossings from stacking into dark bands.
+            let warp0 = fbm(p[0] * 2.6 + 11.7, p[1] * 2.6 + 4.3, 5) - 0.5;
+            let warp1 = fbm(p[0] * 2.6 + 27.1, p[1] * 2.6 + 19.9, 5) - 0.5;
+            let warp2 = fbm(p[0] * 3.7 + 3.7, p[1] * 3.7 + 15.2, 4) - 0.5;
 
-            let qx = p[0] * 4.4 + warp_x * 2.6;
-            let qy = p[1] * 4.4 + warp_y * 2.6;
-            let large = vein_edge(qx, qy, 0x51ed_270b, 0.04 + 0.03 * (warp_z + 0.5));
-            let fine = vein_edge(qx * 2.1 + 4.0, qy * 2.1 + 9.0, 0x9e37_79b9, 0.025) * 0.35;
-            let vein_amount = large.max(fine);
+            let flow_a = p[0] * 4.6 + p[1] * 1.5 + warp0 * 3.0 + warp1 * 1.2;
+            let flow_b = p[0] * 1.6 - p[1] * 4.4 + warp1 * 2.6 - warp0 * 1.0;
+            let flow_c = p[0] * 3.4 + p[1] * 3.8 + warp2 * 2.0;
+
+            let primary = vein(flow_a, 0.75);
+            let secondary = vein(flow_b * 1.2 + 1.7, 0.85);
+            let tertiary = vein(flow_c * 1.8 + 3.1, 0.95);
+            let vein_amount = primary.max(secondary * 0.55).max(tertiary * 0.28);
 
             // Mostly white stone with only a faint warm/cool drift.
             let mut color = [0.92, 0.91, 0.89];
-            color[0] += warp_x * 0.014 + cloud * 0.008;
-            color[1] += warp_y * 0.010 + cloud * 0.006;
-            color[2] += warp_z * 0.008 + cloud * 0.005;
+            color[0] += warp0 * 0.014;
+            color[1] += warp1 * 0.010;
+            color[2] += warp2 * 0.008;
 
             // Soft grey veins with a hint of warm tint. The low blend weight
             // keeps them from dominating the white base.
             let grey = [0.58, 0.59, 0.63];
             let warm = [0.64, 0.56, 0.45];
-            let gold_mix = ((warp_y * 1.1 + warp_z * 0.6) - 0.05).clamp(0.0, 0.35);
+            let gold_mix = ((warp1 * 1.1 + warp2 * 0.6) - 0.05).clamp(0.0, 0.35);
             let weight = (vein_amount * 0.30).clamp(0.0, 0.30);
 
             for channel in 0..3 {
@@ -189,45 +192,10 @@ fn encode(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Soft vein mask centred on a Voronoi cell edge.
-fn vein_edge(x: f32, y: f32, seed: u32, width: f32) -> f32 {
-    let edge = voronoi_edge(x, y, seed);
-    1.0 - smoothstep(0.0, width, edge)
-}
-
-/// Distance between the nearest and second-nearest Voronoi feature points.
-///
-/// Near zero on a cell boundary, which produces a network of irregular veins.
-fn voronoi_edge(x: f32, y: f32, seed: u32) -> f32 {
-    let xi = x.floor() as i32;
-    let yi = y.floor() as i32;
-    let xf = x - xi as f32;
-    let yf = y - yi as f32;
-    let mut nearest = f32::MAX;
-    let mut second = f32::MAX;
-
-    for oy in -1..=1 {
-        for ox in -1..=1 {
-            let cx = xi + ox;
-            let cy = yi + oy;
-            let px = ox as f32 + hash01(cx, cy, seed) - xf;
-            let py = oy as f32 + hash01(cx, cy, seed ^ 0x9e37_79b9) - yf;
-            let distance = px * px + py * py;
-            if distance < nearest {
-                second = nearest;
-                nearest = distance;
-            } else if distance < second {
-                second = distance;
-            }
-        }
-    }
-
-    second.sqrt() - nearest.sqrt()
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// `sin`-based marble sheet, sharpened so the veins stay thin.
+fn vein(value: f32, sharpness: f32) -> f32 {
+    let sheet = (value * TAU).sin().abs();
+    (1.0 - sheet).powf(sharpness * 8.0)
 }
 
 /// Four-octave value noise in `[0, 1]`.
