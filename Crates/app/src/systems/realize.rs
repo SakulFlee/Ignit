@@ -783,11 +783,9 @@ pub fn realize_environment(ecs: &mut World) {
     let applied_clouds = ecs
         .get_resource::<AppliedCloudSettings>()
         .map(|settings| *settings);
-    let (cloud_drift, cloud_phase) = ecs
+    let cloud_drift = ecs
         .get_resource::<SkyClock>()
-        .map_or(([0.0; 2], 0.0), |clock| {
-            (clock.cloud_drift, clock.cloud_phase)
-        });
+        .map_or([0.0; 2], |clock| clock.cloud_drift);
 
     // A changed CloudSettings resource re-realizes the sky with the new deck.
     // Rebuilding the IBL cubes is expensive, so this only runs when the stored
@@ -867,13 +865,7 @@ pub fn realize_environment(ecs: &mut World) {
             }
             _ => unreachable!("can_update_dynamic_sky only matches Generated"),
         };
-        existing.update_sky_parameters_with_cloud_motion(
-            &params,
-            cloud_drift,
-            cloud_phase,
-            &device,
-            &queue,
-        );
+        existing.update_sky_parameters_with_cloud_drift(&params, cloud_drift, &device, &queue);
         // Descriptor consumed.
         ecs.insert_resource(EnvironmentDescriptorResource(None));
         return;

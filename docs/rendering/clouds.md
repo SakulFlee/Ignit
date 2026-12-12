@@ -37,8 +37,8 @@ descriptor. Live edits re-realize the generated environment once the settings
 have been stable for six frames, so the skybox, the analytic diffuse cube and
 the specular reflections update together without rebuilding the IBL on every
 slider event. Animated (dynamic) skies keep using
-`update_sky_parameters_with_cloud_time` between edits; the cloud clock scrolls
-and morphs the deck while the per-frame sun animation stays cheap.
+`update_sky_parameters_with_cloud_drift` between edits; the accumulated drift
+scrolls the deck while the per-frame sun animation stays cheap.
 
 ## What the parameters mean
 
@@ -61,13 +61,14 @@ above it renders as a flat sheet, which is the intended low-end behaviour.
 
 ## Motion
 
-The deck drifts and slowly morphs while the sky clock runs. The CPU integrates
-the layer's wind velocity into an accumulated drift and shape phase, which are
-written into the `SkyParams` uniform; changing the wind speed therefore changes
-only future motion instead of teleporting the deck. `Wind speed = 0` freezes the
-deck completely; pausing the sky clock freezes it with the sun and stars.
-Setting the clock speed to zero keeps the sun fixed while the deck keeps
-drifting.
+The deck scrolls while the sky clock runs. The CPU integrates the layer's wind
+velocity into an accumulated drift and writes it into the `SkyParams` uniform;
+changing the wind speed therefore changes only future motion instead of
+teleporting the deck. The noise field itself is fixed, so cloud shapes change by
+advection as the deck passes over them rather than morphing or popping in place.
+`Wind speed = 0` freezes the deck completely; pausing the sky clock freezes it
+with the sun and stars. Setting the clock speed to zero keeps the sun fixed
+while the deck keeps drifting.
 
 ## Cost
 

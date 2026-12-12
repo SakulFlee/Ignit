@@ -26,6 +26,6 @@ struct SkyParams {
     cloud_sun: f32,    // direct sun strength
     cloud_shadow: vec3<f32>, // shaded colour
     _pad3: f32,
-    // Accumulated cloud drift (noise cells), morph phase, padding.
+    // Accumulated cloud drift (noise cells), then padding.
     cloud_motion: vec4<f32>,
 }

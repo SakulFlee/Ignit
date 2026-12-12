@@ -46,7 +46,6 @@ fn step(world: &World, accumulator: &mut f32) {
             let wind = clouds.wind_velocity();
             clock.cloud_drift[0] += wind[0] * dt;
             clock.cloud_drift[1] += wind[1] * dt;
-            clock.cloud_phase += clouds.wind_speed * 0.001 * dt;
         }
     }
 
@@ -128,7 +127,6 @@ mod tests {
             speed: 0.2,
             paused: true,
             cloud_drift: [0.0; 2],
-            cloud_phase: 0.0,
         });
 
         let mut accumulator = UPDATE_INTERVAL;
@@ -142,7 +140,6 @@ mod tests {
             clock.cloud_drift, [0.0; 2],
             "paused clock must freeze the deck"
         );
-        assert_eq!(clock.cloud_phase, 0.0);
     }
 
     #[test]
@@ -201,7 +198,6 @@ mod tests {
             "cloud drift advanced to {:?}",
             clock.cloud_drift
         );
-        assert!(clock.cloud_phase > 0.0, "cloud phase {}", clock.cloud_phase);
     }
 
     #[test]

@@ -54,8 +54,7 @@ struct SkyParams {
     cloud_sun: f32,          // direct sun strength
     cloud_shadow: vec3<f32>, // shaded colour
     _pad3: f32,
-    // Row 15 (offset 240): accumulated cloud motion. `xy` is the drift in
-    // noise cells, `z` the shape-morph phase, `w` padding.
+    // Row 15 (offset 240): accumulated cloud drift in noise cells; `zw` pad.
     cloud_motion: vec4<f32>,
 }
 
@@ -241,24 +240,24 @@ fn sky_color(
 // compared with a sample shifted toward the sun. This is the low-cost tier;
 // a raymarched volume is a separate renderer pass.
 
-fn cloud_hash(p: vec2<f32>, phase: f32) -> f32 {
-    var p3 = fract(vec3<f32>(p.x, p.y, p.x + phase) * 0.1031);
+fn cloud_hash(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
     p3 += dot(p3, vec3<f32>(p3.y, p3.z, p3.x) + 33.33);
     return fract((p3.x + p3.y) * p3.z);
 }
 
-fn cloud_value_noise(p: vec2<f32>, phase: f32) -> f32 {
+fn cloud_value_noise(p: vec2<f32>) -> f32 {
     let cell = floor(p);
     let f = p - cell;
     let u = f * f * (3.0 - 2.0 * f);
-    let a = cloud_hash(cell, phase);
-    let b = cloud_hash(cell + vec2<f32>(1.0, 0.0), phase);
-    let c = cloud_hash(cell + vec2<f32>(0.0, 1.0), phase);
-    let d = cloud_hash(cell + vec2<f32>(1.0, 1.0), phase);
+    let a = cloud_hash(cell);
+    let b = cloud_hash(cell + vec2<f32>(1.0, 0.0));
+    let c = cloud_hash(cell + vec2<f32>(0.0, 1.0));
+    let d = cloud_hash(cell + vec2<f32>(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-fn cloud_fbm(p: vec2<f32>, detail: f32, phase: f32) -> f32 {
+fn cloud_fbm(p: vec2<f32>, detail: f32) -> f32 {
     var value = 0.0;
     var amplitude = 0.5;
     var frequency = 1.0;
@@ -268,7 +267,7 @@ fn cloud_fbm(p: vec2<f32>, detail: f32, phase: f32) -> f32 {
         if (octave >= 2u) {
             weight = clamp(detail, 0.0, 1.0);
         }
-        value += cloud_value_noise(p * frequency, phase) * amplitude * weight;
+        value += cloud_value_noise(p * frequency) * amplitude * weight;
         total += amplitude * weight;
         frequency *= 2.03;
         amplitude *= 0.5;
@@ -323,14 +322,13 @@ fn cloud_layer(
     const CLOUD_FAR: f32 = 120000.0;
     let travel = min(distance, CLOUD_FAR);
     let uv = (camera_position.xz + D.xz * travel) * scale + offset + cloud_motion.xy;
-    let phase = cloud_motion.z;
 
     // Far clouds lose their high-frequency detail before the deck reaches the
     // horizon, which hides the compression of a plane projection.
     let detail_fade = 1.0 - smoothstep(CLOUD_FAR * 0.15, CLOUD_FAR * 0.55, distance);
     let local_detail = clamp(detail, 0.0, 1.0) * detail_fade;
 
-    let base = cloud_fbm(uv, local_detail, phase);
+    let base = cloud_fbm(uv, local_detail);
     let threshold = 1.0 - clamp(coverage, 0.0, 1.0);
     let edge = max(softness, 1.0e-3);
     var mask = smoothstep(threshold, min(threshold + edge, 1.0), base);
@@ -351,7 +349,7 @@ fn cloud_layer(
     if (sun_length > 1.0e-4) {
         sun_step = sun_xz / sun_length;
     }
-    let toward_sun = cloud_fbm(uv + sun_step * 0.35, local_detail, phase);
+    let toward_sun = cloud_fbm(uv + sun_step * 0.35, local_detail);
     let shading = clamp(0.5 + (base - toward_sun) * 2.5, 0.0, 1.0);
 
     let day = smoothstep(-0.12, 0.25, sun_direction.y);

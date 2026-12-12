@@ -1132,8 +1132,8 @@ impl WorldEnvironment {
     /// moving sun/moon are evaluated analytically in the PBR shaders, so no
     /// full-size cube or mip level is rewritten while the sky clock runs.
     ///
-    /// The cloud deck is kept at its baked phase. Use
-    /// [`Self::update_sky_parameters_with_cloud_motion`] to drift it.
+    /// The cloud deck is kept still. Use
+    /// [`Self::update_sky_parameters_with_cloud_drift`] to scroll it.
     ///
     /// Only valid for environments created from
     /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
@@ -1143,23 +1143,21 @@ impl WorldEnvironment {
         device: &Device,
         queue: &Queue,
     ) {
-        self.update_sky_parameters_with_cloud_motion(params, [0.0; 2], 0.0, device, queue);
+        self.update_sky_parameters_with_cloud_drift(params, [0.0; 2], device, queue);
     }
 
-    /// In-place update of a generated dynamic sky with an animated cloud deck.
+    /// In-place update of a generated dynamic sky with a scrolling cloud deck.
     ///
-    /// `cloud_drift` is the accumulated noise-space drift in world XZ and
-    /// `cloud_phase` the accumulated shape-morph phase. The caller integrates
-    /// them from the layer's wind velocity, so changing the wind speed does not
-    /// jump the deck. Zero drift and phase freeze it.
+    /// `cloud_drift` is the accumulated noise-space drift in world XZ. The
+    /// caller integrates it from the layer's wind velocity, so changing the
+    /// wind speed does not jump the deck. Zero drift freezes it.
     ///
     /// Only valid for environments created from
     /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
-    pub fn update_sky_parameters_with_cloud_motion(
+    pub fn update_sky_parameters_with_cloud_drift(
         &self,
         params: &GeneratedSkyParameters,
         cloud_drift: [f32; 2],
-        cloud_phase: f32,
         device: &Device,
         queue: &Queue,
     ) {
@@ -1173,12 +1171,7 @@ impl WorldEnvironment {
         queue.write_buffer(
             &state.params_buffer,
             0,
-            &Self::make_sky_parameters_data_with_cloud_motion(
-                params,
-                1.0,
-                cloud_drift,
-                cloud_phase,
-            ),
+            &Self::make_sky_parameters_data_with_cloud_drift(params, 1.0, cloud_drift),
         );
 
         let workgroup_size = 8u32;
@@ -1613,21 +1606,20 @@ impl WorldEnvironment {
     ///
     /// `environment_mode` is `1` for dynamic generated skies, whose specular
     /// cube holds only the static star field. The cloud clock is baked at
-    /// phase zero; use [`Self::make_sky_parameters_data_with_cloud_motion`] for
-    /// an animated deck.
+    /// still; use [`Self::make_sky_parameters_data_with_cloud_drift`] for a
+    /// moving deck.
     pub(crate) fn make_sky_parameters_data_with_mode(
         params: &GeneratedSkyParameters,
         environment_mode: f32,
     ) -> Vec<u8> {
-        Self::make_sky_parameters_data_with_cloud_motion(params, environment_mode, [0.0; 2], 0.0)
+        Self::make_sky_parameters_data_with_cloud_drift(params, environment_mode, [0.0; 2])
     }
 
-    /// Serializes [`GeneratedSkyParameters`] with an animated cloud deck.
-    pub(crate) fn make_sky_parameters_data_with_cloud_motion(
+    /// Serializes [`GeneratedSkyParameters`] with a scrolling cloud deck.
+    pub(crate) fn make_sky_parameters_data_with_cloud_drift(
         params: &GeneratedSkyParameters,
         environment_mode: f32,
         cloud_drift: [f32; 2],
-        cloud_phase: f32,
     ) -> Vec<u8> {
         let mut data = Vec::with_capacity(256);
 
@@ -1690,10 +1682,10 @@ impl WorldEnvironment {
         wf(&mut data, params.clouds.shadow_color[1]);
         wf(&mut data, params.clouds.shadow_color[2]);
         wf(&mut data, 0.0);
-        // Row 15: cloud drift x/y (noise cells), morph phase, pad
+        // Row 15: cloud drift x/y (noise cells) + padding
         wf(&mut data, cloud_drift[0]);
         wf(&mut data, cloud_drift[1]);
-        wf(&mut data, cloud_phase);
+        wf(&mut data, 0.0);
         wf(&mut data, 0.0);
 
         data

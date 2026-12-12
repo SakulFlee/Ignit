@@ -1968,7 +1968,6 @@ mod tests {
             speed: 0.1,
             paused: true,
             cloud_drift: [0.0; 2],
-            cloud_phase: 0.0,
         });
         world.insert_resource(ShadowSettings {
             pcf: ShadowPcf::Four,

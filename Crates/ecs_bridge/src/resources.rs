@@ -1682,8 +1682,6 @@ pub struct SkyClock {
     /// Integrated from the layer's wind velocity while the clock runs, so
     /// changing the wind speed does not jump the deck.
     pub cloud_drift: [f32; 2],
-    /// Accumulated cloud shape-morph phase.
-    pub cloud_phase: f32,
 }
 
 impl Default for SkyClock {
@@ -1695,7 +1693,6 @@ impl Default for SkyClock {
             speed: 0.02,
             paused: false,
             cloud_drift: [0.0; 2],
-            cloud_phase: 0.0,
         }
     }
 }
