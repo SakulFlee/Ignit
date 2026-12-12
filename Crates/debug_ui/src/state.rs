@@ -237,6 +237,8 @@ pub enum DebugMessage {
     SetCloudDetail(f32),
     /// Set the direct sun strength on the deck.
     SetCloudSunStrength(f32),
+    /// Switch a generated sky between static (baked) and dynamic (animated).
+    SetSkyDynamic(bool),
 }
 
 /// The shortest selectable graph history window, in seconds.
@@ -814,6 +816,7 @@ impl DebugUiState {
             | DebugMessage::SetCloudAltitude(_)
             | DebugMessage::SetCloudDetail(_)
             | DebugMessage::SetCloudSunStrength(_)
+            | DebugMessage::SetSkyDynamic(_)
             | DebugMessage::SetAnimationPlaying { .. }
             | DebugMessage::SetAnimationLooping { .. }
             | DebugMessage::SetAnimationSpeed { .. }

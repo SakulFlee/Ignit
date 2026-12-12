@@ -27,13 +27,13 @@ ignit_material_shader = { path = "../material_shader", version = "1.6.3" }
 ignit_renderer = { path = "../renderer", version = "1.6.3" }
 ignit_ui = { path = "../ui", version = "1.6.3" }
 ignit_ui_render = { path = "../ui_render", version = "1.6.3" }
+ignit_world_environment = { path = "../world_environment", version = "1.6.3" }
 
 [dev-dependencies]
 ignit_animation = { path = "../animation", version = "1.6.3" }
 ignit_math = { path = "../math", version = "1.6.3" }
 ignit_mesh = { path = "../mesh", version = "1.6.3" }
 ignit_ui_text = { path = "../ui_text", version = "1.6.3" }
-ignit_world_environment = { path = "../world_environment", version = "1.6.3" }
 
 [lints]
 workspace = true

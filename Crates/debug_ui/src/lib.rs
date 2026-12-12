@@ -30,11 +30,12 @@ use ignit_debug_render::DebugToggleState;
 use ignit_ecs::{ComponentAccess, Entity, Res, ResMut, System, World};
 use ignit_ecs_bridge::{
     ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CloudSettings,
-    CursorGrabState, DebugSelectedEntity, EngineEvent, EngineEvents, InputModifiers, InputSnapshot,
-    PerformanceLogConfig, ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig,
-    VolumetricSettings,
+    CursorGrabState, DebugSelectedEntity, EngineEvent, EngineEvents, EnvironmentDescriptorLast,
+    EnvironmentDescriptorResource, InputModifiers, InputSnapshot, PerformanceLogConfig,
+    ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig, VolumetricSettings,
 };
 use ignit_ui::{UiDockState, UiId};
+use ignit_world_environment::WorldEnvironmentDescriptor;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::panels::edit;
@@ -677,6 +678,35 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         }
         DebugMessage::SetVolumetricQuality(quality) => {
             update_volumetrics(world, |settings| settings.quality = quality);
+            return;
+        }
+        DebugMessage::SetSkyDynamic(dynamic) => {
+            let Some(last) = world
+                .get_resource::<EnvironmentDescriptorLast>()
+                .and_then(|last| last.0.clone())
+            else {
+                return;
+            };
+            let WorldEnvironmentDescriptor::Generated {
+                cube_face_size,
+                sampling_type,
+                custom_specular_mip_level_count,
+                parameters,
+                ..
+            } = last
+            else {
+                return;
+            };
+            let descriptor = WorldEnvironmentDescriptor::Generated {
+                cube_face_size,
+                sampling_type,
+                custom_specular_mip_level_count,
+                parameters,
+                dynamic,
+            };
+            world.insert_resource(EnvironmentDescriptorLast(Some(descriptor.clone())));
+            world.insert_resource(EnvironmentDescriptorResource(Some(descriptor)));
+            mark_debug_dirty(world);
             return;
         }
         DebugMessage::SetCloudMode(mode) => {

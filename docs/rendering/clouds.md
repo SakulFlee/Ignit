@@ -16,8 +16,8 @@ from the diffuse cube always describe the same weather.
 
 This is the low-cost tier: a plane-projected 2D fBm deck with a cheap
 self-shadow approximation. A raymarched cloud volume with thickness, temporal
-reprojection and cloud shadows is a separate future renderer pass, not part of
-the sky shader.
+reprojection and cloud shadows is a planned but separate renderer pass, not
+part of the sky shader.
 
 ## Enabling it
 
