@@ -437,6 +437,16 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
             update_render_settings(world, |settings| settings.deferred_enabled = enabled);
             return;
         }
+        DebugMessage::SetReflectionsEnabled(enabled) => {
+            update_render_settings(world, |settings| settings.reflections_enabled = enabled);
+            return;
+        }
+        DebugMessage::SetReflectionIntensity(intensity) => {
+            update_render_settings(world, |settings| {
+                settings.reflection_intensity = intensity.max(0.0)
+            });
+            return;
+        }
         DebugMessage::SetDither(enabled) => {
             update_render_settings(world, |settings| settings.dither = enabled);
             return;

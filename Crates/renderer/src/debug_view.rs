@@ -51,6 +51,7 @@ pub enum DebugView {
     Bloom,
     Glare,
     Volumetrics,
+    Reflections,
     ShadowMap,
     PointShadowMap,
     TaaColor,
@@ -137,7 +138,7 @@ impl Default for DebugChannels {
 
 impl DebugView {
     /// Every selectable value, including [`Self::Off`].
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Off,
         Self::SceneColor,
         Self::Depth,
@@ -149,6 +150,7 @@ impl DebugView {
         Self::Bloom,
         Self::Glare,
         Self::Volumetrics,
+        Self::Reflections,
         Self::ShadowMap,
         Self::PointShadowMap,
         Self::TaaColor,
@@ -159,7 +161,7 @@ impl DebugView {
     ];
 
     /// Stages drawn in the pipeline overview, in tile order.
-    pub const TILES: [Self; 17] = [
+    pub const TILES: [Self; 18] = [
         Self::SceneColor,
         Self::Depth,
         Self::GbufferAlbedo,
@@ -170,6 +172,7 @@ impl DebugView {
         Self::Bloom,
         Self::Glare,
         Self::Volumetrics,
+        Self::Reflections,
         Self::ShadowMap,
         Self::PointShadowMap,
         Self::TaaColor,
@@ -192,6 +195,7 @@ impl DebugView {
             Self::Bloom => "Bloom",
             Self::Glare => "Light glare",
             Self::Volumetrics => "Volumetrics",
+            Self::Reflections => "Reflection coverage",
             Self::ShadowMap => "Shadow map",
             Self::PointShadowMap => "Point shadow map",
             Self::TaaColor => "TAA color",
@@ -289,6 +293,7 @@ impl DebugView {
         match self {
             Self::GbufferNormal => 1,
             Self::GbufferMaterial => 2,
+            Self::Reflections => 4,
             _ => 0,
         }
     }

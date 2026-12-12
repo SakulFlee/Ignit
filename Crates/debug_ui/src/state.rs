@@ -129,6 +129,10 @@ pub enum DebugMessage {
     SetBloomEnabled(bool),
     /// Enable or disable deferred lighting for opaque models.
     SetDeferredEnabled(bool),
+    /// Enable or disable screen-space reflections.
+    SetReflectionsEnabled(bool),
+    /// Set the screen-space reflection intensity.
+    SetReflectionIntensity(f32),
     /// Enable or disable the sub-LSB output dither in the tonemap.
     SetDither(bool),
     /// Enable or disable periodic FPS/timing/cache logging.
@@ -740,6 +744,8 @@ impl DebugUiState {
             | DebugMessage::SetExposure(_)
             | DebugMessage::SetBloomEnabled(_)
             | DebugMessage::SetDeferredEnabled(_)
+            | DebugMessage::SetReflectionsEnabled(_)
+            | DebugMessage::SetReflectionIntensity(_)
             | DebugMessage::SetDither(_)
             | DebugMessage::SetPerformanceLogging(_)
             | DebugMessage::SetPerformanceCsv(_)

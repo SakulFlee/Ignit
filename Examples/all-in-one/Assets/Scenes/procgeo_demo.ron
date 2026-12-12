@@ -1,12 +1,14 @@
 SceneBuilder(
     entities: [
         // ── Shared hallway between the original and mirrored room rows ──
-        Entity(label: Some("Hall Floor"), shape: Plane(size: (60.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (5.0, 0.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        // One floor spans both room rows and the hallway. The rooms no longer
+        // own individual floor planes, which keeps the planar reflector to a
+        // single mesh and makes the whole gallery read as one marble surface.
+        Entity(label: Some("Gallery Floor"), shape: Plane(size: (60.0, 30.0), subdivisions: 2), material: "marble", transform: Transform(position: (5.0, 0.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Hall End Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-25.0, 5.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Hall End Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 4: Metallic Shape Gallery (x: -25 to -15) ──
-        Entity(label: Some("R4 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (-20.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R4 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (-20.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R4 Left"),  shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-25.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R4 Right / R3 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-15.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
@@ -23,7 +25,6 @@ SceneBuilder(
         Entity(label: Some("R4 Plane"),    shape: Plane(size: (1.0, 1.0), subdivisions: 2), material: "platinum", transform: Transform(position: (-17.6, 1.5, -1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 3: Matte Shape Gallery (x: -15 to -5) ──
-        Entity(label: Some("R3 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (-10.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R3 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (-10.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R3 Right / R1 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-5.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
@@ -39,7 +40,6 @@ SceneBuilder(
         Entity(label: Some("R3 Plane"),    shape: Plane(size: (1.0, 1.0), subdivisions: 2), material: "r3_lime", transform: Transform(position: (-7.6, 1.5, -1.8), rotation: (0.7071, 0.7071, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 1: Object Showcase (x: -5 to 5) ──
-        Entity(label: Some("R1 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (0.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R1 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (0.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R1 Right / R2 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (5.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
@@ -73,7 +73,6 @@ SceneBuilder(
         Entity(label: Some("R6 Pane Blue"),  shape: Cube(size: (2.2, 2.0, 0.06)), material: "pane_blue",  transform: Transform(position: (-19.2, 1.2, 18.55), rotation: (0.9659, 0.0, -0.2588, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 2: Helmet Gallery (x: 5 to 15) ──
-        Entity(label: Some("R2 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (10.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R2 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (10.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R2 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (15.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
@@ -81,28 +80,29 @@ SceneBuilder(
         Entity(label: Some("Pedestal"), shape: Cylinder(radius: 0.5, height: 1.5, segments: 24), material: "pedestal", transform: Transform(position: (10.0, 0.75, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 5: Helmet Showcase (x: 15 to 25) ──
-        Entity(label: Some("R5 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (20.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R5 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (20.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R5 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (25.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R5 Pedestal"), shape: Cylinder(radius: 0.5, height: 1.5, segments: 24), material: "pedestal", transform: Transform(position: (20.0, 0.75, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 11: Empty Room (first row, x: 25 to 35) ──
-        // The gallery now extends one cell past R5. This plain room closes the
-        // first-row end of the hallway instead of leaving an open, floorless
-        // gap beside the physics gallery.
-        Entity(label: Some("R11 Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (30.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        // The gallery extends one cell past R5. This plain room closes the
+        // first-row end of the hallway instead of leaving an open gap beside
+        // the physics gallery.
         Entity(label: Some("R11 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (30.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R11 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Physics gallery (second row, x: 25 to 35) ──
         // A fresh room beyond R10; the shells are authored directly in the
         // second row so the mirroring pass does not duplicate them.
-        Entity(label: Some("Physics Floor"), shape: Plane(size: (10.0, 10.0), subdivisions: 2), material: "wall", transform: Transform(position: (30.0, 0.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Physics Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (30.0, 5.0, 25.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Physics Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
     ],
     materials: {
         "wall":       Color(albedo: (0.7, 0.7, 0.72, 1.0), metallic: 0.0, roughness: 0.95),
+        // Highly polished marble for the single gallery floor. The low
+        // roughness and metallic sheen make reflections obvious while keeping
+        // the stone's warm grey colour.
+        "marble":     Color(albedo: (0.82, 0.81, 0.78, 1.0), metallic: 0.6, roughness: 0.04),
         "pedestal":   Color(albedo: (0.6, 0.6, 0.65, 1.0), metallic: 0.0, roughness: 0.85),
         "stair_light": Color(albedo: (0.95, 0.95, 0.95, 1.0), metallic: 0.0, roughness: 0.55),
         "stair_dark":  Color(albedo: (0.04, 0.04, 0.05, 1.0), metallic: 0.0, roughness: 0.55),

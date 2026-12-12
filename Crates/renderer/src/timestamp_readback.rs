@@ -11,7 +11,7 @@
 //! keeps a counter reset or a mismatched begin/end pair out of the timings.
 
 /// Number of timestamp queries recorded per frame.
-pub(crate) const TS_COUNT: u32 = 14;
+pub(crate) const TS_COUNT: u32 = 15;
 
 /// Number of staging buffers available for in-flight readbacks.
 pub(crate) const STAGING_SLOTS: usize = 4;

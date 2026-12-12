@@ -85,6 +85,15 @@ pub struct RenderSettings {
     pub contrast: f32,
     /// Use deferred lighting for opaque PBR models.
     pub deferred_enabled: bool,
+    /// Use reflections for deferred opaque surfaces.
+    ///
+    /// Only deferred pixels participate. PBR roughness and Fresnel decide how
+    /// strong the reflection is, so polished metals and low-roughness
+    /// dielectrics reflect while matte surfaces keep their IBL response. This
+    /// also gates the optional planar mirror pass.
+    pub reflections_enabled: bool,
+    /// Scale factor for the reflected contribution.
+    pub reflection_intensity: f32,
     /// Add a sub-LSB output dither to the tonemap so smooth gradients do not
     /// band at 8-bit.
     pub dither: bool,
@@ -127,6 +136,8 @@ impl Default for RenderSettings {
             light_glare: false,
             contrast: 1.0,
             deferred_enabled: true,
+            reflections_enabled: false,
+            reflection_intensity: 1.0,
             dither: true,
             glare_stars: true,
             glare_star_arms: 8,

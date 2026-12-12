@@ -663,6 +663,7 @@ fn stage_available(world: &World, settings: &RenderSettings, stage: DebugView) -
             settings.bloom_enabled && settings.bloom_intensity > 0.0 && settings.light_glare
         }
         DebugView::Volumetrics => volumetrics_enabled(world),
+        DebugView::Reflections => settings.reflections_enabled,
         DebugView::ShadowMap => world
             .get_resource::<ShadowLayerCount>()
             .is_some_and(|count| count.0 > 0),
@@ -687,6 +688,7 @@ fn gpu_stage_index(stage: DebugView) -> Option<usize> {
         DebugView::LightGrid => Some(STAGE_GPU_LIGHT_CULLING),
         DebugView::Bloom | DebugView::Glare => None,
         DebugView::Volumetrics => Some(STAGE_GPU_VOLUMETRICS),
+        DebugView::Reflections => Some(STAGE_GPU_SCENE_TOTAL),
         DebugView::ShadowMap | DebugView::PointShadowMap => Some(STAGE_GPU_SHADOW),
         DebugView::TaaColor | DebugView::TaaHistory => Some(STAGE_GPU_AA),
         DebugView::SmaaEdges | DebugView::SmaaBlend | DebugView::FxaaInput => Some(STAGE_GPU_AA),

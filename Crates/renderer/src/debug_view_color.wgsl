@@ -114,6 +114,9 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     } else if (params.mode == 2u) {
         // Present roughness and metallic as separable luminance channels.
         value = vec4<f32>(value.b, value.a, 0.0, 1.0);
+    } else if (params.mode == 4u) {
+        // Reflection coverage stores the weight in alpha.
+        value = vec4<f32>(vec3<f32>(value.a), 1.0);
     } else if (params.exposure > 0.0) {
         value = vec4<f32>(1.0 - exp(-value.rgb * params.exposure), 1.0);
     }

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
-use cgmath::{InnerSpace, Matrix4, Point3, Vector2};
+use cgmath::{InnerSpace, Matrix4, Point3, Vector2, Vector3};
 use wgpu::{
     BindGroup, BindGroupEntry, Color, CommandEncoder, CommandEncoderDescriptor, CompareFunction,
     Device, Features, FilterMode, IndexFormat, LoadOp, Operations, Queue,
@@ -24,6 +24,7 @@ use crate::debug_view::{DebugChannels, DebugTile, DebugTileSource, DebugView, De
 use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
+use crate::reflection::{ReflectionParams, ReflectionRenderer};
 use crate::scene::RenderScene;
 use crate::smaa::{SmaaQuality, SmaaTarget};
 use crate::taa::TaaTarget;
@@ -88,10 +89,13 @@ enum ScenePass {
     Compute,
     Shadow,
     PrepareWorld,
+    PlanarReflection,
     Sky,
     Gbuffer,
     LightCulling,
     DeferredLighting,
+    Reflections,
+    ReflectionComposite,
     ClearDepth,
     Models,
     Transparent,
@@ -156,6 +160,10 @@ const RES_VOLUMETRIC: ResourceId = ResourceId::new(10);
 const RES_BLOOM: ResourceId = ResourceId::new(11);
 const RES_GLARE: ResourceId = ResourceId::new(12);
 const RES_TAA: ResourceId = ResourceId::new(13);
+const RES_REFLECTION_RAW: ResourceId = ResourceId::new(14);
+const RES_SCENE_COLOR_COMPOSITE: ResourceId = ResourceId::new(15);
+const RES_PLANAR_REFLECTION: ResourceId = ResourceId::new(16);
+const RES_ENVIRONMENT_SPECULAR: ResourceId = ResourceId::new(17);
 
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
@@ -189,6 +197,8 @@ fn add_scene_passes(
     has_volumetrics: bool,
     has_bloom: bool,
     has_glare: bool,
+    has_reflections: bool,
+    has_planar: bool,
 ) {
     graph.add_pass(ScenePass::Shadow, "shadow", &[], &[RES_SHADOW_MAPS]);
     graph.add_pass(
@@ -197,6 +207,14 @@ fn add_scene_passes(
         &[RES_SHADOW_MAPS],
         &[RES_WORLD],
     );
+    if has_planar {
+        graph.add_pass(
+            ScenePass::PlanarReflection,
+            "planar-reflection",
+            &[RES_SHADOW_MAPS, RES_WORLD],
+            &[RES_PLANAR_REFLECTION],
+        );
+    }
     graph.add_pass(
         ScenePass::Sky,
         "sky",
@@ -227,10 +245,46 @@ fn add_scene_passes(
                 RES_WORLD,
                 RES_LIGHT_GRID,
             ],
-            &[RES_SCENE_COLOR],
+            &[RES_SCENE_COLOR, RES_ENVIRONMENT_SPECULAR],
         );
     } else {
         graph.add_pass(ScenePass::ClearDepth, "clear-depth", &[], &[RES_DEPTH]);
+    }
+
+    // Reflections need the deferred G-buffer, so they only run on the deferred
+    // path. The composite writes a separate HDR target that the remaining
+    // passes consume, which keeps scene color readable while it is sampled and
+    // avoids relying on signed blending into an unsigned HDR format.
+    let has_reflections = has_reflections && has_deferred;
+    let color_resource = if has_reflections {
+        RES_SCENE_COLOR_COMPOSITE
+    } else {
+        RES_SCENE_COLOR
+    };
+
+    if has_reflections {
+        let mut reflection_inputs = vec![
+            RES_SCENE_COLOR,
+            RES_DEPTH,
+            RES_GBUFFER,
+            RES_WORLD,
+            RES_ENVIRONMENT_SPECULAR,
+        ];
+        if has_planar {
+            reflection_inputs.push(RES_PLANAR_REFLECTION);
+        }
+        graph.add_pass(
+            ScenePass::Reflections,
+            "reflections",
+            &reflection_inputs,
+            &[RES_REFLECTION_RAW],
+        );
+        graph.add_pass(
+            ScenePass::ReflectionComposite,
+            "reflection-composite",
+            &[RES_REFLECTION_RAW, RES_SCENE_COLOR, RES_DEPTH],
+            &[RES_SCENE_COLOR_COMPOSITE],
+        );
     }
 
     if has_forward_opaque {
@@ -238,7 +292,7 @@ fn add_scene_passes(
             ScenePass::Models,
             "models",
             &[RES_DEPTH, RES_SHADOW_MAPS, RES_ENVIRONMENT, RES_WORLD],
-            &[RES_SCENE_COLOR, RES_DEPTH],
+            &[color_resource, RES_DEPTH],
         );
     }
 
@@ -247,18 +301,18 @@ fn add_scene_passes(
             ScenePass::Transparent,
             "transparent",
             &[
-                RES_SCENE_COLOR,
+                color_resource,
                 RES_DEPTH,
                 RES_SHADOW_MAPS,
                 RES_ENVIRONMENT,
                 RES_WORLD,
             ],
-            &[RES_SCENE_COLOR],
+            &[color_resource],
         );
     }
 
     if has_bloom {
-        graph.add_pass(ScenePass::Bloom, "bloom", &[RES_SCENE_COLOR], &[RES_BLOOM]);
+        graph.add_pass(ScenePass::Bloom, "bloom", &[color_resource], &[RES_BLOOM]);
     }
 
     if has_glare {
@@ -281,7 +335,7 @@ fn add_scene_passes(
         graph.add_pass(
             ScenePass::Taa,
             "taa",
-            &[RES_SCENE_COLOR, RES_DEPTH],
+            &[color_resource, RES_DEPTH],
             &[RES_TAA],
         );
     }
@@ -293,7 +347,7 @@ fn add_scene_passes(
     let tonemap_color = match anti_aliasing {
         // TAA resolves into its own history texture before tonemapping.
         AntiAliasing::Taa => RES_TAA,
-        AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => RES_SCENE_COLOR,
+        AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => color_resource,
     };
     let mut tonemap_inputs = vec![tonemap_color, RES_DEPTH];
     if has_volumetrics {
@@ -388,6 +442,49 @@ fn clear_camera_jitter(scene: &RenderScene, fallback: &mut Camera, queue: &Queue
     } else {
         fallback.clear_view_projection_jitter(queue);
     }
+}
+
+/// Reflection matrix for the plane `normal · x + d = 0`.
+///
+/// A point on the plane is fixed; the normal direction is negated. The matrix
+/// is symmetric, which also lets the shader's world-position reconstruction keep
+/// working with the mirrored view.
+fn reflection_matrix(point: Vector3<f32>, normal: Vector3<f32>) -> Matrix4<f32> {
+    let n = normal.normalize();
+    let d = -n.dot(point);
+    let (xx, yy, zz) = (n.x * n.x, n.y * n.y, n.z * n.z);
+    let (xy, xz, yz) = (n.x * n.y, n.x * n.z, n.y * n.z);
+
+    // cgmath fills matrices column by column.
+    Matrix4::new(
+        1.0 - 2.0 * xx,
+        -2.0 * xy,
+        -2.0 * xz,
+        0.0,
+        -2.0 * xy,
+        1.0 - 2.0 * yy,
+        -2.0 * yz,
+        0.0,
+        -2.0 * xz,
+        -2.0 * yz,
+        1.0 - 2.0 * zz,
+        0.0,
+        -2.0 * n.x * d,
+        -2.0 * n.y * d,
+        -2.0 * n.z * d,
+        1.0,
+    )
+}
+
+/// Negates clip-space X.
+///
+/// Mirroring the camera reverses triangle winding. Flipping clip-space X
+/// restores it so material cull modes stay valid; the trace shader mirrors the
+/// sampled coordinate to compensate.
+fn clip_x_flip() -> Matrix4<f32> {
+    Matrix4::new(
+        -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    )
 }
 
 /// CPU time spent recording and submitting the scene.
@@ -738,10 +835,16 @@ pub struct Renderer {
     deferred_lighting: DeferredLighting,
     light_culling: LightCulling,
     volumetric: VolumetricRenderer,
+    reflection: ReflectionRenderer,
     deferred_enabled: bool,
+    reflections_enabled: bool,
+    reflection_intensity: f32,
+    /// Mirrored camera uniform used by the planar reflection pass.
+    planar_camera: Camera,
     shadow_renderer: Option<ShadowRenderer>,
     fallbacks: RendererFallbacks,
     world_bind_group_cache: Option<CachedWorldBindGroup>,
+    planar_world_bind_group_cache: Option<CachedWorldBindGroup>,
     timestamp_query_set: Option<wgpu::QuerySet>,
     timestamp_resolve_buffer: wgpu::Buffer,
     timestamp_staging_bufs: [TimestampReadback; STAGING_SLOTS],
@@ -1040,6 +1143,24 @@ impl Renderer {
         self.deferred_enabled
     }
 
+    /// Enable screen-space reflections for deferred opaque surfaces.
+    ///
+    /// Reflections need the deferred G-buffer, so forward-only frames ignore
+    /// the toggle. `intensity` scales the reflection contribution; `1.0`
+    /// replaces the environment reflection completely where a ray hits.
+    pub fn set_reflections(&mut self, enabled: bool, intensity: f32) {
+        self.reflections_enabled = enabled;
+        self.reflection_intensity = intensity.max(0.0);
+        if !enabled {
+            self.reflection.clear_cache();
+            self.planar_world_bind_group_cache = None;
+        }
+    }
+
+    pub fn reflections(&self) -> (bool, f32) {
+        (self.reflections_enabled, self.reflection_intensity)
+    }
+
     /// Human-readable frame-graph dump for debug overlays and logs.
     pub fn render_graph_debug_dump(&self) -> String {
         self.render_graph.debug_dump()
@@ -1052,10 +1173,11 @@ impl Renderer {
 }
 
 // 0=shadow start, 1=after shadow, 2=after sky, 3=after G-buffer,
-// 4=after light culling, 5=after deferred lighting, 6=after forward models,
-// 7=after the transparent pass, 8=after volumetric inject, 9=after volumetric
-// accumulate, 10=after volumetric integrate, 11=after volumetric composite
-// (folded into tonemap), 12=after tonemap, 13=after AA.
+// 4=after light culling, 5=after deferred lighting, 6=after reflections,
+// 7=after forward models, 8=after the transparent pass, 9=after volumetric
+// inject, 10=after volumetric accumulate, 11=after volumetric integrate,
+// 12=after volumetric composite (folded into tonemap), 13=after tonemap,
+// 14=after AA.
 //
 // Every index is written once per frame by `TimestampWrites`, even when the
 // pass that owns it is skipped.
@@ -1120,6 +1242,14 @@ impl Renderer {
             &fallbacks.world_bind_group_layout,
         );
         let volumetric = VolumetricRenderer::new(device, queue, &fallbacks.world_bind_group_layout);
+        let reflection = ReflectionRenderer::new(
+            device,
+            scene_color_format,
+            &fallbacks.world_bind_group_layout,
+        );
+        // The planar pass mirrors this camera across the reflector plane every
+        // frame; the initial descriptor only allocates the uniform buffer.
+        let planar_camera = Camera::from_descriptor(CameraDescriptor::default(), device, queue);
 
         Self {
             surface_texture_format,
@@ -1163,10 +1293,15 @@ impl Renderer {
             deferred_lighting,
             light_culling,
             volumetric,
+            reflection,
             deferred_enabled: true,
+            reflections_enabled: false,
+            reflection_intensity: 1.0,
+            planar_camera,
             shadow_renderer: None,
             fallbacks,
             world_bind_group_cache: None,
+            planar_world_bind_group_cache: None,
             timestamp_query_set,
             timestamp_resolve_buffer,
             timestamp_staging_bufs,
@@ -1193,6 +1328,7 @@ impl Renderer {
     ) {
         self.shadow_renderer = Some(ShadowRenderer::new(device, queue, max_slots, resolution));
         self.world_bind_group_cache = None;
+        self.planar_world_bind_group_cache = None;
     }
 
     pub fn shadow_renderer(&self) -> Option<&ShadowRenderer> {
@@ -1313,14 +1449,7 @@ impl Renderer {
             .unwrap_or_else(|| self.fallbacks.camera.camera_buffer())
     }
 
-    fn world_bind_group_key(&self, scene: &RenderScene) -> WorldBindGroupKey {
-        let camera = scene
-            .camera
-            .as_ref()
-            .map(|camera| camera.source_id())
-            .unwrap_or_else(|| {
-                self.fallbacks.camera.camera_buffer() as *const wgpu::Buffer as usize
-            });
+    fn world_bind_group_key(&self, scene: &RenderScene, camera: usize) -> WorldBindGroupKey {
         let light_buffer = scene
             .light_buffer
             .as_ref()
@@ -1357,22 +1486,23 @@ impl Renderer {
         device: &Device,
         queue: &Queue,
     ) -> BindGroup {
-        // The light count changes independently of the light buffer identity.
-        let light_count_bytes: [u8; 16] = {
-            let mut data = [0u8; 16];
-            data[..4].copy_from_slice(&scene.light_count.to_le_bytes());
-            data
-        };
-        queue.write_buffer(&self.fallbacks.light_count, 0, &light_count_bytes);
+        self.write_light_count(scene, queue);
 
-        let key = self.world_bind_group_key(scene);
+        let camera = scene
+            .camera
+            .as_ref()
+            .map(|camera| camera.source_id())
+            .unwrap_or_else(|| {
+                self.fallbacks.camera.camera_buffer() as *const wgpu::Buffer as usize
+            });
+        let key = self.world_bind_group_key(scene, camera);
         if let Some(cached) = &self.world_bind_group_cache
             && cached.key == key
         {
             return cached.bind_group.clone();
         }
 
-        let bind_group = self.create_world_bind_group(scene, device);
+        let bind_group = self.create_world_bind_group(scene, self.camera_buffer(scene), device);
         self.world_bind_group_cache = Some(CachedWorldBindGroup {
             key,
             bind_group: bind_group.clone(),
@@ -1383,8 +1513,45 @@ impl Renderer {
         bind_group
     }
 
-    fn create_world_bind_group(&self, scene: &RenderScene, device: &Device) -> BindGroup {
-        let camera_buffer = self.camera_buffer(scene);
+    /// The world bind group for the mirrored planar camera.
+    ///
+    /// Runs after `PrepareWorld`, so the light count is already current. The
+    /// mirror camera buffer is owned by the renderer, so the cached group stays
+    /// valid until the light environment or shadow textures change.
+    fn planar_world_bind_group(&mut self, scene: &RenderScene, device: &Device) -> BindGroup {
+        let camera = self.planar_camera.camera_buffer() as *const wgpu::Buffer as usize;
+        let key = self.world_bind_group_key(scene, camera);
+        if let Some(cached) = &self.planar_world_bind_group_cache
+            && cached.key == key
+        {
+            return cached.bind_group.clone();
+        }
+
+        let bind_group =
+            self.create_world_bind_group(scene, self.planar_camera.camera_buffer(), device);
+        self.planar_world_bind_group_cache = Some(CachedWorldBindGroup {
+            key,
+            bind_group: bind_group.clone(),
+            _camera_source: None,
+            _light_buffer: scene.light_buffer.clone(),
+            _environment: scene.environment.clone(),
+        });
+        bind_group
+    }
+
+    fn write_light_count(&self, scene: &RenderScene, queue: &Queue) {
+        // The light count changes independently of the light buffer identity.
+        let mut data = [0u8; 16];
+        data[..4].copy_from_slice(&scene.light_count.to_le_bytes());
+        queue.write_buffer(&self.fallbacks.light_count, 0, &data);
+    }
+
+    fn create_world_bind_group(
+        &self,
+        scene: &RenderScene,
+        camera_buffer: &wgpu::Buffer,
+        device: &Device,
+    ) -> BindGroup {
         let light_buffer = scene
             .light_buffer
             .as_deref()
@@ -1907,6 +2074,135 @@ impl Renderer {
             self.light_culling.ensure(device, queue, self.resolution);
         }
 
+        // Screen-space reflections need the deferred G-buffer. They run after
+        // deferred lighting and before forward opaque geometry so a later draw
+        // can still cover a reflection.
+        let has_reflections =
+            has_deferred && self.reflections_enabled && self.reflection_intensity > 0.0;
+        if !has_reflections {
+            self.reflection.clear_cache();
+        }
+
+        // Planar reflections additionally need a realized camera to mirror.
+        let planar = if has_reflections {
+            scene.planar_reflection.filter(|_| scene.camera.is_some())
+        } else {
+            None
+        };
+        let has_planar = planar.is_some();
+        if !has_planar {
+            self.planar_world_bind_group_cache = None;
+        }
+        let mut planar_camera_position: Option<Point3<f32>> = None;
+        if let (Some(camera), Some(planar)) = (scene.camera.as_ref(), planar) {
+            let mirror = reflection_matrix(planar.plane_point, planar.plane_normal);
+            let mirrored_view = camera.view_matrix * mirror;
+            // Negating clip-space X restores triangle winding after the
+            // mirror flip. The trace shader undoes the horizontal flip when it
+            // samples the result.
+            let mirrored_projection = clip_x_flip() * camera.projection_matrix;
+            let homogeneous = mirror * camera.position.to_homogeneous();
+            let mirrored_position = Point3::new(
+                homogeneous.x / homogeneous.w,
+                homogeneous.y / homogeneous.w,
+                homogeneous.z / homogeneous.w,
+            );
+            self.planar_camera.write_view_projection(
+                mirrored_position,
+                mirrored_view,
+                mirrored_projection,
+                2.2,
+                queue,
+            );
+            planar_camera_position = Some(mirrored_position);
+        }
+
+        let (camera_near, camera_far, camera_is_perspective) = scene
+            .camera
+            .as_ref()
+            .map(|camera| (camera.near, camera.far, camera.projection_is_perspective))
+            .unwrap_or_else(|| {
+                (
+                    self.fallbacks.camera.near(),
+                    self.fallbacks.camera.far(),
+                    self.fallbacks.camera.is_perspective(),
+                )
+            });
+        if has_reflections {
+            self.reflection.update_params(
+                queue,
+                ReflectionParams::new(
+                    [self.resolution.x, self.resolution.y],
+                    camera_near,
+                    camera_far,
+                    camera_is_perspective,
+                    self.reflection_intensity,
+                    if has_planar { planar } else { None },
+                ),
+            );
+        }
+
+        let reflection_raw = has_reflections.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    self.resolution,
+                    TextureFormat::Rgba16Float,
+                    "Ignit::ReflectionRaw",
+                ),
+            )
+        });
+        let scene_color_composite = has_reflections.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    self.resolution,
+                    self.scene_color_format,
+                    "Ignit::SceneColorComposite",
+                ),
+            )
+        });
+        // The deferred pass always writes the environment specular target so
+        // the reflection trace can replace the exact term the lighting pass
+        // added. A 1x1 target keeps the attachment valid when reflections are
+        // disabled.
+        let environment_specular = has_deferred.then(|| {
+            let size = if has_reflections {
+                self.resolution
+            } else {
+                Vector2::new(1, 1)
+            };
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    size,
+                    TextureFormat::Rgba16Float,
+                    "Ignit::EnvironmentSpecular",
+                ),
+            )
+        });
+        let planar_target = has_planar.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    self.resolution,
+                    self.scene_color_format,
+                    "Ignit::PlanarReflection",
+                ),
+            )
+        });
+        let planar_depth = has_planar.then(|| self.texture_pool.acquire(device, &depth_descriptor));
+        let color_view: &TextureView = scene_color_composite
+            .as_ref()
+            .map(|target| &target.view)
+            .unwrap_or(&scene_color.view);
+        // The trace always binds a planar texture; when planar reflections are
+        // off the placeholder is never sampled because the plane flag is zero.
+        let trace_planar: &TextureView = planar_target
+            .as_ref()
+            .map(|target| &target.view)
+            .unwrap_or(&scene_color.view);
+
         let volumetrics = scene.volumetrics.filter(|settings| settings.enabled);
         let has_volumetrics = volumetrics.is_some();
         if !has_volumetrics {
@@ -1999,6 +2295,8 @@ impl Renderer {
             has_volumetrics,
             has_bloom,
             has_glare,
+            has_reflections,
+            has_planar,
         );
         if self.debug_overview {
             graph.add_pass(ScenePass::DebugOverview, "debug-overview", &[], &[]);
@@ -2066,6 +2364,37 @@ impl Renderer {
                     ScenePass::PrepareWorld => {
                         world_bind_group = Some(self.world_bind_group(scene, device, queue));
                     }
+                    ScenePass::PlanarReflection => {
+                        if let (Some(target), Some(planar_depth)) =
+                            (planar_target.as_ref(), planar_depth.as_ref())
+                        {
+                            let planar_bind_group =
+                                self.planar_world_bind_group(scene, context.device);
+                            self.render_sky_box(
+                                &target.view,
+                                scene
+                                    .environment
+                                    .as_deref()
+                                    .map(|environment| environment.material_shader()),
+                                Some(&planar_bind_group),
+                                context.encoder,
+                            );
+                            self.clear_depth(context.encoder, &planar_depth.view);
+                            self.render_models(
+                                &scene.models,
+                                &target.view,
+                                &planar_bind_group,
+                                context.encoder,
+                                // The CPU cull set is built from the main
+                                // camera; the mirrored view must see off-screen
+                                // geometry too, so draw every instance.
+                                None,
+                                &planar_depth.view,
+                                ModelDraw::ForwardOpaqueAll,
+                                planar_camera_position,
+                            );
+                        }
+                    }
                     ScenePass::Sky => {
                         self.render_sky_box(
                             &scene_color.view,
@@ -2106,9 +2435,11 @@ impl Renderer {
                         timestamps.write_until(context.encoder, 4);
                     }
                     ScenePass::DeferredLighting => {
-                        if let (Some(bind_group), Some(gbuffer)) =
-                            (world_bind_group.as_ref(), gbuffer.as_ref())
-                        {
+                        if let (Some(bind_group), Some(gbuffer), Some(environment_specular)) = (
+                            world_bind_group.as_ref(),
+                            gbuffer.as_ref(),
+                            environment_specular.as_ref(),
+                        ) {
                             let tile_counts = self.light_culling.counts().clone();
                             let tile_indices = self.light_culling.indices().clone();
                             let tile_params = self.light_culling.params().clone();
@@ -2124,9 +2455,49 @@ impl Renderer {
                                 &tile_indices,
                                 &tile_params,
                                 &scene_color.view,
+                                &environment_specular.view,
                             );
                         }
                         timestamps.write_until(context.encoder, 5);
+                    }
+                    ScenePass::Reflections => {
+                        if let (
+                            Some(bind_group),
+                            Some(gbuffer),
+                            Some(raw),
+                            Some(environment_specular),
+                        ) = (
+                            world_bind_group.as_ref(),
+                            gbuffer.as_ref(),
+                            reflection_raw.as_ref(),
+                            environment_specular.as_ref(),
+                        ) {
+                            self.reflection.record_trace(
+                                context.device,
+                                context.encoder,
+                                bind_group,
+                                &scene_color.view,
+                                &depth.view,
+                                [&gbuffer[0].view, &gbuffer[1].view, &gbuffer[2].view],
+                                &environment_specular.view,
+                                trace_planar,
+                                &raw.view,
+                            );
+                        }
+                    }
+                    ScenePass::ReflectionComposite => {
+                        if let (Some(raw), Some(composite)) =
+                            (reflection_raw.as_ref(), scene_color_composite.as_ref())
+                        {
+                            self.reflection.record_composite(
+                                context.device,
+                                context.encoder,
+                                &raw.view,
+                                &scene_color.view,
+                                &composite.view,
+                            );
+                        }
+                        timestamps.write_until(context.encoder, 6);
                     }
                     ScenePass::ClearDepth => {
                         self.clear_depth(context.encoder, &depth.view);
@@ -2134,7 +2505,7 @@ impl Renderer {
                     ScenePass::Models => {
                         // Forward-only and otherwise skipped passes close their
                         // slots here so the model stage starts on time.
-                        timestamps.write_until(context.encoder, 5);
+                        timestamps.write_until(context.encoder, 6);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             let draw = if has_deferred {
                                 ModelDraw::ForwardOpaque
@@ -2143,7 +2514,7 @@ impl Renderer {
                             };
                             self.render_models(
                                 &scene.models,
-                                &scene_color.view,
+                                color_view,
                                 bind_group,
                                 context.encoder,
                                 cull,
@@ -2152,16 +2523,16 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        timestamps.write_until(context.encoder, 6);
+                        timestamps.write_until(context.encoder, 7);
                     }
                     ScenePass::Transparent => {
                         // Close the forward-model section if that pass was
                         // skipped, so transparency is not attributed to it.
-                        timestamps.write_until(context.encoder, 6);
+                        timestamps.write_until(context.encoder, 7);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             self.render_models(
                                 &scene.models,
-                                &scene_color.view,
+                                color_view,
                                 bind_group,
                                 context.encoder,
                                 cull,
@@ -2170,7 +2541,7 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        timestamps.write_until(context.encoder, 7);
+                        timestamps.write_until(context.encoder, 8);
                     }
                     ScenePass::Bloom => {
                         if let Some(targets) = bloom_targets.as_ref() {
@@ -2179,7 +2550,7 @@ impl Renderer {
                             self.tonemap.record_bloom(
                                 context.device,
                                 context.encoder,
-                                &scene_color.view,
+                                color_view,
                                 &views,
                             );
                         }
@@ -2196,7 +2567,7 @@ impl Renderer {
                     }
                     ScenePass::VolumetricInject => {
                         // Close the transparent section if that pass was skipped.
-                        timestamps.write_until(context.encoder, 7);
+                        timestamps.write_until(context.encoder, 8);
                         if let (Some(bind_group), Some(targets)) =
                             (world_bind_group.as_ref(), volumetric_targets.as_ref())
                         {
@@ -2206,7 +2577,7 @@ impl Renderer {
                                 bind_group,
                                 &targets.view,
                             );
-                            timestamps.write_until(context.encoder, 8);
+                            timestamps.write_until(context.encoder, 9);
                             volumetric_accumulated = self.volumetric.record_accumulate(
                                 context.device,
                                 context.queue,
@@ -2214,7 +2585,7 @@ impl Renderer {
                                 bind_group,
                                 &targets.view,
                             );
-                            timestamps.write_until(context.encoder, 9);
+                            timestamps.write_until(context.encoder, 10);
                             let source = volumetric_accumulated.as_ref().unwrap_or(&targets.view);
                             volumetric_integrated = Some(self.volumetric.record_integrate(
                                 context.device,
@@ -2222,19 +2593,19 @@ impl Renderer {
                                 context.encoder,
                                 source,
                             ));
-                            timestamps.write_until(context.encoder, 10);
+                            timestamps.write_until(context.encoder, 11);
                             // The composite moved into tonemap; keep the
                             // query slot so stage history stays aligned.
-                            timestamps.write_until(context.encoder, 11);
+                            timestamps.write_until(context.encoder, 12);
                         } else {
                             // No volumetric targets this frame; close the slots
                             // at the pass boundary.
-                            timestamps.write_until(context.encoder, 11);
+                            timestamps.write_until(context.encoder, 12);
                         }
                     }
                     ScenePass::Tonemap => {
                         // Close the volumetric slots if that pass was skipped.
-                        timestamps.write_until(context.encoder, 11);
+                        timestamps.write_until(context.encoder, 12);
                         let tonemap_target = match self.anti_aliasing {
                             AntiAliasing::Off | AntiAliasing::Taa => target_view,
                             AntiAliasing::Fxaa => post_ldr
@@ -2244,11 +2615,9 @@ impl Renderer {
                             AntiAliasing::Smaa => smaa_view.as_ref().expect("SMAA target view"),
                         };
                         let tonemap_color = match self.anti_aliasing {
-                            AntiAliasing::Taa => {
-                                taa_output_view.as_ref().unwrap_or(&scene_color.view)
-                            }
+                            AntiAliasing::Taa => taa_output_view.as_ref().unwrap_or(color_view),
                             AntiAliasing::Off | AntiAliasing::Fxaa | AntiAliasing::Smaa => {
-                                &scene_color.view
+                                color_view
                             }
                         };
                         let composite = if matches!(
@@ -2278,17 +2647,12 @@ impl Renderer {
                         if matches!(self.anti_aliasing, AntiAliasing::Off | AntiAliasing::Taa) {
                             // TAA runs before tonemap, so its cost is folded
                             // into the tonemap stage; close the AA slot here.
-                            timestamps.write_until(context.encoder, 13);
+                            timestamps.write_until(context.encoder, 14);
                         }
                     }
                     ScenePass::Taa => {
                         if let Some(taa) = taa.as_mut() {
-                            taa.record(
-                                context.device,
-                                context.encoder,
-                                &scene_color.view,
-                                &depth.view,
-                            );
+                            taa.record(context.device, context.encoder, color_view, &depth.view);
                         }
                     }
                     ScenePass::Fxaa => {
@@ -2301,13 +2665,13 @@ impl Renderer {
                                 self.surface_composite(),
                             );
                         }
-                        timestamps.write_until(context.encoder, 13);
+                        timestamps.write_until(context.encoder, 14);
                     }
                     ScenePass::Smaa => {
                         if let Some(smaa) = smaa.as_ref() {
                             smaa.record(context.encoder, target_view, self.surface_composite());
                         }
-                        timestamps.write_until(context.encoder, 13);
+                        timestamps.write_until(context.encoder, 14);
                     }
                     ScenePass::DebugOverview => {
                         let (shadow_map, point_shadow) = debug_shadow_sources(
@@ -2377,6 +2741,12 @@ impl Renderer {
                             tiles.push(DebugTile {
                                 stage: DebugView::Volumetrics,
                                 source: DebugTileSource::Volume { view: &volume.view },
+                            });
+                        }
+                        if let Some(raw) = reflection_raw.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::Reflections,
+                                source: DebugTileSource::Color { view: &raw.view },
                             });
                         }
                         if let Some((view, crop)) = shadow_map {
@@ -2515,6 +2885,12 @@ impl Renderer {
                                         view: &scene_color.view,
                                     }),
                             ),
+                            DebugView::Reflections => Some(DebugTileSource::Color {
+                                view: reflection_raw
+                                    .as_ref()
+                                    .map(|raw| &raw.view)
+                                    .unwrap_or(&scene_color.view),
+                            }),
                             DebugView::ShadowMap => Some(shadow_map.map_or(
                                 DebugTileSource::Depth {
                                     view: &depth.view,
@@ -2625,6 +3001,9 @@ impl Renderer {
                 ScenePass::Gbuffer
                 | ScenePass::LightCulling
                 | ScenePass::DeferredLighting
+                | ScenePass::Reflections
+                | ScenePass::ReflectionComposite
+                | ScenePass::PlanarReflection
                 | ScenePass::Models => {
                     models_ms += ms(timing.cpu);
                 }
@@ -3142,6 +3521,29 @@ mod tests {
         has_bloom: bool,
         has_glare: bool,
     ) -> Vec<&'static str> {
+        graph_order_with_reflections(
+            anti_aliasing,
+            has_deferred,
+            has_forward_opaque,
+            has_transparent,
+            has_volumetrics,
+            has_bloom,
+            has_glare,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn graph_order_with_reflections(
+        anti_aliasing: AntiAliasing,
+        has_deferred: bool,
+        has_forward_opaque: bool,
+        has_transparent: bool,
+        has_volumetrics: bool,
+        has_bloom: bool,
+        has_glare: bool,
+        has_reflections: bool,
+    ) -> Vec<&'static str> {
         let mut graph = RenderGraph::new();
         add_scene_passes(
             &mut graph,
@@ -3152,6 +3554,8 @@ mod tests {
             has_volumetrics,
             has_bloom,
             has_glare,
+            has_reflections,
+            false,
         );
         graph.compile().unwrap();
         graph
@@ -3347,6 +3751,51 @@ mod tests {
                 "tonemap"
             ]
         );
+    }
+
+    #[test]
+    fn scene_graph_runs_reflections_after_deferred_before_forward() {
+        assert_eq!(
+            graph_order_with_reflections(
+                AntiAliasing::Off,
+                true,
+                true,
+                true,
+                false,
+                false,
+                false,
+                true
+            ),
+            [
+                "shadow",
+                "prepare-world",
+                "sky",
+                "gbuffer",
+                "light-culling",
+                "deferred-lighting",
+                "reflections",
+                "reflection-composite",
+                "models",
+                "transparent",
+                "tonemap"
+            ]
+        );
+    }
+
+    #[test]
+    fn scene_graph_skips_reflections_without_deferred() {
+        let order = graph_order_with_reflections(
+            AntiAliasing::Off,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        assert!(!order.contains(&"reflections"));
+        assert!(!order.contains(&"reflection-composite"));
     }
 
     #[test]
@@ -3939,5 +4388,64 @@ mod tests {
             &std::collections::HashSet::new(),
             None,
         );
+    }
+
+    #[test]
+    fn reflection_matrix_mirrors_across_the_plane() {
+        let plane_point = Vector3::new(0.0, 3.0, 0.0);
+        let normal = Vector3::new(0.0, 1.0, 0.0);
+        let mirror = reflection_matrix(plane_point, normal);
+
+        // Points on the plane stay put.
+        let on_plane = mirror * Point3::new(4.0, 3.0, -2.0).to_homogeneous();
+        assert!((on_plane.x - 4.0).abs() < 1.0e-5);
+        assert!((on_plane.y - 3.0).abs() < 1.0e-5);
+        assert!((on_plane.z + 2.0).abs() < 1.0e-5);
+
+        // Points above the plane move below it, mirrored in Y.
+        let above = mirror * Point3::new(0.0, 8.0, 0.0).to_homogeneous();
+        assert!((above.y + 2.0).abs() < 1.0e-5);
+
+        // Applying the mirror twice is the identity.
+        let twice = mirror * mirror;
+        let restored = twice * Point3::new(1.0, 9.0, 2.0).to_homogeneous();
+        assert!((restored.x - 1.0).abs() < 1.0e-5);
+        assert!((restored.y - 9.0).abs() < 1.0e-5);
+        assert!((restored.z - 2.0).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn planar_reflection_runs_between_prepare_world_and_the_trace() {
+        let mut graph = RenderGraph::new();
+        add_scene_passes(
+            &mut graph,
+            AntiAliasing::Off,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+        );
+        graph.compile().unwrap();
+
+        let order: Vec<&str> = graph.ordered_passes().map(|(_, name)| name).collect();
+        let prepare = order
+            .iter()
+            .position(|name| *name == "prepare-world")
+            .unwrap();
+        let planar = order
+            .iter()
+            .position(|name| *name == "planar-reflection")
+            .unwrap();
+        let trace = order
+            .iter()
+            .position(|name| *name == "reflections")
+            .unwrap();
+
+        assert!(prepare < planar);
+        assert!(planar < trace);
     }
 }

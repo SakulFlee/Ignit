@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(cursor.take_until(9).count(), 10);
         assert_eq!(
             cursor.take_remaining().collect::<Vec<_>>(),
-            vec![10, 11, 12, 13]
+            vec![10, 11, 12, 13, 14]
         );
         assert_eq!(cursor.take_remaining().count(), 0);
     }

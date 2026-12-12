@@ -11,12 +11,12 @@
 
 use std::sync::{Arc, RwLock};
 
-use cgmath::{Matrix4, Point3, Vector3};
+use cgmath::{InnerSpace, Matrix4, Point3, Vector3};
 use ignit_camera::Camera;
 use ignit_ecs::World;
 use ignit_ecs_bridge::{
     ActiveCamera, CameraStore, EnvironmentGpuResource, LightBufferResource, LightDescriptor,
-    LightSlotIndex, ModelRealization, Position, VolumetricSettings,
+    LightSlotIndex, ModelRealization, PlanarReflectionSettings, Position, VolumetricSettings,
 };
 use ignit_light::LightType;
 use ignit_model::Model;
@@ -60,6 +60,8 @@ pub struct RenderCamera {
     pub buffer: Buffer,
     /// Perspective view-projection matrix, used for shadow cascades.
     pub perspective_view_projection: Matrix4<f32>,
+    /// Unjittered projection matrix, used to build the planar mirror camera.
+    pub projection_matrix: Matrix4<f32>,
     /// World-to-view matrix, used for temporal reprojection.
     pub view_matrix: Matrix4<f32>,
     /// World-space camera position, used to sort transparent draws.
@@ -68,6 +70,8 @@ pub struct RenderCamera {
     pub near: f32,
     /// Camera far plane.
     pub far: f32,
+    /// Whether the camera uses a perspective projection.
+    pub projection_is_perspective: bool,
 }
 
 impl RenderCamera {
@@ -84,6 +88,22 @@ impl RenderCamera {
     pub(crate) fn source(&self) -> Arc<RwLock<Camera>> {
         Arc::clone(&self.source)
     }
+}
+
+/// A planar reflector extracted from the ECS.
+///
+/// The renderer mirrors the active camera across this plane and renders the
+/// scene from below it. Surfaces on the plane sample that offscreen view instead
+/// of the screen-space trace, which keeps their reflection when it leaves the
+/// camera frustum.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanarReflection {
+    /// A point on the reflector plane in world space.
+    pub plane_point: Vector3<f32>,
+    /// Unit normal pointing toward the reflective side.
+    pub plane_normal: Vector3<f32>,
+    /// Distance from the plane within which a surface counts as a reflector.
+    pub plane_tolerance: f32,
 }
 
 /// Everything the renderer needs from the ECS for one frame.
@@ -109,6 +129,8 @@ pub struct RenderScene {
     pub glare_lights: Vec<GlareLight>,
     /// Optional volumetric lighting/fog settings.
     pub volumetrics: Option<VolumetricSettings>,
+    /// Optional planar reflector used for offscreen floor reflections.
+    pub planar_reflection: Option<PlanarReflection>,
     /// Comparison taps used by shadowed shading.
     pub shadow_pcf_taps: u32,
 }
@@ -132,6 +154,7 @@ impl RenderScene {
                 .unwrap_or(0),
             glare_lights: collect_glare_lights(world),
             volumetrics: world.get_resource::<VolumetricSettings>().map(|s| *s),
+            planar_reflection: extract_planar_reflection(world),
             shadow_pcf_taps: world
                 .get_resource::<ignit_ecs_bridge::ShadowSettings>()
                 .map(|settings| settings.pcf.taps())
@@ -150,10 +173,39 @@ fn extract_camera(world: &World) -> Option<RenderCamera> {
         source: Arc::clone(camera),
         buffer: camera_guard.camera_buffer().clone(),
         perspective_view_projection: *camera_guard.perspective_view_projection_matrix(),
+        projection_matrix: *camera_guard.projection_matrix(),
         view_matrix: *camera_guard.view_matrix(),
         position: camera_guard.position(),
         near: camera_guard.near(),
         far: camera_guard.far(),
+        projection_is_perspective: camera_guard.is_perspective(),
+    })
+}
+
+fn extract_planar_reflection(world: &World) -> Option<PlanarReflection> {
+    let settings = world.get_resource::<PlanarReflectionSettings>()?;
+    if !settings.enabled {
+        return None;
+    }
+
+    let normal = Vector3::new(
+        settings.plane_normal[0],
+        settings.plane_normal[1],
+        settings.plane_normal[2],
+    );
+    // A zero normal would produce a degenerate mirror matrix.
+    if normal.magnitude2() < 1.0e-8 {
+        return None;
+    }
+
+    Some(PlanarReflection {
+        plane_point: Vector3::new(
+            settings.plane_point[0],
+            settings.plane_point[1],
+            settings.plane_point[2],
+        ),
+        plane_normal: normal.normalize(),
+        plane_tolerance: settings.plane_tolerance.max(0.0),
     })
 }
 
@@ -424,5 +476,31 @@ mod tests {
         assert!(light.is_spot);
         assert_eq!(light.direction, direction);
         assert_eq!(light.outer_cone_angle, 0.44);
+    }
+
+    #[test]
+    fn extracts_and_normalizes_the_planar_reflector() {
+        let mut world = World::new();
+        world.insert_resource(PlanarReflectionSettings {
+            enabled: true,
+            plane_point: [1.0, 0.0, 2.0],
+            plane_normal: [0.0, 2.0, 0.0],
+            plane_tolerance: 0.1,
+        });
+
+        let planar = RenderScene::from_world(&world)
+            .planar_reflection
+            .expect("planar reflection");
+
+        assert_eq!(planar.plane_point, cgmath::Vector3::new(1.0, 0.0, 2.0));
+        assert!((planar.plane_normal.y - 1.0).abs() < 1.0e-6);
+        assert!((planar.plane_tolerance - 0.1).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn disabled_planar_reflector_is_ignored() {
+        let mut world = World::new();
+        world.insert_resource(PlanarReflectionSettings::default());
+        assert!(RenderScene::from_world(&world).planar_reflection.is_none());
     }
 }

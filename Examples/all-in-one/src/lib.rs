@@ -16,8 +16,8 @@ use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
     ActiveCamera, CameraDescriptor, CursorGrabConfig, CursorGrabState, DeltaTime,
     EnvironmentDescriptorResource, ImportQueueResource, InputSnapshot, LightDescriptor, LightDirty,
-    ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation, SkyClock, VolumetricQuality,
-    VolumetricSettings,
+    ModelDescriptor, ModelDirty, ModelInstances, PlanarReflectionSettings, Position, Rotation,
+    SkyClock, VolumetricQuality, VolumetricSettings,
 };
 use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn only_room_shells_are_mirrored() {
-        assert!(is_room_shell("R1 Floor"));
+        assert!(is_room_shell("R1 Back"));
         assert!(is_room_shell("R1 Right / R3 Left"));
         assert!(!is_room_shell("R6 Pane Red"));
         assert!(!is_room_shell("Stair 01"));
@@ -163,9 +163,9 @@ mod tests {
         assert!(!is_room_shell("Physics Back"));
         // R11 closes the first-row end of the hallway. It is already in the
         // first row, so mirroring it would duplicate the physics room.
-        assert!(is_room_shell("R11 Floor"));
+        assert!(is_room_shell("R11 Back"));
         assert!(mirrors_into_second_row("R5 Right", 25.0));
-        assert!(!mirrors_into_second_row("R11 Floor", 30.0));
+        assert!(!mirrors_into_second_row("R11 Back", 30.0));
         assert!(!mirrors_into_second_row("R11 Right", 35.0));
 
         assert_eq!(second_row_room_name(-20.0), "R6");
@@ -173,6 +173,34 @@ mod tests {
         assert_eq!(second_row_room_name(0.0), "R8");
         assert_eq!(second_row_room_name(10.0), "R9");
         assert_eq!(second_row_room_name(20.0), "R10");
+    }
+
+    #[test]
+    fn bundled_scene_has_one_gallery_floor() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        let floors: Vec<_> = scene
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity
+                    .label
+                    .as_deref()
+                    .is_some_and(|label| label.ends_with(" Floor"))
+            })
+            .collect();
+        assert_eq!(floors.len(), 1, "expected exactly one floor plane");
+        let floor = floors[0];
+        assert_eq!(floor.label.as_deref(), Some("Gallery Floor"));
+        assert_eq!(floor.transform.position, [5.0, 0.0, 10.0]);
+        match &floor.shape {
+            ignit::procgeo::scene::SceneShape::Plane { size, subdivisions } => {
+                assert_eq!(*size, [60.0, 30.0]);
+                assert_eq!(*subdivisions, 2);
+            }
+            other => panic!("gallery floor is not a plane: {other:?}"),
+        }
     }
 
     #[test]
@@ -253,7 +281,7 @@ mod tests {
         let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
             .expect("bundled all-in-one scene must parse");
 
-        for label in ["Physics Floor", "Physics Back", "Physics Right"] {
+        for label in ["Physics Back", "Physics Right"] {
             assert!(
                 scene
                     .entities
@@ -270,7 +298,6 @@ mod tests {
             .expect("bundled all-in-one scene must parse");
 
         for (label, position) in [
-            ("R11 Floor", [30.0, 0.0, 0.0]),
             ("R11 Back", [30.0, 5.0, -5.0]),
             ("R11 Right", [35.0, 5.0, 0.0]),
         ] {
@@ -1094,6 +1121,13 @@ pub fn entrypoint(
         name: NAME.to_string(),
         // Showcase the higher-quality LUT-based SMAA path in the flagship example.
         anti_aliasing: AntiAliasing::Smaa,
+        // The polished marble hallway and R1/R6 gallery floor are the
+        // reflection showcase. A planar pass mirrors the camera across the
+        // floor plane, and the screen-space trace covers everything else. The
+        // extra HDR target is opt-in; mobile GPUs keep the feature available
+        // but disabled at startup.
+        reflections_enabled: !cfg!(any(target_os = "android", target_os = "ios")),
+        reflection_intensity: 1.0,
         bloom_enabled: true,
         // The lit surfaces here reach a few units of radiance, not the dozens
         // an HDR light sprite would, so keep the threshold low enough to catch
@@ -1418,8 +1452,10 @@ impl LayerRenderer for ShapeOverlay {
 
 // Dynamic time-of-day sky. Uses the cheap in-place update path
 // (`WorldEnvironment::update_sky_parameters`), so the descriptor is rewritten
-// and realized every frame.
-const DYNAMIC_SKY_CUBE_SIZE: u32 = 256;
+// and realized every frame. Reflections on large polished surfaces need more
+// resolution than the skybox used to; mobile keeps the cheaper cube.
+const IS_MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+const DYNAMIC_SKY_CUBE_SIZE: u32 = if IS_MOBILE { 256 } else { 512 };
 const DYNAMIC_SKY_MIP_LEVELS: u32 = 3;
 
 impl Module for ProcgeoSceneModule {
@@ -1457,6 +1493,17 @@ impl Module for ProcgeoSceneModule {
         ecs.insert_resource(ActiveCamera(camera));
         ecs.insert_resource(CursorGrabConfig(true));
         ecs.insert_resource(CursorGrabState(true));
+
+        // High-cost planar reflection for the polished floors. The marble
+        // hallway and the R1/R6 gallery share the world-space plane y = 0, so
+        // one mirrored view serves all of them. Desktop only for the same
+        // reason as the screen-space trace.
+        ecs.insert_resource(PlanarReflectionSettings {
+            enabled: !cfg!(any(target_os = "android", target_os = "ios")),
+            plane_point: [0.0, 0.0, 0.0],
+            plane_normal: [0.0, 1.0, 0.0],
+            ..PlanarReflectionSettings::default()
+        });
 
         // Low-cost volumetrics showcase. The room spotlights and point lights
         // inject visible fog scattering while keeping the froxel grid at the

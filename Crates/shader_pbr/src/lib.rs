@@ -105,13 +105,34 @@ pub fn pbr_library() -> NodeLibrary {
     );
     lib.add(
         ShaderNode::new(
+            "calculate_ibl_fresnel",
+            include_str!("wgsl/calculate_ibl_fresnel.wgsl"),
+        )
+        .with_deps(["pbr_data_struct", "fresnel_schlick_roughness", "f0_default"]),
+    );
+    lib.add(
+        ShaderNode::new(
+            "calculate_diffuse_ibl",
+            include_str!("wgsl/calculate_diffuse_ibl.wgsl"),
+        )
+        .with_deps(["pbr_data_struct", "calculate_ibl_fresnel"]),
+    );
+    lib.add(
+        ShaderNode::new(
+            "calculate_specular_ibl",
+            include_str!("wgsl/calculate_specular_ibl.wgsl"),
+        )
+        .with_deps(["pbr_data_struct", "calculate_ibl_fresnel"]),
+    );
+    lib.add(
+        ShaderNode::new(
             "calculate_ambient_ibl",
             include_str!("wgsl/calculate_ambient_ibl.wgsl"),
         )
         .with_deps([
             "pbr_data_struct",
-            "fresnel_schlick_roughness",
-            "f0_default",
+            "calculate_diffuse_ibl",
+            "calculate_specular_ibl",
             "ambient_intensity",
         ]),
     );
