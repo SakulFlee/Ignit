@@ -725,7 +725,7 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         }
         DebugMessage::SetCloudWindSpeed(speed) => {
             update_clouds(world, |settings| {
-                settings.layer.wind_speed = speed.clamp(0.0, 30.0);
+                settings.layer.wind_speed = speed.clamp(0.0, 150.0);
             });
             return;
         }

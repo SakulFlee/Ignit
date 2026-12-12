@@ -150,7 +150,7 @@ impl Default for CloudLayerParameters {
             scale: 0.0006,
             altitude: 1800.0,
             offset: [0.0, 0.0],
-            wind_speed: 8.0,
+            wind_speed: 40.0,
             wind_direction: 0.6,
             detail: 0.6,
             lit_color: [1.0, 0.98, 0.94],

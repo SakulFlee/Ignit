@@ -529,7 +529,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         "Wind speed (m/s)",
         "debug_render_cloud_wind_speed",
         0.0,
-        30.0,
+        150.0,
         clouds.layer.wind_speed,
     ));
     content = content.child(slider(
