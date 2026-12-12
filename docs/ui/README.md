@@ -263,6 +263,16 @@ is released does the same without changing the window. The modifier mask is
 still be dragged out of a dock, and reopening a pinned editor panel restores it
 floating instead of returning it to the dock.
 
+Drops resolve against what is visible. A floating window, the floating viewport
+included, is opaque to the dock tree under it: releasing another window over one
+only docks at the game-window edge (full width or height) or leaves the window
+floating, so a drop never targets a panel hidden behind a window. The drop hint
+paints above floating windows, fills the region that will receive the window,
+and outlines the dragged window when the drop would detach it. Presses on a
+floating window never reach the splitters or tab strips painted below it, and a
+lost mouse-up cancels the drag instead of leaving the window pinned to the
+pointer.
+
 The viewport carries a tab strip, so its
 “Viewport” tab can be dragged to another leaf or off the dock to float it;
 **View > Viewport** and **View > Float Viewport** (or the standalone toolbar

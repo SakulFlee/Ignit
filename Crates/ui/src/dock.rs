@@ -408,7 +408,10 @@ impl UiDockNode {
     fn remove_window(&mut self, window: &UiId) -> Option<Self> {
         match self {
             Self::Leaf { window: current } => {
-                if current.as_ref() == Some(window) {
+                // A legacy `Leaf { window: None }` still means the viewport.
+                let removing_viewport =
+                    is_viewport_window(window) && Self::window_is_viewport(current.as_ref());
+                if current.as_ref() == Some(window) || removing_viewport {
                     None
                 } else {
                     Some(self.clone())
@@ -1226,7 +1229,12 @@ impl UiDockLayout {
     /// Moves the docked viewport into the floating window.
     pub fn float_viewport(&mut self, rect: UiRect) -> Option<UiDockViewportPlacement> {
         let placement = if self.root.has_viewport() {
-            self.remove_viewport()
+            let placement = self.remove_viewport();
+            debug_assert!(
+                placement.is_some(),
+                "a layout that contains the viewport can remove it"
+            );
+            placement
         } else {
             None
         };
@@ -1248,7 +1256,12 @@ impl UiDockLayout {
     /// Closes the viewport from either mode.
     pub fn close_viewport(&mut self) -> Option<UiDockViewportPlacement> {
         let placement = if self.root.has_viewport() {
-            self.remove_viewport()
+            let placement = self.remove_viewport();
+            debug_assert!(
+                placement.is_some(),
+                "a layout that contains the viewport can remove it"
+            );
+            placement
         } else {
             None
         };
@@ -1304,7 +1317,14 @@ impl UiDockNode {
     }
 
     fn path_of_viewport(&self) -> Option<Vec<usize>> {
-        self.path_to(UiDockNode::is_viewport)
+        // `is_viewport` only matches a node that holds the viewport alone; the
+        // viewport also counts as present when it shares a tab group, so the
+        // path must follow `has_viewport` instead.
+        self.path_to(|node| match node {
+            Self::Leaf { window } => Self::window_is_viewport(window.as_ref()),
+            Self::Tabs { tabs, .. } => tabs.iter().any(is_viewport_window),
+            Self::Split { .. } | Self::Empty => false,
+        })
     }
 
     fn path_to(&self, predicate: impl Fn(&Self) -> bool + Copy) -> Option<Vec<usize>> {
@@ -1725,6 +1745,14 @@ impl UiDockState {
     /// Title and reserved ID of the floating viewport window.
     pub fn floating_viewport_window(&self) -> Option<UiId> {
         (self.floating_viewport && self.enabled).then(|| UiId::from(FLOATING_VIEWPORT_WINDOW))
+    }
+
+    /// Window currently following the pointer through a dock drag.
+    pub(crate) fn dragged_window(&self) -> Option<&UiId> {
+        match &self.drag {
+            Some(DockDrag::Window { window, .. }) => Some(window),
+            _ => self.tab_drag.as_ref().map(|tab| &tab.window),
+        }
     }
 
     pub fn load_from_source(&mut self, source: &str, format: DocumentFormat) -> Result<(), String> {
@@ -2391,31 +2419,6 @@ pub fn apply(world: &mut World) {
         (regions, skip, stale)
     };
 
-    // Highlight the region a dragged window or tab would dock into.
-    let overlay_rect = world.get_resource::<UiDockState>().and_then(|state| {
-        if state.suppress_dock {
-            return None;
-        }
-        let (point, window) = match &state.drag {
-            Some(DockDrag::Window {
-                window,
-                current,
-                moved: true,
-                ..
-            }) => (*current, window),
-            _ => match &state.tab_drag {
-                Some(tab) if tab.moved => (tab.current, &tab.window),
-                _ => return None,
-            },
-        };
-        if state.dock_locked(window) {
-            return None;
-        }
-        let target = drop_target(&regions, bounds, point);
-        drop_rect(&target, &regions, bounds)
-    });
-    update_drop_overlay(world, host, overlay_rect);
-
     // Remove tab strips that no longer exist.
     for key in strips_to_remove {
         let entity = world
@@ -2511,6 +2514,7 @@ pub fn apply(world: &mut World) {
             )),
             _ => None,
         });
+    let dragged_hint = dragged.clone();
     if let Some((window, rect)) = dragged {
         if let Some(entity) = world
             .get_resource::<UiForest>()
@@ -2520,6 +2524,47 @@ pub fn apply(world: &mut World) {
         }
         apply_window_layout(world, &window, rect, None);
     }
+
+    // Highlight the region a dragged window or tab would dock into. Floating
+    // windows own the points above them, so the hint always matches the drop
+    // the release resolves. With no target, outline the dragged window so the
+    // drop-out zone is still visible.
+    let overlay = world.get_resource::<UiDockState>().and_then(|state| {
+        if state.suppress_dock {
+            return None;
+        }
+        let (point, window) = match &state.drag {
+            Some(DockDrag::Window {
+                window,
+                current,
+                moved: true,
+                ..
+            }) => (*current, window.clone()),
+            _ => match &state.tab_drag {
+                Some(tab) if tab.moved => (tab.current, tab.window.clone()),
+                _ => return None,
+            },
+        };
+        if state.dock_locked(&window) {
+            return None;
+        }
+        let target = drop_target(world, &regions, bounds, point, &window);
+        match drop_rect(&target, &regions, bounds) {
+            Some(rect) => Some(DropHint {
+                rect,
+                floating: false,
+            }),
+            None => dragged_hint
+                .filter(|(id, _)| *id == window)
+                .map(|(_, rect)| rect)
+                .or_else(|| window_paint_rect(world, &window))
+                .map(|rect| DropHint {
+                    rect,
+                    floating: true,
+                }),
+        }
+    });
+    update_drop_overlay(world, host, overlay);
 
     let docked: HashSet<UiId> = regions
         .leaves
@@ -2677,16 +2722,20 @@ pub fn window_at(world: &World, point: UiPoint) -> Option<UiId> {
             .viewport_floating()
             .then_some(UiId::from(FLOATING_VIEWPORT_WINDOW))
     });
-    top_floating_at(world, point)
+    top_floating_at(world, point, None)
         .map(|(id, _)| id)
         .filter(|id| skip_floating.as_ref() != Some(id))
 }
 
-fn top_floating_at(world: &World, point: UiPoint) -> Option<(UiId, UiRect)> {
+/// Topmost floating-window widget under `point`, ignoring `ignore`.
+///
+/// Ordered by the painted z index, so the answer matches what the user sees
+/// when windows overlap.
+fn top_floating_at(world: &World, point: UiPoint, ignore: Option<&UiId>) -> Option<(UiId, UiRect)> {
     let widgets = world.get_component_store::<UiWidget>()?;
     let computed = world.get_component_store::<crate::node::UiComputed>()?;
     let nodes = world.get_component_store::<UiNode>()?;
-    let mut best: Option<(i32, UiId, UiRect)> = None;
+    let mut best: Option<(i32, usize, UiId, UiRect)> = None;
     for entity in world.entities() {
         let Some(widget) = widgets.get_component(entity.index) else {
             continue;
@@ -2706,14 +2755,17 @@ fn top_floating_at(world: &World, point: UiPoint) -> Option<(UiId, UiRect)> {
         else {
             continue;
         };
+        if ignore == Some(&id) {
+            continue;
+        }
         if best
             .as_ref()
-            .is_none_or(|(raise, _, _)| widget.raise >= *raise)
+            .is_none_or(|(z, index, _, _)| (rect.z_index, entity.index) >= (*z, *index))
         {
-            best = Some((widget.raise, id, rect.rect));
+            best = Some((rect.z_index, entity.index, id, rect.rect));
         }
     }
-    best.map(|(_, id, rect)| (id, rect))
+    best.map(|(_, _, id, rect)| (id, rect))
 }
 
 /// Updates splitter drags, tab drags, tab closing, and dock drops.
@@ -2757,9 +2809,58 @@ pub fn interact(world: &mut World, input: &UiInputState) {
     if input.primary_pressed && !middle_closed {
         start_interaction(world, input);
     }
+    // A grab can end without a release event (focus loss, a platform cursor
+    // grab); cancel the interaction instead of leaving it pinned to the
+    // pointer and dropping on the next unrelated click.
+    if !input.primary_down
+        && !input.primary_released
+        && world
+            .get_resource::<UiDockState>()
+            .is_some_and(|state| state.drag.is_some() || state.tab_drag.is_some())
+    {
+        cancel_interaction(world);
+    }
     update_interaction(world, input);
     if input.primary_released {
         finish_interaction(world, input);
+    }
+}
+
+/// Drops a drag that lost its mouse-up without resolving a drop.
+fn cancel_interaction(world: &mut World) {
+    let (drag, tab_drag) = {
+        let Some(mut state) = world.get_resource_mut::<UiDockState>() else {
+            return;
+        };
+        (state.drag.take(), state.tab_drag.take())
+    };
+    let mut windows = Vec::new();
+    if let Some(DockDrag::Window { window, .. }) = drag {
+        windows.push(window);
+    }
+    if let Some(tab) = tab_drag {
+        windows.push(tab.window);
+    }
+    for window in windows {
+        clear_widget_drag(world, &window);
+    }
+}
+
+/// Clears the floating-window movement/resize state for `window`.
+fn clear_widget_drag(world: &mut World, window: &UiId) {
+    let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(window))
+    else {
+        return;
+    };
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        widget.dragging = false;
+        widget.drag_start = None;
+        widget.resizing = false;
+        widget.resize_start = None;
     }
 }
 
@@ -2842,7 +2943,7 @@ fn close_floating_hit(world: &mut World, window: &UiId) {
 /// Docked windows are closed through their leaf or tab strip, and tabbed
 /// floating windows use the tab strip's close button, so both are skipped here.
 fn close_floating_at(world: &mut World, point: UiPoint) -> bool {
-    let Some((window, rect)) = top_floating_at(world, point) else {
+    let Some((window, rect)) = top_floating_at(world, point, None) else {
         return false;
     };
     if is_docked_window(world, &window) || is_tabbed_window(world, &window) {
@@ -2857,7 +2958,36 @@ fn close_floating_at(world: &mut World, point: UiPoint) -> bool {
 
 fn start_interaction(world: &mut World, input: &UiInputState) {
     let point = input.pointer;
-    let floating = top_floating_at(world, point);
+    let floating = top_floating_at(world, point, None);
+
+    // A free-floating window owns every press inside its bounds. Dock chrome
+    // painted underneath it (splitters, tab strips, hidden panels) must not
+    // react, or dragging the window resizes a panel or drags the wrong tab.
+    // The title-bar close button is handled by `close_floating_at` before this.
+    if let Some((window, rect)) = &floating
+        && !is_docked_window(world, window)
+    {
+        if dock_lock_visible(world, window) && dock_lock_rect(*rect).contains(point) {
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+                state.toggle_dock_lock(window);
+            }
+            return;
+        }
+        if point.y <= rect.y + FLOATING_WINDOW_TITLE_HEIGHT
+            && let Some(mut state) = world.get_resource_mut::<UiDockState>()
+        {
+            state.drag = Some(DockDrag::Window {
+                window: window.clone(),
+                start: point,
+                origin: UiPoint::new(rect.x, rect.y),
+                size: (rect.width, rect.height),
+                current: point,
+                moved: false,
+            });
+        }
+        return;
+    }
+
     let splitter = world.get_resource::<UiDockState>().and_then(|state| {
         state
             .regions
@@ -2883,16 +3013,8 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
         return;
     }
 
-    // The dock-lock toggle sits in the title bar of a floating window.
-    if let Some((window, rect)) = &floating
-        && dock_lock_visible(world, window)
-        && dock_lock_rect(*rect).contains(point)
-    {
-        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-            state.toggle_dock_lock(window);
-        }
-        return;
-    }
+    // The dock-lock toggle for a free-floating window is handled at the top of
+    // this function, where the press is claimed before any dock chrome.
 
     // A single docked window keeps its close button in its own title bar.
     let title_close = world.get_resource::<UiDockState>().and_then(|state| {
@@ -3115,18 +3237,24 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
         };
         (state.drag.take(), state.tab_drag.take())
     };
+    let (bounds, regions) = {
+        let Some(state) = world.get_resource::<UiDockState>() else {
+            return;
+        };
+        let bounds = dock_bounds(world, &state).unwrap_or_default();
+        // Resolve against the current tree: a promoted tab changed the layout
+        // since the last `apply`, so the stored regions may be stale.
+        (bounds, state.layout.regions(bounds))
+    };
 
     if let Some(tab_drag) = tab_drag
         && tab_drag.moved
     {
-        let leaf = world.get_resource::<UiDockState>().and_then(|state| {
-            state
-                .regions
-                .leaves
-                .iter()
-                .find(|leaf| leaf.path == tab_drag.path)
-                .cloned()
-        });
+        let leaf = regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.path == tab_drag.path)
+            .cloned();
         let in_strip = leaf.as_ref().is_some_and(|leaf| {
             UiRect::new(leaf.rect.x, leaf.rect.y, leaf.rect.width, TAB_STRIP_HEIGHT)
                 .contains(input.pointer)
@@ -3166,22 +3294,8 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
             if !removed {
                 return;
             }
-            let (bounds, regions) = {
-                let Some(state) = world.get_resource::<UiDockState>() else {
-                    return;
-                };
-                (
-                    dock_bounds(world, &state).unwrap_or_default(),
-                    state.regions.clone(),
-                )
-            };
-            apply_drop(
-                world,
-                &tab_drag.window,
-                drop_target(&regions, bounds, input.pointer),
-                bounds,
-                input.pointer,
-            );
+            let target = drop_target(world, &regions, bounds, input.pointer, &tab_drag.window);
+            apply_drop(world, &tab_drag.window, target, bounds, input.pointer);
         }
     }
 
@@ -3194,22 +3308,8 @@ fn finish_interaction(world: &mut World, input: &UiInputState) {
     if !moved {
         return;
     }
-    let (bounds, regions) = {
-        let Some(state) = world.get_resource::<UiDockState>() else {
-            return;
-        };
-        (
-            dock_bounds(world, &state).unwrap_or_default(),
-            state.regions.clone(),
-        )
-    };
-    apply_drop(
-        world,
-        &window,
-        drop_target(&regions, bounds, input.pointer),
-        bounds,
-        input.pointer,
-    );
+    let target = drop_target(world, &regions, bounds, input.pointer, &window);
+    apply_drop(world, &window, target, bounds, input.pointer);
 }
 
 fn floating_viewport_rect(bounds: UiRect, point: UiPoint) -> UiRect {
@@ -3299,10 +3399,16 @@ fn apply_drop(
     match target {
         DropTarget::Viewport(side) => {
             if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
-                if let Err(error) = state.layout.dock_into_viewport(window.clone(), side) {
-                    log::warn!("Docking '{window}' failed: {error}");
+                let result = if state.layout.has_viewport() {
+                    state.layout.dock_into_viewport(window.clone(), side)
                 } else {
-                    state.layout_dirty = true;
+                    // Nothing is docked to split; the game-window edge is the
+                    // closest visible target for the same side.
+                    state.layout.dock_root(window.clone(), side)
+                };
+                match result {
+                    Ok(()) => state.layout_dirty = true,
+                    Err(error) => log::warn!("Docking '{window}' failed: {error}"),
                 }
             }
         }
@@ -3316,10 +3422,20 @@ fn apply_drop(
             }
         }
         DropTarget::Leaf(path) => {
-            if let Some(mut state) = world.get_resource_mut::<UiDockState>()
-                && state.layout.add_tab(&path, window.clone()).is_ok()
-            {
-                state.layout_dirty = true;
+            let mut docked = false;
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+                match state.layout.add_tab(&path, window.clone()) {
+                    Ok(()) => {
+                        state.layout_dirty = true;
+                        docked = true;
+                    }
+                    Err(error) => log::warn!("Docking '{window}' failed: {error}"),
+                }
+            }
+            if !docked {
+                // A stale target keeps the window floating where the drag left
+                // it instead of dropping it.
+                clamp_floating_window(world, window, bounds);
             }
         }
         DropTarget::Float => {
@@ -3344,9 +3460,35 @@ enum DropTarget {
     Leaf(Vec<usize>),
 }
 
-fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropTarget {
+/// Painted rectangle for the active drag.
+struct DropHint {
+    rect: UiRect,
+    /// No dock target: outline the window instead of filling a dock region.
+    floating: bool,
+}
+
+/// Paint order of the drop hint.
+///
+/// Above every floating window and below menus and modals.
+const DROP_OVERLAY_Z: i32 = 900_000_000;
+
+fn drop_target(
+    world: &World,
+    regions: &UiDockRegions,
+    bounds: UiRect,
+    point: UiPoint,
+    dragging: &UiId,
+) -> DropTarget {
     if !bounds.contains(point) {
         return DropTarget::Float;
+    }
+    // A window is opaque: never resolve a leaf the user cannot see below one.
+    // Only the game-window edge stays reachable, so a drop through a floating
+    // window docks against the window or leaves the window floating.
+    if let Some((window, _)) = top_floating_at(world, point, Some(dragging))
+        && !is_docked_window(world, &window)
+    {
+        return window_edge_target(bounds, point);
     }
     // Dropping on an existing panel tabs into it, even near the outer edge.
     if let Some(leaf) = regions
@@ -3361,18 +3503,8 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
     {
         // A thin band at the host edge expands to the full height/width;
         // further in splits only the viewport.
-        let outer = 24.0;
-        if point.x <= bounds.x + outer {
-            return DropTarget::Root(UiDockSide::Left);
-        }
-        if point.x >= bounds.x + bounds.width - outer {
-            return DropTarget::Root(UiDockSide::Right);
-        }
-        if point.y <= bounds.y + outer {
-            return DropTarget::Root(UiDockSide::Top);
-        }
-        if point.y >= bounds.y + bounds.height - outer {
-            return DropTarget::Root(UiDockSide::Bottom);
+        if let Some(side) = host_edge(bounds, point, 24.0) {
+            return DropTarget::Root(side);
         }
         let edge_x = (viewport.width * 0.15).max(24.0);
         let edge_y = (viewport.height * 0.15).max(24.0);
@@ -3406,6 +3538,28 @@ fn drop_target(regions: &UiDockRegions, bounds: UiRect, point: UiPoint) -> DropT
     DropTarget::Float
 }
 
+/// Side of the host rectangle inside `band` of its edge, checking x first.
+fn host_edge(bounds: UiRect, point: UiPoint, band: f32) -> Option<UiDockSide> {
+    if point.x <= bounds.x + band {
+        Some(UiDockSide::Left)
+    } else if point.x >= bounds.x + bounds.width - band {
+        Some(UiDockSide::Right)
+    } else if point.y <= bounds.y + band {
+        Some(UiDockSide::Top)
+    } else if point.y >= bounds.y + bounds.height - band {
+        Some(UiDockSide::Bottom)
+    } else {
+        None
+    }
+}
+
+/// Drop target for a point over a window the dock cannot see through.
+fn window_edge_target(bounds: UiRect, point: UiPoint) -> DropTarget {
+    host_edge(bounds, point, 24.0)
+        .map(DropTarget::Root)
+        .unwrap_or(DropTarget::Float)
+}
+
 fn drop_rect(target: &DropTarget, regions: &UiDockRegions, bounds: UiRect) -> Option<UiRect> {
     match target {
         DropTarget::Float => None,
@@ -3431,12 +3585,12 @@ fn half_rect(rect: UiRect, side: UiDockSide) -> UiRect {
     }
 }
 
-fn update_drop_overlay(world: &mut World, host: Entity, rect: Option<UiRect>) {
+fn update_drop_overlay(world: &mut World, host: Entity, hint: Option<DropHint>) {
     let id: UiId = "__dock_drop_overlay".into();
     let existing = world
         .get_resource::<UiForest>()
         .and_then(|forest| forest.find(&id));
-    if existing.is_none() && rect.is_none() {
+    if existing.is_none() && hint.is_none() {
         return;
     }
     let entity = existing.unwrap_or_else(|| {
@@ -3455,8 +3609,18 @@ fn update_drop_overlay(world: &mut World, host: Entity, rect: Option<UiRect>) {
         world
             .attach_component(&entity, UiDirty::ALL)
             .expect("dock overlay entity");
+        // The hint paints above floating windows but must never take input.
         world
-            .attach_component(&entity, UiInteraction::default())
+            .attach_component(
+                &entity,
+                UiInteraction {
+                    disabled: true,
+                    ..Default::default()
+                },
+            )
+            .expect("dock overlay entity");
+        world
+            .attach_component(&entity, crate::node::UiPaintOrder(DROP_OVERLAY_Z))
             .expect("dock overlay entity");
         if let Some(mut forest) = world.get_resource_mut::<UiForest>() {
             forest.insert(id, entity);
@@ -3470,7 +3634,7 @@ fn update_drop_overlay(world: &mut World, host: Entity, rect: Option<UiRect>) {
         entity
     });
 
-    let Some(rect) = rect else {
+    let Some(hint) = hint else {
         if let Some(mut style) = world
             .get_component_store::<UiStyle>()
             .and_then(|store| store.get_component(entity.index).cloned())
@@ -3486,23 +3650,32 @@ fn update_drop_overlay(world: &mut World, host: Entity, rect: Option<UiRect>) {
     let layout = UiLayout::default()
         .absolute()
         .inset(UiEdges {
-            left: UiDimension::Length(rect.x),
+            left: UiDimension::Length(hint.rect.x),
             right: UiDimension::Auto,
-            top: UiDimension::Length(rect.y),
+            top: UiDimension::Length(hint.rect.y),
             bottom: UiDimension::Auto,
         })
-        .size(rect.width, rect.height);
-    let mut style = UiStyle::default()
-        .radius(4.0)
-        .visible(true)
-        .background(UiColor::rgba([0.25, 0.5, 0.9, 0.16]));
+        .size(hint.rect.width, hint.rect.height);
+    let mut style = UiStyle::default().radius(4.0).visible(true);
+    if !hint.floating {
+        style = style.background(UiColor::rgba([0.25, 0.5, 0.9, 0.16]));
+    }
     style.border = Some(crate::style::UiBorder {
-        width: 2.0,
+        width: if hint.floating { 1.0 } else { 2.0 },
         color: UiColor::token("accent"),
     });
     let _ = world.attach_component(&entity, layout);
     let _ = world.attach_component(&entity, style);
     mark_dirty(world, entity, UiDirty::LAYOUT | UiDirty::PAINT);
+}
+
+/// Painted rectangle of a window, when it has been laid out.
+fn window_paint_rect(world: &World, window: &UiId) -> Option<UiRect> {
+    let entity = world.get_resource::<UiForest>()?.find(window)?;
+    world
+        .get_component_store::<crate::node::UiComputed>()?
+        .get_component(entity.index)
+        .map(|computed| computed.rect)
 }
 
 /// Keeps a detached window inside the dock bounds after a drop.
@@ -3594,6 +3767,17 @@ mod tests {
         }
     }
 
+    /// Drop target over a bare dock tree with no floating windows in front.
+    fn tree_target(regions: &UiDockRegions, point: UiPoint) -> DropTarget {
+        drop_target(
+            &World::new(),
+            regions,
+            bounds(),
+            point,
+            &UiId::from("__none"),
+        )
+    }
+
     #[test]
     fn root_edge_expands_while_viewport_edge_sandwiches() {
         let layout = UiDockLayout::default();
@@ -3601,17 +3785,12 @@ mod tests {
         let viewport = regions.viewport.unwrap();
         let y = viewport.y + viewport.height * 0.5;
         assert_eq!(
-            drop_target(
-                &regions,
-                bounds(),
-                UiPoint::new(bounds().x + bounds().width - 4.0, y)
-            ),
+            tree_target(&regions, UiPoint::new(bounds().x + bounds().width - 4.0, y)),
             DropTarget::Root(UiDockSide::Right)
         );
         assert_eq!(
-            drop_target(
+            tree_target(
                 &regions,
-                bounds(),
                 UiPoint::new(bounds().x + bounds().width - 40.0, y)
             ),
             DropTarget::Viewport(UiDockSide::Right)
@@ -3673,23 +3852,22 @@ mod tests {
         let right = leaf("right");
         let bottom = leaf("bottom");
         assert_eq!(
-            drop_target(&regions, bounds(), centre(left.rect)),
+            tree_target(&regions, centre(left.rect)),
             DropTarget::Leaf(left.path.clone())
         );
         assert_eq!(
-            drop_target(&regions, bounds(), centre(right.rect)),
+            tree_target(&regions, centre(right.rect)),
             DropTarget::Leaf(right.path.clone())
         );
         assert_eq!(
-            drop_target(&regions, bounds(), centre(bottom.rect)),
+            tree_target(&regions, centre(bottom.rect)),
             DropTarget::Leaf(bottom.path.clone())
         );
 
         let viewport = regions.viewport.unwrap();
         assert_eq!(
-            drop_target(
+            tree_target(
                 &regions,
-                bounds(),
                 UiPoint::new(
                     viewport.x + viewport.width * 0.5,
                     viewport.y + viewport.height - 4.0
@@ -3698,9 +3876,8 @@ mod tests {
             DropTarget::Viewport(UiDockSide::Bottom)
         );
         assert_eq!(
-            drop_target(
+            tree_target(
                 &regions,
-                bounds(),
                 UiPoint::new(
                     viewport.x + viewport.width - 4.0,
                     viewport.y + viewport.height * 0.5
@@ -3709,7 +3886,7 @@ mod tests {
             DropTarget::Viewport(UiDockSide::Right)
         );
         assert_eq!(
-            drop_target(&regions, bounds(), UiPoint::new(5000.0, 5000.0)),
+            tree_target(&regions, UiPoint::new(5000.0, 5000.0)),
             DropTarget::Float
         );
     }
@@ -3904,6 +4081,69 @@ mod tests {
         assert!(layout.regions(bounds()).viewport.is_some());
     }
 
+    /// A viewport tab that shares its group must leave the group when it floats
+    /// or closes; the panel stays behind.
+    fn tabbed_viewport() -> UiDockLayout {
+        UiDockLayout::new(UiDockNode::tabs(["outliner", VIEWPORT_WINDOW]))
+    }
+
+    #[test]
+    fn floating_a_tabbed_viewport_leaves_the_panel_behind() {
+        let mut layout = tabbed_viewport();
+        assert!(layout.has_viewport());
+        let placement = layout
+            .float_viewport(UiRect::new(100.0, 80.0, 640.0, 480.0))
+            .expect("placement");
+        assert!(!layout.has_viewport());
+        assert_eq!(
+            layout.viewport_mode,
+            UiViewportMode::Floating {
+                rect: UiRect::new(100.0, 80.0, 640.0, 480.0)
+            }
+        );
+        assert_eq!(layout.windows(), vec![UiId::from("outliner")]);
+        assert_eq!(placement.anchor, Some(UiId::from("outliner")));
+        assert_eq!(placement.side, UiDockSide::Center);
+        assert_eq!(layout.regions(bounds()).leaves.len(), 1);
+        assert!(layout.regions(bounds()).viewport.is_none());
+    }
+
+    #[test]
+    fn closing_a_tabbed_viewport_removes_the_tab() {
+        let mut layout = tabbed_viewport();
+        let placement = layout.close_viewport().expect("placement");
+        assert!(!layout.has_viewport());
+        assert_eq!(layout.viewport_mode, UiViewportMode::Closed);
+        assert_eq!(layout.windows(), vec![UiId::from("outliner")]);
+
+        layout.restore_viewport(&placement).unwrap();
+        assert_eq!(layout.viewport_mode, UiViewportMode::Docked);
+        let regions = layout.regions(bounds());
+        assert!(regions.leaves[0].viewport_active);
+        assert!(regions.viewport.is_some());
+    }
+
+    #[test]
+    fn docking_beside_a_tabbed_viewport_splits_the_group() {
+        let mut layout = tabbed_viewport();
+        layout
+            .dock_into_viewport("inspector".into(), UiDockSide::Right)
+            .unwrap();
+        assert!(layout.has_viewport());
+        assert!(layout.contains(&UiId::from("inspector")));
+        // The viewport group keeps its panel; the new window splits beside it.
+        assert!(layout.contains(&UiId::from("outliner")));
+        assert!(layout.focus_window(&UiId::from(VIEWPORT_WINDOW)));
+        assert!(layout.regions(bounds()).viewport.is_some());
+        assert!(
+            layout
+                .regions(bounds())
+                .leaves
+                .iter()
+                .any(|leaf| leaf.tabs.contains(&UiId::from("inspector")))
+        );
+    }
+
     #[test]
     fn floating_viewport_mode_round_trips_through_ron() {
         let mut layout = UiDockLayout::default();
@@ -3915,6 +4155,20 @@ mod tests {
         let restored = UiDockLayout::from_ron(&source).unwrap();
         assert_eq!(restored.viewport_mode, UiViewportMode::Floating { rect });
         assert!(!restored.has_viewport());
+    }
+
+    #[test]
+    fn loading_a_layout_that_still_holds_the_viewport_docks_it() {
+        // Layouts persisted before the viewport was removed on detach keep the
+        // viewport in the tree while claiming it is floating; normalize repairs
+        // that instead of restoring an empty tab next to a floating window.
+        let mut layout = tabbed_viewport();
+        layout.viewport_mode = UiViewportMode::Floating {
+            rect: UiRect::new(10.0, 20.0, 640.0, 480.0),
+        };
+        let restored = UiDockLayout::from_ron(&layout.to_ron().unwrap()).unwrap();
+        assert_eq!(restored.viewport_mode, UiViewportMode::Docked);
+        assert!(restored.has_viewport());
     }
 
     #[test]
@@ -4821,6 +5075,302 @@ mod tests {
                 .unwrap()
                 .layout
                 .contains(&"outliner".into())
+        );
+    }
+
+    /// World with a dock host, one free-floating window, and `layout`.
+    fn floating_dock_world(layout: UiDockLayout, window: UiRect) -> World {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let mut root = crate::UiDocumentNode::new("dock_host")
+            .layout(crate::UiLayout::column().size(1280.0, 720.0))
+            .style(crate::UiStyle::default())
+            .child(
+                crate::UiDocumentNode::new("float")
+                    .widget(UiWidgetSpec::FloatingWindow {
+                        title: "Float".to_string(),
+                        open: true,
+                    })
+                    .layout(
+                        UiLayout::default()
+                            .absolute()
+                            .size(window.width, window.height)
+                            .inset(UiEdges {
+                                left: UiDimension::Length(window.x),
+                                right: UiDimension::Auto,
+                                top: UiDimension::Length(window.y),
+                                bottom: UiDimension::Auto,
+                            }),
+                    ),
+            );
+        root.view = Some(crate::UiView::new(1280.0, 720.0));
+        crate::UiBuilder::new()
+            .root(root)
+            .build(&mut world)
+            .unwrap();
+        world.insert_resource(UiDockState {
+            enabled: true,
+            host: Some("dock_host".into()),
+            layout,
+            ..Default::default()
+        });
+        let mut text = crate::UiFallbackTextMeasure;
+        crate::update(&mut world, &mut text);
+        world
+    }
+
+    fn press(world: &mut World, point: UiPoint) {
+        world.insert_resource(UiInputState {
+            pointer: point,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        });
+        let mut text = crate::UiFallbackTextMeasure;
+        crate::update(world, &mut text);
+    }
+
+    fn window_drag(state: &UiDockState) -> Option<&UiId> {
+        match &state.drag {
+            Some(DockDrag::Window { window, .. }) => Some(window),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn floating_title_press_beats_a_splitter() {
+        let layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.5,
+            UiDockNode::leaf("outliner"),
+            UiDockNode::viewport(),
+        ));
+        let mut world = floating_dock_world(layout, UiRect::new(560.0, 10.0, 200.0, 200.0));
+        press(&mut world, UiPoint::new(600.0, 20.0));
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert_eq!(window_drag(&state), Some(&UiId::from("float")));
+    }
+
+    #[test]
+    fn floating_title_press_beats_the_viewport_tab_strip() {
+        let mut world = floating_dock_world(
+            UiDockLayout::default(),
+            UiRect::new(100.0, 0.0, 200.0, 200.0),
+        );
+        press(&mut world, UiPoint::new(150.0, 16.0));
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(state.tab_drag.is_none());
+        assert_eq!(window_drag(&state), Some(&UiId::from("float")));
+    }
+
+    #[test]
+    fn drops_never_resolve_through_a_floating_window() {
+        let layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.2,
+            UiDockNode::leaf("outliner"),
+            UiDockNode::viewport(),
+        ));
+        let world = floating_dock_world(layout, UiRect::new(560.0, 10.0, 720.0, 200.0));
+        let regions = world
+            .get_resource::<UiDockState>()
+            .unwrap()
+            .layout
+            .regions(bounds());
+        // The dragged window itself is transparent to its own drop; any other
+        // floating window in front of the dock tree is not.
+        let dragging: UiId = "dragged".into();
+
+        // Over the window, away from the game-window edge: no dock target.
+        assert_eq!(
+            drop_target(
+                &world,
+                &regions,
+                bounds(),
+                UiPoint::new(660.0, 110.0),
+                &dragging
+            ),
+            DropTarget::Float
+        );
+        // The game-window edge stays reachable through the window.
+        assert_eq!(
+            drop_target(
+                &world,
+                &regions,
+                bounds(),
+                UiPoint::new(1270.0, 110.0),
+                &dragging
+            ),
+            DropTarget::Root(UiDockSide::Right)
+        );
+        // A visible panel still receives the window as a tab.
+        assert_eq!(
+            drop_target(
+                &world,
+                &regions,
+                bounds(),
+                UiPoint::new(120.0, 400.0),
+                &dragging
+            ),
+            DropTarget::Leaf(vec![0])
+        );
+    }
+
+    #[test]
+    fn drop_overlay_paints_above_floating_windows() {
+        let mut world = floating_dock_world(
+            UiDockLayout::default(),
+            UiRect::new(300.0, 100.0, 400.0, 300.0),
+        );
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.drag = Some(DockDrag::Window {
+                window: "float".into(),
+                start: UiPoint::new(400.0, 120.0),
+                origin: UiPoint::new(300.0, 100.0),
+                size: (400.0, 300.0),
+                current: UiPoint::new(700.0, 400.0),
+                moved: true,
+            });
+        }
+        world.insert_resource(UiInputState {
+            pointer: UiPoint::new(700.0, 400.0),
+            primary_down: true,
+            ..Default::default()
+        });
+        let mut text = crate::UiFallbackTextMeasure;
+        crate::update(&mut world, &mut text);
+
+        let (overlay, window) = {
+            let forest = world.get_resource::<UiForest>().unwrap();
+            (
+                forest
+                    .find(&"__dock_drop_overlay".into())
+                    .expect("drop overlay"),
+                forest.find(&"float".into()).expect("floating window"),
+            )
+        };
+        let computed = world
+            .get_component_store::<crate::node::UiComputed>()
+            .unwrap();
+        let overlay_z = computed.get_component(overlay.index).unwrap().z_index;
+        let window_z = computed.get_component(window.index).unwrap().z_index;
+        drop(computed);
+        assert!(overlay_z > window_z);
+        let interaction = world
+            .get_component_store::<UiInteraction>()
+            .unwrap()
+            .get_component(overlay.index)
+            .copied()
+            .unwrap();
+        assert!(interaction.disabled);
+        assert_eq!(overlay_visible(&world), Some(true));
+    }
+
+    #[test]
+    fn a_viewport_edge_drop_falls_back_to_the_game_window_edge() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let state = UiDockState::new(UiDockLayout::new(UiDockNode::leaf("outliner")));
+        world.insert_resource(state);
+        apply_drop(
+            &mut world,
+            &"inspector".into(),
+            DropTarget::Viewport(UiDockSide::Right),
+            bounds(),
+            UiPoint::new(1270.0, 300.0),
+        );
+        assert!(
+            world
+                .get_resource::<UiDockState>()
+                .unwrap()
+                .layout
+                .contains(&"inspector".into())
+        );
+    }
+
+    #[test]
+    fn a_lost_mouse_up_cancels_the_drag() {
+        let mut world = drop_world(false, false);
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.drag = Some(DockDrag::Window {
+                window: "outliner".into(),
+                start: UiPoint::new(10.0, 10.0),
+                origin: UiPoint::new(10.0, 10.0),
+                size: (200.0, 200.0),
+                current: UiPoint::new(40.0, 40.0),
+                moved: true,
+            });
+        }
+        // No press, no release, and no button held: the grab was lost.
+        interact(&mut world, &UiInputState::default());
+        assert!(world.get_resource::<UiDockState>().unwrap().drag.is_none());
+    }
+
+    #[test]
+    fn dragging_a_viewport_tab_out_floats_it_and_removes_the_tab() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let mut root = crate::UiDocumentNode::new("dock_host")
+            .layout(crate::UiLayout::column().size(1200.0, 800.0))
+            .style(crate::UiStyle::default())
+            .child(crate::UiDocumentNode::new("outliner"));
+        root.view = Some(crate::UiView::new(1200.0, 800.0));
+        crate::UiBuilder::new()
+            .root(root)
+            .build(&mut world)
+            .unwrap();
+        world.insert_resource(UiDockState {
+            enabled: true,
+            floating_viewport: true,
+            host: Some("dock_host".into()),
+            layout: UiDockLayout::new(UiDockNode::tabs([VIEWPORT_WINDOW, "outliner"])),
+            ..Default::default()
+        });
+        apply(&mut world);
+
+        // Release the viewport tab over the detached window's drop-out zone.
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            state.tab_drag = Some(TabDrag {
+                path: Vec::new(),
+                from: 0,
+                window: VIEWPORT_WINDOW.into(),
+                start: UiPoint::new(10.0, 10.0),
+                current: UiPoint::new(600.0, 400.0),
+                moved: true,
+            });
+        }
+        interact(
+            &mut world,
+            &UiInputState {
+                pointer: UiPoint::new(600.0, 400.0),
+                primary_released: true,
+                ..Default::default()
+            },
+        );
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(!state.layout.has_viewport());
+        assert!(matches!(
+            state.layout.viewport_mode,
+            UiViewportMode::Floating { .. }
+        ));
+        assert_eq!(state.layout.windows(), vec![UiId::from("outliner")]);
+        drop(state);
+
+        // The remaining panel takes the whole leaf and loses its tab strip.
+        apply(&mut world);
+        assert!(
+            world
+                .get_resource::<UiForest>()
+                .unwrap()
+                .find(&"__dock_tabs:root".into())
+                .is_none()
+        );
+        let outliner = window_entity(&world, "outliner");
+        assert!(
+            world
+                .get_component_store::<UiDockTabbed>()
+                .is_none_or(|store| store.get_component(outliner.index).is_none())
         );
     }
 }
