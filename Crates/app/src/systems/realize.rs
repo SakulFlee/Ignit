@@ -13,7 +13,7 @@ use ignit_ecs_bridge::{
     EnvironmentGpuResource, LightBufferResource, LightDescriptor, LightDirty, LightSlotIndex,
     LightSlotTracker, MAX_LIGHTS, MaterialCacheResource, MeshCacheResource, ModelDescriptor,
     ModelDirty, ModelInstances, ModelRealization, PipelineCacheResource, Position, PrevPosition,
-    QueueResource, Rotation, SceneColorFormatResource, ShadowDirtyFlag, SkinComponent,
+    QueueResource, Rotation, SceneColorFormatResource, ShadowDirtyFlag, SkinComponent, SkyClock,
 };
 use ignit_model::Model;
 use ignit_world_environment::WorldEnvironmentDescriptor;
@@ -783,6 +783,9 @@ pub fn realize_environment(ecs: &mut World) {
     let applied_clouds = ecs
         .get_resource::<AppliedCloudSettings>()
         .map(|settings| *settings);
+    let cloud_time = ecs
+        .get_resource::<SkyClock>()
+        .map_or(0.0, |clock| clock.cloud_time);
 
     // A changed CloudSettings resource re-realizes the sky with the new deck.
     // Rebuilding the IBL cubes is expensive, so this only runs when the stored
@@ -862,7 +865,7 @@ pub fn realize_environment(ecs: &mut World) {
             }
             _ => unreachable!("can_update_dynamic_sky only matches Generated"),
         };
-        existing.update_sky_parameters(&params, &device, &queue);
+        existing.update_sky_parameters_with_cloud_time(&params, cloud_time, &device, &queue);
         // Descriptor consumed.
         ecs.insert_resource(EnvironmentDescriptorResource(None));
         return;

@@ -91,6 +91,7 @@ fn entrypoint_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         sky_params.cloud_a.w,
         sky_params.cloud_b.x,
         vec2<f32>(sky_params.cloud_b.y, sky_params.cloud_b.z),
+        sky_params.cloud_wind,
         sky_params.cloud_b.w,
         sky_params.cloud_lit,
         sky_params.cloud_shadow,

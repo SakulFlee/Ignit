@@ -526,6 +526,27 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         3.0,
         clouds.layer.sun_strength,
     ));
+    content = content.child(slider(
+        "Wind speed",
+        "debug_render_cloud_wind_speed",
+        0.0,
+        0.2,
+        clouds.layer.wind_speed,
+    ));
+    content = content.child(slider(
+        "Wind dir (°)",
+        "debug_render_cloud_wind_direction",
+        -180.0,
+        180.0,
+        clouds.layer.wind_direction.to_degrees(),
+    ));
+    content = content.child(slider(
+        "Shape speed",
+        "debug_render_cloud_evolution",
+        0.0,
+        0.2,
+        clouds.layer.evolution,
+    ));
 
     content = content.child(heading("Sky"));
     let sky_state = generated_sky_state(world);
@@ -1115,6 +1136,14 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 "debug_render_cloud_sun_strength" => {
                     parse_f32(value).map(DebugMessage::SetCloudSunStrength)
                 }
+                "debug_render_cloud_wind_speed" => {
+                    parse_f32(value).map(DebugMessage::SetCloudWindSpeed)
+                }
+                "debug_render_cloud_wind_direction" => parse_f32(value)
+                    .map(|degrees| DebugMessage::SetCloudWindDirection(degrees.to_radians())),
+                "debug_render_cloud_evolution" => {
+                    parse_f32(value).map(DebugMessage::SetCloudEvolution)
+                }
                 "debug_render_sky_type" => {
                     parse_index(value).map(|index| DebugMessage::SetSkyDynamic(index == 1))
                 }
@@ -1545,6 +1574,30 @@ pub(super) fn refresh(world: &mut World) {
         "Sun strength",
         clouds.layer.sun_strength,
         2,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_wind_speed",
+        "Wind speed",
+        clouds.layer.wind_speed,
+        3,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_wind_direction",
+        "Wind dir (°)",
+        clouds.layer.wind_direction.to_degrees(),
+        0,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_evolution",
+        "Shape speed",
+        clouds.layer.evolution,
+        3,
         "",
     );
 
@@ -2033,6 +2086,7 @@ mod tests {
             azimuth: 0.5,
             speed: 0.1,
             paused: true,
+            cloud_time: 0.0,
         });
         world.insert_resource(EnvironmentDescriptorLast(Some(
             WorldEnvironmentDescriptor::Generated {
@@ -2218,6 +2272,9 @@ mod tests {
             "debug_render_cloud_cell_size",
             "debug_render_cloud_detail",
             "debug_render_cloud_sun_strength",
+            "debug_render_cloud_wind_speed",
+            "debug_render_cloud_wind_direction",
+            "debug_render_cloud_evolution",
             "debug_render_sky_type",
             "debug_render_sky_hours",
             "debug_render_sky_azimuth",
@@ -2288,6 +2345,23 @@ mod tests {
         assert_eq!(selected(&world, "debug_render_sky_type"), 0);
         assert_eq!(visible(&world, "debug_render_sky_hours_row"), Some(false));
         assert_eq!(visible(&world, "debug_render_sky_static_note"), Some(true));
+    }
+
+    #[test]
+    fn cloud_wind_controls_update_the_runtime_settings() {
+        let mut world = test_world();
+        let _ = build_document(&mut world).expect("document");
+
+        send(&mut world, "debug_render_cloud_wind_speed", "0.1");
+        send(&mut world, "debug_render_cloud_wind_direction", "90");
+        send(&mut world, "debug_render_cloud_evolution", "0.15");
+
+        let clouds = *world
+            .get_resource::<CloudSettings>()
+            .expect("cloud settings");
+        assert!((clouds.layer.wind_speed - 0.1).abs() < 1.0e-6);
+        assert!((clouds.layer.wind_direction - std::f32::consts::FRAC_PI_2).abs() < 1.0e-6);
+        assert!((clouds.layer.evolution - 0.15).abs() < 1.0e-6);
     }
 
     #[test]

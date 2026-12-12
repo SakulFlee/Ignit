@@ -36,9 +36,9 @@ When the resource is present it overrides the deck authored in the environment
 descriptor. Live edits re-realize the generated environment once the settings
 have been stable for six frames, so the skybox, the analytic diffuse cube and
 the specular reflections update together without rebuilding the IBL on every
-slider event. Animated (dynamic) skies keep using `update_sky_parameters`
-between edits, whose staggered round-robin keeps the per-frame sun animation
-cheap.
+slider event. Animated (dynamic) skies keep using
+`update_sky_parameters_with_cloud_time` between edits; the cloud clock scrolls
+and morphs the deck while the per-frame sun animation stays cheap.
 
 ## What the parameters mean
 
@@ -50,6 +50,8 @@ cheap.
 | `scale` | World-space XZ to noise space. One noise cell spans `1 / scale` metres. |
 | `altitude` | World-space Y of the deck in metres. |
 | `offset` | Static pattern offset in noise space, for art direction. |
+| `wind_speed` / `wind_direction` | Drift speed in noise cells per second and its direction in radians. |
+| `evolution` | Shape-morph speed in noise phases per second; `0` keeps the shapes fixed while they drift. |
 | `detail` | Amplitude of the two high-frequency octaves. |
 | `lit_color` / `shadow_color` | HDR linear colours of the sun-lit and shaded side. |
 | `sun_strength` | Direct sun contribution on the lit side. |
@@ -74,8 +76,12 @@ skies pay the cost once at build time.
 
 - No thickness, no fly-through, no cloud shadows, no god rays. Those need the
   raymarched pass.
-- No wind animation; `offset` is static. Animating the deck would require
-  rewriting the sky uniform (and the cube) every frame.
+- The deck drifts and morphs in dynamic skies: the cloud clock advances while
+  the sky clock runs and is written into the `SkyParams` uniform. A static sky
+  bakes the deck at its base phase, so switching to Static freezes it.
+- The analytic diffuse pass uses an average deck radiance, so cloud motion does
+  not change the ambient light per frame; the skybox and the analytic specular
+  reflection path show the motion.
 - The IBL cube is generated as if viewed from the world origin. A camera far
   from the origin sees the deck shifted relative to the skybox; this is
   intentional because the cube is sampled as if at infinity.

@@ -704,6 +704,9 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
                 parameters,
                 dynamic,
             };
+            if !dynamic && let Some(mut clock) = world.get_resource_mut::<SkyClock>() {
+                clock.cloud_time = 0.0;
+            }
             world.insert_resource(EnvironmentDescriptorLast(Some(descriptor.clone())));
             world.insert_resource(EnvironmentDescriptorResource(Some(descriptor)));
             mark_debug_dirty(world);
@@ -750,6 +753,24 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         DebugMessage::SetCloudSunStrength(strength) => {
             update_clouds(world, |settings| {
                 settings.layer.sun_strength = strength.clamp(0.0, 4.0);
+            });
+            return;
+        }
+        DebugMessage::SetCloudWindSpeed(speed) => {
+            update_clouds(world, |settings| {
+                settings.layer.wind_speed = speed.clamp(0.0, 0.5);
+            });
+            return;
+        }
+        DebugMessage::SetCloudWindDirection(direction) => {
+            update_clouds(world, |settings| {
+                settings.layer.wind_direction = direction;
+            });
+            return;
+        }
+        DebugMessage::SetCloudEvolution(evolution) => {
+            update_clouds(world, |settings| {
+                settings.layer.evolution = evolution.clamp(0.0, 0.5);
             });
             return;
         }

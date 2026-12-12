@@ -237,6 +237,12 @@ pub enum DebugMessage {
     SetCloudDetail(f32),
     /// Set the direct sun strength on the deck.
     SetCloudSunStrength(f32),
+    /// Set the deck drift speed in noise cells per second.
+    SetCloudWindSpeed(f32),
+    /// Set the deck drift direction in radians.
+    SetCloudWindDirection(f32),
+    /// Set the deck shape-evolution speed.
+    SetCloudEvolution(f32),
     /// Switch a generated sky between static (baked) and dynamic (animated).
     SetSkyDynamic(bool),
 }
@@ -816,6 +822,9 @@ impl DebugUiState {
             | DebugMessage::SetCloudAltitude(_)
             | DebugMessage::SetCloudDetail(_)
             | DebugMessage::SetCloudSunStrength(_)
+            | DebugMessage::SetCloudWindSpeed(_)
+            | DebugMessage::SetCloudWindDirection(_)
+            | DebugMessage::SetCloudEvolution(_)
             | DebugMessage::SetSkyDynamic(_)
             | DebugMessage::SetAnimationPlaying { .. }
             | DebugMessage::SetAnimationLooping { .. }

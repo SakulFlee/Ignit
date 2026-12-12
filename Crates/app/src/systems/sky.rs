@@ -40,6 +40,7 @@ fn step(world: &World, accumulator: &mut f32) {
 
     if !clock.paused {
         clock.hours = (clock.hours + delta.0 as f32 * clock.speed).rem_euclid(24.0);
+        clock.cloud_time += delta.0 as f32;
     }
 
     *accumulator += delta.0 as f32;
@@ -99,6 +100,7 @@ mod tests {
             azimuth: 0.3,
             speed: 0.2,
             paused: true,
+            cloud_time: 0.0,
         });
 
         let mut accumulator = UPDATE_INTERVAL;
@@ -107,6 +109,11 @@ mod tests {
         let (hours, azimuth) = queued_sky(&world);
         assert!((hours - 5.0).abs() < 1e-5);
         assert!((azimuth - 0.3).abs() < 1e-5);
+        let cloud_time = world
+            .get_resource::<SkyClock>()
+            .expect("sky clock")
+            .cloud_time;
+        assert_eq!(cloud_time, 0.0, "paused clock must freeze the deck");
     }
 
     #[test]
@@ -126,6 +133,11 @@ mod tests {
 
         let (hours, _) = queued_sky(&world);
         assert!((hours - 14.2).abs() < 1e-5, "{hours}");
+        let cloud_time = world
+            .get_resource::<SkyClock>()
+            .expect("sky clock")
+            .cloud_time;
+        assert!(cloud_time > 0.9, "cloud clock advanced to {cloud_time}");
     }
 
     #[test]
