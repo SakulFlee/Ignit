@@ -24,7 +24,7 @@ use wgpu::{
 /// Tiles per atlas row.
 pub const DEBUG_VIEW_COLUMNS: u32 = 4;
 /// Atlas rows.
-pub const DEBUG_VIEW_ROWS: u32 = 5;
+pub const DEBUG_VIEW_ROWS: u32 = 6;
 /// Per-tile width in pixels.
 pub const DEBUG_VIEW_TILE_WIDTH: u32 = 256;
 /// Per-tile height in pixels.
@@ -52,6 +52,9 @@ pub enum DebugView {
     Glare,
     Volumetrics,
     Reflections,
+    ReflectionDelta,
+    EnvironmentSpecular,
+    PlanarReflection,
     ShadowMap,
     PointShadowMap,
     TaaColor,
@@ -138,7 +141,7 @@ impl Default for DebugChannels {
 
 impl DebugView {
     /// Every selectable value, including [`Self::Off`].
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::Off,
         Self::SceneColor,
         Self::Depth,
@@ -151,6 +154,9 @@ impl DebugView {
         Self::Glare,
         Self::Volumetrics,
         Self::Reflections,
+        Self::ReflectionDelta,
+        Self::EnvironmentSpecular,
+        Self::PlanarReflection,
         Self::ShadowMap,
         Self::PointShadowMap,
         Self::TaaColor,
@@ -161,7 +167,7 @@ impl DebugView {
     ];
 
     /// Stages drawn in the pipeline overview, in tile order.
-    pub const TILES: [Self; 18] = [
+    pub const TILES: [Self; 21] = [
         Self::SceneColor,
         Self::Depth,
         Self::GbufferAlbedo,
@@ -173,6 +179,9 @@ impl DebugView {
         Self::Glare,
         Self::Volumetrics,
         Self::Reflections,
+        Self::ReflectionDelta,
+        Self::EnvironmentSpecular,
+        Self::PlanarReflection,
         Self::ShadowMap,
         Self::PointShadowMap,
         Self::TaaColor,
@@ -196,6 +205,9 @@ impl DebugView {
             Self::Glare => "Light glare",
             Self::Volumetrics => "Volumetrics",
             Self::Reflections => "Reflection coverage",
+            Self::ReflectionDelta => "Reflection delta",
+            Self::EnvironmentSpecular => "Environment specular",
+            Self::PlanarReflection => "Planar reflection",
             Self::ShadowMap => "Shadow map",
             Self::PointShadowMap => "Point shadow map",
             Self::TaaColor => "TAA color",
@@ -251,6 +263,8 @@ impl DebugView {
                 | Self::Volumetrics
                 | Self::TaaColor
                 | Self::TaaHistory
+                | Self::EnvironmentSpecular
+                | Self::PlanarReflection
         )
     }
 
@@ -293,6 +307,7 @@ impl DebugView {
         match self {
             Self::GbufferNormal => 1,
             Self::GbufferMaterial => 2,
+            Self::ReflectionDelta => 3,
             Self::Reflections => 4,
             _ => 0,
         }

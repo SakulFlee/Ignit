@@ -4,6 +4,52 @@
 // because some Adreno Vulkan drivers miscompile large struct-by-value
 // arguments (fields read as ~0, producing a black skybox).
 
+fn star_color_smooth(D: vec3<f32>, star_density: f32) -> vec3<f32> {
+    let threshold = 1.0 - clamp(star_density, 0.0, 1.0);
+    if (threshold >= 1.0) {
+        return vec3<f32>(0.0);
+    }
+
+    const STAR_GRID: f32 = 90.0;
+    let bias = i32(STAR_GRID);
+    let base = vec3<i32>(floor(D * STAR_GRID)) + vec3<i32>(bias);
+    let star_colour = vec3<f32>(0.85, 0.9, 1.0);
+    var result = vec3<f32>(0.0);
+
+    // Sum the 3×3×3 neighbourhood so a star's Gaussian is not clipped at its
+    // hash-cell boundary. The single-cell version produces triangular
+    // fragments when a star sits near a cell edge.
+    for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
+        for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+            for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+                let cell = base + vec3<i32>(dx, dy, dz);
+                let h = star_hash(u32(cell.x), u32(cell.y), u32(cell.z));
+                let bright = f32(h & 0xFFFFu) / 65535.0;
+                if (bright > threshold) {
+                    let off = star_hash(
+                        u32(cell.x) + 0x9E3779B9u,
+                        u32(cell.y) + 0x85EBCA6Bu,
+                        u32(cell.z) + 0xC2B2AE35u,
+                    );
+                    let ox = f32(off & 0xFFu) / 255.0 - 0.5;
+                    let oy = f32((off >> 8u) & 0xFFu) / 255.0 - 0.5;
+                    let oz = f32((off >> 16u) & 0xFFu) / 255.0 - 0.5;
+                    let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias)))
+                        + vec3<f32>(ox, oy, oz);
+                    let dist = length(D * STAR_GRID - centre);
+                    // Must match `star_color` in `sky_common.wgsl`.
+                    let core = exp(-dist * dist * 260.0)
+                        + 0.10 * exp(-dist * dist * 60.0);
+                    let brightness = (bright - threshold) / (1.0 - threshold) * core;
+                    result += star_colour * brightness;
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
 fn sky_color(
     D: vec3<f32>,
     sun_direction: vec3<f32>,
@@ -64,31 +110,8 @@ fn sky_color(
     let moon_halo = exp(-moon_ang * moon_ang / (2.0 * moon_halo_sigma * moon_halo_sigma));
     colour += moon_color * moon_intensity * 0.1 * moon_halo * moon_visible;
 
-    const STAR_GRID: f32 = 90.0;
-    let bias = i32(STAR_GRID);
-    let cell = vec3<i32>(floor(D * STAR_GRID)) + vec3<i32>(bias);
-    let h = star_hash(u32(cell.x), u32(cell.y), u32(cell.z));
-    let bright = f32(h & 0xFFFFu) / 65535.0;
-
-    let threshold = 1.0 - clamp(star_density, 0.0, 1.0);
-    if bright > threshold {
-        let off = star_hash(
-            u32(cell.x) + 0x9E3779B9u,
-            u32(cell.y) + 0x85EBCA6Bu,
-            u32(cell.z) + 0xC2B2AE35u,
-        );
-        let ox = f32(off & 0xFFu) / 255.0 - 0.5;
-        let oy = f32((off >> 8u) & 0xFFu) / 255.0 - 0.5;
-        let oz = f32((off >> 16u) & 0xFFu) / 255.0 - 0.5;
-        let centre = (vec3<f32>(cell) - vec3<f32>(f32(bias))) + vec3<f32>(ox, oy, oz);
-        let dist = length(D * STAR_GRID - centre);
-
-        let star_val = exp(-dist * dist * 30.0);
-        let star_bright = (bright - threshold) / (1.0 - threshold) * star_val;
-        let star_colour = vec3<f32>(0.85, 0.9, 1.0);
-        colour += star_colour * star_bright * star_intensity
-                * night_factor * 0.8;
-    }
+    colour += star_color_smooth(D, star_density) * star_intensity
+        * night_factor * 0.8;
 
     let ground_fade = smoothstep(-0.02, 0.02, D.y);
     let ground_tint = mix(0.03, 1.0, day_factor);

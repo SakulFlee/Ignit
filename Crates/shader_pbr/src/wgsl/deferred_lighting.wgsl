@@ -17,6 +17,17 @@
 @group(0) @binding(12) var point_shadow_sampler: sampler_comparison;
 @group(0) @binding(13) var<uniform> light_count: u32;
 
+struct PlanarParams {
+    /// xyz = point on the plane, w = 1 when planar reflections are active.
+    plane: vec4<f32>,
+    /// xyz = plane normal, w = plane tolerance.
+    normal: vec4<f32>,
+    /// x = roughness fade start, y = fade end, z = reflection intensity.
+    fade: vec4<f32>,
+};
+
+@group(0) @binding(17) var<uniform> planar_params: PlanarParams;
+
 @group(1) @binding(0) var gbuffer_albedo: texture_2d<f32>;
 @group(1) @binding(1) var gbuffer_normal_material: texture_2d<f32>;
 @group(1) @binding(2) var gbuffer_emissive: texture_2d<f32>;
@@ -89,7 +100,32 @@ fn fs_main(in: VertexOutput) -> DeferredOutput {
     pbr.V = normalize(camera.position.xyz - world_position);
     pbr.NdotV = clamp(dot(pbr.N, pbr.V), 0.0, 1.0);
 
-    let reflection = normalize(reflect(-pbr.V, pbr.N));
+    // The planar reflection is sampled at the same pixel for a flat mirror, so
+    // pixels on the reflector must use the exact plane normal for the IBL
+    // specular. The octahedral G-buffer normal quantizes `(0, 1, 0)` to a
+    // slightly tilted normal, which would shift the moon/stars a few pixels
+    // away from the planar reflection.
+    //
+    // The trace blends the IBL out instead of subtracting it, so scale the
+    // specular here by the same planar weight the trace will add. That avoids
+    // an exact-subtraction residual around bright IBL lights.
+    var reflection_normal = pbr.N;
+    var planar_weight = 0.0;
+    if (planar_params.plane.w > 0.5) {
+        let plane_normal = normalize(planar_params.normal.xyz);
+        let plane_distance = abs(dot(world_position - planar_params.plane.xyz, plane_normal));
+        if (plane_distance <= max(planar_params.normal.w, 0.001)
+            && dot(pbr.N, plane_normal) > 0.5) {
+            reflection_normal = plane_normal;
+            let fade = 1.0 - smoothstep(
+                planar_params.fade.x,
+                planar_params.fade.y,
+                pbr.roughness,
+            );
+            planar_weight = clamp(fade * planar_params.fade.z, 0.0, 1.0);
+        }
+    }
+    let reflection = normalize(reflect(-pbr.V, reflection_normal));
     pbr.ibl_diffuse = textureSample(
         diffuse_env_map,
         diffuse_sampler,
@@ -98,12 +134,13 @@ fn fs_main(in: VertexOutput) -> DeferredOutput {
 
     let specular_mip_count = textureNumLevels(specular_env_map);
     let specular_mip_level = pbr.roughness * pbr.roughness * f32(specular_mip_count - 1u);
-    pbr.ibl_specular = textureSampleLevel(
+    pbr.ibl_specular = sample_environment_specular(
         specular_env_map,
         specular_sampler,
         reflection,
-        specular_mip_level
-    ).rgb;
+        pbr.roughness,
+        specular_mip_level,
+    ) * (1.0 - planar_weight);
 
     pbr.brdf_lut = textureSample(
         ibl_brdf_lut_texture,

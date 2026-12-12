@@ -8,7 +8,7 @@ struct SkyParams {
     star_intensity: f32,
     star_density: f32,
     exposure: f32,
-    _pad1: f32,
+    environment_mode: f32,
     ground_albedo: vec3<f32>,
     _pad2: f32,
     day_zenith: vec3<f32>,

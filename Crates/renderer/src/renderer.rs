@@ -25,7 +25,7 @@ use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
 use crate::reflection::{ReflectionParams, ReflectionRenderer};
-use crate::scene::RenderScene;
+use crate::scene::{PlanarReflection, RenderScene};
 use crate::smaa::{SmaaQuality, SmaaTarget};
 use crate::taa::TaaTarget;
 use crate::timestamp_readback::{
@@ -617,6 +617,7 @@ struct RendererFallbacks {
     env_diffuse: Texture,
     env_specular: Texture,
     sky_params: wgpu::Buffer,
+    star_map: Texture,
     light_count: wgpu::Buffer,
     shadow: ShadowFallbacks,
     world_bind_group_layout: wgpu::BindGroupLayout,
@@ -652,6 +653,23 @@ impl RendererFallbacks {
             &GeneratedSkyParameters::default(),
             device,
         );
+        let star_map = ignit_texture::Texture::from_data(
+            &[0, 0, 0, 255],
+            &ignit_texture::TextureSize {
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                ..Default::default()
+            },
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            TextureFormat::Rgba8Unorm,
+            wgpu::TextureDimension::D2,
+            TextureViewDimension::D2,
+            ignit_texture::FilterMode::default(),
+            device,
+            queue,
+        )
+        .expect("fallback star map");
         let light_count = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Ignit::Fallback::LightCount"),
             size: 16,
@@ -668,6 +686,7 @@ impl RendererFallbacks {
             env_diffuse,
             env_specular,
             sky_params,
+            star_map,
             light_count,
             shadow,
             world_bind_group_layout,
@@ -685,6 +704,7 @@ struct WorldBindGroupKey {
     light_buffer: usize,
     environment: usize,
     sky_params: usize,
+    star_map: usize,
     shadow_generation: Option<u64>,
 }
 
@@ -841,6 +861,9 @@ pub struct Renderer {
     reflection_intensity: f32,
     /// Mirrored camera uniform used by the planar reflection pass.
     planar_camera: Camera,
+    /// Plane point/normal consumed by deferred lighting for the flat IBL
+    /// specular direction on the reflector.
+    planar_params: wgpu::Buffer,
     shadow_renderer: Option<ShadowRenderer>,
     fallbacks: RendererFallbacks,
     world_bind_group_cache: Option<CachedWorldBindGroup>,
@@ -1193,10 +1216,31 @@ impl Renderer {
         device: &Device,
         queue: &Queue,
     ) -> Self {
+        Self::new_with_scene_color_format(
+            surface_texture_format,
+            resolution,
+            device,
+            queue,
+            preferred_scene_color_format(device.features()),
+        )
+    }
+
+    /// Creates a renderer with an explicit scene-color format.
+    ///
+    /// Reflections subtract the stored `Rgba16Float` specular term from the
+    /// scene color, so a 6-bit `Rg11b10Ufloat` base leaves a visible residual
+    /// around bright IBL lights (the moon and stars). Callers that enable
+    /// reflections should pass [`SCENE_COLOR_FORMAT`].
+    pub fn new_with_scene_color_format(
+        surface_texture_format: TextureFormat,
+        resolution: Vector2<u32>,
+        device: &Device,
+        queue: &Queue,
+        scene_color_format: TextureFormat,
+    ) -> Self {
         let has_timestamps = device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
-        let scene_color_format = preferred_scene_color_format(device.features());
 
         let timestamp_query_set = if has_timestamps {
             Some(device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -1250,6 +1294,15 @@ impl Renderer {
         // The planar pass mirrors this camera across the reflector plane every
         // frame; the initial descriptor only allocates the uniform buffer.
         let planar_camera = Camera::from_descriptor(CameraDescriptor::default(), device, queue);
+        // Plane point/normal used by deferred lighting so the IBL specular
+        // direction matches the flat planar reflection for pixels on the
+        // reflector. The initial state has reflections disabled.
+        let planar_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Ignit::PlanarParams"),
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         Self {
             surface_texture_format,
@@ -1298,6 +1351,7 @@ impl Renderer {
             reflections_enabled: false,
             reflection_intensity: 1.0,
             planar_camera,
+            planar_params,
             shadow_renderer: None,
             fallbacks,
             world_bind_group_cache: None,
@@ -1449,6 +1503,48 @@ impl Renderer {
             .unwrap_or_else(|| self.fallbacks.camera.camera_buffer())
     }
 
+    /// Uploads the reflector plane so deferred lighting can use the flat plane
+    /// normal for the IBL specular direction. Without this, the octahedral
+    /// G-buffer normal quantizes `(0, 1, 0)` to a slightly tilted normal and
+    /// the environment moon/star is subtracted a few pixels away from the
+    /// planar reflection.
+    fn write_planar_params(&self, planar: Option<PlanarReflection>, queue: &Queue) {
+        let (plane, normal) = match planar {
+            Some(planar) => (
+                [
+                    planar.plane_point.x,
+                    planar.plane_point.y,
+                    planar.plane_point.z,
+                    1.0,
+                ],
+                [
+                    planar.plane_normal.x,
+                    planar.plane_normal.y,
+                    planar.plane_normal.z,
+                    planar.plane_tolerance,
+                ],
+            ),
+            None => ([0.0; 4], [0.0; 4]),
+        };
+        let fade = [
+            crate::reflection::ROUGHNESS_FADE_START,
+            crate::reflection::ROUGHNESS_FADE_END,
+            self.reflection_intensity,
+            0.0,
+        ];
+
+        let mut data = [0u8; 48];
+        for (index, value) in plane
+            .iter()
+            .chain(normal.iter())
+            .chain(fade.iter())
+            .enumerate()
+        {
+            data[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        queue.write_buffer(&self.planar_params, 0, &data);
+    }
+
     fn world_bind_group_key(&self, scene: &RenderScene, camera: usize) -> WorldBindGroupKey {
         let light_buffer = scene
             .light_buffer
@@ -1466,6 +1562,12 @@ impl Renderer {
             .and_then(|environment| environment.sky_parameters_buffer())
             .map(|buffer| buffer as *const wgpu::Buffer as usize)
             .unwrap_or_else(|| &self.fallbacks.sky_params as *const wgpu::Buffer as usize);
+        let star_map = scene
+            .environment
+            .as_ref()
+            .and_then(|environment| environment.star_map())
+            .map(|map| map as *const ignit_texture::Texture as usize)
+            .unwrap_or(0);
         let shadow_generation = self
             .shadow_renderer
             .as_ref()
@@ -1476,6 +1578,7 @@ impl Renderer {
             light_buffer,
             environment,
             sky_params,
+            star_map,
             shadow_generation,
         }
     }
@@ -1582,6 +1685,18 @@ impl Renderer {
             ),
         };
 
+        let (star_map_view, star_map_sampler) = match scene
+            .environment
+            .as_ref()
+            .and_then(|environment| environment.star_map())
+        {
+            Some(map) => (map.view(), map.sampler()),
+            None => (
+                self.fallbacks.star_map.view(),
+                self.fallbacks.star_map.sampler(),
+            ),
+        };
+
         let brdf_texture = self.fallbacks.brdf.texture_ref();
 
         let (
@@ -1680,6 +1795,20 @@ impl Renderer {
                 BindGroupEntry {
                     binding: 14,
                     resource: wgpu::BindingResource::Buffer(sky_params.as_entire_buffer_binding()),
+                },
+                BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(star_map_view),
+                },
+                BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::Sampler(star_map_sampler),
+                },
+                BindGroupEntry {
+                    binding: 17,
+                    resource: wgpu::BindingResource::Buffer(
+                        self.planar_params.as_entire_buffer_binding(),
+                    ),
                 },
             ],
         })
@@ -2090,6 +2219,7 @@ impl Renderer {
             None
         };
         let has_planar = planar.is_some();
+        self.write_planar_params(planar, queue);
         if !has_planar {
             self.planar_world_bind_group_cache = None;
         }
@@ -2744,9 +2874,23 @@ impl Renderer {
                             });
                         }
                         if let Some(raw) = reflection_raw.as_ref() {
+                            for stage in [DebugView::Reflections, DebugView::ReflectionDelta] {
+                                tiles.push(DebugTile {
+                                    stage,
+                                    source: DebugTileSource::Color { view: &raw.view },
+                                });
+                            }
+                        }
+                        if let Some(target) = environment_specular.as_ref() {
                             tiles.push(DebugTile {
-                                stage: DebugView::Reflections,
-                                source: DebugTileSource::Color { view: &raw.view },
+                                stage: DebugView::EnvironmentSpecular,
+                                source: DebugTileSource::Color { view: &target.view },
+                            });
+                        }
+                        if let Some(target) = planar_target.as_ref() {
+                            tiles.push(DebugTile {
+                                stage: DebugView::PlanarReflection,
+                                source: DebugTileSource::Color { view: &target.view },
                             });
                         }
                         if let Some((view, crop)) = shadow_map {
@@ -2885,10 +3029,24 @@ impl Renderer {
                                         view: &scene_color.view,
                                     }),
                             ),
-                            DebugView::Reflections => Some(DebugTileSource::Color {
-                                view: reflection_raw
+                            DebugView::Reflections | DebugView::ReflectionDelta => {
+                                Some(DebugTileSource::Color {
+                                    view: reflection_raw
+                                        .as_ref()
+                                        .map(|raw| &raw.view)
+                                        .unwrap_or(&scene_color.view),
+                                })
+                            }
+                            DebugView::EnvironmentSpecular => Some(DebugTileSource::Color {
+                                view: environment_specular
                                     .as_ref()
-                                    .map(|raw| &raw.view)
+                                    .map(|target| &target.view)
+                                    .unwrap_or(&scene_color.view),
+                            }),
+                            DebugView::PlanarReflection => Some(DebugTileSource::Color {
+                                view: planar_target
+                                    .as_ref()
+                                    .map(|target| &target.view)
                                     .unwrap_or(&scene_color.view),
                             }),
                             DebugView::ShadowMap => Some(shadow_map.map_or(

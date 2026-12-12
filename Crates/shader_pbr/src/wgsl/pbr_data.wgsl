@@ -21,12 +21,13 @@ fn pbr_data(fragment_data: FragmentData) -> PBRData {
 
     let specular_mip_count = textureNumLevels(specular_env_map);
     let specular_mip_level = out.roughness * out.roughness * f32(specular_mip_count - 1u);
-    out.ibl_specular = textureSampleLevel(
+    out.ibl_specular = sample_environment_specular(
         specular_env_map,
         specular_sampler,
         R,
-        specular_mip_level
-    ).rgb;
+        out.roughness,
+        specular_mip_level,
+    );
 
     out.brdf_lut = textureSample(
         ibl_brdf_lut_texture,

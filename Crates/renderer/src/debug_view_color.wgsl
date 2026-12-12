@@ -114,6 +114,13 @@ fn fs_main(in: FragmentInput) -> @location(0) vec4<f32> {
     } else if (params.mode == 2u) {
         // Present roughness and metallic as separable luminance channels.
         value = vec4<f32>(value.b, value.a, 0.0, 1.0);
+    } else if (params.mode == 3u) {
+        // Signed reflection delta: neutral grey at zero, darker for negative
+        // deltas (the IBL term being removed) and brighter for positive ones.
+        value = vec4<f32>(
+            clamp(vec3<f32>(0.5) + value.rgb * 4.0, vec3<f32>(0.0), vec3<f32>(1.0)),
+            1.0,
+        );
     } else if (params.mode == 4u) {
         // Reflection coverage stores the weight in alpha.
         value = vec4<f32>(vec3<f32>(value.a), 1.0);

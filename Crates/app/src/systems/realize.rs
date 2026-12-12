@@ -13,7 +13,7 @@ use ignit_ecs_bridge::{
     LightBufferResource, LightDescriptor, LightDirty, LightSlotIndex, LightSlotTracker, MAX_LIGHTS,
     MaterialCacheResource, MeshCacheResource, ModelDescriptor, ModelDirty, ModelInstances,
     ModelRealization, PipelineCacheResource, Position, PrevPosition, QueueResource, Rotation,
-    ShadowDirtyFlag, SkinComponent,
+    SceneColorFormatResource, ShadowDirtyFlag, SkinComponent,
 };
 use ignit_model::Model;
 use ignit_world_environment::WorldEnvironmentDescriptor;
@@ -38,6 +38,16 @@ fn camera_projection(desc: &CameraDescriptor) -> CameraProjection {
             aspect: desc.aspect,
         },
     }
+}
+
+/// Scene-color format the renderer was created with.
+///
+/// Material and skybox pipelines must match it, so read the resource instead
+/// of recomputing from live settings.
+fn scene_color_format(ecs: &World, features: wgpu::Features) -> wgpu::TextureFormat {
+    ecs.get_resource::<SceneColorFormatResource>()
+        .map(|resource| resource.0)
+        .unwrap_or_else(|| ignit_renderer::preferred_scene_color_format(features))
 }
 
 /// Realize (create or update) GPU camera state for all dirty camera entities.
@@ -196,7 +206,7 @@ pub fn realize_models(ecs: &mut World) {
             Some(q) => q.0.clone(),
             None => return,
         };
-        let color_format = ignit_renderer::preferred_scene_color_format(d.features());
+        let color_format = scene_color_format(ecs, d.features());
         (d, q, color_format)
     };
 
@@ -738,7 +748,7 @@ pub fn realize_environment(ecs: &mut World) {
             Some(q) => q.0.clone(),
             None => return,
         };
-        let color_format = ignit_renderer::preferred_scene_color_format(d.features());
+        let color_format = scene_color_format(ecs, d.features());
         (d, q, color_format)
     };
 
