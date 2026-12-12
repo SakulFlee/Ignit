@@ -488,26 +488,31 @@ impl UiLayoutEngine {
                 crate::widgets::UiWidgetSpec::Dropdown { open: true, .. }
             )
         });
-        let z_index = widget
-            .as_ref()
-            .map(|widget| match &widget.spec {
-                crate::widgets::UiWidgetSpec::FloatingWindow { .. } => {
-                    // Keep every child of one window inside a large z band
-                    // so another window's rows cannot interleave with it.
-                    z_index.saturating_mul(1000) + 100_000 + widget.raise
-                }
-                crate::widgets::UiWidgetSpec::Modal { .. } => z_index + 1_000_000,
-                crate::widgets::UiWidgetSpec::Menu { open: true } => {
-                    z_index.saturating_add(1_000_000_000)
-                }
-                crate::widgets::UiWidgetSpec::Dropdown { open: true, .. } => z_index + 200,
-                // Tab labels sit directly above their content panels. Keep
-                // them above panel shadows/borders that could paint over the
-                // text after a scroll-layout change.
-                crate::widgets::UiWidgetSpec::Tabs { .. } => z_index + 50,
-                _ => z_index,
-            })
-            .unwrap_or(z_index);
+        let z_index = world
+            .get_component_store::<crate::node::UiPaintOrder>()
+            .and_then(|store| store.get_component(entity.index).map(|order| order.0))
+            .unwrap_or_else(|| {
+                widget
+                    .as_ref()
+                    .map(|widget| match &widget.spec {
+                        crate::widgets::UiWidgetSpec::FloatingWindow { .. } => {
+                            // Keep every child of one window inside a large z band
+                            // so another window's rows cannot interleave with it.
+                            z_index.saturating_mul(1000) + 100_000 + widget.raise
+                        }
+                        crate::widgets::UiWidgetSpec::Modal { .. } => z_index + 1_000_000,
+                        crate::widgets::UiWidgetSpec::Menu { open: true } => {
+                            z_index.saturating_add(1_000_000_000)
+                        }
+                        crate::widgets::UiWidgetSpec::Dropdown { open: true, .. } => z_index + 200,
+                        // Tab labels sit directly above their content panels. Keep
+                        // them above panel shadows/borders that could paint over the
+                        // text after a scroll-layout change.
+                        crate::widgets::UiWidgetSpec::Tabs { .. } => z_index + 50,
+                        _ => z_index,
+                    })
+                    .unwrap_or(z_index)
+            });
         let abs = UiRect::new(
             origin.0 + layout.location.x,
             origin.1 + layout.location.y,
@@ -633,6 +638,9 @@ impl UiLayoutEngine {
 /// interaction ends, so the final position is clamped on the next pass.
 fn clamp_floating_windows(world: &mut World) -> bool {
     let entities: Vec<Entity> = world.entities().collect();
+    let dragged = world
+        .get_resource::<crate::dock::UiDockState>()
+        .and_then(|state| state.dragged_window().cloned());
     let mut changed = false;
 
     for entity in entities {
@@ -651,6 +659,17 @@ fn clamp_floating_windows(world: &mut World) -> bool {
             })
             .unwrap_or((false, false));
         if !is_floating || interacting {
+            continue;
+        }
+        // A dock-owned drag (a promoted tab has no widget drag state) follows
+        // the pointer without the off-screen clamp; the drop resolves it.
+        let dragged_here = dragged.as_ref().is_some_and(|id| {
+            world
+                .get_component_store::<UiNode>()
+                .and_then(|store| store.get_component(entity.index).map(|node| &node.id == id))
+                .unwrap_or(false)
+        });
+        if dragged_here {
             continue;
         }
 

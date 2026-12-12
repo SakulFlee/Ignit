@@ -914,7 +914,11 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         widget.resize_base.1 + input.pointer.y - start_y,
                     );
                 }
-                if input.primary_released {
+                if input.primary_released
+                    || (!input.primary_down && (widget.dragging || widget.resizing))
+                {
+                    // A lost mouse-up (focus loss, cursor grab) must not leave
+                    // the window stuck to the pointer.
                     let was_interacting = widget.dragging || widget.resizing;
                     widget.dragging = false;
                     widget.drag_start = None;
