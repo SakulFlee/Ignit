@@ -1580,7 +1580,7 @@ impl WorldEnvironment {
         })
     }
 
-    /// Serializes [`GeneratedSkyParameters`] into the 176-byte layout of the
+    /// Serializes [`GeneratedSkyParameters`] into the 240-byte layout of the
     /// WGSL `SkyParams` uniform struct (11 rows × 16 bytes).
     /// Serializes `SkyParams`. `environment_mode` is `1` for dynamic generated
     /// skies, whose specular cube holds only the static star field.
@@ -1588,7 +1588,7 @@ impl WorldEnvironment {
         params: &GeneratedSkyParameters,
         environment_mode: f32,
     ) -> Vec<u8> {
-        let mut data = Vec::with_capacity(176);
+        let mut data = Vec::with_capacity(240);
 
         let wf = |v: &mut Vec<u8>, f: f32| v.extend_from_slice(&f.to_le_bytes());
 
@@ -1629,6 +1629,26 @@ impl WorldEnvironment {
             wf(&mut data, c[2]);
             wf(&mut data, 0.0);
         }
+        // Row 11: cloud coverage, softness, density, scale
+        wf(&mut data, params.clouds.coverage);
+        wf(&mut data, params.clouds.softness);
+        wf(&mut data, params.clouds.density);
+        wf(&mut data, params.clouds.scale);
+        // Row 12: cloud altitude, offset x/y, detail
+        wf(&mut data, params.clouds.altitude);
+        wf(&mut data, params.clouds.offset[0]);
+        wf(&mut data, params.clouds.offset[1]);
+        wf(&mut data, params.clouds.detail);
+        // Row 13: cloud lit colour + direct sun strength
+        wf(&mut data, params.clouds.lit_color[0]);
+        wf(&mut data, params.clouds.lit_color[1]);
+        wf(&mut data, params.clouds.lit_color[2]);
+        wf(&mut data, params.clouds.sun_strength);
+        // Row 14: cloud shadow colour + pad
+        wf(&mut data, params.clouds.shadow_color[0]);
+        wf(&mut data, params.clouds.shadow_color[1]);
+        wf(&mut data, params.clouds.shadow_color[2]);
+        wf(&mut data, 0.0);
 
         data
     }

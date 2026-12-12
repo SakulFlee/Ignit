@@ -121,3 +121,161 @@ fn sky_color(
 
     return colour;
 }
+
+// Analytic cloud deck
+// ---------------------------------------------------------------------------
+//
+// A plane-projected 2-D fBm deck at `SkyParams::cloud_b.x` metres. The
+// projection is two-sided, so the same deck is visible from below and from
+// above it. Lighting is a cheap self-shadow approximation: the density is
+// compared with a sample shifted toward the sun. This is the low-cost tier;
+// a raymarched volume is a separate renderer pass.
+
+fn cloud_hash(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, vec3<f32>(p3.y, p3.z, p3.x) + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn cloud_value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = cloud_hash(cell);
+    let b = cloud_hash(cell + vec2<f32>(1.0, 0.0));
+    let c = cloud_hash(cell + vec2<f32>(0.0, 1.0));
+    let d = cloud_hash(cell + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn cloud_fbm(p: vec2<f32>, detail: f32) -> f32 {
+    var value = 0.0;
+    var amplitude = 0.5;
+    var frequency = 1.0;
+    var total = 0.0;
+    for (var octave = 0u; octave < 4u; octave++) {
+        var weight = 1.0;
+        if (octave >= 2u) {
+            weight = clamp(detail, 0.0, 1.0);
+        }
+        value += cloud_value_noise(p * frequency) * amplitude * weight;
+        total += amplitude * weight;
+        frequency *= 2.03;
+        amplitude *= 0.5;
+    }
+    return value / max(total, 1.0e-4);
+}
+
+/// Distance along `D` from `camera_y` to the deck at `altitude`. Negative when
+/// the deck is behind the ray.
+fn cloud_plane_distance(D: vec3<f32>, camera_y: f32, altitude: f32) -> f32 {
+    let denom = D.y;
+    if (abs(denom) < 1.0e-4) {
+        return -1.0;
+    }
+    return (altitude - camera_y) / denom;
+}
+
+/// Cloud radiance (`rgb`) and coverage (`a`) for one sky direction.
+///
+/// Individual arguments, not a struct: the same Adreno Vulkan driver bug that
+/// affects `sky_color` also affects large struct-by-value arguments.
+fn cloud_layer(
+    D: vec3<f32>,
+    camera_position: vec3<f32>,
+    exposure: f32,
+    coverage: f32,
+    softness: f32,
+    density: f32,
+    scale: f32,
+    altitude: f32,
+    offset: vec2<f32>,
+    detail: f32,
+    lit_color: vec3<f32>,
+    shadow_color: vec3<f32>,
+    sun_strength: f32,
+    sun_direction: vec3<f32>,
+    sun_color: vec3<f32>,
+    sky: vec3<f32>,
+) -> vec4<f32> {
+    if (coverage <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    let distance = cloud_plane_distance(D, camera_position.y, altitude);
+    if (distance <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    // Bound the projected distance: a grazing ray would otherwise stretch the
+    // noise into an aliased band along the horizon.
+    const CLOUD_FAR: f32 = 120000.0;
+    let travel = min(distance, CLOUD_FAR);
+    let uv = (camera_position.xz + D.xz * travel) * scale + offset;
+
+    // Far clouds lose their high-frequency detail before the deck reaches the
+    // horizon, which hides the compression of a plane projection.
+    let detail_fade = 1.0 - smoothstep(CLOUD_FAR * 0.15, CLOUD_FAR * 0.55, distance);
+    let local_detail = clamp(detail, 0.0, 1.0) * detail_fade;
+
+    let base = cloud_fbm(uv, local_detail);
+    let threshold = 1.0 - clamp(coverage, 0.0, 1.0);
+    let edge = max(softness, 1.0e-3);
+    var mask = smoothstep(threshold, min(threshold + edge, 1.0), base);
+
+    // Fade into the horizon and while the camera crosses the deck, so the
+    // projection never flips across a single hard pixel.
+    let horizon = 1.0 - smoothstep(CLOUD_FAR * 0.55, CLOUD_FAR, distance);
+    let crossing = smoothstep(4.0, 80.0, abs(camera_position.y - altitude));
+    mask *= horizon * crossing;
+    if (mask <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    // Self-shadow: compare the density with a sample shifted toward the sun.
+    let sun_xz = sun_direction.xz;
+    let sun_length = length(sun_xz);
+    var sun_step = vec2<f32>(0.0);
+    if (sun_length > 1.0e-4) {
+        sun_step = sun_xz / sun_length;
+    }
+    let toward_sun = cloud_fbm(uv + sun_step * 0.35, local_detail);
+    let shading = clamp(0.5 + (base - toward_sun) * 2.5, 0.0, 1.0);
+
+    let day = smoothstep(-0.12, 0.25, sun_direction.y);
+    let sun_up = clamp(sun_direction.y, 0.0, 1.0);
+    let ambient = sky * 0.55 + shadow_color * exposure * 0.45;
+    let direct = lit_color * sun_color * exposure * sun_strength
+        * (0.35 + 0.65 * sun_up) * day;
+    let colour = ambient + direct * shading;
+
+    let alpha = clamp(mask * clamp(density, 0.0, 1.0), 0.0, 1.0);
+    return vec4<f32>(colour, alpha);
+}
+
+/// Approximate irradiance contribution of the deck for the analytic diffuse
+/// pass. Integrating `cloud_layer` into the quadrature would multiply the
+/// per-texel cost by the sample count, so the deck is folded in afterwards:
+/// it hides part of the sky dome and replaces it with its own flatter
+/// radiance.
+fn cloud_irradiance(
+    irradiance: vec3<f32>,
+    sun_direction: vec3<f32>,
+    exposure: f32,
+    coverage: f32,
+    density: f32,
+    lit_color: vec3<f32>,
+    shadow_color: vec3<f32>,
+    sun_strength: f32,
+) -> vec3<f32> {
+    if (coverage <= 0.0) {
+        return irradiance;
+    }
+    let day = smoothstep(-0.12, 0.25, sun_direction.y);
+    let sun_up = clamp(sun_direction.y, 0.0, 1.0);
+    let radiance = shadow_color * exposure * 0.9
+        + lit_color * exposure * sun_strength
+            * (0.35 + 0.65 * sun_up) * day * 1.1;
+    let weight = clamp(coverage, 0.0, 1.0) * clamp(density, 0.0, 1.0);
+    return mix(irradiance, radiance * 3.14159265, weight * 0.6);
+}

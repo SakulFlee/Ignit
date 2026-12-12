@@ -154,5 +154,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         );
     }
 
+    // --- Cloud deck ---------------------------------------------------------
+    // Folded in after the quadrature so the deck does not multiply the
+    // per-texel sky sampling cost.
+    irradiance = cloud_irradiance(
+        irradiance,
+        params.sun_direction,
+        params.exposure,
+        params.cloud_a.x,
+        params.cloud_a.z,
+        params.cloud_lit,
+        params.cloud_shadow,
+        params.cloud_sun,
+    );
+
     textureStore(dst, gid.xy, gid.z, vec4<f32>(irradiance, 1.0));
 }

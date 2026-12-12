@@ -62,7 +62,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cube_uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims) * 2.0 - 1.0;
     let D = normalize(face.forward + face.right * cube_uv.x - face.up * cube_uv.y);
 
-    let colour = sky_color(
+    var colour = sky_color(
         D,
         params.sun_direction,
         params.sun_angular_radius,
@@ -81,6 +81,29 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         params.sun_color,
         params.moon_color,
     );
+
+    // The cube is generated as if viewed from the world origin. A camera far
+    // from the origin sees the deck shifted, which is acceptable for
+    // reflections (the cube is sampled as if at infinity anyway).
+    let cloud = cloud_layer(
+        D,
+        vec3<f32>(0.0),
+        params.exposure,
+        params.cloud_a.x,
+        params.cloud_a.y,
+        params.cloud_a.z,
+        params.cloud_a.w,
+        params.cloud_b.x,
+        vec2<f32>(params.cloud_b.y, params.cloud_b.z),
+        params.cloud_b.w,
+        params.cloud_lit,
+        params.cloud_shadow,
+        params.cloud_sun,
+        params.sun_direction,
+        params.sun_color,
+        colour,
+    );
+    colour = mix(colour, cloud.rgb, cloud.a);
 
     textureStore(dst, gid.xy, gid.z, vec4<f32>(colour, 1.0));
 }

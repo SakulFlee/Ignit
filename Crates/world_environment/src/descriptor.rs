@@ -104,6 +104,120 @@ impl Hash for SkyPalette {
     }
 }
 
+/// Look of the analytic cloud deck in a generated sky.
+///
+/// The same parameters drive the skybox, the specular IBL cube and the
+/// analytic diffuse pass, so reflections and ambient light stay consistent
+/// with the sky. `coverage == 0.0` disables the deck.
+#[derive(Debug, Clone, Copy)]
+pub struct CloudLayerParameters {
+    /// Fraction of the sky covered by the deck, `0.0` (clear) to `1.0`.
+    pub coverage: f32,
+    /// Width of the cloud edges in noise space, `0.0` to `1.0`.
+    pub softness: f32,
+    /// Peak opacity of the deck, `0.0` to `1.0`.
+    pub density: f32,
+    /// World-space XZ to noise-space scale. One noise cell spans
+    /// `1.0 / scale` metres.
+    pub scale: f32,
+    /// World-space Y of the deck in metres.
+    pub altitude: f32,
+    /// Static pattern offset in noise space, for art direction.
+    pub offset: [f32; 2],
+    /// Amplitude of the high-frequency detail octaves, `0.0` to `1.0`.
+    pub detail: f32,
+    /// HDR linear RGB of the sun-lit side of the deck.
+    pub lit_color: [f32; 3],
+    /// Linear RGB of the shaded side of the deck.
+    pub shadow_color: [f32; 3],
+    /// Direct sun contribution on the lit side.
+    pub sun_strength: f32,
+}
+
+impl Default for CloudLayerParameters {
+    /// A disabled deck, so [`GeneratedSkyParameters::default()`] keeps the
+    /// historical clear sky. Use [`CloudLayerParameters::scattered`] for a
+    /// pleasant daytime deck.
+    fn default() -> Self {
+        Self {
+            coverage: 0.0,
+            softness: 0.35,
+            density: 0.9,
+            scale: 0.0006,
+            altitude: 1800.0,
+            offset: [0.0, 0.0],
+            detail: 0.6,
+            lit_color: [1.0, 0.98, 0.94],
+            shadow_color: [0.3, 0.34, 0.42],
+            sun_strength: 1.0,
+        }
+    }
+}
+
+impl CloudLayerParameters {
+    /// A light scattered deck for a pleasant daytime sky.
+    pub fn scattered() -> Self {
+        Self {
+            coverage: 0.42,
+            ..Self::default()
+        }
+    }
+}
+
+impl PartialEq for CloudLayerParameters {
+    fn eq(&self, other: &Self) -> bool {
+        fn f2_eq(a: &[f32; 2], b: &[f32; 2]) -> bool {
+            a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+        }
+        fn f3_eq(a: &[f32; 3], b: &[f32; 3]) -> bool {
+            a.iter()
+                .zip(b.iter())
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+        }
+
+        self.coverage.to_bits() == other.coverage.to_bits()
+            && self.softness.to_bits() == other.softness.to_bits()
+            && self.density.to_bits() == other.density.to_bits()
+            && self.scale.to_bits() == other.scale.to_bits()
+            && self.altitude.to_bits() == other.altitude.to_bits()
+            && f2_eq(&self.offset, &other.offset)
+            && self.detail.to_bits() == other.detail.to_bits()
+            && f3_eq(&self.lit_color, &other.lit_color)
+            && f3_eq(&self.shadow_color, &other.shadow_color)
+            && self.sun_strength.to_bits() == other.sun_strength.to_bits()
+    }
+}
+
+impl Eq for CloudLayerParameters {}
+
+impl Hash for CloudLayerParameters {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        fn hash_f2<H: Hasher>(s: &mut H, v: &[f32; 2]) {
+            for x in v {
+                x.to_bits().hash(s);
+            }
+        }
+        fn hash_f3<H: Hasher>(s: &mut H, v: &[f32; 3]) {
+            for x in v {
+                x.to_bits().hash(s);
+            }
+        }
+
+        self.coverage.to_bits().hash(state);
+        self.softness.to_bits().hash(state);
+        self.density.to_bits().hash(state);
+        self.scale.to_bits().hash(state);
+        self.altitude.to_bits().hash(state);
+        hash_f2(state, &self.offset);
+        self.detail.to_bits().hash(state);
+        hash_f3(state, &self.lit_color);
+        hash_f3(state, &self.shadow_color);
+        self.sun_strength.to_bits().hash(state);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GeneratedSkyParameters {
     /// How the sun's elevation is controlled. Default: 14.0 (2 PM).
@@ -133,6 +247,8 @@ pub struct GeneratedSkyParameters {
     pub exposure: f32,
     /// Colour palette of the sky. Defaults match the built-in constants.
     pub palette: SkyPalette,
+    /// Analytic cloud deck. Defaults to a disabled deck (clear sky).
+    pub clouds: CloudLayerParameters,
 }
 
 impl Default for GeneratedSkyParameters {
@@ -149,6 +265,7 @@ impl Default for GeneratedSkyParameters {
             ground_albedo: [0.3, 0.3, 0.3],
             exposure: 1.0,
             palette: SkyPalette::default(),
+            clouds: CloudLayerParameters::default(),
         }
     }
 }
@@ -220,6 +337,7 @@ impl PartialEq for GeneratedSkyParameters {
             && f3_eq(&self.ground_albedo, &other.ground_albedo)
             && self.exposure.to_bits() == other.exposure.to_bits()
             && self.palette == other.palette
+            && self.clouds == other.clouds
     }
 }
 
@@ -244,6 +362,7 @@ impl Hash for GeneratedSkyParameters {
         hash_f3(state, &self.ground_albedo);
         self.exposure.to_bits().hash(state);
         self.palette.hash(state);
+        self.clouds.hash(state);
     }
 }
 
@@ -600,10 +719,10 @@ mod tests {
     }
 
     /// Verify the uniform-buffer serialization matches the WGSL `SkyParams`
-    /// struct layout (11 rows × 16 bytes = 176 bytes).  Must be kept in sync
+    /// struct layout (15 rows × 16 bytes = 240 bytes).  Must be kept in sync
     /// with `make_sky_parameters_buffer` and `generate_sky_cube.wgsl`.
     #[test]
-    fn sky_params_wgsl_struct_is_176_bytes() {
+    fn sky_params_wgsl_struct_is_240_bytes() {
         let p = GeneratedSkyParameters::default();
         let sun_dir = p.sun_direction();
         let mut b = Vec::new();
@@ -644,12 +763,64 @@ mod tests {
             w(&mut b, c[2]);
             w(&mut b, 0.0);
         }
+        // Row 11: cloud coverage, softness, density, scale
+        w(&mut b, p.clouds.coverage);
+        w(&mut b, p.clouds.softness);
+        w(&mut b, p.clouds.density);
+        w(&mut b, p.clouds.scale);
+        // Row 12: cloud altitude, offset x/y, detail
+        w(&mut b, p.clouds.altitude);
+        w(&mut b, p.clouds.offset[0]);
+        w(&mut b, p.clouds.offset[1]);
+        w(&mut b, p.clouds.detail);
+        // Row 13: cloud lit colour (vec3) + direct sun strength
+        w(&mut b, p.clouds.lit_color[0]);
+        w(&mut b, p.clouds.lit_color[1]);
+        w(&mut b, p.clouds.lit_color[2]);
+        w(&mut b, p.clouds.sun_strength);
+        // Row 14: cloud shadow colour (vec3) + _pad
+        w(&mut b, p.clouds.shadow_color[0]);
+        w(&mut b, p.clouds.shadow_color[1]);
+        w(&mut b, p.clouds.shadow_color[2]);
+        w(&mut b, 0.0);
 
         assert_eq!(
             b.len(),
-            176,
-            "SkyParams buffer must be exactly 176 bytes (11 rows × 16 bytes)"
+            240,
+            "SkyParams buffer must be exactly 240 bytes (15 rows × 16 bytes)"
         );
+    }
+
+    #[test]
+    fn cloud_parameters_default_is_a_disabled_deck() {
+        assert_eq!(
+            GeneratedSkyParameters::default().clouds.coverage,
+            0.0,
+            "the default generated sky must stay cloudless"
+        );
+        assert!(CloudLayerParameters::scattered().coverage > 0.0);
+    }
+
+    #[test]
+    fn cloud_parameters_affect_generated_descriptor_hash() {
+        let a = WorldEnvironmentDescriptor::Generated {
+            cube_face_size: 2048,
+            sampling_type: SamplingType::ImportanceSampling,
+            custom_specular_mip_level_count: None,
+            parameters: Some(GeneratedSkyParameters::default()),
+            dynamic: false,
+        };
+        let b = WorldEnvironmentDescriptor::Generated {
+            cube_face_size: 2048,
+            sampling_type: SamplingType::ImportanceSampling,
+            custom_specular_mip_level_count: None,
+            parameters: Some(GeneratedSkyParameters {
+                clouds: CloudLayerParameters::scattered(),
+                ..GeneratedSkyParameters::default()
+            }),
+            dynamic: false,
+        };
+        assert_ne!(a, b);
     }
 
     #[test]

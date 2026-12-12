@@ -29,8 +29,8 @@ use ignit_camera::ProjectionMode;
 use ignit_debug_render::DebugToggleState;
 use ignit_ecs::{ComponentAccess, Entity, Res, ResMut, System, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CursorGrabState,
-    DebugSelectedEntity, EngineEvent, EngineEvents, InputModifiers, InputSnapshot,
+    ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CloudSettings,
+    CursorGrabState, DebugSelectedEntity, EngineEvent, EngineEvents, InputModifiers, InputSnapshot,
     PerformanceLogConfig, ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig,
     VolumetricSettings,
 };
@@ -679,6 +679,50 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
             update_volumetrics(world, |settings| settings.quality = quality);
             return;
         }
+        DebugMessage::SetCloudMode(mode) => {
+            update_clouds(world, |settings| settings.mode = mode);
+            return;
+        }
+        DebugMessage::SetCloudCoverage(coverage) => {
+            update_clouds(world, |settings| {
+                settings.layer.coverage = coverage.clamp(0.0, 1.0);
+            });
+            return;
+        }
+        DebugMessage::SetCloudSoftness(softness) => {
+            update_clouds(world, |settings| {
+                settings.layer.softness = softness.clamp(0.0, 1.0);
+            });
+            return;
+        }
+        DebugMessage::SetCloudDensity(density) => {
+            update_clouds(world, |settings| {
+                settings.layer.density = density.clamp(0.0, 1.0);
+            });
+            return;
+        }
+        DebugMessage::SetCloudCellSize(cell) => {
+            update_clouds(world, |settings| {
+                settings.layer.scale = 1.0 / cell.max(1.0);
+            });
+            return;
+        }
+        DebugMessage::SetCloudAltitude(altitude) => {
+            update_clouds(world, |settings| settings.layer.altitude = altitude);
+            return;
+        }
+        DebugMessage::SetCloudDetail(detail) => {
+            update_clouds(world, |settings| {
+                settings.layer.detail = detail.clamp(0.0, 1.0);
+            });
+            return;
+        }
+        DebugMessage::SetCloudSunStrength(strength) => {
+            update_clouds(world, |settings| {
+                settings.layer.sun_strength = strength.clamp(0.0, 4.0);
+            });
+            return;
+        }
         DebugMessage::SetAnimationPlaying { entity, playing } => {
             update_animation_player(world, entity, |player| {
                 if playing {
@@ -842,6 +886,17 @@ fn update_debug_settings(
 fn update_render_settings(world: &mut World, update: impl FnOnce(&mut RenderSettings)) {
     let mut settings = world
         .get_resource::<RenderSettings>()
+        .map(|settings| *settings)
+        .unwrap_or_default();
+    update(&mut settings);
+    world.insert_resource(settings);
+    mark_debug_dirty(world);
+}
+
+/// Edits the cloud deck, inserting the resource if the app has not opted in.
+fn update_clouds(world: &mut World, update: impl FnOnce(&mut CloudSettings)) {
+    let mut settings = world
+        .get_resource::<CloudSettings>()
         .map(|settings| *settings)
         .unwrap_or_default();
     update(&mut settings);

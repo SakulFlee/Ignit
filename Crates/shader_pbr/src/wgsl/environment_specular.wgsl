@@ -74,5 +74,25 @@ fn sample_environment_specular(
         sky_params.moon_color,
     );
 
-    return gradient + star_radiance;
+    // Reflections use a world-anchored deck (origin) instead of the camera
+    // position: the specular lobe should not slide with the viewer.
+    let cloud = cloud_layer(
+        direction,
+        vec3<f32>(0.0),
+        sky_params.exposure,
+        sky_params.cloud_a.x,
+        sky_params.cloud_a.y,
+        sky_params.cloud_a.z,
+        sky_params.cloud_a.w,
+        sky_params.cloud_b.x,
+        vec2<f32>(sky_params.cloud_b.y, sky_params.cloud_b.z),
+        sky_params.cloud_b.w,
+        sky_params.cloud_lit,
+        sky_params.cloud_shadow,
+        sky_params.cloud_sun,
+        sky_params.sun_direction,
+        sky_params.sun_color,
+        gradient,
+    );
+    return mix(gradient, cloud.rgb, cloud.a) + star_radiance;
 }

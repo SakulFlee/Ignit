@@ -11,8 +11,8 @@ use ignit_camera::ProjectionMode;
 use ignit_debug_render::{BoundsMode, DebugToggleState};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, ShadowPcf, ShadowSettings, SkyClock, VolumetricQuality,
-    VolumetricSettings,
+    ActiveCamera, CameraDescriptor, CloudMode, CloudSettings, ShadowPcf, ShadowSettings, SkyClock,
+    VolumetricQuality, VolumetricSettings,
 };
 use ignit_renderer::{AntiAliasing, SmaaQuality};
 use ignit_ui::{
@@ -73,6 +73,13 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         .get_resource::<VolumetricSettings>()
         .map(|settings| *settings)
         .unwrap_or_default();
+    let clouds = world
+        .get_resource::<CloudSettings>()
+        .map(|settings| *settings)
+        .unwrap_or(CloudSettings {
+            mode: CloudMode::Off,
+            ..CloudSettings::default()
+        });
     let projection = active_projection(world);
     let shadow_pcf = world
         .get_resource::<ShadowSettings>()
@@ -460,6 +467,63 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
             .map(|quality| quality_label(*quality))
             .collect::<Vec<_>>(),
         quality_index(volumetrics.quality),
+    ));
+
+    content = content.child(heading("Clouds"));
+    content = content.child(labelled_radio_row(
+        "Mode",
+        "debug_render_clouds_mode",
+        &CloudMode::ALL.map(|mode| mode.label()),
+        cloud_mode_index(clouds.mode),
+    ));
+    content = content.child(slider(
+        "Coverage",
+        "debug_render_cloud_coverage",
+        0.0,
+        1.0,
+        clouds.layer.coverage,
+    ));
+    content = content.child(slider(
+        "Softness",
+        "debug_render_cloud_softness",
+        0.0,
+        1.0,
+        clouds.layer.softness,
+    ));
+    content = content.child(slider(
+        "Density",
+        "debug_render_cloud_density",
+        0.0,
+        1.0,
+        clouds.layer.density,
+    ));
+    content = content.child(slider(
+        "Altitude (m)",
+        "debug_render_cloud_altitude",
+        -500.0,
+        8000.0,
+        clouds.layer.altitude,
+    ));
+    content = content.child(slider(
+        "Cell size (m)",
+        "debug_render_cloud_cell_size",
+        100.0,
+        4000.0,
+        cloud_cell_size(clouds.layer.scale),
+    ));
+    content = content.child(slider(
+        "Detail",
+        "debug_render_cloud_detail",
+        0.0,
+        1.0,
+        clouds.layer.detail,
+    ));
+    content = content.child(slider(
+        "Sun strength",
+        "debug_render_cloud_sun_strength",
+        0.0,
+        3.0,
+        clouds.layer.sun_strength,
     ));
 
     if let Some(sky) = sky {
@@ -983,6 +1047,26 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 "debug_render_quality" => parse_index(value)
                     .and_then(|index| QUALITY_OPTIONS.get(index).copied())
                     .map(DebugMessage::SetVolumetricQuality),
+                "debug_render_clouds_mode" => parse_index(value)
+                    .and_then(|index| CloudMode::ALL.get(index).copied())
+                    .map(DebugMessage::SetCloudMode),
+                "debug_render_cloud_coverage" => {
+                    parse_f32(value).map(DebugMessage::SetCloudCoverage)
+                }
+                "debug_render_cloud_softness" => {
+                    parse_f32(value).map(DebugMessage::SetCloudSoftness)
+                }
+                "debug_render_cloud_density" => parse_f32(value).map(DebugMessage::SetCloudDensity),
+                "debug_render_cloud_altitude" => {
+                    parse_f32(value).map(DebugMessage::SetCloudAltitude)
+                }
+                "debug_render_cloud_cell_size" => {
+                    parse_f32(value).map(DebugMessage::SetCloudCellSize)
+                }
+                "debug_render_cloud_detail" => parse_f32(value).map(DebugMessage::SetCloudDetail),
+                "debug_render_cloud_sun_strength" => {
+                    parse_f32(value).map(DebugMessage::SetCloudSunStrength)
+                }
                 "debug_render_sky_hours" => parse_f32(value).map(DebugMessage::SetSkyHours),
                 "debug_render_sky_azimuth" => parse_f32(value)
                     .map(|degrees| DebugMessage::SetSkyAzimuth(degrees.to_radians())),
@@ -1034,6 +1118,13 @@ pub(super) fn refresh(world: &mut World) {
         .get_resource::<VolumetricSettings>()
         .map(|settings| *settings)
         .unwrap_or_default();
+    let clouds = world
+        .get_resource::<CloudSettings>()
+        .map(|settings| *settings)
+        .unwrap_or(CloudSettings {
+            mode: CloudMode::Off,
+            ..CloudSettings::default()
+        });
     let projection = active_projection(world);
     let shadow_pcf = world
         .get_resource::<ShadowSettings>()
@@ -1342,6 +1433,68 @@ pub(super) fn refresh(world: &mut World) {
         world,
         "debug_render_quality",
         quality_index(volumetrics.quality),
+    );
+
+    set_radio(
+        world,
+        "debug_render_clouds_mode",
+        cloud_mode_index(clouds.mode),
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_coverage",
+        "Coverage",
+        clouds.layer.coverage,
+        2,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_softness",
+        "Softness",
+        clouds.layer.softness,
+        2,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_density",
+        "Density",
+        clouds.layer.density,
+        2,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_altitude",
+        "Altitude (m)",
+        clouds.layer.altitude,
+        0,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_cell_size",
+        "Cell size (m)",
+        cloud_cell_size(clouds.layer.scale),
+        0,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_detail",
+        "Detail",
+        clouds.layer.detail,
+        2,
+        "",
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_sun_strength",
+        "Sun strength",
+        clouds.layer.sun_strength,
+        2,
+        "",
     );
 
     if let Some(sky) = sky {
@@ -1669,6 +1822,17 @@ fn preset_index(scale: f32) -> usize {
         .unwrap_or(PRESET_CUSTOM)
 }
 
+fn cloud_mode_index(mode: CloudMode) -> usize {
+    CloudMode::ALL
+        .iter()
+        .position(|candidate| *candidate == mode)
+        .unwrap_or(0)
+}
+
+fn cloud_cell_size(scale: f32) -> f32 {
+    1.0 / scale.max(1.0e-6)
+}
+
 fn quality_index(quality: VolumetricQuality) -> usize {
     match quality {
         VolumetricQuality::Low => 0,
@@ -1934,6 +2098,14 @@ mod tests {
             "debug_render_anisotropy",
             "debug_render_max_distance",
             "debug_render_quality",
+            "debug_render_clouds_mode",
+            "debug_render_cloud_coverage",
+            "debug_render_cloud_softness",
+            "debug_render_cloud_density",
+            "debug_render_cloud_altitude",
+            "debug_render_cloud_cell_size",
+            "debug_render_cloud_detail",
+            "debug_render_cloud_sun_strength",
             "debug_render_sky_hours",
             "debug_render_sky_azimuth",
             "debug_render_sky_speed",

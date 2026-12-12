@@ -7,7 +7,7 @@ use ignit_app::OrthographicForwardMode;
 use ignit_camera::ProjectionMode;
 use ignit_debug_render::BoundsMode;
 use ignit_ecs::Entity;
-use ignit_ecs_bridge::{ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
+use ignit_ecs_bridge::{CloudMode, ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
 use ignit_physics::PhysicsTimingMetric;
 use ignit_renderer::{AntiAliasing, DebugChannel, DebugView, SmaaQuality};
 use ignit_ui::UiGraphStyle;
@@ -221,6 +221,22 @@ pub enum DebugMessage {
     SetVolumetricTemporalHistory(bool),
     /// Select the froxel grid quality tier.
     SetVolumetricQuality(VolumetricQuality),
+    /// Select the analytic cloud deck mode.
+    SetCloudMode(CloudMode),
+    /// Set the cloud deck coverage.
+    SetCloudCoverage(f32),
+    /// Set the cloud edge softness.
+    SetCloudSoftness(f32),
+    /// Set the cloud deck peak density.
+    SetCloudDensity(f32),
+    /// Set the cloud noise cell size in metres.
+    SetCloudCellSize(f32),
+    /// Set the cloud deck altitude in metres.
+    SetCloudAltitude(f32),
+    /// Set the high-frequency detail amplitude.
+    SetCloudDetail(f32),
+    /// Set the direct sun strength on the deck.
+    SetCloudSunStrength(f32),
 }
 
 /// The shortest selectable graph history window, in seconds.
@@ -790,6 +806,14 @@ impl DebugUiState {
             | DebugMessage::SetVolumetricMaxDistance(_)
             | DebugMessage::SetVolumetricTemporalHistory(_)
             | DebugMessage::SetVolumetricQuality(_)
+            | DebugMessage::SetCloudMode(_)
+            | DebugMessage::SetCloudCoverage(_)
+            | DebugMessage::SetCloudSoftness(_)
+            | DebugMessage::SetCloudDensity(_)
+            | DebugMessage::SetCloudCellSize(_)
+            | DebugMessage::SetCloudAltitude(_)
+            | DebugMessage::SetCloudDetail(_)
+            | DebugMessage::SetCloudSunStrength(_)
             | DebugMessage::SetAnimationPlaying { .. }
             | DebugMessage::SetAnimationLooping { .. }
             | DebugMessage::SetAnimationSpeed { .. }

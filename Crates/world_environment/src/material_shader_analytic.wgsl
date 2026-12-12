@@ -81,6 +81,30 @@ fn entrypoint_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         sky_params.moon_color,
     );
 
+    let cloud = cloud_layer(
+        ray_direction,
+        camera.position,
+        sky_params.exposure,
+        sky_params.cloud_a.x,
+        sky_params.cloud_a.y,
+        sky_params.cloud_a.z,
+        sky_params.cloud_a.w,
+        sky_params.cloud_b.x,
+        vec2<f32>(sky_params.cloud_b.y, sky_params.cloud_b.z),
+        sky_params.cloud_b.w,
+        sky_params.cloud_lit,
+        sky_params.cloud_shadow,
+        sky_params.cloud_sun,
+        sky_params.sun_direction,
+        sky_params.sun_color,
+        world_environment_sample,
+    );
+    world_environment_sample = mix(
+        world_environment_sample,
+        cloud.rgb,
+        cloud.a,
+    );
+
     // ACES Tone Map (HDR mapping) — keeps the sun's gradient instead of
     // clamping it to a flat white core.
     let aces_tone_mapped = aces_tone_map(world_environment_sample);
