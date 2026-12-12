@@ -26,6 +26,6 @@ struct SkyParams {
     cloud_sun: f32,    // direct sun strength
     cloud_shadow: vec3<f32>, // shaded colour
     _pad3: f32,
-    // Cloud animation: wind velocity (noise cells/s), evolution speed, clock.
+    // Cloud animation: wind velocity (noise cells/s), morph rate, clock.
     cloud_wind: vec4<f32>,
 }

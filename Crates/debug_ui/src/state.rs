@@ -241,10 +241,6 @@ pub enum DebugMessage {
     SetCloudWindSpeed(f32),
     /// Set the deck drift direction in radians.
     SetCloudWindDirection(f32),
-    /// Set the deck shape-evolution speed.
-    SetCloudEvolution(f32),
-    /// Switch a generated sky between static (baked) and dynamic (animated).
-    SetSkyDynamic(bool),
 }
 
 /// The shortest selectable graph history window, in seconds.
@@ -824,8 +820,6 @@ impl DebugUiState {
             | DebugMessage::SetCloudSunStrength(_)
             | DebugMessage::SetCloudWindSpeed(_)
             | DebugMessage::SetCloudWindDirection(_)
-            | DebugMessage::SetCloudEvolution(_)
-            | DebugMessage::SetSkyDynamic(_)
             | DebugMessage::SetAnimationPlaying { .. }
             | DebugMessage::SetAnimationLooping { .. }
             | DebugMessage::SetAnimationSpeed { .. }

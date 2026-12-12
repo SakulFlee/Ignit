@@ -1679,7 +1679,7 @@ pub struct SkyClock {
     pub paused: bool,
     /// Seconds of sky time accumulated while the clock is running.
     ///
-    /// Drives cloud drift and shape evolution independently of the sun speed.
+    /// Drives cloud drift independently of the sun speed.
     pub cloud_time: f32,
 }
 
@@ -1688,8 +1688,8 @@ impl Default for SkyClock {
         Self {
             hours: 14.0,
             azimuth: 0.0,
-            // A full day/night cycle every two minutes.
-            speed: 0.2,
+            // A full day/night cycle every twenty minutes.
+            speed: 0.02,
             paused: false,
             cloud_time: 0.0,
         }

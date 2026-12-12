@@ -1149,8 +1149,8 @@ impl WorldEnvironment {
     /// In-place update of a generated dynamic sky with an animated cloud clock.
     ///
     /// `cloud_time` is the elapsed sky time in seconds. It scrolls the cloud
-    /// deck by the layer's wind velocity and morphs it by `evolution`; the
-    /// static sky path always uses `0.0`.
+    /// deck by the layer's wind velocity and slowly morphs it at a fraction of
+    /// that speed; a zero wind speed freezes both.
     ///
     /// Only valid for environments created from
     /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
@@ -1682,11 +1682,11 @@ impl WorldEnvironment {
         wf(&mut data, params.clouds.shadow_color[1]);
         wf(&mut data, params.clouds.shadow_color[2]);
         wf(&mut data, 0.0);
-        // Row 15: cloud wind x/y, evolution speed, cloud clock
+        // Row 15: cloud wind x/y, morph rate, cloud clock
         let wind = params.clouds.wind_velocity();
         wf(&mut data, wind[0]);
         wf(&mut data, wind[1]);
-        wf(&mut data, params.clouds.evolution);
+        wf(&mut data, params.clouds.wind_speed * 0.001);
         wf(&mut data, cloud_time);
 
         data

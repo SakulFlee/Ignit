@@ -50,8 +50,7 @@ and morphs the deck while the per-frame sun animation stays cheap.
 | `scale` | World-space XZ to noise space. One noise cell spans `1 / scale` metres. |
 | `altitude` | World-space Y of the deck in metres. |
 | `offset` | Static pattern offset in noise space, for art direction. |
-| `wind_speed` / `wind_direction` | Drift speed in noise cells per second and its direction in radians. |
-| `evolution` | Shape-morph speed in noise phases per second; `0` keeps the shapes fixed while they drift. |
+| `wind_speed` / `wind_direction` | Drift speed in metres per second at the deck and its direction in radians. `0` freezes the deck. |
 | `detail` | Amplitude of the two high-frequency octaves. |
 | `lit_color` / `shadow_color` | HDR linear colours of the sun-lit and shaded side. |
 | `sun_strength` | Direct sun contribution on the lit side. |
@@ -59,6 +58,15 @@ and morphs the deck while the per-frame sun animation stays cheap.
 The deck is plane-projected with `t = (altitude - camera.y) / D.y`, which is
 two-sided: the same deck is visible from below and from above. Looking down from
 above it renders as a flat sheet, which is the intended low-end behaviour.
+
+## Motion
+
+The deck drifts and slowly morphs while the sky clock runs. The cloud clock is
+written into the `SkyParams` uniform, the wind vector scrolls the noise
+coordinates, and the shape-morph rate follows the wind speed. `Wind speed = 0`
+freezes the deck completely; pausing the sky clock freezes it with the sun and
+stars. Setting the clock speed to zero keeps the sun fixed while the deck keeps
+drifting.
 
 ## Cost
 
@@ -76,9 +84,6 @@ skies pay the cost once at build time.
 
 - No thickness, no fly-through, no cloud shadows, no god rays. Those need the
   raymarched pass.
-- The deck drifts and morphs in dynamic skies: the cloud clock advances while
-  the sky clock runs and is written into the `SkyParams` uniform. A static sky
-  bakes the deck at its base phase, so switching to Static freezes it.
 - The analytic diffuse pass uses an average deck radiance, so cloud motion does
   not change the ambient light per frame; the skybox and the analytic specular
   reflection path show the motion.

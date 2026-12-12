@@ -30,12 +30,11 @@ use ignit_debug_render::DebugToggleState;
 use ignit_ecs::{ComponentAccess, Entity, Res, ResMut, System, World};
 use ignit_ecs_bridge::{
     ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CloudSettings,
-    CursorGrabState, DebugSelectedEntity, EngineEvent, EngineEvents, EnvironmentDescriptorLast,
-    EnvironmentDescriptorResource, InputModifiers, InputSnapshot, PerformanceLogConfig,
-    ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig, VolumetricSettings,
+    CursorGrabState, DebugSelectedEntity, EngineEvent, EngineEvents, InputModifiers, InputSnapshot,
+    PerformanceLogConfig, ShadowSettings, SkeletonComponent, SkyClock, TimingsHistoryConfig,
+    VolumetricSettings,
 };
 use ignit_ui::{UiDockState, UiId};
-use ignit_world_environment::WorldEnvironmentDescriptor;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::panels::edit;
@@ -680,38 +679,6 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
             update_volumetrics(world, |settings| settings.quality = quality);
             return;
         }
-        DebugMessage::SetSkyDynamic(dynamic) => {
-            let Some(last) = world
-                .get_resource::<EnvironmentDescriptorLast>()
-                .and_then(|last| last.0.clone())
-            else {
-                return;
-            };
-            let WorldEnvironmentDescriptor::Generated {
-                cube_face_size,
-                sampling_type,
-                custom_specular_mip_level_count,
-                parameters,
-                ..
-            } = last
-            else {
-                return;
-            };
-            let descriptor = WorldEnvironmentDescriptor::Generated {
-                cube_face_size,
-                sampling_type,
-                custom_specular_mip_level_count,
-                parameters,
-                dynamic,
-            };
-            if !dynamic && let Some(mut clock) = world.get_resource_mut::<SkyClock>() {
-                clock.cloud_time = 0.0;
-            }
-            world.insert_resource(EnvironmentDescriptorLast(Some(descriptor.clone())));
-            world.insert_resource(EnvironmentDescriptorResource(Some(descriptor)));
-            mark_debug_dirty(world);
-            return;
-        }
         DebugMessage::SetCloudMode(mode) => {
             update_clouds(world, |settings| settings.mode = mode);
             return;
@@ -758,19 +725,13 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         }
         DebugMessage::SetCloudWindSpeed(speed) => {
             update_clouds(world, |settings| {
-                settings.layer.wind_speed = speed.clamp(0.0, 0.5);
+                settings.layer.wind_speed = speed.clamp(0.0, 60.0);
             });
             return;
         }
         DebugMessage::SetCloudWindDirection(direction) => {
             update_clouds(world, |settings| {
                 settings.layer.wind_direction = direction;
-            });
-            return;
-        }
-        DebugMessage::SetCloudEvolution(evolution) => {
-            update_clouds(world, |settings| {
-                settings.layer.evolution = evolution.clamp(0.0, 0.5);
             });
             return;
         }

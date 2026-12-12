@@ -55,7 +55,7 @@ struct SkyParams {
     cloud_shadow: vec3<f32>, // shaded colour
     _pad3: f32,
     // Row 15 (offset 240): cloud animation. `xy` is the drift velocity in
-    // noise cells per second, `z` the shape-evolution speed, `w` the clock.
+    // noise cells per second, `z` the slow shape-morph rate, `w` the clock.
     cloud_wind: vec4<f32>,
 }
 

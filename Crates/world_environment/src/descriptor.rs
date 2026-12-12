@@ -124,13 +124,10 @@ pub struct CloudLayerParameters {
     pub altitude: f32,
     /// Static pattern offset in noise space, for art direction.
     pub offset: [f32; 2],
-    /// Drift speed in noise cells per second. `0.0` freezes the deck.
+    /// Drift speed in metres per second at the deck. `0.0` freezes the deck.
     pub wind_speed: f32,
     /// Drift direction in radians (`0.0` = +X, `π/2` = +Z).
     pub wind_direction: f32,
-    /// Morph speed of the noise pattern in phases per second. `0.0` keeps the
-    /// cloud shapes fixed while they drift.
-    pub evolution: f32,
     /// Amplitude of the high-frequency detail octaves, `0.0` to `1.0`.
     pub detail: f32,
     /// HDR linear RGB of the sun-lit side of the deck.
@@ -153,9 +150,8 @@ impl Default for CloudLayerParameters {
             scale: 0.0006,
             altitude: 1800.0,
             offset: [0.0, 0.0],
-            wind_speed: 0.035,
+            wind_speed: 12.0,
             wind_direction: 0.6,
-            evolution: 0.05,
             detail: 0.6,
             lit_color: [1.0, 0.98, 0.94],
             shadow_color: [0.3, 0.34, 0.42],
@@ -177,11 +173,13 @@ impl CloudLayerParameters {
 impl CloudLayerParameters {
     /// Drift velocity in noise cells per second, in world XZ.
     ///
-    /// The shader multiplies this by its cloud clock and adds the result to the
-    /// noise coordinates.
+    /// `wind_speed` is in metres per second; the layer's `scale` converts it
+    /// to noise cells. The shader multiplies this by its cloud clock and adds
+    /// the result to the noise coordinates.
     pub fn wind_velocity(&self) -> [f32; 2] {
         let (sin, cos) = self.wind_direction.sin_cos();
-        [cos * self.wind_speed, sin * self.wind_speed]
+        let cells = self.wind_speed * self.scale;
+        [cos * cells, sin * cells]
     }
 }
 
@@ -206,7 +204,6 @@ impl PartialEq for CloudLayerParameters {
             && f2_eq(&self.offset, &other.offset)
             && self.wind_speed.to_bits() == other.wind_speed.to_bits()
             && self.wind_direction.to_bits() == other.wind_direction.to_bits()
-            && self.evolution.to_bits() == other.evolution.to_bits()
             && self.detail.to_bits() == other.detail.to_bits()
             && f3_eq(&self.lit_color, &other.lit_color)
             && f3_eq(&self.shadow_color, &other.shadow_color)
@@ -237,7 +234,6 @@ impl Hash for CloudLayerParameters {
         hash_f2(state, &self.offset);
         self.wind_speed.to_bits().hash(state);
         self.wind_direction.to_bits().hash(state);
-        self.evolution.to_bits().hash(state);
         self.detail.to_bits().hash(state);
         hash_f3(state, &self.lit_color);
         hash_f3(state, &self.shadow_color);
@@ -810,11 +806,11 @@ mod tests {
         w(&mut b, p.clouds.shadow_color[1]);
         w(&mut b, p.clouds.shadow_color[2]);
         w(&mut b, 0.0);
-        // Row 15: cloud wind x/y, evolution speed, clock
+        // Row 15: cloud wind x/y, morph rate, clock
         let wind = p.clouds.wind_velocity();
         w(&mut b, wind[0]);
         w(&mut b, wind[1]);
-        w(&mut b, p.clouds.evolution);
+        w(&mut b, p.clouds.wind_speed * 0.001);
         w(&mut b, 0.0);
 
         assert_eq!(

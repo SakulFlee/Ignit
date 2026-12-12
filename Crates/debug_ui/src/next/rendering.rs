@@ -11,15 +11,14 @@ use ignit_camera::ProjectionMode;
 use ignit_debug_render::{BoundsMode, DebugToggleState};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CloudMode, CloudSettings, EnvironmentDescriptorLast, ShadowPcf,
-    ShadowSettings, SkyClock, VolumetricQuality, VolumetricSettings,
+    ActiveCamera, CameraDescriptor, CloudMode, CloudSettings, ShadowPcf, ShadowSettings, SkyClock,
+    VolumetricQuality, VolumetricSettings,
 };
 use ignit_renderer::{AntiAliasing, SmaaQuality};
 use ignit_ui::{
     UiColor, UiDebugSettings, UiDimension, UiDirty, UiDocumentNode, UiEvent, UiLayout, UiStats,
     UiStyle, UiTextStats, UiTextStyle, UiTextWrap, UiWidget, UiWidgetSpec,
 };
-use ignit_world_environment::WorldEnvironmentDescriptor;
 
 use crate::state::{DebugMessage, DebugUiState, PanelId};
 
@@ -527,10 +526,10 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         clouds.layer.sun_strength,
     ));
     content = content.child(slider(
-        "Wind speed",
+        "Wind speed (m/s)",
         "debug_render_cloud_wind_speed",
         0.0,
-        0.2,
+        60.0,
         clouds.layer.wind_speed,
     ));
     content = content.child(slider(
@@ -540,95 +539,43 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         180.0,
         clouds.layer.wind_direction.to_degrees(),
     ));
-    content = content.child(slider(
-        "Shape speed",
-        "debug_render_cloud_evolution",
-        0.0,
-        0.2,
-        clouds.layer.evolution,
-    ));
 
     content = content.child(heading("Sky"));
-    let sky_state = generated_sky_state(world);
-    let generated = matches!(
-        sky_state,
-        GeneratedSkyState::Generated(true) | GeneratedSkyState::Unknown
-    );
-    let not_generated = matches!(sky_state, GeneratedSkyState::NotGenerated);
-    content = content.child(
-        labelled_radio_row(
-            "Type",
-            "debug_render_sky_type",
-            &["Static", "Dynamic"],
-            if generated { 1 } else { 0 },
-        )
-        .style(UiStyle::default().visible(!not_generated)),
-    );
     if let Some(sky) = sky {
-        let dynamic_style = || UiStyle::default().visible(generated);
-        content = content.child(
-            slider(
-                "Time of day",
-                "debug_render_sky_hours",
-                0.0,
-                24.0,
-                sky.hours,
-            )
-            .style(dynamic_style()),
-        );
-        content = content.child(
-            slider(
-                "Azimuth",
-                "debug_render_sky_azimuth",
-                -180.0,
-                180.0,
-                sky.azimuth.to_degrees(),
-            )
-            .style(dynamic_style()),
-        );
-        content = content.child(
-            slider("Day speed", "debug_render_sky_speed", 0.0, 4.0, sky.speed)
-                .style(dynamic_style()),
-        );
-        content = content.child(
-            toggle_row("Pause sky clock", "debug_render_sky_paused", sky.paused)
-                .style(dynamic_style()),
-        );
+        content = content.child(slider(
+            "Time of day",
+            "debug_render_sky_hours",
+            0.0,
+            24.0,
+            sky.hours,
+        ));
+        content = content.child(slider(
+            "Azimuth",
+            "debug_render_sky_azimuth",
+            -180.0,
+            180.0,
+            sky.azimuth.to_degrees(),
+        ));
+        content = content.child(slider(
+            "Day speed",
+            "debug_render_sky_speed",
+            0.0,
+            0.5,
+            sky.speed,
+        ));
+        content = content.child(toggle_row(
+            "Pause sky clock",
+            "debug_render_sky_paused",
+            sky.paused,
+        ));
+        content = content.child(note(
+            "Day speed 0 freezes the sun; Wind speed 0 freezes the clouds.",
+        ));
     } else {
-        content = content.child(
-            note_with_id(
-                "debug_render_sky_no_clock",
-                "No SkyClock resource; dynamic sky controls are unavailable.",
-            )
-            .style(
-                UiStyle::default()
-                    .visible(!not_generated)
-                    .padding_text(note_text_style()),
-            ),
-        );
+        content = content.child(note(
+            "No SkyClock resource; dynamic sky controls are unavailable.",
+        ));
     }
-    content = content.child(
-        note_with_id(
-            "debug_render_sky_static_note",
-            "A static sky is baked once. Switch to Dynamic for the time-of-day clock.",
-        )
-        .style(
-            UiStyle::default()
-                .visible(matches!(sky_state, GeneratedSkyState::Generated(false)))
-                .padding_text(note_text_style()),
-        ),
-    );
-    content = content.child(
-        note_with_id(
-            "debug_render_sky_not_generated",
-            "The active environment is not a generated sky.",
-        )
-        .style(
-            UiStyle::default()
-                .visible(not_generated)
-                .padding_text(note_text_style()),
-        ),
-    );
 
     content = content.child(heading("Debug overlays"));
     if let Some(debug) = debug {
@@ -1141,12 +1088,6 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 }
                 "debug_render_cloud_wind_direction" => parse_f32(value)
                     .map(|degrees| DebugMessage::SetCloudWindDirection(degrees.to_radians())),
-                "debug_render_cloud_evolution" => {
-                    parse_f32(value).map(DebugMessage::SetCloudEvolution)
-                }
-                "debug_render_sky_type" => {
-                    parse_index(value).map(|index| DebugMessage::SetSkyDynamic(index == 1))
-                }
                 "debug_render_sky_hours" => parse_f32(value).map(DebugMessage::SetSkyHours),
                 "debug_render_sky_azimuth" => parse_f32(value)
                     .map(|degrees| DebugMessage::SetSkyAzimuth(degrees.to_radians())),
@@ -1579,9 +1520,9 @@ pub(super) fn refresh(world: &mut World) {
     sync_slider(
         world,
         "debug_render_cloud_wind_speed",
-        "Wind speed",
+        "Wind speed (m/s)",
         clouds.layer.wind_speed,
-        3,
+        1,
         "",
     );
     sync_slider(
@@ -1590,14 +1531,6 @@ pub(super) fn refresh(world: &mut World) {
         "Wind dir (°)",
         clouds.layer.wind_direction.to_degrees(),
         0,
-        "",
-    );
-    sync_slider(
-        world,
-        "debug_render_cloud_evolution",
-        "Shape speed",
-        clouds.layer.evolution,
-        3,
         "",
     );
 
@@ -1628,35 +1561,6 @@ pub(super) fn refresh(world: &mut World) {
         );
         set_toggle(world, "debug_render_sky_paused", sky.paused);
     }
-
-    let sky_state = generated_sky_state(world);
-    let not_generated = matches!(sky_state, GeneratedSkyState::NotGenerated);
-    let dynamic = matches!(
-        sky_state,
-        GeneratedSkyState::Generated(true) | GeneratedSkyState::Unknown
-    );
-    set_radio(world, "debug_render_sky_type", if dynamic { 1 } else { 0 });
-    super::set_visible_by_id(world, "debug_render_sky_type_row", !not_generated);
-    let controls_visible = dynamic && sky.is_some() && !not_generated;
-    for id in [
-        "debug_render_sky_hours_row",
-        "debug_render_sky_azimuth_row",
-        "debug_render_sky_speed_row",
-        "debug_render_sky_paused_row",
-    ] {
-        super::set_visible_by_id(world, id, controls_visible);
-    }
-    super::set_visible_by_id(
-        world,
-        "debug_render_sky_static_note",
-        matches!(sky_state, GeneratedSkyState::Generated(false)) && sky.is_some(),
-    );
-    super::set_visible_by_id(world, "debug_render_sky_not_generated", not_generated);
-    super::set_visible_by_id(
-        world,
-        "debug_render_sky_no_clock",
-        sky.is_none() && !not_generated,
-    );
 
     if let Some(debug) = debug {
         set_toggle(world, "debug_render_overlay", debug.enabled);
@@ -1955,28 +1859,6 @@ fn preset_index(scale: f32) -> usize {
         .unwrap_or(PRESET_CUSTOM)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GeneratedSkyState {
-    /// No descriptor has been realized yet.
-    Unknown,
-    /// The active environment is an HDRI or explicitly disabled.
-    NotGenerated,
-    /// A generated sky is active; the flag is its `dynamic` setting.
-    Generated(bool),
-}
-
-fn generated_sky_state(world: &World) -> GeneratedSkyState {
-    let Some(last) = world.get_resource::<EnvironmentDescriptorLast>() else {
-        return GeneratedSkyState::Unknown;
-    };
-    match last.0.as_ref() {
-        Some(WorldEnvironmentDescriptor::Generated { dynamic, .. }) => {
-            GeneratedSkyState::Generated(*dynamic)
-        }
-        Some(_) | None => GeneratedSkyState::NotGenerated,
-    }
-}
-
 fn cloud_mode_index(mode: CloudMode) -> usize {
     CloudMode::ALL
         .iter()
@@ -2047,7 +1929,6 @@ mod tests {
     use ignit_ecs_bridge::{CameraDirty, ShadowLayerCount};
     use ignit_physics::{PhysicsDiagnostics, PhysicsDiagnostics2D, PhysicsDiagnostics3D};
     use ignit_ui::UiId;
-    use ignit_world_environment::SamplingType;
     use winit::keyboard::KeyCode;
 
     use super::*;
@@ -2088,15 +1969,6 @@ mod tests {
             paused: true,
             cloud_time: 0.0,
         });
-        world.insert_resource(EnvironmentDescriptorLast(Some(
-            WorldEnvironmentDescriptor::Generated {
-                cube_face_size: 512,
-                sampling_type: SamplingType::GaussianBlur,
-                custom_specular_mip_level_count: Some(3),
-                parameters: None,
-                dynamic: true,
-            },
-        )));
         world.insert_resource(ShadowSettings {
             pcf: ShadowPcf::Four,
         });
@@ -2274,8 +2146,6 @@ mod tests {
             "debug_render_cloud_sun_strength",
             "debug_render_cloud_wind_speed",
             "debug_render_cloud_wind_direction",
-            "debug_render_cloud_evolution",
-            "debug_render_sky_type",
             "debug_render_sky_hours",
             "debug_render_sky_azimuth",
             "debug_render_sky_speed",
@@ -2307,8 +2177,6 @@ mod tests {
         assert_eq!(selected(&world, "debug_render_ortho_forward"), 1);
         assert!((slider_value(&world, "debug_render_anisotropy") - 0.25).abs() < 1.0e-4);
         assert_eq!(selected(&world, "debug_render_quality"), 1);
-        assert_eq!(selected(&world, "debug_render_sky_type"), 1);
-        assert_eq!(visible(&world, "debug_render_sky_hours_row"), Some(true));
         assert!((slider_value(&world, "debug_render_sky_hours") - 8.5).abs() < 1.0e-4);
         assert!(matches!(
             widget(&world, "debug_render_sky_paused").spec,
@@ -2327,41 +2195,18 @@ mod tests {
     }
 
     #[test]
-    fn sky_type_switches_a_generated_sky_and_hides_the_clock() {
-        let mut world = test_world();
-        let _ = build_document(&mut world).expect("document");
-
-        send(&mut world, "debug_render_sky_type", "0");
-        let dynamic = match world
-            .get_resource::<EnvironmentDescriptorLast>()
-            .and_then(|last| last.0.clone())
-        {
-            Some(WorldEnvironmentDescriptor::Generated { dynamic, .. }) => dynamic,
-            other => panic!("expected a generated sky, got {other:?}"),
-        };
-        assert!(!dynamic, "static sky selected");
-
-        refresh(&mut world);
-        assert_eq!(selected(&world, "debug_render_sky_type"), 0);
-        assert_eq!(visible(&world, "debug_render_sky_hours_row"), Some(false));
-        assert_eq!(visible(&world, "debug_render_sky_static_note"), Some(true));
-    }
-
-    #[test]
     fn cloud_wind_controls_update_the_runtime_settings() {
         let mut world = test_world();
         let _ = build_document(&mut world).expect("document");
 
         send(&mut world, "debug_render_cloud_wind_speed", "0.1");
         send(&mut world, "debug_render_cloud_wind_direction", "90");
-        send(&mut world, "debug_render_cloud_evolution", "0.15");
 
         let clouds = *world
             .get_resource::<CloudSettings>()
             .expect("cloud settings");
         assert!((clouds.layer.wind_speed - 0.1).abs() < 1.0e-6);
         assert!((clouds.layer.wind_direction - std::f32::consts::FRAC_PI_2).abs() < 1.0e-6);
-        assert!((clouds.layer.evolution - 0.15).abs() < 1.0e-6);
     }
 
     #[test]
