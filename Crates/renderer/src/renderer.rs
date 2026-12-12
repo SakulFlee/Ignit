@@ -2292,20 +2292,14 @@ impl Renderer {
                 ),
             )
         });
-        // The deferred pass always writes the environment specular target so
-        // the reflection trace can replace the exact term the lighting pass
-        // added. A 1x1 target keeps the attachment valid when reflections are
-        // disabled.
-        let environment_specular = has_deferred.then(|| {
-            let size = if has_reflections {
-                self.resolution
-            } else {
-                Vector2::new(1, 1)
-            };
+        // The reflection trace needs the exact environment specular term the
+        // lighting pass added. Without reflections the deferred pass uses its
+        // colour-only pipeline, so the extra HDR target is not allocated.
+        let environment_specular = has_reflections.then(|| {
             self.texture_pool.acquire(
                 device,
                 &gbuffer_texture_descriptor(
-                    size,
+                    self.resolution,
                     TextureFormat::Rgba16Float,
                     "Ignit::EnvironmentSpecular",
                 ),
@@ -2565,11 +2559,9 @@ impl Renderer {
                         timestamps.write_until(context.encoder, 4);
                     }
                     ScenePass::DeferredLighting => {
-                        if let (Some(bind_group), Some(gbuffer), Some(environment_specular)) = (
-                            world_bind_group.as_ref(),
-                            gbuffer.as_ref(),
-                            environment_specular.as_ref(),
-                        ) {
+                        if let (Some(bind_group), Some(gbuffer)) =
+                            (world_bind_group.as_ref(), gbuffer.as_ref())
+                        {
                             let tile_counts = self.light_culling.counts().clone();
                             let tile_indices = self.light_culling.indices().clone();
                             let tile_params = self.light_culling.params().clone();
@@ -2585,7 +2577,7 @@ impl Renderer {
                                 &tile_indices,
                                 &tile_params,
                                 &scene_color.view,
-                                &environment_specular.view,
+                                environment_specular.as_ref().map(|target| &target.view),
                             );
                         }
                         timestamps.write_until(context.encoder, 5);
