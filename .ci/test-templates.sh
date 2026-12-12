@@ -17,6 +17,8 @@ required_example_assets=(
     "Examples/all-in-one/Assets/Models/CREDITS.md"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron"
     "Examples/all-in-one/Assets/Textures/ignit-bc1.dds"
+    "Examples/all-in-one/Assets/Textures/marble_albedo.png"
+    "Examples/all-in-one/Assets/Textures/marble_roughness.png"
 )
 
 for asset in "${required_example_assets[@]}"; do
@@ -40,6 +42,8 @@ vendored_templates=(
     "Examples/all-in-one/Assets/Models/Fox-Run.glb:Crates/cli/src/template/app/Fox-Run.glb"
     "Examples/all-in-one/Assets/Models/CREDITS.md:Crates/cli/src/template/app/CREDITS.md"
     "Examples/all-in-one/Assets/Textures/ignit-bc1.dds:Crates/cli/src/template/app/ignit-bc1.dds"
+    "Examples/all-in-one/Assets/Textures/marble_albedo.png:Crates/cli/src/template/app/marble_albedo.png"
+    "Examples/all-in-one/Assets/Textures/marble_roughness.png:Crates/cli/src/template/app/marble_roughness.png"
 )
 
 for pair in "${vendored_templates[@]}"; do
@@ -86,7 +90,17 @@ for template in minimal-3d all-in-one minimal-2d; do
     fi
 
     if [[ "$template" == "all-in-one" ]]; then
-        for file in src/custom_shader.wgsl Assets/Scenes/procgeo_demo.ron Assets/Models/DamagedHelmet.glb Assets/Models/Fox-Survey.glb Assets/Models/Fox-Walk.glb Assets/Models/Fox-Run.glb Assets/Models/CREDITS.md Assets/Textures/ignit-bc1.dds; do
+        for file in \
+            src/custom_shader.wgsl \
+            Assets/Scenes/procgeo_demo.ron \
+            Assets/Models/DamagedHelmet.glb \
+            Assets/Models/Fox-Survey.glb \
+            Assets/Models/Fox-Walk.glb \
+            Assets/Models/Fox-Run.glb \
+            Assets/Models/CREDITS.md \
+            Assets/Textures/ignit-bc1.dds \
+            Assets/Textures/marble_albedo.png \
+            Assets/Textures/marble_roughness.png; do
             if [[ ! -s "$project/$file" ]]; then
                 echo "Missing generated all-in-one asset: $project/$file" >&2
                 exit 1

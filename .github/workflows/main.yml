@@ -22,6 +22,8 @@ jobs:
         run: bash .ci/check-ui-f16.sh
       - name: 🧱 UI example smoke builds
         run: cargo check -p template_ui -p template_all_in_one -p template_minimal_3d -p template_minimal_2d
+      - name: 🪨 Marble texture check
+        run: bash .ci/check-marble-texture.sh
       - name: 🧲 Physics feature combinations
         run: |
           cargo check -p ignit --no-default-features

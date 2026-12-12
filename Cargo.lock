@@ -5091,6 +5091,7 @@ name = "template_all_in_one"
 version = "1.7.0"
 dependencies = [
  "ignit",
+ "png",
 ]
 
 [[package]]

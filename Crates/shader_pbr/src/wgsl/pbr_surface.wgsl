@@ -107,7 +107,7 @@ fn surface(fragment_data: FragmentData) -> Surface {
     );
     out.roughness = clamp(
         roughness_sample * pbr_factors.roughness_factor,
-        0.045,
+        0.02,
         0.9999,
     );
 

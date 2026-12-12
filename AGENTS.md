@@ -276,9 +276,11 @@ Every example owns the assets it needs; there is no repository-wide `Assets/` tr
 
 | Path | Contents |
 |------|----------|
-| `Examples/all-in-one/Assets/` | Scene, PBR helmet, animated Fox variants, and a generated BC1 DDS test sign used by the all-in-one example. |
+| `Examples/all-in-one/Assets/` | Scene, PBR helmet, animated Fox variants, generated marble textures, and a generated BC1 DDS test sign used by the all-in-one example. |
 
 Asset conversion is driven by the CLI, never by `build.rs`.
+
+- `Examples/all-in-one/Assets/Textures/` holds the generated marble albedo and roughness maps. `cargo run -p template_all_in_one --example generate_marble` regenerates them and `--check` verifies the committed files; `.ci/check-marble-texture.sh` is the CI gate. The CLI embeds copies under `Crates/cli/src/template/app/`.
 
 - `Assets/Sources/` holds authoring inputs: `.blend`, FBX, OBJ, glTF/GLB, DAE, STL, PLY, USD, ABC, and X3D.
 - `Assets/Models/` holds finished runtime glTF assets. Files that need no conversion live here directly.
@@ -560,6 +562,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `.github/workflows/main.yml` | GitHub lint/test. |
 | `.teamcity/settings.kts` | TeamCity configuration. |
 | `Examples/all-in-one/Assets/Scenes/procgeo_demo.ron` | Procedural scene used by the all-in-one example. |
+| `Examples/all-in-one/examples/generate_marble.rs` | Deterministic marble texture generator and `--check` verifier. |
 
 ---
 

@@ -16,6 +16,15 @@ pub enum TextureDescriptor {
         path: OsString,
         usages: TextureUsages,
     },
+    /// Same as [`Self::File`], but uploads the image as a linear
+    /// `Rgba8Unorm` texture.
+    ///
+    /// Use this for roughness, metallic, occlusion, or normal data. The
+    /// regular [`Self::File`] path applies the sRGB transfer function.
+    FileLinear {
+        path: OsString,
+        usages: TextureUsages,
+    },
     /// Defines a texture directly from data.
     /// Assumes to be SRGBA-like data.
     ///
@@ -76,6 +85,7 @@ impl TextureDescriptor {
                 ..
             } => *texture_view_dimension,
             Self::File { .. } => TextureViewDimension::D2,
+            Self::FileLinear { .. } => TextureViewDimension::D2,
             Self::Compressed { .. } => TextureViewDimension::D2,
             Self::Custom {
                 view_descriptor, ..
@@ -225,6 +235,10 @@ impl Hash for TextureDescriptor {
                 path.hash(state);
                 usages.hash(state);
             }
+            TextureDescriptor::FileLinear { path, usages } => {
+                path.hash(state);
+                usages.hash(state);
+            }
             TextureDescriptor::Data {
                 pixels,
                 size,
@@ -315,6 +329,16 @@ mod tests {
     #[test]
     fn file_descriptor_defaults_to_2d() {
         let descriptor = TextureDescriptor::File {
+            path: OsString::from("test.png"),
+            usages: TextureUsages::TEXTURE_BINDING,
+        };
+
+        assert_eq!(descriptor.view_dimension(), TextureViewDimension::D2);
+    }
+
+    #[test]
+    fn linear_file_descriptor_defaults_to_2d() {
+        let descriptor = TextureDescriptor::FileLinear {
             path: OsString::from("test.png"),
             usages: TextureUsages::TEXTURE_BINDING,
         };

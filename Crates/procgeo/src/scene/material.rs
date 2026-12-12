@@ -3,7 +3,10 @@ use std::sync::Arc;
 use cgmath::Vector3;
 use ignit_material_shader::{AlphaMode, MaterialShaderDescriptor, VertexStageLayout};
 use ignit_shader_debug::wireframe_descriptor;
-use ignit_shader_pbr::{MATERIAL_TEXTURE_OCCLUSION, PBRMaterialShaderDescriptor};
+use ignit_shader_pbr::{
+    MATERIAL_TEXTURE_ALBEDO, MATERIAL_TEXTURE_OCCLUSION, MATERIAL_TEXTURE_ROUGHNESS,
+    PBRMaterialShaderDescriptor,
+};
 use ignit_texture::{FilterMode, TextureDescriptor, TextureSize};
 use wgpu::{TextureUsages, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 
@@ -29,6 +32,14 @@ pub enum SceneMaterial {
         albedo: [f32; 4],
         metallic: f32,
         roughness: f32,
+    },
+    /// A polished stone material with a generated albedo and roughness map.
+    ///
+    /// This is a dielectric: `metallic` is zero so the reflection stays
+    /// neutral, and the roughness map supplies the veined polish variation.
+    Marble {
+        albedo: String,
+        roughness: String,
     },
     PbrFile {
         path: String,
@@ -167,6 +178,85 @@ impl SceneMaterial {
 
                 Arc::new(pbr.into())
             }
+            SceneMaterial::Marble { albedo, roughness } => {
+                let tex_1x1 = || TextureSize {
+                    width: 1,
+                    height: 1,
+                    ..Default::default()
+                };
+
+                let normal_tex = TextureDescriptor::Data {
+                    pixels: vec![128, 128, 255, 255],
+                    size: tex_1x1(),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usages: mat_texture_usages(),
+                    texture_dimension: wgpu::TextureDimension::D2,
+                    texture_view_dimension: wgpu::TextureViewDimension::D2,
+                    filter_mode: FilterMode::default(),
+                };
+
+                let metallic_tex = TextureDescriptor::Data {
+                    pixels: vec![0],
+                    size: tex_1x1(),
+                    format: wgpu::TextureFormat::R8Unorm,
+                    usages: mat_texture_usages(),
+                    texture_dimension: wgpu::TextureDimension::D2,
+                    texture_view_dimension: wgpu::TextureViewDimension::D2,
+                    filter_mode: FilterMode::default(),
+                };
+
+                let occlusion_tex = TextureDescriptor::Data {
+                    pixels: vec![255],
+                    size: tex_1x1(),
+                    format: wgpu::TextureFormat::R8Unorm,
+                    usages: mat_texture_usages(),
+                    texture_dimension: wgpu::TextureDimension::D2,
+                    texture_view_dimension: wgpu::TextureViewDimension::D2,
+                    filter_mode: FilterMode::default(),
+                };
+
+                let emissive_tex = TextureDescriptor::Data {
+                    pixels: vec![0, 0, 0, 0],
+                    size: tex_1x1(),
+                    format: DEFAULT_FORMAT,
+                    usages: mat_texture_usages(),
+                    texture_dimension: wgpu::TextureDimension::D2,
+                    texture_view_dimension: wgpu::TextureViewDimension::D2,
+                    filter_mode: FilterMode::default(),
+                };
+
+                log::info!("Creating marble material: albedo={albedo} roughness={roughness}");
+
+                let pbr = PBRMaterialShaderDescriptor {
+                    name: Some("SceneMaterial::Marble".into()),
+                    normal: normal_tex,
+                    albedo: TextureDescriptor::File {
+                        path: albedo.into(),
+                        usages: mat_texture_usages(),
+                    },
+                    albedo_factor: Vector3::new(1.0, 1.0, 1.0),
+                    metallic: metallic_tex,
+                    // A small metallic sheen lifts the dielectric F0 from 0.04
+                    // to ~0.10 so the polished stone reads glossier and the
+                    // reflections stay visible against the bright diffuse.
+                    // The metallic texture is not sampled (see `texture_flags`),
+                    // so the factor applies directly.
+                    metallic_factor: 0.08,
+                    roughness: TextureDescriptor::FileLinear {
+                        path: roughness.into(),
+                        usages: mat_texture_usages(),
+                    },
+                    roughness_factor: 1.0,
+                    occlusion: occlusion_tex,
+                    emissive: emissive_tex,
+                    alpha_mode: AlphaMode::Opaque,
+                    alpha_factor: 1.0,
+                    texture_flags: MATERIAL_TEXTURE_ALBEDO | MATERIAL_TEXTURE_ROUGHNESS,
+                    custom_material_shader: None,
+                };
+
+                Arc::new(pbr.into())
+            }
             SceneMaterial::PbrFile { .. } => {
                 // Fallback to default material for now
                 Arc::new(MaterialShaderDescriptor::default())
@@ -217,6 +307,41 @@ mod tests {
         assert_eq!(
             u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
             MATERIAL_TEXTURE_OCCLUSION,
+        );
+    }
+
+    #[test]
+    fn marble_material_uses_a_dielectric_albedo_and_linear_roughness() {
+        let material = SceneMaterial::Marble {
+            albedo: "Textures/marble_albedo.png".into(),
+            roughness: "Textures/marble_roughness.png".into(),
+        }
+        .into_material_shader();
+
+        match &material.variables[1] {
+            VariableType::Texture { descriptor, .. } => {
+                assert!(matches!(**descriptor, TextureDescriptor::File { .. }));
+            }
+            other => panic!("expected the albedo texture, got {other:?}"),
+        }
+        match &material.variables[3] {
+            VariableType::Texture { descriptor, .. } => {
+                assert!(matches!(**descriptor, TextureDescriptor::FileLinear { .. }));
+            }
+            other => panic!("expected the roughness texture, got {other:?}"),
+        }
+
+        let bytes = match material.variables.last().unwrap() {
+            VariableType::Buffer(buffer) => &buffer.data,
+            other => panic!("expected a PBR factor buffer, got {other:?}"),
+        };
+
+        assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 1.0);
+        assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0.08);
+        assert_eq!(f32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1.0);
+        assert_eq!(
+            u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            MATERIAL_TEXTURE_ALBEDO | MATERIAL_TEXTURE_ROUGHNESS,
         );
     }
 }

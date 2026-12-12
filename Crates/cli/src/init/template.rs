@@ -133,6 +133,13 @@ fn write_all_in_one_assets(project_dir: &Path) -> Result<()> {
         .context("Failed to write Assets/Models/CREDITS.md")?;
 
     fs::create_dir_all(assets.join("Textures")).context("Failed to create Assets/Textures")?;
+    for (name, bytes) in [
+        ("marble_albedo.png", ALL_IN_ONE_MARBLE_ALBEDO),
+        ("marble_roughness.png", ALL_IN_ONE_MARBLE_ROUGHNESS),
+    ] {
+        fs::write(assets.join("Textures").join(name), bytes)
+            .with_context(|| format!("Failed to write Assets/Textures/{name}"))?;
+    }
     fs::write(
         assets.join("Textures").join("ignit-bc1.dds"),
         ALL_IN_ONE_DDS,
@@ -294,6 +301,8 @@ const ALL_IN_ONE_TEMPLATE: &str = include_str!("../template/app/all-in-one.rs");
 const ALL_IN_ONE_SCENE: &[u8] = include_bytes!("../template/app/procgeo_demo.ron");
 
 const ALL_IN_ONE_HELMET: &[u8] = include_bytes!("../template/app/DamagedHelmet.glb");
+const ALL_IN_ONE_MARBLE_ALBEDO: &[u8] = include_bytes!("../template/app/marble_albedo.png");
+const ALL_IN_ONE_MARBLE_ROUGHNESS: &[u8] = include_bytes!("../template/app/marble_roughness.png");
 const ALL_IN_ONE_FOX_SURVEY: &[u8] = include_bytes!("../template/app/Fox-Survey.glb");
 const ALL_IN_ONE_FOX_WALK: &[u8] = include_bytes!("../template/app/Fox-Walk.glb");
 const ALL_IN_ONE_FOX_RUN: &[u8] = include_bytes!("../template/app/Fox-Run.glb");
