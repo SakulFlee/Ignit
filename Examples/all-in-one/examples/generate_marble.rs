@@ -149,22 +149,32 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
             let tertiary = vein(flow_c * 1.8 + 3.1, 0.95);
             let vein_amount = primary.max(secondary * 0.55).max(tertiary * 0.28);
 
-            // Mostly white stone with only a faint warm/cool drift.
+            // A separate sparse family of warm streaks. The mask keeps them
+            // clustered instead of covering the whole floor.
+            let flow_d = p[0] * 2.9 - p[1] * 2.2 + warp0 * 2.4 + warp2 * 1.6;
+            let brown_streak =
+                vein(flow_d * 1.1 + 2.3, 0.8) * smoothstep(-0.1, 0.4, warp1 * 0.9 + warp2 * 0.7);
+
+            // Mostly white stone with a slightly stronger warm/cool drift.
             let mut color = [0.92, 0.91, 0.89];
-            color[0] += warp0 * 0.014;
-            color[1] += warp1 * 0.010;
-            color[2] += warp2 * 0.008;
+            let beige = fbm(p[0] * 1.4 + 7.0, p[1] * 1.4 + 2.0, 3) - 0.5;
+            color[0] += warp0 * 0.022 + beige * 0.018;
+            color[1] += warp1 * 0.016 + beige * 0.012;
+            color[2] += warp2 * 0.012 + beige * 0.006;
 
-            // Soft grey veins with a hint of warm tint. The low blend weight
-            // keeps them from dominating the white base.
-            let grey = [0.58, 0.59, 0.63];
-            let warm = [0.64, 0.56, 0.45];
-            let gold_mix = ((warp1 * 1.1 + warp2 * 0.6) - 0.05).clamp(0.0, 0.35);
-            let weight = (vein_amount * 0.30).clamp(0.0, 0.30);
-
+            // Cool grey base veins.
+            let grey = [0.56, 0.57, 0.61];
+            let grey_weight = (vein_amount * 0.30).clamp(0.0, 0.30);
             for channel in 0..3 {
-                let tint = grey[channel] + (warm[channel] - grey[channel]) * gold_mix;
-                color[channel] = color[channel] * (1.0 - weight) + tint * weight;
+                color[channel] = color[channel] * (1.0 - grey_weight) + grey[channel] * grey_weight;
+            }
+
+            // Darker ochre/brown streaks layered on top in the masked regions.
+            let brown = [0.47, 0.35, 0.20];
+            let brown_weight = (brown_streak * 0.38).clamp(0.0, 0.38);
+            for channel in 0..3 {
+                color[channel] =
+                    color[channel] * (1.0 - brown_weight) + brown[channel] * brown_weight;
             }
 
             // A tiny high-frequency grain keeps close-ups from looking
@@ -176,11 +186,12 @@ fn generate() -> (Vec<u8>, Vec<u8>) {
 
             albedo.extend_from_slice(&[encode(color[0]), encode(color[1]), encode(color[2]), 255]);
 
-            // Self-polished base with only slightly rougher veins, so the
-            // reflected ripples stay subtle.
+            // Self-polished base with slightly rougher veins and streaks, so
+            // the reflected ripples stay subtle.
             let polished = 0.02;
-            let vein_roughness = 0.03;
-            let value = polished + (vein_roughness - polished) * vein_amount * 0.6;
+            let vein_roughness = 0.032;
+            let value =
+                polished + (vein_roughness - polished) * (vein_amount * 0.5 + brown_streak * 0.5);
             roughness.extend_from_slice(&[encode(value), encode(value), encode(value), 255]);
         }
     }
@@ -196,6 +207,11 @@ fn encode(value: f32) -> u8 {
 fn vein(value: f32, sharpness: f32) -> f32 {
     let sheet = (value * TAU).sin().abs();
     (1.0 - sheet).powf(sharpness * 8.0)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Four-octave value noise in `[0, 1]`.
