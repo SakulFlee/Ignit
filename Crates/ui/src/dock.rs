@@ -20,7 +20,7 @@ use crate::id::UiId;
 use crate::input::{UiInputState, UiModifiers};
 use crate::layout::{UiDimension, UiEdges, UiLayout};
 use crate::node::{UiDirty, UiInteraction, UiNode, UiView};
-use crate::style::{UiColor, UiImage, UiImageStyle, UiStyle};
+use crate::style::{UiColor, UiCursorIcon, UiImage, UiImageStyle, UiStyle};
 use crate::widgets::{FLOATING_WINDOW_TITLE_HEIGHT, UiWidget, UiWidgetSpec};
 
 /// Reserved dock-window ID that addresses the scene/game viewport.
@@ -2826,6 +2826,40 @@ pub fn interact(world: &mut World, input: &UiInputState) {
     }
 }
 
+/// Cursor for the dock splitter currently being dragged, if any.
+pub(crate) fn active_splitter_cursor(world: &World) -> Option<UiCursorIcon> {
+    let state = world.get_resource::<UiDockState>()?;
+    if !state.enabled {
+        return None;
+    }
+    match state.drag {
+        Some(DockDrag::Splitter { horizontal, .. }) => Some(splitter_cursor(horizontal)),
+        _ => None,
+    }
+}
+
+/// Cursor for the splitter under `point`.
+pub(crate) fn hover_splitter_cursor(world: &World, point: UiPoint) -> Option<UiCursorIcon> {
+    let state = world.get_resource::<UiDockState>()?;
+    if !state.enabled {
+        return None;
+    }
+    state
+        .regions
+        .splitters
+        .iter()
+        .find(|splitter| splitter.rect.contains(point))
+        .map(|splitter| splitter_cursor(splitter.axis.is_horizontal()))
+}
+
+fn splitter_cursor(horizontal: bool) -> UiCursorIcon {
+    if horizontal {
+        UiCursorIcon::ResizeHorizontal
+    } else {
+        UiCursorIcon::ResizeVertical
+    }
+}
+
 /// Drops a drag that lost its mouse-up without resolving a drop.
 fn cancel_interaction(world: &mut World) {
     let (drag, tab_drag) = {
@@ -2860,6 +2894,7 @@ fn clear_widget_drag(world: &mut World, window: &UiId) {
         widget.dragging = false;
         widget.drag_start = None;
         widget.resizing = false;
+        widget.resize_handle = None;
         widget.resize_start = None;
     }
 }
@@ -2974,6 +3009,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
             return;
         }
         if point.y <= rect.y + FLOATING_WINDOW_TITLE_HEIGHT
+            && crate::widgets::window_resize_handle(world, window, *rect, point).is_none()
             && let Some(mut state) = world.get_resource_mut::<UiDockState>()
         {
             state.drag = Some(DockDrag::Window {
@@ -3087,7 +3123,7 @@ fn start_interaction(world: &mut World, input: &UiInputState) {
     }
 }
 
-fn is_docked_window(world: &World, id: &UiId) -> bool {
+pub(crate) fn is_docked_window(world: &World, id: &UiId) -> bool {
     world
         .get_resource::<UiForest>()
         .and_then(|forest| forest.find(id))
@@ -4357,6 +4393,75 @@ mod tests {
         input.primary_released = true;
         interact(&mut world, &input);
         assert!(world.get_resource::<UiDockState>().unwrap().drag.is_none());
+    }
+
+    #[test]
+    fn splitter_cursors_follow_the_axis_and_survive_a_drag() {
+        let mut world = World::new();
+        world.insert_resource(UiDockState {
+            enabled: true,
+            regions: UiDockRegions {
+                splitters: vec![
+                    UiDockSplitter {
+                        path: Vec::new(),
+                        axis: UiDockAxis::Horizontal,
+                        rect: UiRect::new(97.0, 0.0, 6.0, 600.0),
+                        ratio: 0.5,
+                        total: 600.0,
+                        min_ratio: 0.1,
+                        max_ratio: 0.9,
+                    },
+                    UiDockSplitter {
+                        path: Vec::new(),
+                        axis: UiDockAxis::Vertical,
+                        rect: UiRect::new(0.0, 297.0, 600.0, 6.0),
+                        ratio: 0.5,
+                        total: 600.0,
+                        min_ratio: 0.1,
+                        max_ratio: 0.9,
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        assert_eq!(
+            hover_splitter_cursor(&world, UiPoint::new(100.0, 300.0)),
+            Some(UiCursorIcon::ResizeHorizontal)
+        );
+        assert_eq!(
+            hover_splitter_cursor(&world, UiPoint::new(300.0, 300.0)),
+            Some(UiCursorIcon::ResizeVertical)
+        );
+        assert_eq!(
+            hover_splitter_cursor(&world, UiPoint::new(10.0, 10.0)),
+            None
+        );
+
+        interact(
+            &mut world,
+            &UiInputState {
+                pointer: UiPoint::new(100.0, 300.0),
+                primary_pressed: true,
+                primary_down: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            active_splitter_cursor(&world),
+            Some(UiCursorIcon::ResizeHorizontal)
+        );
+        assert_eq!(
+            hover_splitter_cursor(&world, UiPoint::new(10.0, 10.0)),
+            None
+        );
+
+        world.get_resource_mut::<UiDockState>().unwrap().enabled = false;
+        assert_eq!(
+            hover_splitter_cursor(&world, UiPoint::new(100.0, 300.0)),
+            None
+        );
     }
 
     #[test]

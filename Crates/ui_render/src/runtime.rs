@@ -375,15 +375,7 @@ fn publish_capture(world: &mut World, touch: Option<u64>) {
     capture.wheel |= ui_capture.wheel;
     capture.keyboard |= ui_capture.keyboard;
     capture.text |= ui_capture.text;
-    capture.cursor = ui_capture.cursor.map(|cursor| match cursor {
-        ignit_ui::UiCursorIcon::Default => CursorIcon::Default,
-        ignit_ui::UiCursorIcon::Pointer => CursorIcon::Pointer,
-        ignit_ui::UiCursorIcon::Text => CursorIcon::Text,
-        ignit_ui::UiCursorIcon::ResizeHorizontal => CursorIcon::ResizeHorizontal,
-        ignit_ui::UiCursorIcon::ResizeVertical => CursorIcon::ResizeVertical,
-        ignit_ui::UiCursorIcon::Grab => CursorIcon::Grab,
-        ignit_ui::UiCursorIcon::Grabbing => CursorIcon::Grabbing,
-    });
+    capture.cursor = ui_capture.cursor.map(engine_cursor);
     if let Some(id) = touch
         && ui_capture.pointer
     {
@@ -391,6 +383,24 @@ fn publish_capture(world: &mut World, touch: Option<u64>) {
     }
     if input.primary_down && capture.pointer {
         capture.mouse_drag = true;
+    }
+}
+
+fn engine_cursor(cursor: ignit_ui::UiCursorIcon) -> CursorIcon {
+    match cursor {
+        ignit_ui::UiCursorIcon::Default => CursorIcon::Default,
+        ignit_ui::UiCursorIcon::Pointer => CursorIcon::Pointer,
+        ignit_ui::UiCursorIcon::Text => CursorIcon::Text,
+        ignit_ui::UiCursorIcon::ResizeHorizontal => CursorIcon::ResizeHorizontal,
+        ignit_ui::UiCursorIcon::ResizeVertical => CursorIcon::ResizeVertical,
+        ignit_ui::UiCursorIcon::ResizeNorth => CursorIcon::ResizeNorth,
+        ignit_ui::UiCursorIcon::ResizeSouth => CursorIcon::ResizeSouth,
+        ignit_ui::UiCursorIcon::ResizeEast => CursorIcon::ResizeEast,
+        ignit_ui::UiCursorIcon::ResizeWest => CursorIcon::ResizeWest,
+        ignit_ui::UiCursorIcon::ResizeNwSe => CursorIcon::ResizeNwSe,
+        ignit_ui::UiCursorIcon::ResizeNeSw => CursorIcon::ResizeNeSw,
+        ignit_ui::UiCursorIcon::Grab => CursorIcon::Grab,
+        ignit_ui::UiCursorIcon::Grabbing => CursorIcon::Grabbing,
     }
 }
 
@@ -675,6 +685,23 @@ mod tests {
         assert!(capture.text);
         assert_eq!(capture.cursor, Some(CursorIcon::Text));
         assert!(capture.captures_touch(7));
+    }
+
+    #[test]
+    fn resize_cursors_map_to_the_engine() {
+        use ignit_ui::UiCursorIcon;
+        for (ui, engine) in [
+            (UiCursorIcon::ResizeHorizontal, CursorIcon::ResizeHorizontal),
+            (UiCursorIcon::ResizeVertical, CursorIcon::ResizeVertical),
+            (UiCursorIcon::ResizeNorth, CursorIcon::ResizeNorth),
+            (UiCursorIcon::ResizeSouth, CursorIcon::ResizeSouth),
+            (UiCursorIcon::ResizeEast, CursorIcon::ResizeEast),
+            (UiCursorIcon::ResizeWest, CursorIcon::ResizeWest),
+            (UiCursorIcon::ResizeNwSe, CursorIcon::ResizeNwSe),
+            (UiCursorIcon::ResizeNeSw, CursorIcon::ResizeNeSw),
+        ] {
+            assert_eq!(engine_cursor(ui), engine);
+        }
     }
 }
 

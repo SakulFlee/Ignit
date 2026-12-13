@@ -100,6 +100,16 @@ pub fn preview_rect(world: &World, id: &str) -> Option<UiRect> {
     })
 }
 
+/// Distance from a preview node's bottom-right corner that starts a resize.
+pub const PREVIEW_RESIZE_GRIP: f32 = 12.0;
+
+/// Whether a preview-local point is on the bottom-right resize grip of `rect`.
+pub fn near_resize_grip(rect: UiRect, point: UiPoint) -> bool {
+    let x = rect.x + rect.width;
+    let y = rect.y + rect.height;
+    (point.x - x).abs() < PREVIEW_RESIZE_GRIP && (point.y - y).abs() < PREVIEW_RESIZE_GRIP
+}
+
 /// Starts a move or resize drag for `id`, if the node is absolutely positioned.
 pub fn start_drag(
     world: &World,
@@ -115,11 +125,7 @@ pub fn start_drag(
         .find_map(|root| find_document_node(root, id))?;
     let logical = UiPoint::new(point.x / zoom, point.y / zoom);
     let rect = preview_rect(world, id);
-    let near_grip = rect.is_some_and(|rect| {
-        let x = rect.x + rect.width;
-        let y = rect.y + rect.height;
-        (logical.x - x).abs() < 12.0 && (logical.y - y).abs() < 12.0
-    });
+    let near_grip = rect.is_some_and(|rect| near_resize_grip(rect, logical));
     if near_grip {
         let width = match node.layout.width {
             UiDimension::Length(width) => width,
