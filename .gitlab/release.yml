@@ -27,7 +27,7 @@ release:linux:x86_64:
     - job: release:validate
       artifacts: true
   script:
-    - cargo build --release --target x86_64-unknown-linux-gnu -j 4
+    - bash .ci/release/build-desktop.sh x86_64-unknown-linux-gnu
     - bash .ci/release/stage-desktop.sh x86_64-unknown-linux-gnu "$VERSION"
   artifacts:
     expire_in: 1 day
@@ -45,7 +45,7 @@ release:linux:aarch64:
   variables:
     PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig
   script:
-    - cargo build --release --target aarch64-unknown-linux-gnu -j 4
+    - bash .ci/release/build-desktop.sh aarch64-unknown-linux-gnu
     - bash .ci/release/stage-desktop.sh aarch64-unknown-linux-gnu "$VERSION"
   artifacts:
     expire_in: 1 day
@@ -62,7 +62,7 @@ release:windows:x86_64:
     - job: release:validate
       artifacts: true
   script:
-    - cargo build --release --target x86_64-pc-windows-gnu -j 4
+    - bash .ci/release/build-desktop.sh x86_64-pc-windows-gnu
     - bash .ci/release/stage-desktop.sh x86_64-pc-windows-gnu "$VERSION"
   artifacts:
     expire_in: 1 day
@@ -155,7 +155,7 @@ release:macos:aarch64:
   before_script:
     - . .ci/install-rust.sh
   script:
-    - cargo build --release --target aarch64-apple-darwin -j 3
+    - bash .ci/release/build-desktop.sh aarch64-apple-darwin 3
     - bash .ci/release/stage-desktop.sh aarch64-apple-darwin "$VERSION"
   after_script:
     - sccache --show-stats || true
