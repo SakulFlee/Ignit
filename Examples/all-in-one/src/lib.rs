@@ -7,6 +7,7 @@ use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
     sys_camera_controller, sys_ortho_dolly,
 };
+use ignit::audio::{AudioBusId, AudioEvent, AudioPlayRequest, AudioSource, PlaybackSettings};
 use ignit::billboard::{
     Billboard, BillboardMode, BillboardModule, SharedTextAtlas, Text, text_billboard_with_atlas,
 };
@@ -63,6 +64,61 @@ mod tests {
                 "scene is missing {label}"
             );
         }
+    }
+
+    #[test]
+    fn audio_demo_assets_decode() {
+        let mut assets = ignit::audio::AudioAssets::new();
+        let ambience = ignit::audio::AudioClipHandle::new("Audio/room_ambience.wav");
+        let chime = ignit::audio::AudioClipHandle::new("Audio/room_enter.wav");
+        assets.preload(ambience.clone());
+        assets.preload(chime.clone());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while assets.loaded_count() < 2 && std::time::Instant::now() < deadline {
+            assets.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert_eq!(
+            assets.loaded_count(),
+            2,
+            "audio assets did not decode: ambience={:?} chime={:?}",
+            assets.state(&ambience),
+            assets.state(&chime)
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a working audio output device"]
+    fn audio_demo_clip_plays() {
+        let mut assets = ignit::audio::AudioAssets::new();
+        let clip = ignit::audio::AudioClipHandle::new("Audio/room_ambience.wav");
+        assets.preload(clip.clone());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !assets.state(&clip).is_loaded() && std::time::Instant::now() < deadline {
+            assets.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(assets.state(&clip).is_loaded(), "ambience did not decode");
+
+        let mut engine = ignit::audio::AudioEngine::new(&ignit::audio::AudioSettings::default());
+        assert!(engine.is_active(), "expected an active audio backend");
+        engine.handle_event(
+            ignit::audio::AudioEvent::Play(
+                ignit::audio::AudioPlayRequest::new(clip)
+                    .on_bus(ignit::audio::AudioBusId::Ambient)
+                    .with_settings(
+                        ignit::audio::PlaybackSettings::new()
+                            .with_looping(true)
+                            .with_volume(0.1)
+                            .with_spatial(false),
+                    ),
+            ),
+            &mut assets,
+        );
+        assert!(engine.diagnostics().active_voices >= 1);
     }
 
     #[test]
@@ -547,7 +603,7 @@ fn room_shell_kind(label: &str) -> &'static str {
 }
 
 /// Floating room labels, as authored positions and orientations.
-fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 12] {
+fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 13] {
     [
         (
             "Metallic Materials",
@@ -604,6 +660,7 @@ fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 12] {
             Point3::new(30.0, 6.4, 14.75),
             BillboardMode::YAxis,
         ),
+        ("Audio", Point3::new(30.0, 6.4, 5.25), BillboardMode::YAxis),
         // The level name sits on the hallway centreline, midway between the
         // two room rows, so it stays centred in the level.
         (
@@ -1170,6 +1227,9 @@ pub fn entrypoint(
             },
         ))
         .add_module(ignit::touch_ui::TouchUiModule)
+        // Audio last: its system reads the final listener and emitter
+        // transforms after gameplay and physics have written them.
+        .add_module(ignit::audio::AudioModule::new())
         .liftoff(event_loop, app_settings)
     {
         Ok(()) => info!("Cleanly exited!"),
@@ -1234,6 +1294,92 @@ impl System for AsyncRoomLabels {
             commands.spawn_bundle((text, billboard));
         }
         info!("Attached {count} room labels from the background atlas build");
+    }
+}
+
+// ── Audio room demo (R11) ─────────────────────────────────────────────
+
+/// Orbits the R11 audio emitter around the room and plays a chime when the
+/// player enters the room.
+struct AudioDemo {
+    emitter: Entity,
+    light: Entity,
+    time: f32,
+    inside: bool,
+    access: ComponentAccess,
+}
+
+impl AudioDemo {
+    fn new(emitter: Entity, light: Entity) -> Self {
+        Self {
+            emitter,
+            light,
+            time: 0.0,
+            inside: false,
+            access: ComponentAccess::new()
+                .writes::<Position>()
+                .reads::<ActiveCamera>()
+                .writes::<LightDirty>()
+                .writes::<Events<AudioEvent>>(),
+        }
+    }
+}
+
+impl System for AudioDemo {
+    fn name(&self) -> &str {
+        "audio_demo"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, commands: &mut Commands) {
+        let dt = world
+            .get_resource::<DeltaTime>()
+            .map_or(0.016, |delta| delta.0 as f32);
+        self.time += dt;
+
+        // R11 is the empty room at x: 25..35, z: -5..5.
+        let center = Point3::new(30.0, 2.0, 0.0);
+        let angle = self.time * 0.55;
+        let position = Point3::new(
+            center.x + angle.cos() * 2.6,
+            center.y + (angle * 0.7).sin() * 0.35,
+            center.z + angle.sin() * 2.6,
+        );
+
+        commands.attach_component(&self.emitter, Position(position));
+        commands.attach_component(&self.light, Position(position));
+        commands.attach_component(&self.light, LightDirty(true));
+
+        let camera = world.get_resource::<ActiveCamera>().map(|camera| camera.0);
+        let camera_position = camera.and_then(|camera| {
+            world
+                .get_component_store::<Position>()
+                .and_then(|store| store.get_component(camera.index).copied())
+        });
+        let inside = camera_position.is_some_and(|position| {
+            let position = position.0;
+            (25.5..34.5).contains(&position.x) && (-4.5..4.5).contains(&position.z)
+        });
+
+        if inside
+            && !self.inside
+            && let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>()
+        {
+            events.send(AudioEvent::Play(
+                AudioPlayRequest::new("Audio/room_enter.wav")
+                    .on_bus(AudioBusId::Sfx)
+                    .at(center)
+                    .with_settings(
+                        PlaybackSettings::new()
+                            .with_volume(0.85)
+                            .with_distances(1.0, 12.0),
+                    ),
+            ));
+        }
+        self.inside = inside;
     }
 }
 
@@ -1848,12 +1994,34 @@ impl Module for ProcgeoSceneModule {
             LightDirty(true),
         ));
 
+        // ── R11 — audio room ────────────────────────────────────────
+        // A looping spatial ambience orbits a bluish beacon. Walk into the
+        // room and the source pans around the listener; entering also fires a
+        // one-shot chime through an AudioEvent.
+        let audio_emitter = ecs.spawn_bundle((
+            AudioSource::new("Audio/room_ambience.wav")
+                .on_bus(AudioBusId::Ambient)
+                .with_settings(
+                    PlaybackSettings::new()
+                        .with_looping(true)
+                        .with_volume(0.5)
+                        .with_distances(1.5, 16.0),
+                ),
+            Position(Point3::new(30.0, 2.0, 0.0)),
+        ));
+        let audio_light = ecs.spawn_bundle((
+            LightDescriptor::new_point(Vector3::new(0.35, 0.65, 1.0), 18.0),
+            Position(Point3::new(30.0, 2.0, 0.0)),
+            LightDirty(true),
+        ));
+
         let mut systems = vec![
             sys_camera_controller(),
             sys_ortho_dolly(),
             Box::new(CursorToggle::new(true)),
             Box::new(moving_spot),
             Box::new(PhysicsGalleryDriver::new(physics_gallery)),
+            Box::new(AudioDemo::new(audio_emitter, audio_light)),
         ];
         if let Some(async_room_labels) = async_room_labels {
             systems.push(async_room_labels);
