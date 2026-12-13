@@ -19,6 +19,9 @@ required_example_assets=(
     "Examples/all-in-one/Assets/Textures/ignit-bc1.dds"
     "Examples/all-in-one/Assets/Textures/marble_albedo.png"
     "Examples/all-in-one/Assets/Textures/marble_roughness.png"
+    "Examples/all-in-one/Assets/Audio/room_ambience.wav"
+    "Examples/all-in-one/Assets/Audio/room_enter.wav"
+    "Examples/all-in-one/Assets/Audio/CREDITS.md"
 )
 
 for asset in "${required_example_assets[@]}"; do
@@ -44,6 +47,9 @@ vendored_templates=(
     "Examples/all-in-one/Assets/Textures/ignit-bc1.dds:Crates/cli/src/template/app/ignit-bc1.dds"
     "Examples/all-in-one/Assets/Textures/marble_albedo.png:Crates/cli/src/template/app/marble_albedo.png"
     "Examples/all-in-one/Assets/Textures/marble_roughness.png:Crates/cli/src/template/app/marble_roughness.png"
+    "Examples/all-in-one/Assets/Audio/room_ambience.wav:Crates/cli/src/template/app/room_ambience.wav"
+    "Examples/all-in-one/Assets/Audio/room_enter.wav:Crates/cli/src/template/app/room_enter.wav"
+    "Examples/all-in-one/Assets/Audio/CREDITS.md:Crates/cli/src/template/app/audio-CREDITS.md"
 )
 
 for pair in "${vendored_templates[@]}"; do
@@ -100,7 +106,10 @@ for template in minimal-3d all-in-one minimal-2d; do
             Assets/Models/CREDITS.md \
             Assets/Textures/ignit-bc1.dds \
             Assets/Textures/marble_albedo.png \
-            Assets/Textures/marble_roughness.png; do
+            Assets/Textures/marble_roughness.png \
+            Assets/Audio/room_ambience.wav \
+            Assets/Audio/room_enter.wav \
+            Assets/Audio/CREDITS.md; do
             if [[ ! -s "$project/$file" ]]; then
                 echo "Missing generated all-in-one asset: $project/$file" >&2
                 exit 1

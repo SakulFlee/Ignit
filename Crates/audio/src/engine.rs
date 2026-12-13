@@ -1,23 +1,26 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use cgmath::Point3;
 use glam::{Quat, Vec3};
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use ignit_ecs::Entity;
 use kira::{
-    AudioManager, AudioManagerSettings, Decibels, PlaybackRate, Tween, Value,
+    AudioManager, AudioManagerSettings, Decibels, Easing, Mapping, PlaybackRate, Tween, Value,
     backend::DefaultBackend,
+    effect::filter::{FilterBuilder, FilterMode},
     listener::ListenerHandle,
     sound::{
         EndPosition, PlaybackPosition, PlaybackState, Region,
         static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings},
     },
-    track::{TrackBuilder, TrackHandle},
+    track::{SpatialTrackBuilder, SpatialTrackHandle, TrackBuilder, TrackHandle},
 };
 
 use crate::{
-    AudioAssets, AudioBusId, AudioClipState, AudioDiagnostics, AudioError, AudioEvent,
-    AudioPlayRequest, AudioSettings, AudioStatus,
+    Attenuation, AudioAssets, AudioBusId, AudioClipHandle, AudioClipState, AudioDiagnostics,
+    AudioError, AudioEvent, AudioPlayRequest, AudioPlayback, AudioPlaybackState, AudioSettings,
+    AudioSource, AudioStatus, PlaybackSettings,
 };
 
 struct Bus {
@@ -27,6 +30,20 @@ struct Bus {
 
 struct Voice {
     handle: StaticSoundHandle,
+}
+
+struct SpatialVoice {
+    track: SpatialTrackHandle,
+    sound: StaticSoundHandle,
+    clip: AudioClipHandle,
+    bus: AudioBusId,
+    position: Point3<f32>,
+    duration: f64,
+}
+
+struct SpatialOneShot {
+    _track: SpatialTrackHandle,
+    sound: StaticSoundHandle,
 }
 
 /// Owns the output device and the mixer.
@@ -45,11 +62,15 @@ pub struct AudioEngine {
     buses: HashMap<AudioBusId, Bus>,
     voices: HashMap<Entity, Voice>,
     one_shots: Vec<Voice>,
+    spatial: HashMap<Entity, SpatialVoice>,
+    spatial_one_shots: Vec<SpatialOneShot>,
+    source_entities: HashSet<Entity>,
     pending: Vec<AudioPlayRequest>,
     status: AudioStatus,
     master_volume: f32,
     muted: bool,
     applied_master: Option<f32>,
+    applied_listener: Option<(Vec3, Quat)>,
     dropped_voices: u64,
 }
 
@@ -65,11 +86,15 @@ impl AudioEngine {
             buses: HashMap::new(),
             voices: HashMap::new(),
             one_shots: Vec::new(),
+            spatial: HashMap::new(),
+            spatial_one_shots: Vec::new(),
+            source_entities: HashSet::new(),
             pending: Vec::new(),
             status: AudioStatus::Disabled,
             master_volume: settings.master_volume(),
             muted: settings.is_muted(),
             applied_master: None,
+            applied_listener: None,
             dropped_voices: 0,
         };
 
@@ -120,11 +145,15 @@ impl AudioEngine {
             buses: HashMap::new(),
             voices: HashMap::new(),
             one_shots: Vec::new(),
+            spatial: HashMap::new(),
+            spatial_one_shots: Vec::new(),
+            source_entities: HashSet::new(),
             pending: Vec::new(),
             status: AudioStatus::Disabled,
             master_volume: 1.0,
             muted: false,
             applied_master: None,
+            applied_listener: None,
             dropped_voices: 0,
         }
     }
@@ -216,6 +245,153 @@ impl AudioEngine {
         self.apply_master_volume();
     }
 
+    /// Updates the primary listener pose.
+    pub fn set_listener_pose(&mut self, position: Vec3, orientation: Quat) {
+        let Some(listener) = self.listener.as_mut() else {
+            return;
+        };
+        if self.applied_listener == Some((position, orientation)) {
+            return;
+        }
+        listener.set_position(position, Tween::default());
+        listener.set_orientation(orientation, Tween::default());
+        self.applied_listener = Some((position, orientation));
+    }
+
+    /// Creates or updates a retained [`AudioSource`] and returns its snapshot.
+    ///
+    /// The caller is responsible for requesting the clip from
+    /// [`AudioAssets`]. Until the decode finishes this returns a stopped
+    /// snapshot and the source starts on a later frame.
+    pub fn update_emitter(
+        &mut self,
+        entity: Entity,
+        source: &AudioSource,
+        position: Option<Point3<f32>>,
+        assets: &AudioAssets,
+    ) -> AudioPlayback {
+        self.source_entities.insert(entity);
+
+        if !self.is_active() || !source.autoplay {
+            return AudioPlayback::default();
+        }
+
+        let spatial = source.settings.spatial && position.is_some();
+        let duration = assets.state(&source.clip).duration().unwrap_or(0.0);
+
+        if spatial {
+            let position = position.expect("spatial source has a position");
+
+            let needs_recreate = match self.spatial.get(&entity) {
+                Some(voice) => voice.clip != source.clip || voice.bus != source.bus,
+                None => false,
+            };
+            if needs_recreate {
+                self.spatial.remove(&entity);
+            }
+
+            if let Some(voice) = self.spatial.get_mut(&entity) {
+                if voice.position != position {
+                    voice
+                        .track
+                        .set_position(to_glam_point(position), Tween::default());
+                    voice.position = position;
+                }
+                return playback_snapshot(&voice.sound, voice.duration);
+            }
+
+            let Some(data) = assets.get(&source.clip) else {
+                return AudioPlayback::default();
+            };
+
+            let mut track = match self.create_spatial_track(&source.bus, position, &source.settings)
+            {
+                Ok(track) => track,
+                Err(error) => {
+                    self.dropped_voices += 1;
+                    log::warn!("Could not create spatial source: {error}");
+                    return AudioPlayback::default();
+                }
+            };
+            let sound = match track.play(apply_sound_settings(data, &source.settings)) {
+                Ok(sound) => sound,
+                Err(error) => {
+                    self.dropped_voices += 1;
+                    log::warn!("Could not start spatial source: {error}");
+                    return AudioPlayback::default();
+                }
+            };
+
+            log::debug!(
+                "Started spatial audio '{}' on entity {:?}",
+                source.clip.path(),
+                entity
+            );
+            self.spatial.insert(
+                entity,
+                SpatialVoice {
+                    track,
+                    sound,
+                    clip: source.clip.clone(),
+                    bus: source.bus.clone(),
+                    position,
+                    duration,
+                },
+            );
+
+            let voice = self.spatial.get(&entity).expect("just inserted");
+            return playback_snapshot(&voice.sound, voice.duration);
+        }
+
+        if let Some(voice) = self.voices.get(&entity) {
+            return playback_snapshot(&voice.handle, duration);
+        }
+
+        let Some(data) = assets.get(&source.clip) else {
+            return AudioPlayback::default();
+        };
+        let request = AudioPlayRequest {
+            clip: source.clip.clone(),
+            entity: Some(entity),
+            position: None,
+            bus: source.bus.clone(),
+            settings: source.settings.clone(),
+        };
+        log::debug!(
+            "Started audio source '{}' on entity {:?}",
+            source.clip.path(),
+            entity
+        );
+        if let Err(error) = self.play_decoded(request, data) {
+            self.dropped_voices += 1;
+            log::warn!("Could not start audio source: {error}");
+            return AudioPlayback::default();
+        }
+
+        self.voices
+            .get(&entity)
+            .map_or_else(AudioPlayback::default, |voice| {
+                playback_snapshot(&voice.handle, duration)
+            })
+    }
+
+    /// Stops sources whose entity no longer has an [`AudioSource`].
+    pub fn retain_emitters(&mut self, active: &HashSet<Entity>) {
+        let stale: Vec<Entity> = self
+            .source_entities
+            .iter()
+            .copied()
+            .filter(|entity| !active.contains(entity))
+            .collect();
+        for entity in stale {
+            self.source_entities.remove(&entity);
+            if let Some(mut voice) = self.spatial.remove(&entity) {
+                voice.sound.stop(Tween::default());
+            }
+            self.stop_entity(entity);
+        }
+    }
+
     /// Processes one audio command.
     ///
     /// Missing clips are queued and start automatically once decoding
@@ -233,19 +409,19 @@ impl AudioEngine {
                 self.try_play(request, assets);
             }
             AudioEvent::Pause(entity) => {
-                if let Some(voice) = self.voices.get_mut(&entity) {
-                    voice.handle.pause(Tween::default());
+                if let Some(sound) = self.sound_mut(entity) {
+                    sound.pause(Tween::default());
                 }
             }
             AudioEvent::Resume(entity) => {
-                if let Some(voice) = self.voices.get_mut(&entity) {
-                    voice.handle.resume(Tween::default());
+                if let Some(sound) = self.sound_mut(entity) {
+                    sound.resume(Tween::default());
                 }
             }
             AudioEvent::Stop(entity) => self.stop_entity(entity),
             AudioEvent::Seek { entity, position } => {
-                if let Some(voice) = self.voices.get_mut(&entity) {
-                    voice.handle.seek_to(position);
+                if let Some(sound) = self.sound_mut(entity) {
+                    sound.seek_to(position);
                 }
             }
             AudioEvent::SetVolume {
@@ -253,15 +429,13 @@ impl AudioEngine {
                 volume,
                 fade,
             } => {
-                if let Some(voice) = self.voices.get_mut(&entity) {
-                    voice
-                        .handle
-                        .set_volume(amplitude_to_decibels(volume), tween_from_seconds(fade));
+                if let Some(sound) = self.sound_mut(entity) {
+                    sound.set_volume(amplitude_to_decibels(volume), tween_from_seconds(fade));
                 }
             }
             AudioEvent::SetPlaybackRate { entity, rate, fade } => {
-                if let Some(voice) = self.voices.get_mut(&entity) {
-                    voice.handle.set_playback_rate(
+                if let Some(sound) = self.sound_mut(entity) {
+                    sound.set_playback_rate(
                         PlaybackRate(rate.clamp(0.01, 8.0) as f64),
                         tween_from_seconds(fade),
                     );
@@ -275,10 +449,8 @@ impl AudioEngine {
                 }
             }
             AudioEvent::FadeOut { entity, duration } => {
-                if let Some(voice) = self.voices.get_mut(&entity) {
-                    voice
-                        .handle
-                        .stop(tween_from_seconds(Some(duration.max(0.0))));
+                if let Some(sound) = self.sound_mut(entity) {
+                    sound.stop(tween_from_seconds(Some(duration.max(0.0))));
                 }
             }
         }
@@ -314,6 +486,10 @@ impl AudioEngine {
     pub fn tick(&mut self) {
         self.one_shots.retain(|voice| !is_stopped(voice));
         self.voices.retain(|_, voice| !is_stopped(voice));
+        self.spatial
+            .retain(|_, voice| !matches!(voice.sound.state(), PlaybackState::Stopped));
+        self.spatial_one_shots
+            .retain(|voice| !matches!(voice.sound.state(), PlaybackState::Stopped));
     }
 
     /// Builds a diagnostics snapshot for the debug UI.
@@ -337,6 +513,9 @@ impl AudioEngine {
             active_voices += bus.track.num_sounds();
             bus_count += 1;
         }
+        // Spatial tracks are children of the buses, so `num_sounds` on the bus
+        // does not include them.
+        active_voices += self.spatial.len() + self.spatial_one_shots.len();
 
         diagnostics.status = self.status.clone();
         diagnostics.master_volume = self.effective_master_volume();
@@ -372,19 +551,36 @@ impl AudioEngine {
         request: AudioPlayRequest,
         data: Arc<StaticSoundData>,
     ) -> Result<(), AudioError> {
-        let settings = &request.settings;
-        let sound_settings = StaticSoundSettings {
-            loop_region: settings.looping.then_some(Region {
-                start: PlaybackPosition::Seconds(0.0),
-                end: EndPosition::EndOfAudio,
-            }),
-            volume: Value::Fixed(amplitude_to_decibels(settings.volume)),
-            playback_rate: Value::Fixed(PlaybackRate(
-                settings.playback_rate.clamp(0.01, 8.0) as f64
-            )),
-            ..StaticSoundSettings::default()
-        };
-        let data = data.with_settings(sound_settings);
+        let data = apply_sound_settings(data, &request.settings);
+
+        if request.settings.spatial
+            && let Some(position) = request.position
+        {
+            let mut track = self.create_spatial_track(&request.bus, position, &request.settings)?;
+            let sound = track
+                .play(data)
+                .map_err(|error| AudioError::Playback(error.to_string()))?;
+
+            if let Some(entity) = request.entity {
+                self.spatial.insert(
+                    entity,
+                    SpatialVoice {
+                        track,
+                        sound,
+                        clip: request.clip,
+                        bus: request.bus,
+                        position,
+                        duration: 0.0,
+                    },
+                );
+            } else {
+                self.spatial_one_shots.push(SpatialOneShot {
+                    _track: track,
+                    sound,
+                });
+            }
+            return Ok(());
+        }
 
         let handle = self.play_on_bus(&request.bus, data)?;
         let voice = Voice { handle };
@@ -430,6 +626,70 @@ impl AudioEngine {
         if let Some(mut voice) = self.voices.remove(&entity) {
             voice.handle.stop(Tween::default());
         }
+        if let Some(mut voice) = self.spatial.remove(&entity) {
+            voice.sound.stop(Tween::default());
+        }
+    }
+
+    fn sound_mut(&mut self, entity: Entity) -> Option<&mut StaticSoundHandle> {
+        if let Some(voice) = self.voices.get_mut(&entity) {
+            return Some(&mut voice.handle);
+        }
+        self.spatial.get_mut(&entity).map(|voice| &mut voice.sound)
+    }
+
+    fn create_spatial_track(
+        &mut self,
+        bus: &AudioBusId,
+        position: Point3<f32>,
+        settings: &PlaybackSettings,
+    ) -> Result<SpatialTrackHandle, AudioError> {
+        let Some(listener_id) = self.listener.as_ref().map(ListenerHandle::id) else {
+            return Err(AudioError::Device("audio listener is unavailable".into()));
+        };
+
+        let max_distance = settings
+            .max_distance
+            .max(settings.min_distance + 0.01)
+            .max(0.02);
+        let min_distance = settings.min_distance.clamp(0.01, max_distance - 0.01);
+
+        let mut builder = SpatialTrackBuilder::new()
+            .distances((min_distance, max_distance))
+            .attenuation_function(attenuation_to_easing(settings.attenuation))
+            .spatialization_strength(settings.spatialization_strength.clamp(0.0, 1.0));
+
+        if settings.lowpass {
+            builder = builder.with_effect(
+                FilterBuilder::new()
+                    .mode(FilterMode::LowPass)
+                    .cutoff(Value::FromListenerDistance(Mapping {
+                        input_range: (min_distance as f64, max_distance as f64),
+                        output_range: (20_000.0, 2_000.0),
+                        easing: Easing::Linear,
+                    }))
+                    .mix(1.0),
+            );
+        }
+
+        let position = to_glam_point(position);
+        if *bus == AudioBusId::Master {
+            let Some(manager) = self.manager.as_mut() else {
+                return Err(AudioError::Device("audio backend is not active".into()));
+            };
+            return manager
+                .add_spatial_sub_track(listener_id, position, builder)
+                .map_err(|error| AudioError::ResourceLimit(error.to_string()));
+        }
+
+        self.ensure_bus(bus)?;
+        let Some(entry) = self.buses.get_mut(bus) else {
+            return Err(AudioError::Device("audio backend is not active".into()));
+        };
+        entry
+            .track
+            .add_spatial_sub_track(listener_id, position, builder)
+            .map_err(|error| AudioError::ResourceLimit(error.to_string()))
     }
 
     fn effective_master_volume(&self) -> f32 {
@@ -471,6 +731,53 @@ impl AudioEngine {
 
 fn is_stopped(voice: &Voice) -> bool {
     matches!(voice.handle.state(), PlaybackState::Stopped)
+}
+
+fn playback_snapshot(sound: &StaticSoundHandle, duration: f64) -> AudioPlayback {
+    AudioPlayback {
+        state: playback_state(sound.state()),
+        position: sound.position(),
+        duration,
+    }
+}
+
+fn playback_state(state: PlaybackState) -> AudioPlaybackState {
+    match state {
+        PlaybackState::Paused => AudioPlaybackState::Paused,
+        PlaybackState::Stopped | PlaybackState::Stopping => AudioPlaybackState::Stopped,
+        PlaybackState::Playing
+        | PlaybackState::Pausing
+        | PlaybackState::WaitingToResume
+        | PlaybackState::Resuming => AudioPlaybackState::Playing,
+    }
+}
+
+fn apply_sound_settings(
+    data: Arc<StaticSoundData>,
+    settings: &PlaybackSettings,
+) -> StaticSoundData {
+    data.with_settings(StaticSoundSettings {
+        loop_region: settings.looping.then_some(Region {
+            start: PlaybackPosition::Seconds(0.0),
+            end: EndPosition::EndOfAudio,
+        }),
+        volume: Value::Fixed(amplitude_to_decibels(settings.volume)),
+        playback_rate: Value::Fixed(PlaybackRate(settings.playback_rate.clamp(0.01, 8.0) as f64)),
+        ..StaticSoundSettings::default()
+    })
+}
+
+fn attenuation_to_easing(attenuation: Attenuation) -> Option<Easing> {
+    match attenuation {
+        Attenuation::Linear => Some(Easing::Linear),
+        Attenuation::EaseIn => Some(Easing::InPowi(2)),
+        Attenuation::EaseOut => Some(Easing::OutPowi(2)),
+        Attenuation::None => None,
+    }
+}
+
+fn to_glam_point(point: Point3<f32>) -> Vec3 {
+    Vec3::new(point.x, point.y, point.z)
 }
 
 fn tween_from_seconds(seconds: Option<f32>) -> Tween {

@@ -146,6 +146,23 @@ fn write_all_in_one_assets(project_dir: &Path) -> Result<()> {
     )
     .context("Failed to write Assets/Textures/ignit-bc1.dds")?;
 
+    fs::create_dir_all(assets.join("Audio")).context("Failed to create Assets/Audio")?;
+    fs::write(
+        assets.join("Audio").join("room_ambience.wav"),
+        ALL_IN_ONE_AUDIO_AMBIENCE,
+    )
+    .context("Failed to write Assets/Audio/room_ambience.wav")?;
+    fs::write(
+        assets.join("Audio").join("room_enter.wav"),
+        ALL_IN_ONE_AUDIO_CHIME,
+    )
+    .context("Failed to write Assets/Audio/room_enter.wav")?;
+    fs::write(
+        assets.join("Audio").join("CREDITS.md"),
+        ALL_IN_ONE_AUDIO_CREDITS,
+    )
+    .context("Failed to write Assets/Audio/CREDITS.md")?;
+
     Ok(())
 }
 
@@ -308,6 +325,9 @@ const ALL_IN_ONE_FOX_WALK: &[u8] = include_bytes!("../template/app/Fox-Walk.glb"
 const ALL_IN_ONE_FOX_RUN: &[u8] = include_bytes!("../template/app/Fox-Run.glb");
 const ALL_IN_ONE_CREDITS: &str = include_str!("../template/app/CREDITS.md");
 const ALL_IN_ONE_DDS: &[u8] = include_bytes!("../template/app/ignit-bc1.dds");
+const ALL_IN_ONE_AUDIO_AMBIENCE: &[u8] = include_bytes!("../template/app/room_ambience.wav");
+const ALL_IN_ONE_AUDIO_CHIME: &[u8] = include_bytes!("../template/app/room_enter.wav");
+const ALL_IN_ONE_AUDIO_CREDITS: &str = include_str!("../template/app/audio-CREDITS.md");
 
 const ALL_IN_ONE_CUSTOM_SHADER: &str =
     include_str!("../template/app/all-in-one-custom-shader.wgsl");
