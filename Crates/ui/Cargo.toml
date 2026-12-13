@@ -10,9 +10,9 @@ repository.workspace = true
 
 [dependencies]
 bitflags = { workspace = true }
-ignit_ecs = { path = "../ecs", version = "1.6.3" }
-ignit_file_manager = { path = "../file_manager", version = "1.6.3" }
-ignit_serialization = { path = "../serialization", version = "1.7.0" }
+ignit_ecs = { path = "../ecs", version = "1.8.0" }
+ignit_file_manager = { path = "../file_manager", version = "1.8.0" }
+ignit_serialization = { path = "../serialization", version = "1.8.0" }
 log = { workspace = true }
 serde = { workspace = true }
 taffy = { workspace = true }

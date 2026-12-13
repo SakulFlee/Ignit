@@ -10,8 +10,8 @@ repository.workspace = true
 
 [dependencies]
 cgmath = { workspace = true }
-ignit_math = { path = "../math", version = "1.6.3" }
-ignit_vertex = { path = "../vertex", version = "1.6.3" }
+ignit_math = { path = "../math", version = "1.8.0" }
+ignit_vertex = { path = "../vertex", version = "1.8.0" }
 
 [lints]
 workspace = true

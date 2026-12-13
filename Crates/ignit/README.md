@@ -1,4 +1,4 @@
-> **`ignit` facade crate.** Add the engine with `ignit = "1.6"`.
+> **`ignit` facade crate.** Add the engine with `ignit = "1.8"`.
 > This page mirrors the main project README.
 
 <div align="center">
@@ -8,7 +8,7 @@
 # 🛰️ Ignit Engine & Framework
 
 
-![](https://img.shields.io/badge/Forgejo-Origin-orange?style=for-the-badge&logo=forgejo&logoSize=auto&link=https%3A%2F%2Fforgejo.sakul-flee.de%2FSakulFlee%2FIgnit%2F)
+![](https://img.shields.io/badge/GitLab-Canonical-orange?style=for-the-badge&logo=gitlab&logoSize=auto&link=https%3A%2F%2Fgitlab.com%2Fignit-gfx%2FIgnit)
 ![](https://img.shields.io/badge/GitHub-Mirror-blue?style=for-the-badge&logo=github&logoSize=auto&link=https%3A%2F%2Fgithub.com%2FSakulFlee%2FIgnit)
 
 _Ignit_ is a cross-platform real-time graphical rendering engine & framework written in Rust.
@@ -170,16 +170,16 @@ finished glTF are shipped directly and never converted.
 To use the engine in your own project, add the published facade crate:
 
 ```toml
-ignit = "1.6"
+ignit = "1.8"
 ```
 
 The engine crates are published under `ignit` and `ignit_*`; the windowing
-forks are published as `ignit-winit` and `ignit-cryoglyph`. The v1.7 UI stack
+fork is published as `ignit-winit`. The v1.7 UI stack
 uses `ignit_ui`, `ignit_ui_text`, and `ignit_ui_render`, and powers both
 application UI and the debug overlay. To track the repository instead:
 
 ```toml
-ignit = { git = "https://forgejo.sakul-flee.de/SakulFlee/Ignit.git", branch = "main" }
+ignit = { git = "https://gitlab.com/ignit-gfx/Ignit.git", branch = "main" }
 ```
 
 ### iOS
@@ -314,9 +314,9 @@ Each version learned from the previous ones. The current Ignit implementation is
 
 ## Contributing
 
-[Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) is the canonical repository; GitHub is a mirror.
-Please open pull requests on Forgejo.
-If you can only use GitHub, treat a GitHub pull request as a proposal that will be ported to Forgejo before merge.
+[GitLab](https://gitlab.com/ignit-gfx/Ignit) is the canonical repository; GitHub is a mirror.
+Please open merge requests on GitLab.
+If you can only use GitHub, treat a pull request as a proposal that will be ported to GitLab before merge.
 
 AI tools are welcome, but the contributor owns the result:
 
@@ -339,5 +339,5 @@ For templates/examples we recommend to also dual-licensing.
 
 > We highly encourage everyone to share their sub-crates with the community so that others can benefit from it too!
 
-[Ignit]: https://github.com/SakulFlee/Ignit
+[Ignit]: https://gitlab.com/ignit-gfx/Ignit
 [WGPU]: https://wgpu.rs/

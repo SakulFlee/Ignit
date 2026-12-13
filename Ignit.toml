@@ -1,6 +1,6 @@
 [ignit]
 # Engine workspace configuration
-engine_repo = "https://forgejo.sakul-flee.de/SakulFlee/Ignit.git"
+engine_repo = "https://gitlab.com/ignit-gfx/Ignit.git"
 engine_branch = "main"
 
 [android]

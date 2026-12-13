@@ -11,7 +11,7 @@ repository.workspace = true
 [dependencies]
 bytemuck = { workspace = true }
 cgmath = { workspace = true }
-ignit_math = { path = "../math", version = "1.6.3" }
+ignit_math = { path = "../math", version = "1.8.0" }
 wgpu = { workspace = true }
 
 [lints]
