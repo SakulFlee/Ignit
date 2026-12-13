@@ -64,7 +64,7 @@ above it renders as a flat sheet, which is the intended low-end behaviour.
 The deck scrolls while the sky clock runs. The CPU integrates the layer's wind
 velocity into an accumulated drift and writes it into the `SkyParams` uniform;
 changing the wind speed therefore changes only future motion instead of
-teleporting the deck. The Rendering panel exposes `0..600 m/s` with a `40 m/s`
+teleporting the deck. The Rendering panel exposes `0..1000 m/s` with a `40 m/s`
 default; lower values are a slow drift and the upper range is a brisk scroll. The noise field itself is fixed, so cloud shapes change by
 advection as the deck passes over them rather than morphing or popping in place.
 `Wind speed = 0` freezes the deck completely; pausing the sky clock freezes it
