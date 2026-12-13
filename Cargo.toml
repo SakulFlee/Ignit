@@ -61,6 +61,19 @@ wasm-bindgen-rayon = "1.2"
 rapier2d = { version = "=0.36.1" }
 rapier3d = { version = "=0.36.1" }
 
+# Audio. Kira is the mixer, spatial engine, and decoder facade; cpal provides
+# the platform device layer. The realtime-dbus feature is intentionally off so
+# Linux builds do not need libdbus on top of ALSA.
+kira = { version = "0.12.6", default-features = false, features = [
+  "cpal",
+  "flac",
+  "mp3",
+  "ogg",
+  "pcm",
+  "vorbis",
+  "wav",
+] }
+
 # Procedural macros (ignit_macros)
 proc-macro2 = "1.0"
 quote = "1.0"
