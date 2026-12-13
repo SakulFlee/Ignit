@@ -498,14 +498,14 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         clouds.layer.density,
     ));
     content = content.child(slider(
-        "Altitude (m)",
+        "Deck height (m)",
         "debug_render_cloud_altitude",
         -500.0,
         8000.0,
         clouds.layer.altitude,
     ));
     content = content.child(slider(
-        "Cell size (m)",
+        "Feature size (m)",
         "debug_render_cloud_cell_size",
         100.0,
         4000.0,
@@ -529,7 +529,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         "Wind speed (m/s)",
         "debug_render_cloud_wind_speed",
         0.0,
-        150.0,
+        600.0,
         clouds.layer.wind_speed,
     ));
     content = content.child(slider(
@@ -1488,7 +1488,7 @@ pub(super) fn refresh(world: &mut World) {
     sync_slider(
         world,
         "debug_render_cloud_altitude",
-        "Altitude (m)",
+        "Deck height (m)",
         clouds.layer.altitude,
         0,
         "",
@@ -1496,7 +1496,7 @@ pub(super) fn refresh(world: &mut World) {
     sync_slider(
         world,
         "debug_render_cloud_cell_size",
-        "Cell size (m)",
+        "Feature size (m)",
         cloud_cell_size(clouds.layer.scale),
         0,
         "",
@@ -2192,6 +2192,29 @@ mod tests {
             visible(&world, "debug_render_frame_cap_fps_row"),
             Some(true)
         );
+    }
+
+    #[test]
+    fn cloud_feature_size_and_deck_height_are_independent() {
+        let mut world = test_world();
+        let _ = build_document(&mut world).expect("document");
+
+        send(&mut world, "debug_render_cloud_cell_size", "500");
+        let after_cell = *world
+            .get_resource::<CloudSettings>()
+            .expect("cloud settings");
+        assert!((after_cell.layer.scale - 1.0 / 500.0).abs() < 1.0e-6);
+        assert_eq!(
+            after_cell.layer.altitude,
+            CloudSettings::default().layer.altitude
+        );
+
+        send(&mut world, "debug_render_cloud_altitude", "3000");
+        let after_height = *world
+            .get_resource::<CloudSettings>()
+            .expect("cloud settings");
+        assert!((after_height.layer.altitude - 3000.0).abs() < 1.0e-6);
+        assert!((after_height.layer.scale - 1.0 / 500.0).abs() < 1.0e-6);
     }
 
     #[test]

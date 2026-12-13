@@ -47,8 +47,8 @@ scrolls the deck while the per-frame sun animation stays cheap.
 | `coverage` | Fraction of the deck that has cloud. `0` is clear, `1` is overcast. |
 | `softness` | Width of the cloud edges in noise space. |
 | `density` | Peak opacity of the deck. |
-| `scale` | World-space XZ to noise space. One noise cell spans `1 / scale` metres. |
-| `altitude` | World-space Y of the deck in metres. |
+| `scale` | Horizontal cloud feature size: one noise cell spans `1 / scale` metres. |
+| `altitude` | Deck height in world-space Y metres; independent of the feature size. |
 | `offset` | Static pattern offset in noise space, for art direction. |
 | `wind_speed` / `wind_direction` | Drift speed in metres per second at the deck and its direction in radians. `0` freezes the deck. |
 | `detail` | Amplitude of the two high-frequency octaves. |
@@ -64,7 +64,7 @@ above it renders as a flat sheet, which is the intended low-end behaviour.
 The deck scrolls while the sky clock runs. The CPU integrates the layer's wind
 velocity into an accumulated drift and writes it into the `SkyParams` uniform;
 changing the wind speed therefore changes only future motion instead of
-teleporting the deck. The Rendering panel exposes `0..150 m/s` with a `40 m/s`
+teleporting the deck. The Rendering panel exposes `0..600 m/s` with a `40 m/s`
 default; lower values are a slow drift and the upper range is a brisk scroll. The noise field itself is fixed, so cloud shapes change by
 advection as the deck passes over them rather than morphing or popping in place.
 `Wind speed = 0` freezes the deck completely; pausing the sky clock freezes it
