@@ -38,6 +38,15 @@
 //! Entity-targeted playback (`.on_entity(entity)`) can later be paused,
 //! resumed, seeked, or faded with the remaining [`AudioEvent`] variants.
 //!
+//! ## Spatial sources
+//!
+//! Add [`AudioListener`] to a camera entity, or rely on the `ActiveCamera`
+//! resource. Add [`AudioSource`] plus a `Position` to an emitter; the system
+//! creates a spatial track, applies distance attenuation and panning, and
+//! writes an [`AudioPlayback`] snapshot each frame. Sources without a
+//! position (or with `settings.spatial = false`) play on their bus without
+//! spatialization.
+//!
 //! ## Volume model
 //!
 //! Public volume values are linear amplitudes in `0.0..=1.0`, where `1.0` is
@@ -46,6 +55,7 @@
 
 mod bus;
 mod clip;
+mod components;
 mod diagnostics;
 mod error;
 mod events;
@@ -64,6 +74,7 @@ mod system;
 
 pub use bus::AudioBusId;
 pub use clip::{AudioClipHandle, AudioClipState};
+pub use components::{AudioListener, AudioPlayback, AudioPlaybackState, AudioSource};
 pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use events::{AudioEvent, AudioPlayRequest};

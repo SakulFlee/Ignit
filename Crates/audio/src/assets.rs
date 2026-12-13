@@ -135,6 +135,25 @@ impl AudioAssets {
             .count()
     }
 
+    /// Inserts already-decoded data. Test-only seam for exercising playback
+    /// without an asset directory.
+    #[cfg(test)]
+    pub(crate) fn insert_loaded_for_test(
+        &mut self,
+        handle: AudioClipHandle,
+        data: StaticSoundData,
+    ) {
+        let duration = data.duration().as_secs_f64();
+        self.cache.insert(
+            handle,
+            CachedClip {
+                state: AudioClipState::Loaded { duration },
+                data: Some(Arc::new(data)),
+            },
+        );
+        self.loaded += 1;
+    }
+
     fn finish(&mut self, result: DecodeResult) {
         match result.result {
             Ok(data) => {
