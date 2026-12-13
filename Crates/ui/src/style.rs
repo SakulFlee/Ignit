@@ -143,6 +143,18 @@ pub enum UiCursorIcon {
     Text,
     ResizeHorizontal,
     ResizeVertical,
+    /// Resize the top edge of a floating window.
+    ResizeNorth,
+    /// Resize the bottom edge of a floating window.
+    ResizeSouth,
+    /// Resize the right edge of a floating window.
+    ResizeEast,
+    /// Resize the left edge of a floating window.
+    ResizeWest,
+    /// Resize the top-left or bottom-right corner of a floating window.
+    ResizeNwSe,
+    /// Resize the top-right or bottom-left corner of a floating window.
+    ResizeNeSw,
     Grab,
     Grabbing,
 }

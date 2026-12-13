@@ -1064,8 +1064,41 @@ pub enum CursorIcon {
     Text,
     ResizeHorizontal,
     ResizeVertical,
+    /// Resize the top edge of a floating window.
+    ResizeNorth,
+    /// Resize the bottom edge of a floating window.
+    ResizeSouth,
+    /// Resize the right edge of a floating window.
+    ResizeEast,
+    /// Resize the left edge of a floating window.
+    ResizeWest,
+    /// Resize the top-left or bottom-right corner of a floating window.
+    ResizeNwSe,
+    /// Resize the top-right or bottom-left corner of a floating window.
+    ResizeNeSw,
     Grab,
     Grabbing,
+}
+
+impl CursorIcon {
+    /// Converts the engine cursor to the windowing cursor.
+    pub fn to_winit(self) -> winit::window::CursorIcon {
+        match self {
+            Self::Default => winit::window::CursorIcon::Default,
+            Self::Pointer => winit::window::CursorIcon::Pointer,
+            Self::Text => winit::window::CursorIcon::Text,
+            Self::ResizeHorizontal => winit::window::CursorIcon::ColResize,
+            Self::ResizeVertical => winit::window::CursorIcon::RowResize,
+            Self::ResizeNorth => winit::window::CursorIcon::NResize,
+            Self::ResizeSouth => winit::window::CursorIcon::SResize,
+            Self::ResizeEast => winit::window::CursorIcon::EResize,
+            Self::ResizeWest => winit::window::CursorIcon::WResize,
+            Self::ResizeNwSe => winit::window::CursorIcon::NwseResize,
+            Self::ResizeNeSw => winit::window::CursorIcon::NeswResize,
+            Self::Grab => winit::window::CursorIcon::Grab,
+            Self::Grabbing => winit::window::CursorIcon::Grabbing,
+        }
+    }
 }
 
 /// Current keyboard modifiers, mirrored for systems that need shortcuts.
@@ -1150,6 +1183,39 @@ impl EngineEvents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_icons_map_to_winit() {
+        for (engine, window) in [
+            (CursorIcon::Default, winit::window::CursorIcon::Default),
+            (CursorIcon::Pointer, winit::window::CursorIcon::Pointer),
+            (CursorIcon::Text, winit::window::CursorIcon::Text),
+            (
+                CursorIcon::ResizeHorizontal,
+                winit::window::CursorIcon::ColResize,
+            ),
+            (
+                CursorIcon::ResizeVertical,
+                winit::window::CursorIcon::RowResize,
+            ),
+            (CursorIcon::ResizeNorth, winit::window::CursorIcon::NResize),
+            (CursorIcon::ResizeSouth, winit::window::CursorIcon::SResize),
+            (CursorIcon::ResizeEast, winit::window::CursorIcon::EResize),
+            (CursorIcon::ResizeWest, winit::window::CursorIcon::WResize),
+            (
+                CursorIcon::ResizeNwSe,
+                winit::window::CursorIcon::NwseResize,
+            ),
+            (
+                CursorIcon::ResizeNeSw,
+                winit::window::CursorIcon::NeswResize,
+            ),
+            (CursorIcon::Grab, winit::window::CursorIcon::Grab),
+            (CursorIcon::Grabbing, winit::window::CursorIcon::Grabbing),
+        ] {
+            assert_eq!(engine.to_winit(), window);
+        }
+    }
 
     /// A frame whose CPU stages each took `cpu_total`, with no GPU timestamps.
     fn frame(cpu_total: f64) -> Vec<f64> {

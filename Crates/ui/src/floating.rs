@@ -14,7 +14,7 @@ const EPSILON: f32 = 0.01;
 /// Clamps `rect` inside `viewport`, shrinking it when it does not fit.
 ///
 /// A window that already fits keeps its position. A window that is larger than
-/// the viewport is reduced to the viewport size so its title bar and resize grip
+/// the viewport is reduced to the viewport size so its title bar and edges
 /// remain reachable.
 pub fn clamp_floating_rect(rect: UiRect, viewport: UiRect) -> UiRect {
     let viewport_width = viewport.width.max(0.0);

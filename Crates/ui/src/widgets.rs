@@ -21,8 +21,8 @@ use crate::layout::{UiDimension, UiLayout, UiPosition};
 use crate::layout_engine::UiTextMeasure;
 use crate::node::{UiComputed, UiDirty, UiNode, UiScroll};
 use crate::style::{
-    UiColor, UiResolvedStyle, UiResolvedTextStyle, UiStyle, UiText, UiTextStyle, UiTextWrap,
-    UiThemes,
+    UiColor, UiCursorIcon, UiResolvedStyle, UiResolvedTextStyle, UiStyle, UiText, UiTextStyle,
+    UiTextWrap, UiThemes,
 };
 
 /// Smallest width a floating window may be resized to, in logical pixels.
@@ -31,6 +31,64 @@ pub const MIN_FLOATING_WINDOW_WIDTH: f32 = 240.0;
 pub const MIN_FLOATING_WINDOW_HEIGHT: f32 = 160.0;
 /// Height of a floating window's title bar, in logical pixels.
 pub const FLOATING_WINDOW_TITLE_HEIGHT: f32 = 32.0;
+
+/// Thickness of the resize band along a floating window's edges, in logical
+/// pixels.
+const FLOATING_WINDOW_RESIZE_EDGE: f32 = 6.0;
+/// Size of the square resize zone at each floating-window corner, in logical
+/// pixels.
+const FLOATING_WINDOW_RESIZE_CORNER: f32 = 14.0;
+
+/// One edge or corner of a floating window that can be dragged to resize it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiResizeHandle {
+    /// The left edge; dragging changes the left inset and the width.
+    Left,
+    /// The right edge.
+    Right,
+    /// The top edge; dragging changes the top inset and the height.
+    Top,
+    /// The bottom edge.
+    Bottom,
+    /// The top-left corner.
+    TopLeft,
+    /// The top-right corner.
+    TopRight,
+    /// The bottom-left corner.
+    BottomLeft,
+    /// The bottom-right corner.
+    BottomRight,
+}
+
+impl UiResizeHandle {
+    /// Cursor that indicates which way this handle resizes.
+    pub fn cursor(self) -> UiCursorIcon {
+        match self {
+            Self::Left => UiCursorIcon::ResizeWest,
+            Self::Right => UiCursorIcon::ResizeEast,
+            Self::Top => UiCursorIcon::ResizeNorth,
+            Self::Bottom => UiCursorIcon::ResizeSouth,
+            Self::TopLeft | Self::BottomRight => UiCursorIcon::ResizeNwSe,
+            Self::TopRight | Self::BottomLeft => UiCursorIcon::ResizeNeSw,
+        }
+    }
+
+    fn moves_left(self) -> bool {
+        matches!(self, Self::Left | Self::TopLeft | Self::BottomLeft)
+    }
+
+    fn moves_right(self) -> bool {
+        matches!(self, Self::Right | Self::TopRight | Self::BottomRight)
+    }
+
+    fn moves_top(self) -> bool {
+        matches!(self, Self::Top | Self::TopLeft | Self::TopRight)
+    }
+
+    fn moves_bottom(self) -> bool {
+        matches!(self, Self::Bottom | Self::BottomLeft | Self::BottomRight)
+    }
+}
 
 /// How a [`UiWidgetSpec::Graph`] series is painted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,8 +250,13 @@ pub struct UiWidget {
     pub hovered_option: Option<usize>,
     pub text_drag: bool,
     pub resizing: bool,
+    /// Edge or corner currently being dragged, when [`Self::resizing`].
+    pub resize_handle: Option<UiResizeHandle>,
     pub resize_start: Option<(f32, f32)>,
+    /// Window size captured when the resize started.
     pub resize_base: (f32, f32),
+    /// Window inset captured when the resize started.
+    pub resize_origin: (f32, f32),
     /// Monotonic raise offset for floating-window stacking.
     pub raise: i32,
     /// First visible option in an open dropdown.
@@ -232,8 +295,10 @@ impl UiWidget {
             hovered_option: None,
             text_drag: false,
             resizing: false,
+            resize_handle: None,
             resize_start: None,
             resize_base: (0.0, 0.0),
+            resize_origin: (0.0, 0.0),
             raise: 0,
             dropdown_scroll: 0,
             dropdown_header: 0.0,
@@ -852,9 +917,11 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     set_entity_visible(world, entity, *open);
                 }
                 let title_bar = FLOATING_WINDOW_TITLE_HEIGHT;
-                let grip = 18.0;
-                let on_grip = input.pointer.x >= rect.rect.x + rect.rect.width - grip
-                    && input.pointer.y >= rect.rect.y + rect.rect.height - grip;
+                let resize_handle = if docked {
+                    None
+                } else {
+                    window_resize_handle(world, &id, rect.rect, input.pointer)
+                };
                 // The dock lock is owned by the dock interaction pass; do not
                 // start a window drag from its hit box.
                 let on_dock_lock = crate::dock::dock_lock_visible(world, &id)
@@ -865,10 +932,24 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     && top_floating == Some(entity.index)
                 {
                     raise_floating(world, entity, &mut widget);
-                    if on_grip {
+                    if let Some(handle) = resize_handle {
                         widget.resizing = true;
+                        widget.resize_handle = Some(handle);
                         widget.resize_start = Some((input.pointer.x, input.pointer.y));
                         widget.resize_base = (rect.rect.width, rect.rect.height);
+                        let layout = world
+                            .get_component_store::<UiLayout>()
+                            .and_then(|store| store.get_component(entity.index).cloned());
+                        widget.resize_origin = (
+                            resolve_dimension(
+                                layout.as_ref().map(|layout| layout.inset.left),
+                                rect.rect.x,
+                            ),
+                            resolve_dimension(
+                                layout.as_ref().map(|layout| layout.inset.top),
+                                rect.rect.y,
+                            ),
+                        );
                         widget.dragging = false;
                     } else if !tabbed
                         && !on_dock_lock
@@ -907,12 +988,14 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     && input.primary_down
                     && let Some((start_x, start_y)) = widget.resize_start
                 {
-                    resize_widget(
-                        world,
-                        entity,
-                        widget.resize_base.0 + input.pointer.x - start_x,
-                        widget.resize_base.1 + input.pointer.y - start_y,
+                    let handle = widget.resize_handle.unwrap_or(UiResizeHandle::BottomRight);
+                    let (x, y, width, height) = resized_rect(
+                        handle,
+                        widget.resize_origin,
+                        widget.resize_base,
+                        (input.pointer.x - start_x, input.pointer.y - start_y),
                     );
+                    resize_widget(world, entity, x, y, width, height);
                 }
                 if input.primary_released
                     || (!input.primary_down && (widget.dragging || widget.resizing))
@@ -923,6 +1006,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     widget.dragging = false;
                     widget.drag_start = None;
                     widget.resizing = false;
+                    widget.resize_handle = None;
                     widget.resize_start = None;
                     if was_interacting {
                         // The viewport clamp is skipped while the pointer owns
@@ -957,8 +1041,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 hovered_option: widget.hovered_option,
                 text_drag: widget.text_drag,
                 resizing: widget.resizing,
+                resize_handle: widget.resize_handle,
                 resize_start: widget.resize_start,
                 resize_base: widget.resize_base,
+                resize_origin: widget.resize_origin,
                 raise: widget.raise,
                 dropdown_scroll: widget.dropdown_scroll,
                 dropdown_header: widget.dropdown_header,
@@ -985,8 +1071,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 current.hovered_option = widget.hovered_option;
                 current.text_drag = widget.text_drag;
                 current.resizing = widget.resizing;
+                current.resize_handle = widget.resize_handle;
                 current.resize_start = widget.resize_start;
                 current.resize_base = widget.resize_base;
+                current.resize_origin = widget.resize_origin;
                 current.raise = widget.raise;
                 current.dropdown_scroll = widget.dropdown_scroll;
                 current.dropdown_header = widget.dropdown_header;
@@ -1177,13 +1265,145 @@ fn raise_floating(world: &mut World, entity: Entity, widget: &mut UiWidget) {
     }
 }
 
-fn resize_widget(world: &mut World, entity: Entity, width: f32, height: f32) {
+/// The resize handle at `point`, if it falls inside a floating window's edge
+/// band or corner zone.
+fn resize_handle_at(rect: UiRect, point: crate::geometry::UiPoint) -> Option<UiResizeHandle> {
+    if !rect.contains(point) {
+        return None;
+    }
+    let from_left = point.x - rect.x;
+    let from_right = rect.x + rect.width - point.x;
+    let from_top = point.y - rect.y;
+    let from_bottom = rect.y + rect.height - point.y;
+    let corner = FLOATING_WINDOW_RESIZE_CORNER;
+    let edge = FLOATING_WINDOW_RESIZE_EDGE;
+
+    if from_left <= corner && from_top <= corner {
+        Some(UiResizeHandle::TopLeft)
+    } else if from_right <= corner && from_top <= corner {
+        Some(UiResizeHandle::TopRight)
+    } else if from_left <= corner && from_bottom <= corner {
+        Some(UiResizeHandle::BottomLeft)
+    } else if from_right <= corner && from_bottom <= corner {
+        Some(UiResizeHandle::BottomRight)
+    } else if from_left <= edge {
+        Some(UiResizeHandle::Left)
+    } else if from_right <= edge {
+        Some(UiResizeHandle::Right)
+    } else if from_top <= edge {
+        Some(UiResizeHandle::Top)
+    } else if from_bottom <= edge {
+        Some(UiResizeHandle::Bottom)
+    } else {
+        None
+    }
+}
+
+/// Resize handle under `point` for a free-floating window.
+///
+/// Docked windows are sized by the dock tree, and title-bar buttons keep their
+/// own hit boxes so they do not turn into resize handles.
+pub(crate) fn window_resize_handle(
+    world: &World,
+    window: &UiId,
+    rect: UiRect,
+    point: crate::geometry::UiPoint,
+) -> Option<UiResizeHandle> {
+    if crate::dock::is_docked_window(world, window) {
+        return None;
+    }
+    if crate::dock::window_close_rect(rect).contains(point) {
+        return None;
+    }
+    if crate::dock::dock_lock_visible(world, window)
+        && crate::dock::dock_lock_rect(rect).contains(point)
+    {
+        return None;
+    }
+    resize_handle_at(rect, point)
+}
+
+/// New `(x, y, width, height)` for a floating-window resize drag.
+fn resized_rect(
+    handle: UiResizeHandle,
+    origin: (f32, f32),
+    size: (f32, f32),
+    delta: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    let (mut x, mut y) = origin;
+    let (mut width, mut height) = size;
+
+    if handle.moves_left() {
+        let right = origin.0 + size.0;
+        x = (origin.0 + delta.0).min(right - MIN_FLOATING_WINDOW_WIDTH);
+        width = (right - x).max(MIN_FLOATING_WINDOW_WIDTH);
+    } else if handle.moves_right() {
+        width = (size.0 + delta.0).max(MIN_FLOATING_WINDOW_WIDTH);
+    }
+
+    if handle.moves_top() {
+        let bottom = origin.1 + size.1;
+        y = (origin.1 + delta.1).min(bottom - MIN_FLOATING_WINDOW_HEIGHT);
+        height = (bottom - y).max(MIN_FLOATING_WINDOW_HEIGHT);
+    } else if handle.moves_bottom() {
+        height = (size.1 + delta.1).max(MIN_FLOATING_WINDOW_HEIGHT);
+    }
+
+    (x, y, width, height)
+}
+
+/// Cursor for the floating-window resize currently in progress, if any.
+pub(crate) fn active_resize_cursor(world: &World) -> Option<UiCursorIcon> {
+    let widgets = world.get_component_store::<UiWidget>()?;
+    for entity in world.entities() {
+        let Some(widget) = widgets.get_component(entity.index) else {
+            continue;
+        };
+        if widget.resizing && matches!(widget.spec, UiWidgetSpec::FloatingWindow { .. }) {
+            return widget.resize_handle.map(UiResizeHandle::cursor);
+        }
+    }
+    None
+}
+
+/// Topmost free-floating window under `point`.
+///
+/// Docked windows are left out: the dock tree owns their geometry, and dock
+/// splitters under a docked leaf still handle presses.
+pub(crate) fn free_floating_at(
+    world: &World,
+    point: crate::geometry::UiPoint,
+) -> Option<(UiId, UiRect)> {
+    let index = top_floating_at(world, point)?;
+    let rect = world
+        .get_component_store::<UiComputed>()
+        .and_then(|store| store.get_component(index).map(|computed| computed.rect))?;
+    let id = world
+        .get_component_store::<UiNode>()
+        .and_then(|store| store.get_component(index).map(|node| node.id.clone()))?;
+    (!crate::dock::is_docked_window(world, &id)).then_some((id, rect))
+}
+
+/// Cursor for the edge or corner of the topmost free-floating window under
+/// `point`, if that point is a resize handle.
+pub(crate) fn hover_resize_cursor(
+    world: &World,
+    point: crate::geometry::UiPoint,
+) -> Option<UiCursorIcon> {
+    let (id, rect) = free_floating_at(world, point)?;
+    window_resize_handle(world, &id, rect, point).map(UiResizeHandle::cursor)
+}
+
+fn resize_widget(world: &mut World, entity: Entity, x: f32, y: f32, width: f32, height: f32) {
     let Some(mut layout) = world
         .get_component_store::<UiLayout>()
         .and_then(|store| store.get_component(entity.index).cloned())
     else {
         return;
     };
+    layout.position = UiPosition::Absolute;
+    layout.inset.left = UiDimension::Length(x);
+    layout.inset.top = UiDimension::Length(y);
     layout.width = UiDimension::Length(width.max(MIN_FLOATING_WINDOW_WIDTH));
     layout.height = UiDimension::Length(height.max(MIN_FLOATING_WINDOW_HEIGHT));
     let _ = world.attach_component(&entity, layout);
@@ -1740,22 +1960,6 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     color: token_color(theme, "border", [0.24, 0.27, 0.36, 1.0]),
                     clip,
                 });
-                let grip = token_color(theme, "border", [0.24, 0.27, 0.36, 1.0]);
-                for index in 0..3 {
-                    let offset = 5.0 + index as f32 * 4.0;
-                    let length = 5.0 + index as f32 * 5.0;
-                    draw.commands.push(UiDrawCommand::Line {
-                        entity,
-                        rect: UiRect::new(
-                            rect.rect.x + rect.rect.width - offset - length,
-                            rect.rect.y + rect.rect.height - offset,
-                            length,
-                            1.0,
-                        ),
-                        color: grip,
-                        clip,
-                    });
-                }
             }
             UiWidgetSpec::Sparkline { values, max } => {
                 if values.is_empty() || rect.content.width <= 0.0 {
@@ -2538,4 +2742,130 @@ fn token_color(theme: Option<&UiThemes>, name: &str, fallback: [f32; 4]) -> [f32
 fn with_alpha(mut color: [f32; 4], alpha: f32) -> [f32; 4] {
     color[3] *= alpha;
     color
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::UiPoint;
+
+    fn window() -> UiRect {
+        UiRect::new(100.0, 100.0, 300.0, 200.0)
+    }
+
+    #[test]
+    fn resize_handles_cover_edges_and_corners() {
+        let rect = window();
+        for (point, expected) in [
+            (UiPoint::new(102.0, 200.0), UiResizeHandle::Left),
+            (UiPoint::new(398.0, 200.0), UiResizeHandle::Right),
+            (UiPoint::new(250.0, 102.0), UiResizeHandle::Top),
+            (UiPoint::new(250.0, 298.0), UiResizeHandle::Bottom),
+            (UiPoint::new(102.0, 102.0), UiResizeHandle::TopLeft),
+            (UiPoint::new(398.0, 102.0), UiResizeHandle::TopRight),
+            (UiPoint::new(102.0, 298.0), UiResizeHandle::BottomLeft),
+            (UiPoint::new(398.0, 298.0), UiResizeHandle::BottomRight),
+        ] {
+            assert_eq!(
+                resize_handle_at(rect, point),
+                Some(expected),
+                "at {point:?}"
+            );
+        }
+        assert_eq!(resize_handle_at(rect, UiPoint::new(250.0, 200.0)), None);
+        assert_eq!(resize_handle_at(rect, UiPoint::new(50.0, 200.0)), None);
+    }
+
+    #[test]
+    fn resized_rect_anchors_the_opposite_edge() {
+        let origin = (100.0, 100.0);
+        let size = (300.0, 200.0);
+        for (handle, delta, expected) in [
+            (
+                UiResizeHandle::Right,
+                (40.0, 0.0),
+                (100.0, 100.0, 340.0, 200.0),
+            ),
+            (
+                UiResizeHandle::Left,
+                (40.0, 0.0),
+                (140.0, 100.0, 260.0, 200.0),
+            ),
+            (
+                UiResizeHandle::Bottom,
+                (0.0, 10.0),
+                (100.0, 100.0, 300.0, 210.0),
+            ),
+            (
+                UiResizeHandle::Top,
+                (0.0, -10.0),
+                (100.0, 90.0, 300.0, 210.0),
+            ),
+            (
+                UiResizeHandle::TopLeft,
+                (-20.0, -10.0),
+                (80.0, 90.0, 320.0, 210.0),
+            ),
+            (
+                UiResizeHandle::TopRight,
+                (20.0, -10.0),
+                (100.0, 90.0, 320.0, 210.0),
+            ),
+            (
+                UiResizeHandle::BottomLeft,
+                (-20.0, 10.0),
+                (80.0, 100.0, 320.0, 210.0),
+            ),
+            (
+                UiResizeHandle::BottomRight,
+                (20.0, 10.0),
+                (100.0, 100.0, 320.0, 210.0),
+            ),
+        ] {
+            assert_eq!(
+                resized_rect(handle, origin, size, delta),
+                expected,
+                "handle {handle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resized_rect_clamps_the_moved_edge_to_the_minimum() {
+        assert_eq!(
+            resized_rect(
+                UiResizeHandle::Left,
+                (100.0, 100.0),
+                (300.0, 200.0),
+                (500.0, 0.0)
+            ),
+            (160.0, 100.0, 240.0, 200.0)
+        );
+        assert_eq!(
+            resized_rect(
+                UiResizeHandle::Top,
+                (100.0, 100.0),
+                (300.0, 200.0),
+                (0.0, 500.0)
+            ),
+            (100.0, 140.0, 300.0, 160.0)
+        );
+    }
+
+    #[test]
+    fn resize_handle_cursors_follow_the_direction() {
+        use crate::style::UiCursorIcon;
+        for (handle, expected) in [
+            (UiResizeHandle::Left, UiCursorIcon::ResizeWest),
+            (UiResizeHandle::Right, UiCursorIcon::ResizeEast),
+            (UiResizeHandle::Top, UiCursorIcon::ResizeNorth),
+            (UiResizeHandle::Bottom, UiCursorIcon::ResizeSouth),
+            (UiResizeHandle::TopLeft, UiCursorIcon::ResizeNwSe),
+            (UiResizeHandle::BottomRight, UiCursorIcon::ResizeNwSe),
+            (UiResizeHandle::TopRight, UiCursorIcon::ResizeNeSw),
+            (UiResizeHandle::BottomLeft, UiCursorIcon::ResizeNeSw),
+        ] {
+            assert_eq!(handle.cursor(), expected, "handle {handle:?}");
+        }
+    }
 }

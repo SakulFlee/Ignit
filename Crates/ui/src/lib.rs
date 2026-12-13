@@ -81,8 +81,8 @@ pub use style::{
 };
 pub use widgets::{
     FLOATING_WINDOW_TITLE_HEIGHT, MIN_FLOATING_WINDOW_HEIGHT, MIN_FLOATING_WINDOW_WIDTH,
-    UiGraphSeries, UiGraphStyle, UiWidget, UiWidgetSpec, UiWindowOrder, append_widget_commands,
-    update_widgets,
+    UiGraphSeries, UiGraphStyle, UiResizeHandle, UiWidget, UiWidgetSpec, UiWindowOrder,
+    append_widget_commands, update_widgets,
 };
 
 use std::time::Instant;
@@ -270,6 +270,25 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
     }
 
     widgets::update_widgets(world, &input, measure);
+
+    // Resize affordances sit outside node styles: dock splitters and the edge
+    // or corner handles of free-floating windows. A floating window claims
+    // every press inside its bounds, so dock splitters only show through
+    // elsewhere. Active drags win over hover.
+    let resize_cursor = widgets::active_resize_cursor(world)
+        .or_else(|| dock::active_splitter_cursor(world))
+        .or_else(|| {
+            if widgets::free_floating_at(world, input.pointer).is_some() {
+                widgets::hover_resize_cursor(world, input.pointer)
+            } else {
+                dock::hover_splitter_cursor(world, input.pointer)
+                    .or_else(|| widgets::hover_resize_cursor(world, input.pointer))
+            }
+        });
+    if let Some(cursor) = resize_cursor {
+        capture.cursor = Some(cursor);
+    }
+
     dock::sync_active_from_strips(world);
     world.insert_resource(UiFrameInput(input.clone()));
     input.end_frame();

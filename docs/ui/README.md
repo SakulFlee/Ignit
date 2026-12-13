@@ -246,8 +246,9 @@ dock.host = Some("editor_root".into());
 ```
 
 Drag a floating-window title onto the viewport edge or another dock panel to
-dock it, drag splitters to resize, middle-click or Ctrl-click a tab to close
-it, and drag tabs to reorder. Every docked window has a close (X) button:
+dock it, drag a floating window's edges or corners to resize it, drag splitters
+to resize, middle-click or Ctrl-click a tab to close it, and drag tabs to
+reorder. Every docked window has a close (X) button:
 single windows keep it in their title bar, and tab groups draw one at the right
 edge of the active tab (plus any hovered tab). Floating windows keep the same
 title-bar button, even when docking is disabled. Closing a tab also closes its
@@ -262,6 +263,10 @@ is released does the same without changing the window. The modifier mask is
 `UiDockLayout::locked`, so they persist with the layout. A pinned window can
 still be dragged out of a dock, and reopening a pinned editor panel restores it
 floating instead of returning it to the dock.
+
+The pointer changes to the matching resize cursor over dock splitters and over
+the edges and corners of free-floating windows. The UI editor canvas shows the
+diagonal resize cursor over the bottom-right grip of the node under the pointer.
 
 Drops resolve against what is visible. A floating window, the floating viewport
 included, is opaque to the dock tree under it: releasing another window over one

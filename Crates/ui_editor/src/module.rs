@@ -9,8 +9,8 @@ use cgmath::{Point3, Rad};
 use ignit_app::{Module, UiSystem};
 use ignit_ecs::{Entity, System, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, EnvironmentDescriptorResource, Position, Rotation,
-    WindowScaleFactor, WindowSize,
+    ActiveCamera, CameraDescriptor, CursorIcon, EnvironmentDescriptorResource, InputCapture,
+    Position, Rotation, WindowScaleFactor, WindowSize,
 };
 use ignit_editor::{
     DevicePreset, Diagnostic, DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument,
@@ -26,7 +26,7 @@ use ignit_ui::{
 use ignit_world_environment::WorldEnvironmentDescriptor;
 
 use crate::UiEditorPanels;
-use crate::canvas::{CanvasDrag, preview_rect, preview_view};
+use crate::canvas::{CanvasDrag, near_resize_grip, preview_rect, preview_view};
 use crate::document::UiEditorDocument;
 use crate::install_dock_state;
 use crate::ui as chrome;
@@ -943,6 +943,24 @@ fn handle_canvas(world: &mut World, state: &mut EditorUiState, input: &UiInputSt
         return;
     };
     let canvas = canvas_rect(viewport);
+
+    // Cursor feedback for the canvas resize grip. An active resize keeps the
+    // cursor even when the pointer leaves the grip or the canvas. This runs
+    // after `ignit_ui_render`'s update system, so the write is not overwritten
+    // by the UI phase's published cursor.
+    let resizing =
+        matches!(state.canvas_drag.as_ref(), Some(CanvasDrag::Resize { .. })) && input.primary_down;
+    let over_grip = canvas.contains(input.pointer)
+        && ignit_ui::window_at(world, input.pointer).is_none()
+        && hit_test_preview(world, state, input.pointer, preview.zoom).is_some_and(|id| {
+            preview_rect(world, &id).is_some_and(|rect| {
+                near_resize_grip(rect, logical_point(input.pointer, preview.zoom))
+            })
+        });
+    if resizing || over_grip {
+        set_canvas_resize_cursor(world);
+    }
+
     if ignit_ui::window_at(world, input.pointer).is_some() {
         if input.primary_released {
             state.pan_drag = None;
@@ -997,6 +1015,18 @@ fn handle_canvas(world: &mut World, state: &mut EditorUiState, input: &UiInputSt
                 let _ = shell.set_property_live(property, value);
             }
         }
+    }
+}
+
+/// Screen point to preview-local logical coordinates.
+fn logical_point(point: UiPoint, zoom: f32) -> UiPoint {
+    UiPoint::new(point.x / zoom.max(0.01), point.y / zoom.max(0.01))
+}
+
+/// Sets the diagonal resize cursor used by the canvas grip.
+fn set_canvas_resize_cursor(world: &mut World) {
+    if let Some(mut capture) = world.get_resource_mut::<InputCapture>() {
+        capture.cursor = Some(CursorIcon::ResizeNwSe);
     }
 }
 

@@ -130,8 +130,9 @@ promoted, so nothing expires unread just because it was queued.
   through `UiClipboardResource`. Enter inserts a newline in multi-line fields
   and submits single-line fields. The core defaults to an in-memory clipboard;
   `ignit_ui_render` installs the system clipboard.
-- `FloatingWindow` drags from the title bar, resizes from the bottom-right
-  grip, and rises above other floating windows when clicked.
+- `FloatingWindow` drags from the title bar, resizes from any edge or corner,
+  and rises above other floating windows when clicked. The pointer shows the
+  matching resize cursor over its handles.
 - Widgets emit semantic `UiEvent::ValueChanged`/`Action` values; no stored
   callbacks.
 - `Examples/ui` showcases the code-authored and RON-authored screens.

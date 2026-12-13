@@ -35,9 +35,9 @@ use crate::render_scale::{AdaptiveRenderScale, effective_target_fps, scaled_reso
 use crate::{AppContext, AppSettings, AppState, FrameLimiter, Module, Timer, make_core_schedule};
 use ignit_ecs_bridge::{
     ActiveCamera, AdapterResource, CameraDescriptor, CameraDirty, CameraStore, CursorGrabConfig,
-    CursorGrabState, CursorPosition, DeltaTime, DeviceResource, EngineEvent, EngineEvents,
-    FpsStats, FrameCounter, FrameTimings, InputCapture, InputModifiers, InputSnapshot,
-    PerformanceLogConfig, QueueResource, STAGE_BIND_MODELS, STAGE_CORE_SCHEDULE,
+    CursorGrabState, CursorIcon, CursorPosition, DeltaTime, DeviceResource, EngineEvent,
+    EngineEvents, FpsStats, FrameCounter, FrameTimings, InputCapture, InputModifiers,
+    InputSnapshot, PerformanceLogConfig, QueueResource, STAGE_BIND_MODELS, STAGE_CORE_SCHEDULE,
     STAGE_CULL_EXTRACT, STAGE_ENGINE_EVENTS, STAGE_FRAME_GAP, STAGE_FRAME_LIMITER,
     STAGE_GAME_SCHEDULE, STAGE_GPU_AA, STAGE_GPU_COMPLETE, STAGE_GPU_DEFERRED, STAGE_GPU_GBUFFER,
     STAGE_GPU_LIGHT_CULLING, STAGE_GPU_MODELS, STAGE_GPU_REFLECTIONS, STAGE_GPU_SCENE_TOTAL,
@@ -508,6 +508,9 @@ pub struct ModuleRuntime {
     /// [`CursorGrabState`] resource. When the resource exists it takes
     /// precedence, so direct writes to it are still honoured.
     cursor_grab_desired: bool,
+    /// Cursor icon last applied to the window, so the UI only talks to the
+    /// windowing backend when the hovered affordance changes.
+    last_cursor_icon: CursorIcon,
     /// Overlay renderers, owned by the runtime (not the ECS world) so that
     /// `update()` can call `process_events()` with `&mut World` without
     /// borrow-checker conflicts.
@@ -591,6 +594,7 @@ impl ModuleRuntime {
             pointer_over_window: false,
             window_focused: false,
             cursor_grab_desired: false,
+            last_cursor_icon: CursorIcon::Default,
             overlay_renderers: std::sync::Mutex::new(Vec::new()),
             #[cfg(all(
                 feature = "gamepad_gilrs",
@@ -2183,6 +2187,13 @@ impl ModuleRuntime {
         self.update_timings.engine_events_ms =
             t_engine_events_start.elapsed().as_secs_f64() * 1000.0;
 
+        // Apply the cursor the UI phase (or a game system) requested. This
+        // runs after the game schedule so gameplay can override the UI.
+        if let AppState::Ready(ctx) = &self.state {
+            let ctx = Arc::clone(ctx);
+            self.sync_cursor_icon(&ctx);
+        }
+
         self.input_state.reset_deltas();
         self.update_timings.total_ms = update_start.elapsed().as_secs_f64() * 1000.0;
 
@@ -2219,6 +2230,34 @@ impl ModuleRuntime {
         let lock = ctx_lock!(ctx);
         apply_cursor_grab(lock.window(), mode);
         lock.window().set_cursor_visible(!grabbed);
+    }
+
+    /// Push the hovered UI cursor to the window.
+    ///
+    /// The UI phase publishes its cursor through [`InputCapture::cursor`];
+    /// games may set the same field from a game system. `None` means nothing
+    /// asked for a custom cursor, so the platform default is restored.
+    fn sync_cursor_icon(&mut self, ctx: &Arc<Mutex<AppContext>>) {
+        let desired = self
+            .ecs_world
+            .get_resource::<InputCapture>()
+            .and_then(|capture| capture.cursor)
+            .unwrap_or_default();
+        if desired == self.last_cursor_icon {
+            return;
+        }
+        self.last_cursor_icon = desired;
+        ctx_lock!(ctx).window().set_cursor(desired.to_winit());
+    }
+
+    /// Restore the platform default cursor, e.g. when the pointer leaves the
+    /// window while it still hovered a resize edge.
+    fn reset_cursor_icon(&mut self, window: &winit::window::Window) {
+        if self.last_cursor_icon == CursorIcon::Default {
+            return;
+        }
+        self.last_cursor_icon = CursorIcon::Default;
+        window.set_cursor(winit::window::CursorIcon::Default);
     }
 
     fn process_engine_events(&mut self) -> bool {
@@ -2347,6 +2386,9 @@ impl ApplicationHandler for ModuleRuntime {
         self.timer = Some(Timer::new());
         self.gpu_complete_pending.clear();
         self.gpu_complete_ms = 0.0;
+        // The window's cursor resets with the surface/window; forget the last
+        // icon so the next update re-applies whatever the UI requests.
+        self.last_cursor_icon = CursorIcon::Default;
 
         if let AppState::Ready(ctx_arc) = &self.state {
             let ctx_guard = ctx_lock!(ctx_arc);
@@ -2789,6 +2831,7 @@ impl ApplicationHandler for ModuleRuntime {
                 let lock = ctx_lock!(ctx);
                 apply_cursor_grab(lock.window(), CursorGrabMode::None);
                 lock.window().set_cursor_visible(true);
+                self.reset_cursor_icon(lock.window());
             }
             WindowEvent::Focused(true) => {
                 self.window_focused = true;
@@ -2882,6 +2925,8 @@ impl ApplicationHandler for ModuleRuntime {
             WindowEvent::CursorLeft { .. } => {
                 // Keep the desired grab state; re-apply on the next enter.
                 self.pointer_over_window = false;
+                let lock = ctx_lock!(ctx);
+                self.reset_cursor_icon(lock.window());
                 None
             }
             WindowEvent::CursorMoved {

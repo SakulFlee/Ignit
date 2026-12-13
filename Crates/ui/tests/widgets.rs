@@ -1,8 +1,8 @@
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
-    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiDimension, UiDockLayout, UiDockNode,
-    UiDockState, UiDocumentNode, UiDrawCommand, UiDrawList, UiEdges, UiFocusState, UiForest,
-    UiInputCapture, UiInputState, UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText,
+    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiCursorIcon, UiDimension, UiDockLayout,
+    UiDockNode, UiDockState, UiDocumentNode, UiDrawCommand, UiDrawList, UiEdges, UiFocusState,
+    UiForest, UiInputCapture, UiInputState, UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText,
     UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget, UiWidgetSpec, init, update,
 };
 
@@ -193,7 +193,7 @@ fn overlapping_floating_windows_only_drag_the_top_one() {
     let mut text = ignit_ui::UiFallbackTextMeasure;
     update(&mut world, &mut text);
     world.insert_resource(UiInputState {
-        pointer: UiPoint::new(20.0, 20.0),
+        pointer: UiPoint::new(60.0, 20.0),
         primary_down: true,
         primary_pressed: true,
         ..Default::default()
@@ -1052,6 +1052,200 @@ fn floating_window_resizes_from_the_grip() {
         .unwrap();
     assert_eq!(layout.width, ignit_ui::UiDimension::Length(350.0));
     assert_eq!(layout.height, ignit_ui::UiDimension::Length(230.0));
+}
+
+fn floating_window_world() -> World {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("float_root")
+        .layout(UiLayout::column().size(600.0, 400.0).padding(20.0))
+        .child(
+            UiDocumentNode::new("float_window")
+                .layout(
+                    UiLayout::column()
+                        .width(300.0)
+                        .height(200.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: UiDimension::Length(10.0),
+                            right: UiDimension::Auto,
+                            top: UiDimension::Length(10.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Float".into(),
+                    open: true,
+                }),
+        );
+    root.view = Some(UiView::new(600.0, 400.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    world
+}
+
+fn window_layout(world: &World, id: &str) -> UiLayout {
+    let entity = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&id.into())
+        .unwrap();
+    world
+        .get_component_store::<UiLayout>()
+        .unwrap()
+        .get_component(entity.index)
+        .cloned()
+        .unwrap()
+}
+
+fn pointer_update(world: &mut World, pointer: UiPoint, primary_down: bool, primary_pressed: bool) {
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down,
+        primary_pressed,
+        ..Default::default()
+    });
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(world, &mut text);
+}
+
+#[test]
+fn floating_window_resizes_from_the_left_and_top_edges() {
+    let mut world = floating_window_world();
+    let rect = computed(&world, "float_window").rect;
+    let mid_x = rect.x + rect.width * 0.5;
+    let mid_y = rect.y + rect.height * 0.5;
+
+    // Left edge: dragging right moves the left inset and shrinks the width.
+    pointer_update(&mut world, UiPoint::new(rect.x + 2.0, mid_y), true, true);
+    pointer_update(&mut world, UiPoint::new(rect.x + 42.0, mid_y), true, false);
+    let layout = window_layout(&world, "float_window");
+    assert_eq!(layout.inset.left, UiDimension::Length(50.0));
+    assert_eq!(layout.width, UiDimension::Length(rect.width - 40.0));
+
+    // Start a fresh press for the top edge; the previous drag is replaced.
+    let rect = computed(&world, "float_window").rect;
+    pointer_update(&mut world, UiPoint::new(mid_x, rect.y + 2.0), true, true);
+    pointer_update(&mut world, UiPoint::new(mid_x, rect.y + 32.0), true, false);
+    let layout = window_layout(&world, "float_window");
+    assert_eq!(layout.inset.top, UiDimension::Length(40.0));
+    assert_eq!(layout.height, UiDimension::Length(rect.height - 30.0));
+
+    // Release so the widget does not stay in a resize drag.
+    pointer_update(&mut world, UiPoint::new(mid_x, mid_y), false, false);
+}
+
+#[test]
+fn floating_window_edge_resize_clamps_to_the_minimum_size() {
+    let mut world = floating_window_world();
+    let rect = computed(&world, "float_window").rect;
+
+    pointer_update(
+        &mut world,
+        UiPoint::new(rect.x + 2.0, rect.y + rect.height * 0.5),
+        true,
+        true,
+    );
+    pointer_update(
+        &mut world,
+        UiPoint::new(rect.x + rect.width + 100.0, rect.y + rect.height * 0.5),
+        true,
+        false,
+    );
+
+    let layout = window_layout(&world, "float_window");
+    assert_eq!(
+        layout.width,
+        UiDimension::Length(ignit_ui::MIN_FLOATING_WINDOW_WIDTH)
+    );
+}
+
+#[test]
+fn floating_window_resize_cursors_follow_the_handle() {
+    let mut world = floating_window_world();
+    let rect = computed(&world, "float_window").rect;
+    let mid_x = rect.x + rect.width * 0.5;
+    let mid_y = rect.y + rect.height * 0.5;
+
+    let handles = [
+        (UiPoint::new(rect.x + 2.0, mid_y), UiCursorIcon::ResizeWest),
+        (
+            UiPoint::new(rect.x + rect.width - 2.0, mid_y),
+            UiCursorIcon::ResizeEast,
+        ),
+        (UiPoint::new(mid_x, rect.y + 2.0), UiCursorIcon::ResizeNorth),
+        (
+            UiPoint::new(mid_x, rect.y + rect.height - 2.0),
+            UiCursorIcon::ResizeSouth,
+        ),
+        (
+            UiPoint::new(rect.x + 2.0, rect.y + 2.0),
+            UiCursorIcon::ResizeNwSe,
+        ),
+        (
+            UiPoint::new(rect.x + rect.width - 2.0, rect.y + 2.0),
+            UiCursorIcon::ResizeNeSw,
+        ),
+        (
+            UiPoint::new(rect.x + 2.0, rect.y + rect.height - 2.0),
+            UiCursorIcon::ResizeNeSw,
+        ),
+        (
+            UiPoint::new(rect.x + rect.width - 2.0, rect.y + rect.height - 2.0),
+            UiCursorIcon::ResizeNwSe,
+        ),
+    ];
+
+    for (point, expected) in handles {
+        pointer_update(&mut world, point, false, false);
+        let capture = world.get_resource::<UiInputCapture>().unwrap();
+        assert_eq!(capture.cursor, Some(expected), "at {point:?}");
+    }
+}
+
+#[test]
+fn floating_window_resize_cursor_survives_the_drag() {
+    let mut world = floating_window_world();
+    let rect = computed(&world, "float_window").rect;
+    let corner = UiPoint::new(rect.x + rect.width - 2.0, rect.y + rect.height - 2.0);
+
+    pointer_update(&mut world, corner, true, true);
+    pointer_update(
+        &mut world,
+        UiPoint::new(rect.x + rect.width + 200.0, rect.y + rect.height + 200.0),
+        true,
+        false,
+    );
+
+    let capture = world.get_resource::<UiInputCapture>().unwrap();
+    assert_eq!(capture.cursor, Some(UiCursorIcon::ResizeNwSe));
+}
+
+#[test]
+fn floating_window_close_button_does_not_read_as_a_resize_handle() {
+    let mut world = floating_window_world();
+    let rect = computed(&world, "float_window").rect;
+    let close = UiPoint::new(rect.x + rect.width - 16.0, rect.y + 16.0);
+
+    pointer_update(&mut world, close, false, false);
+
+    let capture = world.get_resource::<UiInputCapture>().unwrap();
+    assert!(
+        !matches!(
+            capture.cursor,
+            Some(
+                UiCursorIcon::ResizeNorth
+                    | UiCursorIcon::ResizeSouth
+                    | UiCursorIcon::ResizeEast
+                    | UiCursorIcon::ResizeWest
+                    | UiCursorIcon::ResizeNwSe
+                    | UiCursorIcon::ResizeNeSw
+            )
+        ),
+        "close button got {:?}",
+        capture.cursor
+    );
 }
 
 #[test]
