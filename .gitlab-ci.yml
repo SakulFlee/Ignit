@@ -29,8 +29,9 @@ include:
   - local: .gitlab/release.yml
   - local: .gitlab/publish.yml
 
-# Shared Linux job template. The lean CI image is rebuilt manually from a web
-# pipeline (see .gitlab/image.yml) before a Dockerfile change is merged.
+# Shared Linux job template. The lean CI image is rebuilt automatically for
+# same-project MRs that change the image inputs (see .gitlab/image.yml); fork
+# MRs and web/tag pipelines keep the manual gate.
 .linux:
   image: registry.gitlab.com/ignit-gfx/ignit/ci-build:latest
   tags:
