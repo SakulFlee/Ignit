@@ -1,9 +1,10 @@
 # Rebuild the shared Linux CI images.
 #
-# The images are rebuilt manually so a malicious merge request cannot replace
-# the tags that every other job runs from. Run this job from a web pipeline on
-# the branch that changes .ci/Dockerfile or .ci/Dockerfile.release, then retry
-# the jobs that pulled the old images. Tag pipelines can refresh them as well.
+# Same-project merge requests that change the image inputs rebuild both images
+# automatically before lint/test. Fork merge requests and web/tag pipelines keep
+# the manual gate, so an untrusted pipeline cannot replace the shared tags.
+# Rebuild the images before merging a .ci/Dockerfile change if the automatic job
+# was skipped, then retry the jobs that pulled the old images.
 image:ci-build:
   stage: .pre
   image: docker:29-cli
@@ -24,6 +25,19 @@ image:ci-build:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]/
       when: manual
       allow_failure: true
+    # Same-project MRs rebuild automatically so their lint/test jobs can use the
+    # new image. Fork MRs do not have access to the project registry and stay
+    # manual.
+    - if: >-
+        $CI_PIPELINE_SOURCE == "merge_request_event"
+        && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID
+      changes:
+        - .ci/Dockerfile
+        - .ci/Dockerfile.release
+        - .gitlab/image.yml
+        - rust-toolchain.toml
+      when: on_success
+      allow_failure: false
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       changes:
         - .ci/Dockerfile
