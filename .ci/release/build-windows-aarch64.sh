@@ -49,5 +49,26 @@ export PATH="$wrapper_dir:$PATH"
 
 rustup target add aarch64-pc-windows-msvc
 
-cargo xwin build --release --target aarch64-pc-windows-msvc -j 4
-bash .ci/release/stage-desktop.sh aarch64-pc-windows-msvc "$version"
+target="aarch64-pc-windows-msvc"
+binaries=(
+    ignit-cli
+    template_minimal_3d
+    template_minimal_2d
+    template_all_in_one
+    template_ui
+    ignit_editor_demo
+)
+
+excludes=()
+for package in "${binaries[@]}"; do
+    excludes+=(--exclude "$package")
+done
+
+cargo xwin build --release --target "$target" --workspace "${excludes[@]}" -j 4
+
+for package in "${binaries[@]}"; do
+    echo "Building $package for $target"
+    cargo xwin build --release --target "$target" -p "$package" -j 1
+done
+
+bash .ci/release/stage-desktop.sh "$target" "$version"
