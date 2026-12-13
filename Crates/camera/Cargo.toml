@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-ignit_math = { path = "../math", version = "1.6.3" }
+ignit_math = { path = "../math", version = "1.8.0" }
 cgmath = { workspace = true }
 wgpu = { workspace = true }
 

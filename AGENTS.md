@@ -69,7 +69,7 @@ It renders PBR scenes (glTF import, image-based lighting, shadows) with **WGPU**
 - **Mirrors:** [GitHub](https://github.com/SakulFlee/Ignit) is the legacy mirror. The former [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) mirror is discontinued. Do not open pull requests on the mirrors; port any existing proposal to a GitLab merge request first.
 - **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); the `forgejo` remote is retained for read-only history. SSH is the supported push path.
 - **Scope:** 52 engine crates in `Crates/` plus 5 example apps in `Examples/` — 57 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
-- **Release state:** `v1.7.0` is tagged and the workspace version is `1.7.0`, but `docs/editor/README.md` and `docs/ui/README.md` already describe unreleased v1.8 editor work.
+- **Release state:** `v1.7.0` is the newest tag; the workspace version is `1.8.0` for the pending v1.8 release. `docs/editor/README.md` and `docs/ui/README.md` describe the v1.8 editor work.
 - **Branching:** `main` is protected (Maintainers push/merge). Every change goes through a merge request.
 - New projects and platform builds go through the `ignit` CLI (`Crates/cli`); it is a primary user-facing part of the project.
 - Edition: 2024. Workspace resolver: v2. Pinned toolchain: Rust 1.100.1; MSRV 1.95.
@@ -366,7 +366,7 @@ ignit run --release
 ignit run ios --device "<simulator-udid>"
 ```
 
-- `init` supports the `minimal-3d`, `all-in-one`, and `minimal-2d` templates and defaults to the published `ignit` crate. The interactive engine-source menu also offers Forgejo `main`, the GitHub mirror `main`, a custom git repository, and a local checkout; `--engine-repo`, `--engine-branch`, and `--engine-path` override the menu. The built-in menu does not offer GitLab yet: `Crates/cli/src/init/prompt.rs` still hardcodes the Forgejo and GitHub URLs (see section 11). `--android` and `--ios` generate the native projects during `init`; otherwise `ignit build`/`ignit run` for those platforms generates them on demand.
+- `init` supports the `minimal-3d`, `all-in-one`, and `minimal-2d` templates and defaults to the published `ignit` crate. The interactive engine-source menu also offers GitLab `main`, the GitHub mirror `main`, a custom git repository, and a local checkout; `--engine-repo`, `--engine-branch`, and `--engine-path` override the menu. `--android` and `--ios` generate the native projects during `init`; otherwise `ignit build`/`ignit run` for those platforms generates them on demand.
 - The CLI writes `Ignit.toml` for Android and iOS packaging/deployment settings. Missing SDK and deployment-target values are filled in when `build`/`run` generates a platform project (asked for in a terminal, defaults in non-interactive runs) and written back to `Ignit.toml`. The engine source is recorded in the generated `Cargo.toml`; the optional engine fields in `Ignit.toml` are only defaults for `init`.
 - iOS support is simulator-only: `ignit build ios` targets the simulator, `ignit run ios --device` selects a simulator UDID, and physical-device builds and signing are not wired up. Generated iOS app crates need `staticlib` in the `[lib] crate-type`.
 - `ignit convert` is the asset pipeline: it walks `Assets/Sources/`, runs Blender headlessly, validates the result, and atomically writes `Assets/Models/`. Per-file `.toml` files configure format, output, and export options. `build`/`run` call the same conversion step first.
@@ -615,8 +615,7 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 ### Migration gaps
 
 - The GitLab pipeline is new. Run a full web dry-run release (`RELEASE_VERSION=v1.8.0-dev`) before cutting the next tag; it exercises every platform job without creating a release or publishing crates.
-- Forgejo URLs remain in `README.md`, `Cargo.toml` (`workspace.package.repository`), `Ignit.toml` (`engine_repo`), `.github/PULL_REQUEST_TEMPLATE.md`, the crate README boilerplate, the CLI engine-source menu, and `docs/physics/platforms.md`. Only the links this CI change needs (the container image, the CI helper paths, and the two generated crate READMEs) were moved to GitLab.
-- `Crates/{ignit,cli}/README.md` are generated from the root README; `generate-crate-readmes.sh` now rewrites links to GitLab, but the root README itself still links to Forgejo until the URL cleanup.
+- Forgejo URLs remain only in historical notes; the repository metadata, README, crate READMEs, GitHub pull-request template, and CLI engine-source menu all point at GitLab.
 - Windows ARM64 is new and cross-compiled with `cargo-xwin`; verify the produced executables on Windows ARM64 hardware. Windows x86_64 is cross-compiled with mingw (`x86_64-pc-windows-gnu`), matching the historical GNU artifacts.
 - Release target caches are large (several GB per target). Watch the project cache storage and eviction; a lockfile change starts a fresh set.
 - Hosted macOS runners are beta. Expect occasional queuing and retries.
@@ -628,6 +627,4 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 - `core.1479326` is a tracked 0-byte file (see gotchas).
 - 48 of 52 registered worktrees are stale/prunable (`git worktree prune` cleans the metadata; confirm before running).
 - 169 local branches, 157 merged; 12 unmerged, including `fix/693-parallel-system-execution` and `feat/procgeo-model-resolution`. GitLab has 173 branches, partly a different historical set. `main` and all 21 tags agree between hosts.
-- Intra-workspace path dependencies mix required versions `1.6.3` (40 crates) and `1.7.0` (`ignit`, `editor_app`, `scene_editor`, `ui_editor`). Semver-compatible, but normalize before the next publish.
-- `docs/editor/README.md` and `docs/ui/README.md` describe v1.8 work while the workspace is still `1.7.0`.
-- `README.md` documents `ignit = "1.6"` and says the forks include `ignit-cryoglyph` as a live dependency; both are stale.
+- `docs/editor/README.md` and `docs/ui/README.md` describe the v1.8 editor work that ships in this release.

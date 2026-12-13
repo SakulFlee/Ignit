@@ -19,7 +19,7 @@
 - `cargo check --workspace --locked` compiles every physics crate during the
   publish workflow.
 - The publish workflow also checks `ignit` with both physics features enabled.
-- The Forgejo lint and GitHub main workflows check `ignit` with no backend,
+- The GitLab lint and GitHub main workflows check `ignit` with no backend,
   `physics2d`, `physics3d`, and both.
 - The physics crates are normal workspace members, so release packaging already
   includes them. Examples are published as `ignit-examples-*` archives; the

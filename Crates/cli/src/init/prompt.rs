@@ -4,12 +4,12 @@ use std::path::Path;
 
 use crate::config;
 
-const FORGEJO_REPO: &str = "https://forgejo.sakul-flee.de/SakulFlee/Ignit.git";
+const GITLAB_REPO: &str = "https://gitlab.com/ignit-gfx/Ignit.git";
 const GITHUB_REPO: &str = "https://github.com/SakulFlee/Ignit.git";
 const DEFAULT_BRANCH: &str = "main";
 
 const CRATES_IO: &str = "crates.io (recommended)";
-const FORGEJO: &str = "Forgejo (main)";
+const GITLAB: &str = "GitLab (main)";
 const GITHUB: &str = "GitHub mirror (main)";
 const CUSTOM_GIT: &str = "Custom git repository";
 const LOCAL: &str = "Local checkout";
@@ -79,7 +79,7 @@ fn default_engine_index(config: &config::IgnitGeneral) -> usize {
     }
 
     match config.engine_repo.as_deref() {
-        Some(repo) if normalize_repo(repo) == normalize_repo(FORGEJO_REPO) => 1,
+        Some(repo) if normalize_repo(repo) == normalize_repo(GITLAB_REPO) => 1,
         Some(repo) if normalize_repo(repo) == normalize_repo(GITHUB_REPO) => 2,
         Some(_) => 3,
         None => 0,
@@ -97,7 +97,7 @@ fn prompt_with_optional_default(message: &str, default: Option<&str>) -> Result<
 }
 
 fn prompt_engine_source(config: &config::IgnitGeneral) -> Result<EngineSource> {
-    let options = vec![CRATES_IO, FORGEJO, GITHUB, CUSTOM_GIT, LOCAL];
+    let options = vec![CRATES_IO, GITLAB, GITHUB, CUSTOM_GIT, LOCAL];
 
     let choice = Select::new("Engine source:", options)
         .with_starting_cursor(default_engine_index(config))
@@ -105,8 +105,8 @@ fn prompt_engine_source(config: &config::IgnitGeneral) -> Result<EngineSource> {
 
     match choice {
         CRATES_IO => Ok(EngineSource::CratesIo),
-        FORGEJO => Ok(EngineSource::Git {
-            repo: FORGEJO_REPO.to_string(),
+        GITLAB => Ok(EngineSource::Git {
+            repo: GITLAB_REPO.to_string(),
             branch: DEFAULT_BRANCH.to_string(),
         }),
         GITHUB => Ok(EngineSource::Git {
