@@ -69,6 +69,7 @@ impl AssetsConfig {
 #[derive(Debug, Deserialize)]
 pub struct AndroidConfig {
     pub package: Option<String>,
+    /// Minimum Android API level. cpal's AAudio output backend requires 26.
     pub min_sdk: Option<u32>,
     pub target_sdk: Option<u32>,
     pub targets: Option<Vec<String>>,
@@ -89,7 +90,7 @@ impl Default for AndroidConfig {
     fn default() -> Self {
         Self {
             package: Some("de.sakulflee.ignit".to_string()),
-            min_sdk: Some(21),
+            min_sdk: Some(26),
             target_sdk: Some(34),
             targets: None,
             apk_mode: None,
@@ -108,8 +109,9 @@ impl AndroidConfig {
         self.package.as_deref().unwrap_or("de.sakulflee.ignit")
     }
 
+    /// Minimum Android API level (defaults to 26 for AAudio audio output).
     pub fn min_sdk(&self) -> u32 {
-        self.min_sdk.unwrap_or(21)
+        self.min_sdk.unwrap_or(26)
     }
 
     pub fn target_sdk(&self) -> u32 {
@@ -288,7 +290,7 @@ pub fn ensure_android_config(interactive: bool) -> Result<AndroidConfig> {
     }
 
     if android.min_sdk.is_none() {
-        let value = prompt_u32("Android min SDK", 21, interactive)?;
+        let value = prompt_u32("Android min SDK", 26, interactive)?;
         android.min_sdk = Some(value);
         changes.push(("min_sdk", value.to_string()));
     }
@@ -795,6 +797,11 @@ mod tests {
             AndroidConfig::default().screen_orientation(),
             "sensorLandscape"
         );
+    }
+
+    #[test]
+    fn android_defaults_require_aaudio() {
+        assert_eq!(AndroidConfig::default().min_sdk(), 26);
     }
 
     #[test]
