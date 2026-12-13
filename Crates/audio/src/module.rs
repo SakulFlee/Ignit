@@ -1,8 +1,8 @@
 use ignit_app::Module;
-use ignit_ecs::{System, World};
+use ignit_ecs::{Events, System, World};
 use wgpu::{Device, Queue};
 
-use crate::{AudioDiagnostics, AudioEngine, AudioSettings, AudioSystem};
+use crate::{AudioAssets, AudioDiagnostics, AudioEngine, AudioEvent, AudioSettings, AudioSystem};
 
 /// Installs the audio backend, its resources, and the audio system.
 ///
@@ -81,6 +81,8 @@ impl Module for AudioModule {
 pub(crate) fn install(ecs: &mut World, engine: AudioEngine, settings: AudioSettings) {
     ecs.insert_resource(engine);
     ecs.insert_resource(settings);
+    ecs.insert_resource(AudioAssets::new());
+    ecs.insert_resource(Events::<AudioEvent>::new());
     ecs.insert_resource(AudioDiagnostics::default());
 }
 
@@ -99,6 +101,8 @@ mod tests {
 
         assert!(world.get_resource::<AudioEngine>().is_some());
         assert!(world.get_resource::<AudioSettings>().is_some());
+        assert!(world.get_resource::<AudioAssets>().is_some());
+        assert!(world.get_resource::<Events<AudioEvent>>().is_some());
         assert!(world.get_resource::<AudioDiagnostics>().is_some());
     }
 }

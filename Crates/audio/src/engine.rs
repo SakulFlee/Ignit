@@ -1,24 +1,39 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use glam::{Quat, Vec3};
 use hashbrown::HashMap;
+use ignit_ecs::Entity;
 use kira::{
-    AudioManager, AudioManagerSettings, Decibels, Tween,
+    AudioManager, AudioManagerSettings, Decibels, PlaybackRate, Tween, Value,
     backend::DefaultBackend,
     listener::ListenerHandle,
+    sound::{
+        EndPosition, PlaybackPosition, PlaybackState, Region,
+        static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings},
+    },
     track::{TrackBuilder, TrackHandle},
 };
 
-use crate::{AudioBusId, AudioDiagnostics, AudioError, AudioSettings, AudioStatus};
+use crate::{
+    AudioAssets, AudioBusId, AudioClipState, AudioDiagnostics, AudioError, AudioEvent,
+    AudioPlayRequest, AudioSettings, AudioStatus,
+};
 
 struct Bus {
     track: TrackHandle,
     volume: f32,
 }
 
+struct Voice {
+    handle: StaticSoundHandle,
+}
+
 /// Owns the output device and the mixer.
 ///
 /// The engine is stored as an ECS resource by [`AudioModule`]. It is
-/// deliberately thin: gameplay talks to it through the audio events and
-/// components in later layers, while this type owns the Kira manager, the
+/// deliberately thin: gameplay talks to it through [`AudioEvent`]s and (in the
+/// spatial layer) components, while this type owns the Kira manager, the
 /// primary listener, and the named mixer buses.
 ///
 /// [`AudioModule`]: crate::AudioModule
@@ -28,10 +43,14 @@ pub struct AudioEngine {
     /// listener from the mixer.
     listener: Option<ListenerHandle>,
     buses: HashMap<AudioBusId, Bus>,
+    voices: HashMap<Entity, Voice>,
+    one_shots: Vec<Voice>,
+    pending: Vec<AudioPlayRequest>,
     status: AudioStatus,
     master_volume: f32,
     muted: bool,
     applied_master: Option<f32>,
+    dropped_voices: u64,
 }
 
 impl AudioEngine {
@@ -44,10 +63,14 @@ impl AudioEngine {
             manager: None,
             listener: None,
             buses: HashMap::new(),
+            voices: HashMap::new(),
+            one_shots: Vec::new(),
+            pending: Vec::new(),
             status: AudioStatus::Disabled,
             master_volume: settings.master_volume(),
             muted: settings.is_muted(),
             applied_master: None,
+            dropped_voices: 0,
         };
 
         match AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()) {
@@ -95,10 +118,14 @@ impl AudioEngine {
             manager: None,
             listener: None,
             buses: HashMap::new(),
+            voices: HashMap::new(),
+            one_shots: Vec::new(),
+            pending: Vec::new(),
             status: AudioStatus::Disabled,
             master_volume: 1.0,
             muted: false,
             applied_master: None,
+            dropped_voices: 0,
         }
     }
 
@@ -157,7 +184,15 @@ impl AudioEngine {
         bus: impl Into<AudioBusId>,
         volume: f32,
     ) -> Result<(), AudioError> {
-        let bus = bus.into();
+        self.set_bus_volume_with_tween(bus.into(), volume, Tween::default())
+    }
+
+    fn set_bus_volume_with_tween(
+        &mut self,
+        bus: AudioBusId,
+        volume: f32,
+        tween: Tween,
+    ) -> Result<(), AudioError> {
         let volume = volume.clamp(0.0, 1.0);
 
         if bus == AudioBusId::Master {
@@ -168,9 +203,7 @@ impl AudioEngine {
 
         self.ensure_bus(&bus)?;
         if let Some(entry) = self.buses.get_mut(&bus) {
-            entry
-                .track
-                .set_volume(amplitude_to_decibels(volume), Tween::default());
+            entry.track.set_volume(amplitude_to_decibels(volume), tween);
             entry.volume = volume;
         }
         Ok(())
@@ -181,6 +214,106 @@ impl AudioEngine {
         self.master_volume = settings.master_volume();
         self.muted = settings.is_muted();
         self.apply_master_volume();
+    }
+
+    /// Processes one audio command.
+    ///
+    /// Missing clips are queued and start automatically once decoding
+    /// finishes. A failed decode is logged and dropped.
+    pub fn handle_event(&mut self, event: AudioEvent, assets: &mut AudioAssets) {
+        if self.manager.is_none() {
+            return;
+        }
+
+        match event {
+            AudioEvent::Play(request) => {
+                if matches!(assets.state(&request.clip), AudioClipState::Unloaded) {
+                    assets.load(request.clip.clone());
+                }
+                self.try_play(request, assets);
+            }
+            AudioEvent::Pause(entity) => {
+                if let Some(voice) = self.voices.get_mut(&entity) {
+                    voice.handle.pause(Tween::default());
+                }
+            }
+            AudioEvent::Resume(entity) => {
+                if let Some(voice) = self.voices.get_mut(&entity) {
+                    voice.handle.resume(Tween::default());
+                }
+            }
+            AudioEvent::Stop(entity) => self.stop_entity(entity),
+            AudioEvent::Seek { entity, position } => {
+                if let Some(voice) = self.voices.get_mut(&entity) {
+                    voice.handle.seek_to(position);
+                }
+            }
+            AudioEvent::SetVolume {
+                entity,
+                volume,
+                fade,
+            } => {
+                if let Some(voice) = self.voices.get_mut(&entity) {
+                    voice
+                        .handle
+                        .set_volume(amplitude_to_decibels(volume), tween_from_seconds(fade));
+                }
+            }
+            AudioEvent::SetPlaybackRate { entity, rate, fade } => {
+                if let Some(voice) = self.voices.get_mut(&entity) {
+                    voice.handle.set_playback_rate(
+                        PlaybackRate(rate.clamp(0.01, 8.0) as f64),
+                        tween_from_seconds(fade),
+                    );
+                }
+            }
+            AudioEvent::SetBusVolume { bus, volume, fade } => {
+                if let Err(error) =
+                    self.set_bus_volume_with_tween(bus, volume, tween_from_seconds(fade))
+                {
+                    log::warn!("Could not set audio bus volume: {error}");
+                }
+            }
+            AudioEvent::FadeOut { entity, duration } => {
+                if let Some(voice) = self.voices.get_mut(&entity) {
+                    voice
+                        .handle
+                        .stop(tween_from_seconds(Some(duration.max(0.0))));
+                }
+            }
+        }
+    }
+
+    /// Starts queued playback whose clips have finished decoding.
+    pub fn flush_pending(&mut self, assets: &AudioAssets) {
+        if self.pending.is_empty() {
+            return;
+        }
+
+        let mut keep = Vec::with_capacity(self.pending.len());
+        for request in std::mem::take(&mut self.pending) {
+            match assets.state(&request.clip) {
+                AudioClipState::Loaded { .. } => {
+                    if let Some(data) = assets.get(&request.clip)
+                        && let Err(error) = self.play_decoded(request, data)
+                    {
+                        self.dropped_voices += 1;
+                        log::warn!("Could not start audio playback: {error}");
+                    }
+                }
+                AudioClipState::Failed { error } => {
+                    log::warn!("Dropping playback for '{}': {error}", request.clip.path());
+                }
+                AudioClipState::Unloaded | AudioClipState::Pending => keep.push(request),
+            }
+        }
+        self.pending = keep;
+    }
+
+    /// Releases finished one-shots and stale entity voices.
+    pub fn tick(&mut self) {
+        self.one_shots.retain(|voice| !is_stopped(voice));
+        self.voices.retain(|_, voice| !is_stopped(voice));
     }
 
     /// Builds a diagnostics snapshot for the debug UI.
@@ -210,10 +343,93 @@ impl AudioEngine {
         diagnostics.bus_count = bus_count;
         diagnostics.listener = self.listener.is_some();
         diagnostics.active_voices = active_voices;
+        diagnostics.dropped_voices = self.dropped_voices;
         diagnostics.bus_volumes.clear();
         diagnostics
             .bus_volumes
             .extend(self.buses.iter().map(|(id, bus)| (id.clone(), bus.volume)));
+    }
+
+    fn try_play(&mut self, request: AudioPlayRequest, assets: &AudioAssets) {
+        match assets.state(&request.clip) {
+            AudioClipState::Loaded { .. } => {
+                if let Some(data) = assets.get(&request.clip)
+                    && let Err(error) = self.play_decoded(request, data)
+                {
+                    self.dropped_voices += 1;
+                    log::warn!("Could not start audio playback: {error}");
+                }
+            }
+            AudioClipState::Failed { error } => {
+                log::warn!("Dropping playback for '{}': {error}", request.clip.path());
+            }
+            AudioClipState::Unloaded | AudioClipState::Pending => self.pending.push(request),
+        }
+    }
+
+    fn play_decoded(
+        &mut self,
+        request: AudioPlayRequest,
+        data: Arc<StaticSoundData>,
+    ) -> Result<(), AudioError> {
+        let settings = &request.settings;
+        let sound_settings = StaticSoundSettings {
+            loop_region: settings.looping.then_some(Region {
+                start: PlaybackPosition::Seconds(0.0),
+                end: EndPosition::EndOfAudio,
+            }),
+            volume: Value::Fixed(amplitude_to_decibels(settings.volume)),
+            playback_rate: Value::Fixed(PlaybackRate(
+                settings.playback_rate.clamp(0.01, 8.0) as f64
+            )),
+            ..StaticSoundSettings::default()
+        };
+        let data = data.with_settings(sound_settings);
+
+        let handle = self.play_on_bus(&request.bus, data)?;
+        let voice = Voice { handle };
+
+        if let Some(entity) = request.entity {
+            if let Some(mut previous) = self.voices.remove(&entity) {
+                previous.handle.stop(Tween::default());
+            }
+            self.voices.insert(entity, voice);
+        } else {
+            self.one_shots.push(voice);
+        }
+
+        Ok(())
+    }
+
+    fn play_on_bus(
+        &mut self,
+        bus: &AudioBusId,
+        data: StaticSoundData,
+    ) -> Result<StaticSoundHandle, AudioError> {
+        if *bus == AudioBusId::Master {
+            let Some(manager) = self.manager.as_mut() else {
+                return Err(AudioError::Device("audio backend is not active".into()));
+            };
+            return manager
+                .main_track()
+                .play(data)
+                .map_err(|error| AudioError::Device(error.to_string()));
+        }
+
+        self.ensure_bus(bus)?;
+        let Some(entry) = self.buses.get_mut(bus) else {
+            return Err(AudioError::Device("audio backend is not active".into()));
+        };
+        entry
+            .track
+            .play(data)
+            .map_err(|error| AudioError::Playback(error.to_string()))
+    }
+
+    fn stop_entity(&mut self, entity: Entity) {
+        if let Some(mut voice) = self.voices.remove(&entity) {
+            voice.handle.stop(Tween::default());
+        }
     }
 
     fn effective_master_volume(&self) -> f32 {
@@ -253,11 +469,26 @@ impl AudioEngine {
     }
 }
 
+fn is_stopped(voice: &Voice) -> bool {
+    matches!(voice.handle.state(), PlaybackState::Stopped)
+}
+
+fn tween_from_seconds(seconds: Option<f32>) -> Tween {
+    match seconds {
+        Some(seconds) if seconds > 0.0 => Tween {
+            duration: Duration::from_secs_f32(seconds),
+            ..Tween::default()
+        },
+        _ => Tween::default(),
+    }
+}
+
 /// Converts a linear amplitude in `0.0..=1.0` to decibels.
 ///
 /// Kira interprets raw `f32` volumes as decibels, so every engine volume goes
 /// through this conversion. Zero maps to [`Decibels::SILENCE`].
 fn amplitude_to_decibels(amplitude: f32) -> Decibels {
+    let amplitude = amplitude.clamp(0.0, 1.0);
     if amplitude <= 0.0 {
         Decibels::SILENCE
     } else {
@@ -306,6 +537,41 @@ mod tests {
         engine.apply_settings(&settings);
         assert_eq!(engine.master_volume(), 0.75);
         assert_eq!(engine.diagnostics().master_volume, 0.75);
+    }
+
+    #[test]
+    #[ignore = "requires a working audio output device"]
+    fn plays_a_generated_clip() {
+        let mut engine = AudioEngine::new(&AudioSettings::default());
+        assert!(engine.is_active(), "expected an active backend");
+
+        let frames: Arc<[kira::Frame]> = (0..4_410)
+            .map(|index| {
+                let time = index as f32 / 44_100.0;
+                let sample = (time * 440.0 * std::f32::consts::TAU).sin() * 0.1;
+                kira::Frame {
+                    left: sample,
+                    right: sample,
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let data = StaticSoundData {
+            sample_rate: 44_100,
+            frames,
+            settings: StaticSoundSettings::default(),
+            slice: None,
+        };
+        let request = AudioPlayRequest::new("Audio/live-test.wav").with_settings(
+            crate::PlaybackSettings::new()
+                .with_volume(0.2)
+                .with_spatial(false),
+        );
+
+        engine
+            .play_decoded(request, Arc::new(data))
+            .expect("play generated clip");
+        assert!(engine.diagnostics().active_voices >= 1);
     }
 
     #[test]
