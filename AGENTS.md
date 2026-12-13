@@ -614,7 +614,7 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 
 ### Migration gaps
 
-- The GitLab pipeline is new. Run a full web dry-run release (`RELEASE_VERSION=v1.8.0-dev`) before cutting the next tag; it exercises every platform job without creating a release or publishing crates.
+- The GitLab pipeline is new. Run a full web or API dry-run release (`RELEASE_VERSION=v1.8.0-rc1`) before cutting the next tag; it exercises every platform job without creating a release or publishing crates.
 - Forgejo URLs remain only in historical notes; the repository metadata, README, crate READMEs, GitHub pull-request template, and CLI engine-source menu all point at GitLab.
 - Windows ARM64 is new and cross-compiled with `cargo-xwin`; verify the produced executables on Windows ARM64 hardware. Windows x86_64 is cross-compiled with mingw (`x86_64-pc-windows-gnu`), matching the historical GNU artifacts.
 - Release target caches are large (several GB per target). Watch the project cache storage and eviction; a lockfile change starts a fresh set.
