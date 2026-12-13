@@ -12,8 +12,11 @@ repository.workspace = true
 crate-type = ["lib", "cdylib"]
 
 [features]
-default = ["gamepad_input", "gamepad_input_poll", "auto_request_redraw"]
+default = ["gamepad_input", "gamepad_input_poll", "auto_request_redraw", "audio"]
 renderdoc = []
+# Kira/cpal audio backend. Enabled by default; disable it for headless builds
+# or systems without audio libraries.
+audio = ["ignit_audio/kira"]
 # Semantic gamepad input (backend-independent buttons/axes/ids + state).
 gamepad_input = ["ignit_input/gamepad_input", "ignit_app/gamepad_input"]
 # gilrs backend for desktop gamepads (also re-exported by this crate).
@@ -60,6 +63,7 @@ rayon = { workspace = true }
 ignit_renderer = { path = "../renderer", version = "1.8.0" }
 ignit_animation = { path = "../animation", version = "1.8.0" }
 ignit_app = { path = "../app", version = "1.8.0" }
+ignit_audio = { path = "../audio", version = "1.8.0", default-features = false }
 ignit_billboard = { path = "../billboard", version = "1.8.0" }
 ignit_ecs = { path = "../ecs", version = "1.8.0" }
 ignit_camera = { path = "../camera", version = "1.8.0" }

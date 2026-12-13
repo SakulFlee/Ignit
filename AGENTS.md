@@ -68,7 +68,7 @@ It renders PBR scenes (glTF import, image-based lighting, shadows) with **WGPU**
 - **Canonical repository:** [GitLab](https://gitlab.com/ignit-gfx/Ignit). Open merge requests there.
 - **Mirrors:** [GitHub](https://github.com/SakulFlee/Ignit) is the legacy mirror. The former [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) mirror is discontinued. Do not open pull requests on the mirrors; port any existing proposal to a GitLab merge request first.
 - **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); the `forgejo` remote is retained for read-only history. SSH is the supported push path.
-- **Scope:** 52 engine crates in `Crates/` plus 5 example apps in `Examples/` — 57 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
+- **Scope:** 53 engine crates in `Crates/` plus 5 example apps in `Examples/` — 58 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
 - **Release state:** `v1.7.0` is the newest tag; the workspace version is `1.8.0` for the pending v1.8 release. `docs/editor/README.md` and `docs/ui/README.md` describe the v1.8 editor work.
 - **Branching:** `main` is protected (Maintainers push/merge). Every change goes through a merge request.
 - New projects and platform builds go through the `ignit` CLI (`Crates/cli`); it is a primary user-facing part of the project.
@@ -110,8 +110,9 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 
 | Path | Purpose |
 |------|---------|
-| `Crates/ignit` | Facade crate. Re-exports `twod`, `animation`, `app`, `billboard`, `camera`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `editor`, `editor_app`, `file_manager`, `importer`, `physics`, feature-gated `physics_2d`/`physics_3d`, `procgeo`, `renderer`, `resources`, `scene_editor`, `shader_compute`, `shader_preprocessor`, `text`, `touch_ui`, `ui`, `ui_editor`, `ui_render`, `ui_text`, plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
+| `Crates/ignit` | Facade crate. Re-exports `twod`, `animation`, `app`, `audio`, `billboard`, `camera`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `editor`, `editor_app`, `file_manager`, `importer`, `physics`, feature-gated `physics_2d`/`physics_3d`, `procgeo`, `renderer`, `resources`, `scene_editor`, `shader_compute`, `shader_preprocessor`, `text`, `touch_ui`, `ui`, `ui_editor`, `ui_render`, `ui_text`, plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
 | `Crates/app` | `App` builder, `Module` trait, `ModuleRuntime`, core/game schedules, realization systems, render layers and overlays. |
+| `Crates/audio` | Audio foundation (`AudioBusId`, `AudioSettings`, `AudioDiagnostics`, `AudioStatus`) plus the Kira/cpal backend behind the `kira` feature. |
 | `Crates/ecs` (`ignit_ecs`) | ECS: world, entities, components, queries, systems, schedules, events. |
 | `Crates/ecs_bridge` | Engine-specific ECS components/resources: camera, model, light, time, input snapshots, GPU resources, and importer state. |
 | `Crates/core` | Caches, logging, MIP helpers, quaternion/projection utilities, `wgpu_util`. |
@@ -165,6 +166,7 @@ Resolved with `cargo metadata`; use it when a change needs to know what it can s
 | UI | `ui`, `ui_text`, `ui_render`, `debug_ui` |
 | Editors | `ui_editor`, `scene_editor`, `editor_app` |
 | Runtime | `ecs_bridge`, `procgeo`, `importer_gltf`, `app`, facade `ignit` |
+| Audio | `audio` (foundation always; Kira/cpal backend via the facade `audio` feature) |
 | Physics backends | `physics_2d`, `physics_3d` (opt-in facade features; keep Rapier inside them) |
 | Tooling | `cli` → binary `ignit` |
 
@@ -381,7 +383,7 @@ ignit run ios --device "<simulator-udid>"
 On NixOS, build projects inside a shell that provides the engine's system libraries:
 
 ```bash
-nix-shell -p cargo pkg-config systemd wayland libxkbcommon vulkan-loader mesa --run 'ignit build'
+nix-shell -p cargo pkg-config systemd wayland libxkbcommon vulkan-loader mesa alsa-lib --run 'ignit build'
 ```
 
 Enable `hardware.graphics` for the Vulkan ICD. Android builds need a container or `programs.nix-ld`, because the CLI-managed SDK/JDK are generic Linux builds.
@@ -471,6 +473,8 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **`ignit_ecs` lives in `Crates/ecs`.**
 - **Examples own their assets.** There is no repository-wide `Assets/` tree; the all-in-one example keeps its scene and models under `Examples/all-in-one/Assets/`.
 - **Physics is opt-in.** Enable `physics2d` and/or `physics3d` on the `ignit` facade. Registering neither backend must keep Rapier out of the build.
+- **Audio is default-on.** The facade `audio` feature compiles Kira/cpal and adds `ignit::audio::AudioModule`; disable default features to build without it. Linux needs ALSA development files (`libasound2-dev`), and a missing output device must stay non-fatal (`AudioStatus::Unavailable`, no-op commands).
+- **Kira types stay in `ignit_audio`.** Gameplay uses `AudioBusId`, `AudioSettings`, and `AudioDiagnostics`; do not expose Kira handles through the facade.
 - **Rapier stays in the backends.** Do not expose Rapier types through gameplay or the facade. Use engine components, `PhysicsPose2D/3D`, `QueryFilter`, and entity-returning queries.
 - **World-2D is +Y up.** Screen-space UI is +Y down; use `world_to_screen`/`screen_to_world` rather than flipping axes by hand. 2D physics positions are metres, not pixels.
 - **Physics owns dynamic poses.** Do not write a dynamic body's `Transform2D`/`Position` as gameplay intent; use `TeleportRequest2D/3D`. Requests are consumed on the next physics pass.
@@ -520,6 +524,9 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/editor_app/src/module.rs` | Unified editor chrome, document tabs, shared panels, and centre switching. |
 | `Crates/app/src/systems/realize.rs` | GPU realization for cameras, models, lights, environments. |
 | `Crates/app/src/systems/import.rs` | Import queue polling and entity spawning. |
+| `Crates/audio/src/engine.rs` | Kira manager, named buses, device fallback, and diagnostics. |
+| `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
+| `Crates/audio/src/system.rs` | Applies `AudioSettings` and refreshes `AudioDiagnostics`. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |
 | `Crates/ecs/src/query/query.rs` | Query API. |

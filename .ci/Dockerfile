@@ -5,7 +5,7 @@ FROM docker.io/library/rust:1.100.1-slim-bookworm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       pkg-config gcc build-essential \
-      libudev-dev libwayland-dev libxkbcommon-dev libvulkan-dev \
+      libudev-dev libwayland-dev libxkbcommon-dev libvulkan-dev libasound2-dev \
       zip unzip git curl ca-certificates rsync jq zstd nodejs ripgrep \
  && rm -rf /var/lib/apt/lists/*
 
