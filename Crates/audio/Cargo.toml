@@ -38,6 +38,13 @@ kira = [
     "dep:wgpu",
 ]
 
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-avf-audio = { workspace = true, default-features = false, features = [
+    "std",
+    "AVAudioSession",
+    "AVAudioSessionTypes",
+] }
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
