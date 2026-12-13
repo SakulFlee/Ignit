@@ -199,10 +199,15 @@ scene color and adds the reflection delta 1:1.
 ## Debugging
 
 - **Rendering panel**: "Screen-space reflections" and "Reflection intensity".
+- **Pipeline panel**: stage tiles for reflection coverage, the signed
+  reflection delta, the stored environment-specular term, and the planar
+  reflection buffer. The scene-color tile is the post-composite HDR target.
 - **Debug view**: `DebugView::Reflections` ("Reflection coverage") shows the
   alpha coverage channel, so it is obvious which pixels produced a hit.
+  `DebugView::ReflectionDelta` shows the signed change around mid-grey, and
+  `DebugView::EnvironmentSpecular` shows the exact IBL term the trace replaces.
 - **Timing**: the trace and composite are attributed to the `gpu reflections`
-  stage in the Performance panel and the performance CSV.
+  stage in the Performance panel, the Pipeline panel, and the performance CSV.
 
 ## Known limits
 

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use cgmath::{Point2, Vector2};
 use hashbrown::HashMap;
 use ignit_core::logging::info;
+use ignit_world_environment::CloudLayerParameters;
 
 // ---------------------------------------------------------------------------
 // Frame timing
@@ -1676,6 +1677,11 @@ pub struct SkyClock {
     pub speed: f32,
     /// Whether time stands still.
     pub paused: bool,
+    /// Accumulated cloud drift in noise cells, world XZ.
+    ///
+    /// Integrated from the layer's wind velocity while the clock runs, so
+    /// changing the wind speed does not jump the deck.
+    pub cloud_drift: [f32; 2],
 }
 
 impl Default for SkyClock {
@@ -1683,9 +1689,10 @@ impl Default for SkyClock {
         Self {
             hours: 14.0,
             azimuth: 0.0,
-            // A full day/night cycle every two minutes.
-            speed: 0.2,
+            // A full day/night cycle every twenty minutes.
+            speed: 0.02,
             paused: false,
+            cloud_drift: [0.0; 2],
         }
     }
 }
@@ -1700,6 +1707,17 @@ pub struct EnvironmentDescriptorLast(
 );
 
 impl EnvironmentDescriptorLast {
+    /// Cloud layer of a generated sky, if the descriptor has one.
+    pub fn clouds(&self) -> Option<ignit_world_environment::CloudLayerParameters> {
+        match self.0.as_ref()? {
+            ignit_world_environment::WorldEnvironmentDescriptor::Generated {
+                parameters: Some(parameters),
+                ..
+            } => Some(parameters.clouds),
+            _ => None,
+        }
+    }
+
     /// Hours since midnight and sun azimuth, for a dynamic generated sky.
     pub fn dynamic_sky_time(&self) -> Option<(f32, f32)> {
         use ignit_world_environment::{SunPosition, WorldEnvironmentDescriptor};
@@ -2180,6 +2198,67 @@ impl VolumetricQuality {
             .saturating_mul(3)
             .max(self.composite_steps())
             .min(MAX_INTEGRATION_STEPS)
+    }
+}
+
+/// Where the analytic cloud deck comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloudMode {
+    /// No cloud deck.
+    Off,
+    /// Analytic, plane-projected deck evaluated by the sky shader.
+    #[default]
+    Sky,
+}
+
+impl CloudMode {
+    pub const ALL: [Self; 2] = [Self::Off, Self::Sky];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Sky => "Sky",
+        }
+    }
+}
+
+/// Runtime control of the analytic cloud deck in a generated sky.
+///
+/// Insert this resource to turn the deck on. When present it overrides
+/// [`GeneratedSkyParameters::clouds`](ignit_world_environment::GeneratedSkyParameters)
+/// for the realized environment, including the specular IBL cube, so
+/// reflections and ambient light match the sky. Defaults to a light scattered
+/// deck in [`CloudMode::Sky`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloudSettings {
+    /// Which deck mode applies.
+    pub mode: CloudMode,
+    /// Authored layer parameters; [`CloudMode::Off`] disables its coverage.
+    pub layer: CloudLayerParameters,
+}
+
+impl Default for CloudSettings {
+    fn default() -> Self {
+        Self {
+            mode: CloudMode::Sky,
+            layer: CloudLayerParameters::scattered(),
+        }
+    }
+}
+
+impl CloudSettings {
+    /// The layer this mode contributes to the generated sky.
+    ///
+    /// [`CloudMode::Off`] keeps the authored colours but disables coverage, so
+    /// toggling the deck back on restores the previous look.
+    pub fn resolved_layer(self) -> CloudLayerParameters {
+        match self.mode {
+            CloudMode::Off => CloudLayerParameters {
+                coverage: 0.0,
+                ..self.layer
+            },
+            CloudMode::Sky => self.layer,
+        }
     }
 }
 

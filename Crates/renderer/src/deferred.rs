@@ -15,6 +15,7 @@ use ignit_shader_preprocessor::{NodeRegistry, ShaderBuilder};
 
 pub struct DeferredLighting {
     pipeline: RenderPipeline,
+    color_only_pipeline: RenderPipeline,
     gbuffer_layout: BindGroupLayout,
     bind_group_cache: Option<GbufferBindGroupCache>,
 }
@@ -176,8 +177,31 @@ impl DeferredLighting {
             multiview_mask: None,
         });
 
+        let color_only_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Ignit::DeferredLightingColorOnlyPipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs_color_only"),
+                targets: &targets[..1],
+                compilation_options: Default::default(),
+            }),
+            depth_stencil: None,
+            primitive: PrimitiveState::default(),
+            cache: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+        });
+
         Self {
             pipeline,
+            color_only_pipeline,
             gbuffer_layout,
             bind_group_cache: None,
         }
@@ -203,7 +227,7 @@ impl DeferredLighting {
         tile_indices: &wgpu::Buffer,
         tile_params: &wgpu::Buffer,
         target_view: &TextureView,
-        environment_specular_view: &TextureView,
+        environment_specular_view: Option<&TextureView>,
     ) {
         let cache_hit = self.bind_group_cache.as_ref().is_some_and(|cache| {
             cache.albedo == *gbuffer_albedo
@@ -268,35 +292,44 @@ impl DeferredLighting {
             .expect("G-buffer bind group cache was filled")
             .bind_group;
 
+        let color_attachment = Some(RenderPassColorAttachment {
+            view: target_view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: StoreOp::Store,
+            },
+            depth_slice: None,
+        });
+        let specular_attachment = environment_specular_view.map(|view| RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: StoreOp::Store,
+            },
+            depth_slice: None,
+        });
+        let has_specular = specular_attachment.is_some();
+        let attachments = if has_specular {
+            [color_attachment, specular_attachment]
+        } else {
+            [color_attachment, None]
+        };
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("RenderPass::DeferredLighting"),
-            color_attachments: &[
-                Some(RenderPassColorAttachment {
-                    view: target_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: StoreOp::Store,
-                    },
-                    depth_slice: None,
-                }),
-                Some(RenderPassColorAttachment {
-                    view: environment_specular_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: StoreOp::Store,
-                    },
-                    depth_slice: None,
-                }),
-            ],
+            color_attachments: &attachments[..if has_specular { 2 } else { 1 }],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
 
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if has_specular {
+            &self.pipeline
+        } else {
+            &self.color_only_pipeline
+        });
         pass.set_bind_group(0, world_bind_group, &[]);
         pass.set_bind_group(1, bind_group, &[]);
         pass.draw(0..3, 0..1);

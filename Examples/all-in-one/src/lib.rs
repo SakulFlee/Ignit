@@ -14,7 +14,7 @@ use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector2, Vec
 use ignit::debug_render::DebugModule;
 use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CursorGrabConfig, CursorGrabState, DeltaTime,
+    ActiveCamera, CameraDescriptor, CloudSettings, CursorGrabConfig, CursorGrabState, DeltaTime,
     EnvironmentDescriptorResource, ImportQueueResource, InputSnapshot, LightDescriptor, LightDirty,
     ModelDescriptor, ModelDirty, ModelInstances, PlanarReflectionSettings, Position, Rotation,
     SkyClock, VolumetricQuality, VolumetricSettings,
@@ -1547,6 +1547,9 @@ impl Module for ProcgeoSceneModule {
             },
         )));
         ecs.insert_resource(SkyClock::default());
+
+        // Analytic cloud deck (cheap, skybox + IBL path).
+        ecs.insert_resource(CloudSettings::default());
 
         // Load scene from RON file
         let scene = match SceneBuilder::load("Scenes/procgeo_demo.ron") {

@@ -71,8 +71,7 @@ fn vs_main(@builtin(vertex_index) id: u32) -> VertexOutput {
     return out;
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> DeferredOutput {
+fn deferred_lighting(in: VertexOutput) -> DeferredOutput {
     let pixel = vec2<i32>(in.position.xy);
     let depth = textureLoad(depth_texture, pixel, 0);
     if (depth >= 1.0) {
@@ -192,4 +191,16 @@ fn fs_main(in: VertexOutput) -> DeferredOutput {
         vec4<f32>(output, 1.0),
         vec4<f32>(environment_specular, 1.0),
     );
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> DeferredOutput {
+    return deferred_lighting(in);
+}
+
+/// Colour-only variant for frames without reflections: writing a second
+/// target would require a full-size environment-specular attachment.
+@fragment
+fn fs_color_only(in: VertexOutput) -> @location(0) vec4<f32> {
+    return deferred_lighting(in).color;
 }
