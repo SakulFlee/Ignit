@@ -334,6 +334,9 @@ jobs:
       image: registry.gitlab.com/ignit-gfx/ignit/ci-release:latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - name: Download artifacts
         uses: actions/download-artifact@v8
         with:
@@ -350,11 +353,30 @@ jobs:
           find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
             | sort -z \
             | xargs -0 sha256sum > SHA256SUMS
+      - name: Resolve version
+        id: version
+        run: |
+          version="${{ inputs.version }}"
+          echo "version=${version#v}" >> "$GITHUB_OUTPUT"
+      - name: Generate release notes
+        run: bash .ci/release/release-notes.sh release-notes.md
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.version }}
-          files: release/*
-          generate_release_notes: true
+          name: Ignit ${{ steps.version.outputs.version }}
+          body_path: release-notes.md
+          generate_release_notes: false
           draft: false
+          files: release/*
+      - name: Ensure the release is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ inputs.version }}" \
+            -d '{"draft": false}' >/dev/null
 

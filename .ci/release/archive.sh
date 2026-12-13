@@ -61,16 +61,6 @@ cp "$root/LICENSE" "$release/LICENSE"
 
 # Release notes from the commit range since the previous tag.
 git fetch --tags --quiet origin 2>/dev/null || true
-previous="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)"
-range="HEAD"
-if [ -n "$previous" ]; then
-    range="$previous..HEAD"
-fi
-
-{
-    printf '## Changes\n\n'
-    git log --pretty=format:'- %s (%h)' "$range"
-    printf '\n'
-} > "$root/release-notes.md"
+bash "$root/.ci/release/release-notes.sh" "$root/release-notes.md"
 
 echo "Archived ${#targets[@]} desktop target(s) into $release"
