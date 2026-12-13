@@ -8,4 +8,8 @@ pub enum AudioError {
     /// The backend ran out of mixer resources (tracks, listeners, sounds).
     #[error("audio resource limit reached: {0}")]
     ResourceLimit(String),
+
+    /// A sound could not be started on a mixer track.
+    #[error("audio playback failed: {0}")]
+    Playback(String),
 }

@@ -9,14 +9,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+cgmath = { workspace = true }
+ignit_ecs = { path = "../ecs", version = "1.8.0" }
 thiserror = { workspace = true }
 
 glam = { workspace = true, optional = true }
 hashbrown = { workspace = true, optional = true }
 ignit_app = { path = "../app", version = "1.8.0", optional = true }
-ignit_ecs = { path = "../ecs", version = "1.8.0", optional = true }
+ignit_file_manager = { path = "../file_manager", version = "1.8.0", optional = true }
 kira = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 
 [features]
@@ -26,9 +29,10 @@ kira = [
     "dep:glam",
     "dep:hashbrown",
     "dep:ignit_app",
-    "dep:ignit_ecs",
+    "dep:ignit_file_manager",
     "dep:kira",
     "dep:log",
+    "dep:rayon",
     "dep:wgpu",
 ]
 

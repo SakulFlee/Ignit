@@ -1,8 +1,9 @@
-use ignit_ecs::{Commands, ComponentAccess, System, World};
+use ignit_ecs::{Commands, ComponentAccess, Events, System, World};
 
-use crate::{AudioDiagnostics, AudioEngine, AudioSettings};
+use crate::{AudioAssets, AudioDiagnostics, AudioEngine, AudioEvent, AudioSettings};
 
-/// Applies [`AudioSettings`] to the mixer and refreshes [`AudioDiagnostics`].
+/// Applies [`AudioSettings`] to the mixer, polls clip loading, processes
+/// [`AudioEvent`]s, and refreshes [`AudioDiagnostics`].
 ///
 /// The system runs in the game schedule. Register [`AudioModule`] after the
 /// modules that move the listener and emitters so the mixer sees the final
@@ -26,6 +27,8 @@ impl AudioSystem {
             access: ComponentAccess::new()
                 .writes::<AudioEngine>()
                 .reads::<AudioSettings>()
+                .writes::<AudioAssets>()
+                .writes::<Events<AudioEvent>>()
                 .writes::<AudioDiagnostics>(),
         }
     }
@@ -49,8 +52,24 @@ impl System for AudioSystem {
             engine.apply_settings(&settings);
         }
 
+        let Some(mut assets) = world.get_resource_mut::<AudioAssets>() else {
+            return;
+        };
+        assets.poll();
+
+        if let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>() {
+            for event in events.drain() {
+                engine.handle_event(event, &mut assets);
+            }
+        }
+
+        engine.flush_pending(&assets);
+        engine.tick();
+
         if let Some(mut diagnostics) = world.get_resource_mut::<AudioDiagnostics>() {
             engine.write_diagnostics(&mut diagnostics);
+            diagnostics.loaded_clips = assets.loaded_count();
+            diagnostics.failed_clips = assets.failed_count();
         }
     }
 }
@@ -66,6 +85,8 @@ mod tests {
         let mut settings = AudioSettings::new();
         settings.set_master_volume(0.5);
         world.insert_resource(settings);
+        world.insert_resource(AudioAssets::new());
+        world.insert_resource(Events::<AudioEvent>::new());
         world.insert_resource(AudioDiagnostics::default());
 
         let mut system = AudioSystem::new();
@@ -78,5 +99,7 @@ mod tests {
         assert!(!diagnostics.status.is_active());
         assert_eq!(diagnostics.bus_count, 0);
         assert!(diagnostics.bus_volumes.is_empty());
+        assert_eq!(diagnostics.loaded_clips, 0);
+        assert_eq!(diagnostics.failed_clips, 0);
     }
 }
