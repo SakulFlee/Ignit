@@ -2,11 +2,12 @@
 //!
 //! Backend-agnostic audio state for Ignit plus an optional Kira/cpal backend.
 //!
-//! The foundation types ([`AudioBusId`], [`AudioSettings`], [`AudioDiagnostics`],
-//! [`AudioStatus`], [`AudioError`]) compile without an audio device. The `kira`
-//! feature, enabled by the facade's `audio` feature, adds `AudioEngine`,
-//! `AudioModule`, and `AudioSystem`, which own the output device and the
-//! mixer.
+//! The foundation types ([`AudioBusId`], [`AudioClipHandle`], [`AudioEvent`],
+//! [`PlaybackSettings`], [`AudioSettings`], [`AudioDiagnostics`], [`AudioStatus`],
+//! [`AudioError`]) compile without an audio device. The `kira` feature, enabled
+//! by the facade's `audio` feature, adds `AudioEngine`, `AudioModule`,
+//! `AudioSystem`, and `AudioAssets`, which own the output device, the mixer, and
+//! background clip decoding.
 //!
 //! Audio is opt-out: the facade enables `audio` by default. Build with default
 //! features disabled to compile the engine without the audio backend.
@@ -14,10 +15,28 @@
 //! ## Frame contract
 //!
 //! `AudioModule` opens the backend once and installs the resources.
-//! `AudioSystem` runs in the game schedule, applies [`AudioSettings`] to the
-//! mixer, and refreshes [`AudioDiagnostics`]. A missing output device is
-//! non-fatal: the engine reports [`AudioStatus::Unavailable`] and every command
-//! becomes a no-op, so a game still runs on a headless machine.
+//! `AudioSystem` runs in the game schedule, polls clip loading, processes
+//! [`AudioEvent`]s, applies [`AudioSettings`] to the mixer, and refreshes
+//! [`AudioDiagnostics`]. A missing output device is non-fatal: the engine
+//! reports [`AudioStatus::Unavailable`] and every command becomes a no-op, so a
+//! game still runs on a headless machine.
+//!
+//! ## Playback
+//!
+//! Clip handles are paths under the asset root, so they can be created before a
+//! device exists. Sending [`AudioEvent::Play`] starts a one-shot immediately or
+//! queues it until its decode task finishes:
+//!
+//! ```text
+//! events.send(AudioEvent::Play(
+//!     AudioPlayRequest::new("Audio/room_enter.wav")
+//!         .at(Point3::new(30.0, 2.0, 0.0))
+//!         .on_bus(AudioBusId::Sfx),
+//! ));
+//! ```
+//!
+//! Entity-targeted playback (`.on_entity(entity)`) can later be paused,
+//! resumed, seeked, or faded with the remaining [`AudioEvent`] variants.
 //!
 //! ## Volume model
 //!
@@ -26,11 +45,16 @@
 //! at the boundary. A volume of `0.0` maps to silence, not to negative infinity.
 
 mod bus;
+mod clip;
 mod diagnostics;
 mod error;
+mod events;
+mod playback;
 mod settings;
 mod status;
 
+#[cfg(feature = "kira")]
+mod assets;
 #[cfg(feature = "kira")]
 mod engine;
 #[cfg(feature = "kira")]
@@ -39,11 +63,16 @@ mod module;
 mod system;
 
 pub use bus::AudioBusId;
+pub use clip::{AudioClipHandle, AudioClipState};
 pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
+pub use events::{AudioEvent, AudioPlayRequest};
+pub use playback::{Attenuation, PlaybackSettings};
 pub use settings::AudioSettings;
 pub use status::AudioStatus;
 
+#[cfg(feature = "kira")]
+pub use assets::AudioAssets;
 #[cfg(feature = "kira")]
 pub use engine::AudioEngine;
 #[cfg(feature = "kira")]

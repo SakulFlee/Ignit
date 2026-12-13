@@ -2101,12 +2101,15 @@ dependencies = [
 name = "ignit_audio"
 version = "1.8.0"
 dependencies = [
+ "cgmath",
  "glam 0.34.3",
  "hashbrown 0.17.2",
  "ignit_app",
  "ignit_ecs",
+ "ignit_file_manager",
  "kira",
  "log",
+ "rayon",
  "thiserror 2.0.21",
  "wgpu",
 ]
