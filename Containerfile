@@ -40,6 +40,7 @@ RUN apt-get update \
       libxkbcommon-dev \
       libxkbcommon-x11-0 \
       libvulkan-dev \
+      libasound2-dev \
       libx11-6 \
       libxcursor1 \
       libxi6 \

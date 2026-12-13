@@ -25,7 +25,8 @@
 //! ignit = "1.7"
 //! ```
 //!
-//! Physics is opt-in: enable `physics2d`, `physics3d`, or both. See
+//! Physics is opt-in: enable `physics2d`, `physics3d`, or both. Audio is
+//! enabled by default through the `audio` feature. See
 //! [Feature flags](guide::feature_flags).
 //!
 //! ## Quick start
@@ -79,7 +80,8 @@
 //! [`resources`], [`twod`], [`ui`], [`ui_render`], [`text`], [`procgeo`],
 //! [`importer`], [`physics`], and the [`wgpu`], [`winit`], and [`cgmath`]
 //! re-exports used by application code. Feature-gated backends appear as
-//! `physics_2d` and `physics_3d`.
+//! `physics_2d` and `physics_3d`; [`audio`] is always present and exposes the
+//! mixer through the `audio` feature.
 //!
 //! [wgpu]: https://wgpu.rs
 
@@ -119,6 +121,7 @@ pub use ignit_2d as twod;
 pub use ignit_animation as animation;
 pub use ignit_app as app;
 pub use ignit_app::{TouchControlsConfig, set_touch_controls, touch_controls};
+pub use ignit_audio as audio;
 pub use ignit_billboard as billboard;
 pub use ignit_camera as camera;
 pub use ignit_debug_render as debug_render;

@@ -1,0 +1,40 @@
+[package]
+name = "ignit_audio"
+description = "Audio foundation and Kira/cpal backend for Ignit"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+glam = { workspace = true, optional = true }
+hashbrown = { workspace = true, optional = true }
+ignit_app = { path = "../app", version = "1.8.0", optional = true }
+ignit_ecs = { path = "../ecs", version = "1.8.0", optional = true }
+kira = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+
+[features]
+default = ["kira"]
+# Kira/cpal backend: opens an output device and owns the mixer.
+kira = [
+    "dep:glam",
+    "dep:hashbrown",
+    "dep:ignit_app",
+    "dep:ignit_ecs",
+    "dep:kira",
+    "dep:log",
+    "dep:wgpu",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

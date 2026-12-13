@@ -227,7 +227,7 @@ On NixOS, build from a shell that provides the engine's system libraries, and
 enable `hardware.graphics` for the Vulkan drivers:
 
 ```shell
-nix-shell -p cargo pkg-config systemd wayland libxkbcommon vulkan-loader mesa \
+nix-shell -p cargo pkg-config systemd wayland libxkbcommon vulkan-loader mesa alsa-lib \
   --run 'ignit build'
 ```
 
