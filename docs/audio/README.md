@@ -282,6 +282,11 @@ Each zone selects an acoustics preset (`Outdoor`, `SmallRoom`, `Hall`, `Cave`,
   cooldown (`EveryEnter`), or loop while inside (`LoopWhileInside`).
 - Sources outside the listener's zone are muffled by `isolation`; set
   `audible_outside = false` to silence them entirely.
+- The F10 Audio panel lists the listener's active zone and each zone's shape,
+  acoustics, isolation, trigger mode, and membership.
+- Zone isolation muffle works for spatial sources even when
+  `PlaybackSettings::occlusion` is disabled; the line-of-sight factor is then
+  ignored.
 - Portals between zones are not implemented.
 
 The all-in-one R11 room is a `Hall` zone with isolation and an `EveryEnter`

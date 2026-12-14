@@ -47,7 +47,7 @@ struct SpatialVoice {
     duration: f64,
     base_rate: f32,
     doppler_rate: f32,
-    occlusion_filter: Option<FilterHandle>,
+    occlusion_filter: FilterHandle,
     occlusion_visibility: f32,
     zone_acoustics: Option<AudioZoneAcoustics>,
 }
@@ -789,7 +789,7 @@ impl AudioEngine {
         bus: &AudioBusId,
         position: Point3<f32>,
         settings: &PlaybackSettings,
-    ) -> Result<(SpatialTrackHandle, Option<FilterHandle>), AudioError> {
+    ) -> Result<(SpatialTrackHandle, FilterHandle), AudioError> {
         let Some(listener_id) = self.listener.as_ref().map(ListenerHandle::id) else {
             return Err(AudioError::Device("audio listener is unavailable".into()));
         };
@@ -817,14 +817,14 @@ impl AudioEngine {
                     .mix(1.0),
             );
         }
-        let occlusion_filter = settings.occlusion.then(|| {
-            builder.add_effect(
-                FilterBuilder::new()
-                    .mode(FilterMode::LowPass)
-                    .cutoff(20_000.0)
-                    .mix(1.0),
-            )
-        });
+        // Kept on every spatial voice so zone isolation still works when
+        // line-of-sight occlusion is disabled in PlaybackSettings.
+        let occlusion_filter = builder.add_effect(
+            FilterBuilder::new()
+                .mode(FilterMode::LowPass)
+                .cutoff(20_000.0)
+                .mix(1.0),
+        );
         let send_ids: Vec<SendTrackId> = self.zone_sends.values().copied().collect();
         for send in send_ids {
             builder = builder.with_send(send, Decibels::SILENCE);
@@ -947,6 +947,12 @@ fn apply_zone(
     if voice.zone_acoustics == acoustics {
         return;
     }
+    // A short linear fade avoids clicks when the emitter crosses a zone
+    // boundary while swapping the active reverb send.
+    let tween = Tween {
+        duration: Duration::from_millis(120),
+        ..Tween::default()
+    };
     for (preset, send) in sends {
         let volume = if Some(*preset) == acoustics {
             preset.wet_volume()
@@ -955,7 +961,7 @@ fn apply_zone(
         };
         let _ = voice
             .track
-            .set_send(*send, amplitude_to_decibels(volume), Tween::default());
+            .set_send(*send, amplitude_to_decibels(volume), tween);
     }
     voice.zone_acoustics = acoustics;
 }
@@ -967,13 +973,7 @@ fn apply_occlusion(
     settings: &PlaybackSettings,
     delta_seconds: f32,
 ) {
-    if !settings.occlusion {
-        return;
-    }
-    let Some(filter) = voice.occlusion_filter.as_mut() else {
-        return;
-    };
-    let target = factor.clamp(0.0, 1.0) * (1.0 - muffle.clamp(0.0, 1.0));
+    let target = occlusion_target(factor, muffle, settings.occlusion);
     let alpha = if delta_seconds > 0.0 {
         (delta_seconds * 6.0).clamp(0.05, 1.0)
     } else {
@@ -983,10 +983,21 @@ fn apply_occlusion(
 
     let visibility = voice.occlusion_visibility.clamp(0.0, 1.0);
     let (cutoff, gain) = occlusion_levels(visibility, settings);
-    filter.set_cutoff(Value::Fixed(cutoff), Tween::default());
+    voice
+        .occlusion_filter
+        .set_cutoff(Value::Fixed(cutoff), Tween::default());
     voice
         .track
         .set_volume(amplitude_to_decibels(gain), Tween::default());
+}
+
+fn occlusion_target(factor: f32, muffle: f32, occlusion_enabled: bool) -> f32 {
+    let factor = if occlusion_enabled {
+        factor.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    factor * (1.0 - muffle.clamp(0.0, 1.0))
 }
 
 fn occlusion_levels(visibility: f32, settings: &PlaybackSettings) -> (f64, f32) {
@@ -1167,6 +1178,14 @@ mod tests {
         let (blocked_cutoff, blocked_gain) = occlusion_levels(0.0, &settings);
         assert_eq!(blocked_cutoff, 800.0);
         assert!((blocked_gain - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zone_muffle_applies_without_line_of_sight_occlusion() {
+        assert_eq!(occlusion_target(0.0, 0.0, true), 0.0);
+        assert!((occlusion_target(0.5, 0.5, true) - 0.25).abs() < 1e-6);
+        assert_eq!(occlusion_target(0.0, 0.0, false), 1.0);
+        assert!((occlusion_target(0.0, 0.5, false) - 0.5).abs() < 1e-6);
     }
 
     #[test]

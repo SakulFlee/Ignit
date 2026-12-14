@@ -6,7 +6,8 @@
 
 use ignit_audio::{
     AudioBusId, AudioDiagnostics, AudioEvent, AudioPlayRequest, AudioPlayback, AudioPlaybackState,
-    AudioSettings, AudioSource,
+    AudioSettings, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape, AudioZoneState,
+    AudioZoneTrigger, AudioZoneTriggerMode,
 };
 use ignit_ecs::{Entity, Events, World};
 use ignit_ecs_bridge::Position;
@@ -237,6 +238,16 @@ pub(super) fn build() -> UiDocumentNode {
                 .text("")
                 .style(note_style()),
         )
+        .child(
+            UiDocumentNode::new("debug_audio_zones_heading")
+                .text("Zones")
+                .style(note_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_zones")
+                .text("No audio zones")
+                .style(note_style()),
+        )
         .scroll();
 
     let body = UiDocumentNode::new("debug_audio_body")
@@ -328,6 +339,7 @@ pub(super) fn refresh(world: &mut World) {
     }
 
     refresh_diagnostics(world);
+    refresh_zones(world);
 
     let Some(selected) = selected else {
         super::set_text(world, "debug_audio_selected", "No audio source".into());
@@ -686,6 +698,108 @@ fn refresh_diagnostics(world: &mut World) {
     }
 }
 
+fn refresh_zones(world: &mut World) {
+    let summary = zone_summary(world);
+    super::set_text(world, "debug_audio_zones", summary);
+}
+
+fn zone_summary(world: &World) -> String {
+    const MAX_ZONES: usize = 8;
+    let Some(zones) = world.get_component_store::<AudioZone>() else {
+        return "No audio zones".to_string();
+    };
+    let triggers = world.get_component_store::<AudioZoneTrigger>();
+    let state = world
+        .get_resource::<AudioZoneState>()
+        .map(|state| state.clone());
+    let mut entries: Vec<(Entity, AudioZone, Option<AudioZoneTrigger>)> = world
+        .entities()
+        .filter_map(|entity| {
+            let zone = zones.get_component(entity.index)?.clone();
+            let trigger = triggers
+                .as_ref()
+                .and_then(|store| store.get_component(entity.index).cloned());
+            Some((entity, zone, trigger))
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.1.priority
+            .cmp(&a.1.priority)
+            .then_with(|| a.0.index.cmp(&b.0.index))
+    });
+    if entries.is_empty() {
+        return "No audio zones".to_string();
+    }
+    let mut lines = Vec::new();
+    let listener = state
+        .as_ref()
+        .and_then(|state| state.listener_zone)
+        .map_or_else(
+            || "Listener: outside all zones".to_string(),
+            |entity| {
+                let acoustics = entries
+                    .iter()
+                    .find(|(candidate, _, _)| *candidate == entity)
+                    .map_or("unknown", |(_, zone, _)| acoustics_label(zone.acoustics));
+                format!("Listener: #{} ({acoustics})", entity.index)
+            },
+        );
+    lines.push(listener);
+    let total = entries.len();
+    for (entity, zone, trigger) in entries.into_iter().take(MAX_ZONES) {
+        let mut line = format!("#{} {}", entity.index, acoustics_label(zone.acoustics));
+        match zone.shape {
+            AudioZoneShape::Sphere { radius } => {
+                line.push_str(&format!(" sphere r={radius:.1}"));
+            }
+            AudioZoneShape::Box { half_extents } => {
+                line.push_str(&format!(
+                    " box {:.1}x{:.1}x{:.1}",
+                    half_extents.x, half_extents.y, half_extents.z
+                ));
+            }
+        }
+        if !zone.enabled {
+            line.push_str(" (off)");
+        }
+        if zone.isolation > 0.0 {
+            line.push_str(&format!(" iso={:.2}", zone.isolation.clamp(0.0, 1.0)));
+        }
+        if !zone.audible_outside {
+            line.push_str(" sealed");
+        }
+        if let Some(trigger) = trigger {
+            line.push_str(&format!(" [{}]", trigger_mode_label(trigger.mode)));
+        }
+        if state.as_ref().is_some_and(|state| state.contains(entity)) {
+            line.push_str(" <- inside");
+        }
+        lines.push(line);
+    }
+    if total > MAX_ZONES {
+        lines.push(format!("+{} more", total - MAX_ZONES));
+    }
+    lines.join("\n")
+}
+
+fn acoustics_label(acoustics: AudioZoneAcoustics) -> &'static str {
+    match acoustics {
+        AudioZoneAcoustics::Outdoor => "Outdoor",
+        AudioZoneAcoustics::SmallRoom => "SmallRoom",
+        AudioZoneAcoustics::Hall => "Hall",
+        AudioZoneAcoustics::Cave => "Cave",
+        AudioZoneAcoustics::Muffled => "Muffled",
+    }
+}
+
+fn trigger_mode_label(mode: AudioZoneTriggerMode) -> &'static str {
+    match mode {
+        AudioZoneTriggerMode::Once => "Once",
+        AudioZoneTriggerMode::EveryEnter => "EveryEnter",
+        AudioZoneTriggerMode::LoopWhileInside => "Loop",
+    }
+}
+
 fn set_dropdown(world: &mut World, id: &str, selected: usize) {
     if let Some(entity) = super::find(world, id)
         && let Some(store) = world.get_component_store_mut::<UiWidget>()
@@ -722,6 +836,49 @@ mod tests {
     fn bus_labels_cover_custom_buses() {
         assert_eq!(bus_label(&AudioBusId::Sfx), "Sfx");
         assert_eq!(bus_label(&AudioBusId::custom("dialogue")), "dialogue");
+    }
+
+    #[test]
+    fn zone_labels_cover_all_presets_and_triggers() {
+        assert_eq!(acoustics_label(AudioZoneAcoustics::Outdoor), "Outdoor");
+        assert_eq!(acoustics_label(AudioZoneAcoustics::SmallRoom), "SmallRoom");
+        assert_eq!(acoustics_label(AudioZoneAcoustics::Hall), "Hall");
+        assert_eq!(acoustics_label(AudioZoneAcoustics::Cave), "Cave");
+        assert_eq!(acoustics_label(AudioZoneAcoustics::Muffled), "Muffled");
+        assert_eq!(trigger_mode_label(AudioZoneTriggerMode::Once), "Once");
+        assert_eq!(
+            trigger_mode_label(AudioZoneTriggerMode::EveryEnter),
+            "EveryEnter"
+        );
+        assert_eq!(
+            trigger_mode_label(AudioZoneTriggerMode::LoopWhileInside),
+            "Loop"
+        );
+    }
+
+    #[test]
+    fn zone_summary_reports_listener_membership_and_trigger() {
+        let mut world = World::new();
+        let mut zone = AudioZone::new(AudioZoneShape::Box {
+            half_extents: cgmath::Vector3::new(1.0, 2.0, 3.0),
+        });
+        zone.isolation = 0.55;
+        zone.audible_outside = false;
+        let mut trigger = AudioZoneTrigger::new("Audio/chime.wav");
+        trigger.mode = AudioZoneTriggerMode::EveryEnter;
+        let entity = world.spawn_bundle((zone, trigger));
+        let mut state = AudioZoneState::default();
+        state.listener_zones = vec![entity];
+        state.listener_zone = Some(entity);
+        world.insert_resource(state);
+
+        let summary = zone_summary(&world);
+        assert!(summary.contains("Listener: #0 (Hall)"));
+        assert!(summary.contains("Hall box 1.0x2.0x3.0"));
+        assert!(summary.contains("iso=0.55"));
+        assert!(summary.contains("sealed"));
+        assert!(summary.contains("[EveryEnter]"));
+        assert!(summary.contains("<- inside"));
     }
 
     #[test]
