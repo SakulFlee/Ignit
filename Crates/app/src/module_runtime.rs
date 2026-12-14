@@ -1459,6 +1459,10 @@ impl ModuleRuntime {
             .renderer
             .as_ref()
             .map(|renderer| renderer.camera_buffer(&scene).clone());
+        let scene_viewport = self
+            .renderer
+            .as_ref()
+            .and_then(|renderer| renderer.scene_viewport());
         let screen_size = if let Some(size_res) = self.ecs_world.get_resource::<WindowSize>() {
             (size_res.0.x as f32, size_res.0.y as f32)
         } else {
@@ -1508,6 +1512,7 @@ impl ModuleRuntime {
                         ecs,
                         screen_size,
                         depth_view,
+                        scene_viewport,
                     };
                     layer.render(ctx);
                 }
@@ -1531,6 +1536,7 @@ impl ModuleRuntime {
                         ecs,
                         screen_size,
                         depth_view: None,
+                        scene_viewport,
                     };
                     commands.extend(layer.render_main_submit(ctx));
                 }
@@ -1624,6 +1630,7 @@ impl ModuleRuntime {
                     ecs: &self.ecs_world,
                     screen_size,
                     depth_view: None,
+                    scene_viewport,
                 };
                 layer.render(ctx);
                 let timings = layer.take_render_timings();
