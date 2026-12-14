@@ -245,10 +245,11 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
   on first use. `AudioDiagnostics` feeds the Audio debug panel (#1600).
 - `AudioDebug` (F11) draws listener axes, emitter spheres, attenuation rings,
   and distance lines through `AudioDebugLineSegments`.
+- Doppler is opt-in per source (`PlaybackSettings::doppler`) and updates the
+  live `playback_rate` from listener/source radial velocity.
 - Linux needs ALSA (`libasound2-dev`); Android uses AAudio and needs API 26
   (the CLI default `min_sdk`); iOS activates an `AVAudioSession`.
-- Zones (#1594), occlusion (#1597), Doppler (#1598), and HRTF (#1599) are not
-  implemented yet. `docs/audio/README.md` is the deep dive.
+- Zones (#1594), occlusion (#1597), and HRTF (#1599) are not implemented yet. `docs/audio/README.md` is the deep dive.
 
 ### Shaders and rendering
 
