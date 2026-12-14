@@ -991,6 +991,11 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     "F2 – F7, F10",
                     "Toggle the Performance, Console, Rendering, Animation, ECS, Pipeline and Audio panels",
                 ),
+                ("F9", "Toggle the physics debug overlay (when the scene registers it)"),
+                (
+                    "Shift+F10",
+                    "Toggle the audio debug overlay (listener, emitters, and zones)",
+                ),
                 ("Ctrl+S", "Save the active document"),
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
                 ("Delete", "Delete the selected item"),
