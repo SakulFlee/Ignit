@@ -473,7 +473,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **`ignit_ecs` lives in `Crates/ecs`.**
 - **Examples own their assets.** There is no repository-wide `Assets/` tree; the all-in-one example keeps its scene and models under `Examples/all-in-one/Assets/`.
 - **Physics is opt-in.** Enable `physics2d` and/or `physics3d` on the `ignit` facade. Registering neither backend must keep Rapier out of the build.
-- **Audio is default-on.** The facade `audio` feature compiles Kira/cpal and adds `ignit::audio::AudioModule`; disable default features to build without it. Linux needs ALSA development files (`libasound2-dev`), and a missing output device must stay non-fatal (`AudioStatus::Unavailable`, no-op commands).
+- **Audio is default-on.** The facade `audio` feature compiles Kira/cpal and adds `ignit::audio::AudioModule`; disable default features to build without it. Linux needs ALSA development files (`libasound2-dev`), and a missing output device must stay non-fatal (`AudioStatus::Unavailable`, no-op commands). Android uses cpal’s AAudio backend, so the CLI default Android `min_sdk` is 26; iOS activates an `AVAudioSession` during backend startup.
 - **Kira types stay in `ignit_audio`.** Gameplay uses `AudioBusId`, `AudioSettings`, and `AudioDiagnostics`; do not expose Kira handles through the facade.
 - **Rapier stays in the backends.** Do not expose Rapier types through gameplay or the facade. Use engine components, `PhysicsPose2D/3D`, `QueryFilter`, and entity-returning queries.
 - **World-2D is +Y up.** Screen-space UI is +Y down; use `world_to_screen`/`screen_to_world` rather than flipping axes by hand. 2D physics positions are metres, not pixels.

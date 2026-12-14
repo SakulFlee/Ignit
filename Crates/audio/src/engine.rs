@@ -80,6 +80,9 @@ impl AudioEngine {
     /// A missing device is not an error: the engine reports
     /// [`AudioStatus::Unavailable`] and commands become no-ops.
     pub fn new(settings: &AudioSettings) -> Self {
+        #[cfg(target_os = "ios")]
+        configure_ios_audio_session();
+
         let mut engine = Self {
             manager: None,
             listener: None,
@@ -787,6 +790,33 @@ fn tween_from_seconds(seconds: Option<f32>) -> Tween {
             ..Tween::default()
         },
         _ => Tween::default(),
+    }
+}
+
+/// Activates an audio session before cpal creates the audio unit.
+///
+/// cpal configures the session buffer size but leaves the category at the
+/// process default. `Ambient` mixes with other audio and respects the silent
+/// switch, which is the least surprising default for a game; use `Playback`
+/// when output must ignore the switch.
+#[cfg(target_os = "ios")]
+fn configure_ios_audio_session() {
+    use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryAmbient};
+
+    // SAFETY: AVAudioSession is a process-wide singleton and these calls are
+    // made once during backend startup, before any audio unit is created.
+    unsafe {
+        let session = AVAudioSession::sharedInstance();
+        let Some(category) = AVAudioSessionCategoryAmbient else {
+            log::warn!("AVAudioSessionCategoryAmbient is unavailable");
+            return;
+        };
+        if let Err(error) = session.setCategory_error(category) {
+            log::warn!("Could not set the iOS audio session category: {error:?}");
+        }
+        if let Err(error) = session.setActive_error(true) {
+            log::warn!("Could not activate the iOS audio session: {error:?}");
+        }
     }
 }
 

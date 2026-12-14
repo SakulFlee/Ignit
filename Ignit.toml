@@ -5,7 +5,7 @@ engine_branch = "main"
 
 [android]
 package = "de.sakulflee.ignit"
-min_sdk = 21
+min_sdk = 26
 target_sdk = 34
 targets = ["arm64-v8a", "armeabi-v7a"]
 apk_mode = "multiarch"

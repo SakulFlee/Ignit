@@ -33,6 +33,10 @@ layer, which needs ALSA development files on Linux (`libasound2-dev` on Debian
 and Ubuntu, `alsa-lib` on NixOS). A machine without an output device still runs:
 the backend reports `AudioStatus::Unavailable` and audio commands become no-ops.
 
+On Android, cpal uses AAudio, which requires API 26; the CLI defaults the
+Android `min_sdk` to 26. On iOS the backend activates an `AVAudioSession`
+(`Ambient`, which respects the silent switch) before creating the audio unit.
+
 Disable the backend for headless or server builds:
 
 ```toml
