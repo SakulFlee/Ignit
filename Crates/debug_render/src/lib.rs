@@ -778,6 +778,7 @@ impl LayerRenderer for DebugRenderOverlay {
             })
         });
 
+        let scene_viewport = ctx.scene_viewport;
         let Some(enc) = ctx.encoder else {
             return;
         };
@@ -810,6 +811,7 @@ impl LayerRenderer for DebugRenderOverlay {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                RenderOverlayContext::apply_viewport(&mut pass, scene_viewport);
                 self.inner.render(
                     &mut pass,
                     ctx.camera_buffer,
@@ -842,6 +844,7 @@ impl LayerRenderer for DebugRenderOverlay {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            RenderOverlayContext::apply_viewport(&mut pass, scene_viewport);
 
             if let Some(frozen_corners) = frozen_corners.flatten() {
                 self.inner.render(

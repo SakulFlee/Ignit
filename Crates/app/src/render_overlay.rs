@@ -42,6 +42,37 @@ pub struct RenderOverlayContext<'a> {
     /// Overlays that must respect scene occlusion (for example the world grid)
     /// attach this to their pass and depth-test against it.
     pub depth_view: Option<&'a wgpu::TextureView>,
+    /// Inset rectangle of the 3D scene inside the surface, when panels dock
+    /// around it. World-space overlays must apply this to their render passes
+    /// so they share the scene's projection and clipping.
+    pub scene_viewport: Option<ignit_renderer::SceneViewportRect>,
+}
+
+impl RenderOverlayContext<'_> {
+    /// Applies a scene viewport to a world-space overlay pass.
+    ///
+    /// No-op when the viewport is absent, empty, or covers the full surface.
+    pub fn apply_viewport(
+        pass: &mut wgpu::RenderPass<'_>,
+        viewport: Option<ignit_renderer::SceneViewportRect>,
+    ) {
+        if let Some(viewport) = viewport.filter(|viewport| !viewport.is_empty()) {
+            pass.set_viewport(
+                viewport.x as f32,
+                viewport.y as f32,
+                viewport.width as f32,
+                viewport.height as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(viewport.x, viewport.y, viewport.width, viewport.height);
+        }
+    }
+
+    /// Applies [`Self::scene_viewport`] to a world-space overlay pass.
+    pub fn apply_scene_viewport(&self, pass: &mut wgpu::RenderPass<'_>) {
+        Self::apply_viewport(pass, self.scene_viewport);
+    }
 }
 
 /// How a layer renderer submits its work.

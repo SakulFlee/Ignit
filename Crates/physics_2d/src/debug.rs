@@ -311,6 +311,7 @@ impl LayerRenderer for PhysicsDebugOverlay2D {
         ctx.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
 
+        let scene_viewport = ctx.scene_viewport;
         let Some(encoder) = ctx.encoder else {
             return;
         };
@@ -333,6 +334,7 @@ impl LayerRenderer for PhysicsDebugOverlay2D {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        RenderOverlayContext::apply_viewport(&mut render_pass, scene_viewport);
 
         render_pass.set_pipeline(self.renderer.pipeline());
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
