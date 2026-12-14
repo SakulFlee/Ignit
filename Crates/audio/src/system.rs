@@ -222,6 +222,7 @@ struct ZoneEntry {
     entity: Entity,
     zone: AudioZone,
     center: Point3<f32>,
+    rotation: Quaternion<f32>,
 }
 
 fn zone_entries(world: &World) -> Vec<ZoneEntry> {
@@ -231,6 +232,7 @@ fn zone_entries(world: &World) -> Vec<ZoneEntry> {
     let Some(positions) = world.get_component_store::<Position>() else {
         return Vec::new();
     };
+    let rotations = world.get_component_store::<Rotation>();
     let mut entries: Vec<ZoneEntry> = world
         .entities()
         .filter_map(|entity| {
@@ -239,10 +241,15 @@ fn zone_entries(world: &World) -> Vec<ZoneEntry> {
                 return None;
             }
             let center = positions.get_component(entity.index)?.0;
+            let rotation = rotations
+                .as_ref()
+                .and_then(|store| store.get_component(entity.index))
+                .map_or(Quaternion::new(1.0, 0.0, 0.0, 0.0), |rotation| rotation.0);
             Some(ZoneEntry {
                 entity,
                 zone: zone.clone(),
                 center,
+                rotation,
             })
         })
         .collect();
@@ -267,9 +274,11 @@ fn zone_volume(zone: &AudioZone) -> f32 {
 }
 
 fn pick_zone(zones: &[ZoneEntry], position: Point3<f32>) -> Option<&ZoneEntry> {
-    zones
-        .iter()
-        .find(|entry| entry.zone.contains(entry.center, position))
+    zones.iter().find(|entry| {
+        entry
+            .zone
+            .contains_oriented(entry.center, entry.rotation, position)
+    })
 }
 
 fn muffle_for(
@@ -304,7 +313,11 @@ fn update_zones(world: &World, listener: Point3<f32>, now: f64) {
     let zones = zone_entries(world);
     let matching: Vec<Entity> = zones
         .iter()
-        .filter(|entry| entry.zone.contains(entry.center, listener))
+        .filter(|entry| {
+            entry
+                .zone
+                .contains_oriented(entry.center, entry.rotation, listener)
+        })
         .map(|entry| entry.entity)
         .collect();
 
@@ -392,6 +405,15 @@ fn update_zones(world: &World, listener: Point3<f32>, now: f64) {
             events.send(AudioEvent::Stop(*zone));
         }
     }
+
+    let active_zones: HashSet<Entity> = zones.iter().map(|entry| entry.entity).collect();
+    state
+        .playing_triggers
+        .retain(|zone| active_zones.contains(zone));
+    state.played_once.retain(|zone| active_zones.contains(zone));
+    state
+        .last_trigger
+        .retain(|zone, _| active_zones.contains(zone));
 
     state.listener_zones = matching;
     state.listener_zone = state.listener_zones.first().copied();
@@ -521,6 +543,205 @@ mod tests {
                 .read()
                 .any(|event| event.zone == zone && event.kind == crate::AudioZoneEventKind::Entered)
         );
+    }
+
+    fn zone_world() -> World {
+        let mut world = World::new();
+        world.insert_resource(AudioZoneState::default());
+        world.insert_resource(Events::<AudioZoneEvent>::new());
+        world.insert_resource(Events::<AudioEvent>::new());
+        world
+    }
+
+    fn drain_zone_events(world: &World) -> Vec<AudioZoneEvent> {
+        world
+            .get_resource_mut::<Events<AudioZoneEvent>>()
+            .expect("zone events")
+            .drain()
+            .collect()
+    }
+
+    fn drain_audio_events(world: &World) -> Vec<AudioEvent> {
+        world
+            .get_resource_mut::<Events<AudioEvent>>()
+            .expect("audio events")
+            .drain()
+            .collect()
+    }
+
+    #[test]
+    fn zone_transitions_emit_exactly_one_event() {
+        let mut world = zone_world();
+        let zone = world.spawn_bundle((
+            AudioZone::new(crate::AudioZoneShape::Box {
+                half_extents: cgmath::Vector3::new(2.0, 2.0, 2.0),
+            }),
+            Position(Point3::new(0.0, 0.0, 0.0)),
+        ));
+        let inside = Point3::new(1.0, 0.0, 0.0);
+        let outside = Point3::new(5.0, 0.0, 0.0);
+
+        update_zones(&world, inside, 0.0);
+        assert_eq!(
+            drain_zone_events(&world),
+            vec![AudioZoneEvent {
+                zone,
+                kind: AudioZoneEventKind::Entered,
+            }]
+        );
+
+        update_zones(&world, inside, 0.1);
+        assert!(drain_zone_events(&world).is_empty());
+
+        update_zones(&world, outside, 0.2);
+        assert_eq!(
+            drain_zone_events(&world),
+            vec![AudioZoneEvent {
+                zone,
+                kind: AudioZoneEventKind::Exited,
+            }]
+        );
+    }
+
+    #[test]
+    fn rotated_zone_containment_uses_the_entity_rotation() {
+        let mut world = zone_world();
+        let rotation = Quaternion::from_axis_angle(
+            cgmath::Vector3::unit_y(),
+            Rad(std::f32::consts::FRAC_PI_2),
+        );
+        let zone = world.spawn_bundle((
+            AudioZone::new(crate::AudioZoneShape::Box {
+                half_extents: cgmath::Vector3::new(4.0, 1.0, 1.0),
+            }),
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation(rotation),
+        ));
+        let inside = Point3::new(0.0, 0.0, 0.0) + rotation * cgmath::Vector3::new(3.0, 0.0, 0.0);
+
+        update_zones(&world, inside, 0.0);
+        let state = world.get_resource::<AudioZoneState>().expect("zone state");
+        assert_eq!(state.listener_zone, Some(zone));
+    }
+
+    #[test]
+    fn once_trigger_plays_only_on_the_first_entry() {
+        let mut world = zone_world();
+        let mut trigger = AudioZoneTrigger::new("Audio/chime.wav");
+        trigger.mode = AudioZoneTriggerMode::Once;
+        let zone = world.spawn_bundle((
+            AudioZone::new(crate::AudioZoneShape::Sphere { radius: 2.0 }),
+            trigger,
+            Position(Point3::new(0.0, 0.0, 0.0)),
+        ));
+        let inside = Point3::new(0.0, 0.0, 0.0);
+        let outside = Point3::new(5.0, 0.0, 0.0);
+
+        update_zones(&world, inside, 0.0);
+        let events = drain_audio_events(&world);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AudioEvent::Play(request)
+            if request.entity == Some(zone) && !request.settings.looping));
+
+        update_zones(&world, outside, 0.1);
+        drain_audio_events(&world);
+        update_zones(&world, inside, 0.2);
+        assert!(drain_audio_events(&world).is_empty());
+
+        world.despawn_entity(&zone);
+        update_zones(&world, outside, 0.3);
+        let state = world.get_resource::<AudioZoneState>().expect("zone state");
+        assert!(!state.played_once.contains(&zone));
+    }
+
+    #[test]
+    fn every_enter_trigger_respects_its_cooldown() {
+        let mut world = zone_world();
+        let mut trigger = AudioZoneTrigger::new("Audio/chime.wav");
+        trigger.mode = AudioZoneTriggerMode::EveryEnter;
+        trigger.cooldown = 1.0;
+        world.spawn_bundle((
+            AudioZone::new(crate::AudioZoneShape::Sphere { radius: 2.0 }),
+            trigger,
+            Position(Point3::new(0.0, 0.0, 0.0)),
+        ));
+        let inside = Point3::new(0.0, 0.0, 0.0);
+        let outside = Point3::new(5.0, 0.0, 0.0);
+
+        update_zones(&world, inside, 0.0);
+        assert_eq!(drain_audio_events(&world).len(), 1);
+
+        update_zones(&world, outside, 0.1);
+        drain_audio_events(&world);
+        update_zones(&world, inside, 0.2);
+        assert!(drain_audio_events(&world).is_empty());
+
+        update_zones(&world, outside, 0.3);
+        drain_audio_events(&world);
+        update_zones(&world, inside, 1.5);
+        assert_eq!(drain_audio_events(&world).len(), 1);
+    }
+
+    #[test]
+    fn looping_trigger_starts_and_stops_with_the_listener() {
+        let mut world = zone_world();
+        let mut trigger = AudioZoneTrigger::new("Audio/hum.wav");
+        trigger.mode = AudioZoneTriggerMode::LoopWhileInside;
+        let zone = world.spawn_bundle((
+            AudioZone::new(crate::AudioZoneShape::Sphere { radius: 2.0 }),
+            trigger,
+            Position(Point3::new(0.0, 0.0, 0.0)),
+        ));
+        let inside = Point3::new(0.0, 0.0, 0.0);
+        let outside = Point3::new(5.0, 0.0, 0.0);
+
+        update_zones(&world, inside, 0.0);
+        let events = drain_audio_events(&world);
+        assert!(matches!(&events[0], AudioEvent::Play(request)
+            if request.entity == Some(zone) && request.settings.looping));
+        {
+            let state = world.get_resource::<AudioZoneState>().expect("zone state");
+            assert!(state.playing_triggers.contains(&zone));
+        }
+
+        update_zones(&world, outside, 0.1);
+        let events = drain_audio_events(&world);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AudioEvent::Stop(entity) if *entity == zone))
+        );
+        let state = world.get_resource::<AudioZoneState>().expect("zone state");
+        assert!(!state.playing_triggers.contains(&zone));
+    }
+
+    #[test]
+    fn isolation_and_audible_outside_control_muffling() {
+        let mut world = World::new();
+        let a = world.spawn_bundle(());
+        let b = world.spawn_bundle(());
+        let entry = |entity, isolation, audible_outside| {
+            let mut zone = AudioZone::new(crate::AudioZoneShape::Sphere { radius: 1.0 });
+            zone.isolation = isolation;
+            zone.audible_outside = audible_outside;
+            ZoneEntry {
+                entity,
+                zone,
+                center: Point3::new(0.0, 0.0, 0.0),
+                rotation: Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            }
+        };
+        let zones = vec![entry(a, 0.4, true), entry(b, 0.7, true)];
+
+        assert_eq!(muffle_for(Some(a), None, &zones), 0.4);
+        assert_eq!(muffle_for(Some(a), Some(a), &zones), 0.0);
+        assert_eq!(muffle_for(Some(a), Some(b), &zones), 0.4);
+        assert_eq!(muffle_for(None, Some(a), &zones), 0.0);
+
+        let sealed = vec![entry(a, 0.4, false)];
+        assert_eq!(muffle_for(Some(a), None, &sealed), 1.0);
+        assert_eq!(muffle_for(Some(a), Some(a), &sealed), 0.0);
+        assert_eq!(muffle_for(None, Some(a), &sealed), 1.0);
     }
 
     #[test]

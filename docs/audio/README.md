@@ -46,7 +46,7 @@ inside `ignit_audio`; gameplay never touches a Kira handle.
 | HRTF / binaural rendering | no; tracked in #1599 |
 | Wall occlusion | yes, with `PhysicsAudioOcclusion` |
 | Doppler pitch shift | yes (opt-in per source) |
-| Room zones and portals | no; tracked in #1594 |
+| Room zones | yes; portals and propagation are not implemented |
 
 ## Architecture
 
@@ -267,7 +267,8 @@ Manual checklist:
 
 ## Zones and rooms
 
-`AudioZone` marks a sphere or axis-aligned box around an entity's `Position`.
+`AudioZone` marks a sphere or a box around an entity's `Position`. Boxes
+follow the entity's `Rotation` and spheres are rotation-invariant.
 Each zone selects an acoustics preset (`Outdoor`, `SmallRoom`, `Hall`, `Cave`,
 `Muffled`) and can muffle sources outside it with `isolation` and
 `audible_outside`.
@@ -281,8 +282,7 @@ Each zone selects an acoustics preset (`Outdoor`, `SmallRoom`, `Hall`, `Cave`,
   cooldown (`EveryEnter`), or loop while inside (`LoopWhileInside`).
 - Sources outside the listener's zone are muffled by `isolation`; set
   `audible_outside = false` to silence them entirely.
-- Zone rotation is not modelled yet; boxes are axis-aligned. Portals between
-  zones are not implemented.
+- Portals between zones are not implemented.
 
 The all-in-one R11 room is a `Hall` zone with isolation and an `EveryEnter`
 chime trigger.

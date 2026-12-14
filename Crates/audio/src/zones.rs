@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use cgmath::{InnerSpace, Point3, Vector3};
+use cgmath::{InnerSpace, Point3, Quaternion, Vector3};
 use ignit_ecs::Entity;
 
 use crate::{AudioBusId, AudioClipHandle};
@@ -37,15 +37,29 @@ impl AudioZone {
         }
     }
 
-    /// Returns whether `point` is inside the zone when centred at `center`.
-    ///
-    /// Zone rotation is not modelled yet; boxes are axis-aligned.
+    /// Returns whether `point` is inside the zone when centred at `center`
+    /// with identity rotation.
     pub fn contains(&self, center: Point3<f32>, point: Point3<f32>) -> bool {
         self.shape.contains(center, point)
     }
+
+    /// Returns whether `point` is inside the zone when centred at `center`
+    /// and oriented by `rotation`.
+    ///
+    /// Boxes follow the entity's rotation; spheres are rotation-invariant.
+    pub fn contains_oriented(
+        &self,
+        center: Point3<f32>,
+        rotation: Quaternion<f32>,
+        point: Point3<f32>,
+    ) -> bool {
+        self.shape.contains_oriented(center, rotation, point)
+    }
 }
 
-/// Axis-aligned zone geometry. Rotation is ignored in this release.
+/// Zone geometry.
+///
+/// Boxes follow the zone entity's `Rotation`; spheres are rotation-invariant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AudioZoneShape {
     /// A sphere around the zone centre.
@@ -61,18 +75,30 @@ pub enum AudioZoneShape {
 }
 
 impl AudioZoneShape {
-    /// Returns whether `point` lies inside the shape at `center`.
+    /// Returns whether `point` lies inside the shape at `center` with
+    /// identity rotation.
     pub fn contains(&self, center: Point3<f32>, point: Point3<f32>) -> bool {
+        self.contains_oriented(center, Quaternion::new(1.0, 0.0, 0.0, 0.0), point)
+    }
+
+    /// Returns whether `point` lies inside the shape at `center` and oriented
+    /// by `rotation`.
+    pub fn contains_oriented(
+        &self,
+        center: Point3<f32>,
+        rotation: Quaternion<f32>,
+        point: Point3<f32>,
+    ) -> bool {
         match self {
             Self::Sphere { radius } => {
                 let delta = point - center;
                 delta.dot(delta) <= radius.max(0.0).powi(2)
             }
             Self::Box { half_extents } => {
-                let delta = point - center;
-                delta.x.abs() <= half_extents.x.max(0.0)
-                    && delta.y.abs() <= half_extents.y.max(0.0)
-                    && delta.z.abs() <= half_extents.z.max(0.0)
+                let local = rotation.conjugate() * (point - center);
+                local.x.abs() <= half_extents.x.max(0.0)
+                    && local.y.abs() <= half_extents.y.max(0.0)
+                    && local.z.abs() <= half_extents.z.max(0.0)
             }
         }
     }
@@ -227,6 +253,23 @@ mod tests {
         let center = Point3::new(0.0, 0.0, 0.0);
         assert!(shape.contains(center, Point3::new(2.0, 0.0, 0.0)));
         assert!(!shape.contains(center, Point3::new(2.1, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn rotated_box_containment_follows_entity_rotation() {
+        use cgmath::{Rad, Rotation3};
+
+        let shape = AudioZoneShape::Box {
+            half_extents: Vector3::new(4.0, 1.0, 1.0),
+        };
+        let center = Point3::new(0.0, 0.0, 0.0);
+        let rotation =
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad(std::f32::consts::FRAC_PI_2));
+        let world = center + rotation * Vector3::new(3.0, 0.0, 0.0);
+
+        assert!(shape.contains_oriented(center, rotation, world));
+        assert!(!shape.contains_oriented(center, rotation, Point3::new(3.0, 0.0, 0.0)));
+        assert!(!shape.contains(center, world));
     }
 
     #[test]

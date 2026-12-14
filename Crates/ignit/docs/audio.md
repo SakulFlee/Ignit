@@ -100,7 +100,8 @@ silent switch.
 - No HRTF yet; it is tracked as a separate issue.
 - Doppler is opt-in per source (`PlaybackSettings::with_doppler(true)`).
 - Occlusion needs `PhysicsAudioOcclusion` after the 3D physics module.
-- Zones support sphere/box containment, reverb presets, isolation, and entry
-  triggers; portals and rotated boxes are not implemented.
+- Zones support sphere/box containment (boxes follow entity rotation), reverb
+  presets, isolation, and entry triggers; portals and propagation between
+  zones are not implemented.
 - Music is decoded in memory; streaming from `AssetSource` is not implemented.
 - One primary listener.
