@@ -6,7 +6,9 @@ use std::path::Path;
 use ignit_app::input::InputButton;
 use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents, InputSnapshot};
+use ignit_ecs_bridge::{
+    ActiveCamera, CursorGrabState, EngineEvent, EngineEvents, InputModifiers, InputSnapshot,
+};
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
     PropertyDescriptor, PropertyKind, Selection,
@@ -449,16 +451,20 @@ fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState) {
         KeyCode::F7,
         KeyCode::F10,
     ];
+    let modifiers_empty = world
+        .get_resource::<InputModifiers>()
+        .is_none_or(|modifiers| modifiers.0.is_empty());
     let pressed: [bool; 7] = {
         let Some(input) = world.get_resource::<InputSnapshot>() else {
             return;
         };
         std::array::from_fn(|index| {
-            input
-                .0
-                .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(KEYS[index])))
-                .map(|(_, pressed)| pressed)
-                .unwrap_or(false)
+            modifiers_empty
+                && input
+                    .0
+                    .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(KEYS[index])))
+                    .map(|(_, pressed)| pressed)
+                    .unwrap_or(false)
         })
     };
     for (index, pressed) in pressed.into_iter().enumerate() {

@@ -290,8 +290,10 @@ chime trigger.
 ## Debug overlay
 
 `AudioDebug` draws the listener axes, emitter spheres, min/max distance rings,
-and a listener-to-emitter line coloured by distance. It is off by default and
-toggles with **F11**; `AudioDebugSettings` exposes the categories and sizes.
+zone boundaries, and a listener-to-emitter line coloured by distance. Zone
+wireframes are tinted by acoustics preset. It is off by default and toggles
+with **Shift+F10** (the Audio panel keeps plain **F10**); `AudioDebugSettings`
+exposes the categories and sizes.
 The lines use `AudioDebugLineSegments`, which the debug renderer combines with
 the physics overlay's `DebugLineSegments`.
 
