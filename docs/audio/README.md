@@ -241,6 +241,14 @@ Manual checklist:
       running app.
 - [ ] Check master/bus volume changes are reflected in `AudioDiagnostics`.
 
+## Debug overlay
+
+`AudioDebug` draws the listener axes, emitter spheres, min/max distance rings,
+and a listener-to-emitter line coloured by distance. It is off by default and
+toggles with **F11**; `AudioDebugSettings` exposes the categories and sizes.
+The lines use `AudioDebugLineSegments`, which the debug renderer combines with
+the physics overlay's `DebugLineSegments`.
+
 ## Future work
 
 - **Zones and rooms (#1594):** per-zone reverb sends, isolation, and enter/exit

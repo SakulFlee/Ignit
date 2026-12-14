@@ -66,6 +66,8 @@ mod status;
 #[cfg(feature = "kira")]
 mod assets;
 #[cfg(feature = "kira")]
+mod debug;
+#[cfg(feature = "kira")]
 mod engine;
 #[cfg(feature = "kira")]
 mod module;
@@ -84,6 +86,8 @@ pub use status::AudioStatus;
 
 #[cfg(feature = "kira")]
 pub use assets::AudioAssets;
+#[cfg(feature = "kira")]
+pub use debug::{AudioDebug, AudioDebugSettings, AudioDebugToggle};
 #[cfg(feature = "kira")]
 pub use engine::AudioEngine;
 #[cfg(feature = "kira")]

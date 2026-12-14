@@ -16,12 +16,14 @@ thiserror = { workspace = true }
 glam = { workspace = true, optional = true }
 hashbrown = { workspace = true, optional = true }
 ignit_app = { path = "../app", version = "1.8.0", optional = true }
+ignit_debug_render = { path = "../debug_render", version = "1.8.0", optional = true }
 ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.8.0", optional = true }
 ignit_file_manager = { path = "../file_manager", version = "1.8.0", optional = true }
 kira = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
+winit = { workspace = true, optional = true }
 
 [features]
 default = ["kira"]
@@ -30,12 +32,14 @@ kira = [
     "dep:glam",
     "dep:hashbrown",
     "dep:ignit_app",
+    "dep:ignit_debug_render",
     "dep:ignit_ecs_bridge",
     "dep:ignit_file_manager",
     "dep:kira",
     "dep:log",
     "dep:rayon",
     "dep:wgpu",
+    "dep:winit",
 ]
 
 [target.'cfg(target_os = "ios")'.dependencies]

@@ -242,7 +242,9 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
   `AudioAssets`, and played when ready. `AudioEvent::Play` queues until the
   decode finishes.
 - Buses are Master, Music, Sfx, Ui, Ambient, and Voice; custom buses are created
-  on first use. `AudioDiagnostics` feeds the debug UI.
+  on first use. `AudioDiagnostics` feeds the Audio debug panel (#1600).
+- `AudioDebug` (F11) draws listener axes, emitter spheres, attenuation rings,
+  and distance lines through `AudioDebugLineSegments`.
 - Linux needs ALSA (`libasound2-dev`); Android uses AAudio and needs API 26
   (the CLI default `min_sdk`); iOS activates an `AVAudioSession`.
 - Zones (#1594), occlusion (#1597), Doppler (#1598), and HRTF (#1599) are not
@@ -556,6 +558,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/audio/src/events.rs` | `AudioEvent` and `AudioPlayRequest`. |
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
 | `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
+| `Crates/audio/src/debug.rs` | F11 listener/emitter overlay through `AudioDebugLineSegments`. |
 | `docs/audio/README.md` | Audio architecture, backend decision, platforms, and testing. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |
