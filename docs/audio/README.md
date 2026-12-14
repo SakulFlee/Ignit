@@ -44,7 +44,7 @@ inside `ignit_audio`; gameplay never touches a Kira handle.
 | Mixer buses, master volume, mute, fades | yes |
 | Looping, seek, playback rate, volume | yes |
 | HRTF / binaural rendering | no; tracked in #1599 |
-| Wall occlusion | no; tracked in #1597 |
+| Wall occlusion | yes, with `PhysicsAudioOcclusion` |
 | Doppler pitch shift | yes (opt-in per source) |
 | Room zones and portals | no; tracked in #1594 |
 
@@ -172,6 +172,27 @@ applies:
 `AudioPlayback { state, position, duration }` is written to the emitter entity
 every frame for UI and gameplay.
 
+## Occlusion
+
+Add `PhysicsAudioOcclusion` after the 3D physics module. It casts one ray from
+the listener to every spatial `AudioSource`, excludes the source collider, and
+writes an `AudioOcclusionFactor` component (`1.0` clear, `0.0` blocked). The
+audio system smooths that factor and drives a per-emitter lowpass and volume
+gain.
+
+```text
+App::new()
+    .add_module(PhysicsModule3D::new())
+    .add_module(PhysicsAudioOcclusion::new())
+    .add_module(MyGame)
+    .add_module(AudioModule::new())
+```
+
+`PlaybackSettings` exposes `occlusion` (default on), `occlusion_lowpass`
+(default 800 Hz), and `occlusion_gain` (default 0.35). Without the physics
+module, or without a physics world, the factor stays clear and audio works
+normally. The audio crate never depends on Rapier.
+
 ## Mixer and buses
 
 The built-in buses are `Master`, `Music`, `Sfx`, `Ui`, `Ambient`, and `Voice`.
@@ -258,8 +279,6 @@ the physics overlay's `DebugLineSegments`.
   triggers. The design creates every emitter track with routes to all acoustic
   presets at silence, then crossfades the send volumes and a per-emitter
   lowpass as zones change. Kira cannot add routes after a track is created.
-- **Occlusion (#1597):** a physics line-of-sight provider drives volume and
-  lowpass, without leaking Rapier into `ignit_audio`.
 - **HRTF (#1599):** a custom Kira `Effect` behind `add_built_effect`, with the
   listener-relative direction published through lock-free state.
 - **Streaming:** `AudioAssets` currently decodes whole files. Streaming music

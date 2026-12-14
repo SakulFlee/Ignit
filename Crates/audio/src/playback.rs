@@ -47,6 +47,12 @@ pub struct PlaybackSettings {
     pub speed_of_sound: f32,
     /// Maximum playback-rate multiplier applied by Doppler.
     pub max_doppler_ratio: f32,
+    /// Applies line-of-sight occlusion when a provider publishes a factor.
+    pub occlusion: bool,
+    /// Lowpass cutoff when fully occluded, in hertz.
+    pub occlusion_lowpass: f32,
+    /// Linear volume multiplier when fully occluded.
+    pub occlusion_gain: f32,
 }
 
 impl Default for PlaybackSettings {
@@ -65,6 +71,9 @@ impl Default for PlaybackSettings {
             doppler_strength: 1.0,
             speed_of_sound: 343.0,
             max_doppler_ratio: 2.0,
+            occlusion: true,
+            occlusion_lowpass: 800.0,
+            occlusion_gain: 0.35,
         }
     }
 }
@@ -131,6 +140,13 @@ impl PlaybackSettings {
         self.doppler = doppler;
         self
     }
+
+    /// Enables or disables line-of-sight occlusion.
+    #[must_use]
+    pub fn with_occlusion(mut self, occlusion: bool) -> Self {
+        self.occlusion = occlusion;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -170,5 +186,9 @@ mod tests {
         assert_eq!(settings.speed_of_sound, 343.0);
         assert_eq!(settings.max_doppler_ratio, 2.0);
         assert!(PlaybackSettings::new().with_doppler(true).doppler);
+        assert!(settings.occlusion);
+        assert_eq!(settings.occlusion_lowpass, 800.0);
+        assert_eq!(settings.occlusion_gain, 0.35);
+        assert!(!PlaybackSettings::new().with_occlusion(false).occlusion);
     }
 }

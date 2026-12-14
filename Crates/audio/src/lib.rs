@@ -76,7 +76,9 @@ mod system;
 
 pub use bus::AudioBusId;
 pub use clip::{AudioClipHandle, AudioClipState};
-pub use components::{AudioListener, AudioPlayback, AudioPlaybackState, AudioSource};
+pub use components::{
+    AudioListener, AudioOcclusionFactor, AudioPlayback, AudioPlaybackState, AudioSource,
+};
 pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use events::{AudioEvent, AudioPlayRequest};

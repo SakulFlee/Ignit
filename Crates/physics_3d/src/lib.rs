@@ -27,6 +27,7 @@
 //! [`Velocity3D`]: crate::components::Velocity3D
 //! [`PhysicsPose3DComponent`]: crate::components::PhysicsPose3DComponent
 
+pub mod audio_occlusion;
 pub mod components;
 pub mod convert;
 pub mod debug;
@@ -35,6 +36,7 @@ pub mod module;
 pub mod queries;
 pub mod world;
 
+pub use audio_occlusion::PhysicsAudioOcclusion;
 pub use components::{
     AutoStep3D, CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D,
     CombineRule3D, JumpRequest3D, KinematicTarget3D, PhysicsMaterial3D, PhysicsPose3DComponent,

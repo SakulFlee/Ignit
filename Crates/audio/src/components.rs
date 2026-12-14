@@ -73,6 +73,19 @@ impl AudioSource {
     }
 }
 
+/// Line-of-sight factor written by a physics occlusion provider.
+///
+/// `1.0` means clear line of sight and `0.0` means fully blocked. The audio
+/// system smooths the value before applying volume and lowpass changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioOcclusionFactor(pub f32);
+
+impl Default for AudioOcclusionFactor {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 /// Coarse playback state exposed to gameplay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AudioPlaybackState {
@@ -99,6 +112,11 @@ pub struct AudioPlayback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occlusion_defaults_to_clear() {
+        assert_eq!(AudioOcclusionFactor::default().0, 1.0);
+    }
 
     #[test]
     fn source_defaults_are_looping_sfx() {

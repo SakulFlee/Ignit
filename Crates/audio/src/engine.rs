@@ -8,7 +8,7 @@ use ignit_ecs::Entity;
 use kira::{
     AudioManager, AudioManagerSettings, Decibels, Easing, Mapping, PlaybackRate, Tween, Value,
     backend::DefaultBackend,
-    effect::filter::{FilterBuilder, FilterMode},
+    effect::filter::{FilterBuilder, FilterHandle, FilterMode},
     listener::ListenerHandle,
     sound::{
         EndPosition, PlaybackPosition, PlaybackState, Region,
@@ -41,6 +41,8 @@ struct SpatialVoice {
     duration: f64,
     base_rate: f32,
     doppler_rate: f32,
+    occlusion_filter: Option<FilterHandle>,
+    occlusion_visibility: f32,
 }
 
 struct SpatialOneShot {
@@ -295,6 +297,7 @@ impl AudioEngine {
         source: &AudioSource,
         position: Option<Point3<f32>>,
         assets: &AudioAssets,
+        occlusion: f32,
         delta_seconds: f32,
     ) -> AudioPlayback {
         self.source_entities.insert(entity);
@@ -334,6 +337,7 @@ impl AudioEngine {
                     self.listener_velocity,
                     delta_seconds,
                 );
+                apply_occlusion(voice, occlusion, &source.settings, delta_seconds);
                 return playback_snapshot(&voice.sound, voice.duration);
             }
 
@@ -341,15 +345,15 @@ impl AudioEngine {
                 return AudioPlayback::default();
             };
 
-            let mut track = match self.create_spatial_track(&source.bus, position, &source.settings)
-            {
-                Ok(track) => track,
-                Err(error) => {
-                    self.dropped_voices += 1;
-                    log::warn!("Could not create spatial source: {error}");
-                    return AudioPlayback::default();
-                }
-            };
+            let (mut track, occlusion_filter) =
+                match self.create_spatial_track(&source.bus, position, &source.settings) {
+                    Ok(track) => track,
+                    Err(error) => {
+                        self.dropped_voices += 1;
+                        log::warn!("Could not create spatial source: {error}");
+                        return AudioPlayback::default();
+                    }
+                };
             let sound = match track.play(apply_sound_settings(data, &source.settings)) {
                 Ok(sound) => sound,
                 Err(error) => {
@@ -375,6 +379,8 @@ impl AudioEngine {
                     duration,
                     base_rate: source.settings.playback_rate,
                     doppler_rate: 1.0,
+                    occlusion_filter,
+                    occlusion_visibility: 1.0,
                 },
             );
 
@@ -634,7 +640,8 @@ impl AudioEngine {
         if request.settings.spatial
             && let Some(position) = request.position
         {
-            let mut track = self.create_spatial_track(&request.bus, position, &request.settings)?;
+            let (mut track, occlusion_filter) =
+                self.create_spatial_track(&request.bus, position, &request.settings)?;
             let sound = track
                 .play(data)
                 .map_err(|error| AudioError::Playback(error.to_string()))?;
@@ -652,6 +659,8 @@ impl AudioEngine {
                         duration: 0.0,
                         base_rate: request.settings.playback_rate,
                         doppler_rate: 1.0,
+                        occlusion_filter,
+                        occlusion_visibility: 1.0,
                     },
                 );
             } else {
@@ -728,7 +737,7 @@ impl AudioEngine {
         bus: &AudioBusId,
         position: Point3<f32>,
         settings: &PlaybackSettings,
-    ) -> Result<SpatialTrackHandle, AudioError> {
+    ) -> Result<(SpatialTrackHandle, Option<FilterHandle>), AudioError> {
         let Some(listener_id) = self.listener.as_ref().map(ListenerHandle::id) else {
             return Err(AudioError::Device("audio listener is unavailable".into()));
         };
@@ -756,6 +765,14 @@ impl AudioEngine {
                     .mix(1.0),
             );
         }
+        let occlusion_filter = settings.occlusion.then(|| {
+            builder.add_effect(
+                FilterBuilder::new()
+                    .mode(FilterMode::LowPass)
+                    .cutoff(20_000.0)
+                    .mix(1.0),
+            )
+        });
 
         let position = to_glam_point(position);
         if *bus == AudioBusId::Master {
@@ -764,6 +781,7 @@ impl AudioEngine {
             };
             return manager
                 .add_spatial_sub_track(listener_id, position, builder)
+                .map(|track| (track, occlusion_filter))
                 .map_err(|error| AudioError::ResourceLimit(error.to_string()));
         }
 
@@ -774,6 +792,7 @@ impl AudioEngine {
         entry
             .track
             .add_spatial_sub_track(listener_id, position, builder)
+            .map(|track| (track, occlusion_filter))
             .map_err(|error| AudioError::ResourceLimit(error.to_string()))
     }
 
@@ -862,6 +881,43 @@ fn apply_doppler(
     voice
         .sound
         .set_playback_rate(PlaybackRate(rate as f64), Tween::default());
+}
+
+fn apply_occlusion(
+    voice: &mut SpatialVoice,
+    factor: f32,
+    settings: &PlaybackSettings,
+    delta_seconds: f32,
+) {
+    if !settings.occlusion {
+        return;
+    }
+    let Some(filter) = voice.occlusion_filter.as_mut() else {
+        return;
+    };
+    let target = factor.clamp(0.0, 1.0);
+    let alpha = if delta_seconds > 0.0 {
+        (delta_seconds * 6.0).clamp(0.05, 1.0)
+    } else {
+        1.0
+    };
+    voice.occlusion_visibility += (target - voice.occlusion_visibility) * alpha;
+
+    let visibility = voice.occlusion_visibility.clamp(0.0, 1.0);
+    let (cutoff, gain) = occlusion_levels(visibility, settings);
+    filter.set_cutoff(Value::Fixed(cutoff), Tween::default());
+    voice
+        .track
+        .set_volume(amplitude_to_decibels(gain), Tween::default());
+}
+
+fn occlusion_levels(visibility: f32, settings: &PlaybackSettings) -> (f64, f32) {
+    let visibility = visibility.clamp(0.0, 1.0);
+    let lowpass = settings.occlusion_lowpass.max(80.0) as f64;
+    let cutoff = lowpass + (20_000.0 - lowpass) * visibility as f64;
+    let gain = settings.occlusion_gain.clamp(0.0, 1.0)
+        + (1.0 - settings.occlusion_gain.clamp(0.0, 1.0)) * visibility;
+    (cutoff, gain)
 }
 
 fn doppler_ratio(radial_velocity: f32, speed_of_sound: f32, strength: f32, max_ratio: f32) -> f32 {
@@ -1025,6 +1081,17 @@ mod tests {
     }
 
     #[test]
+    fn occlusion_extremes_map_to_lowpass_and_gain() {
+        let settings = crate::PlaybackSettings::new();
+        let (clear_cutoff, clear_gain) = occlusion_levels(1.0, &settings);
+        assert_eq!(clear_cutoff, 20_000.0);
+        assert!((clear_gain - 1.0).abs() < 1e-6);
+        let (blocked_cutoff, blocked_gain) = occlusion_levels(0.0, &settings);
+        assert_eq!(blocked_cutoff, 800.0);
+        assert!((blocked_gain - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
     fn loop_setting_controls_the_loop_region() {
         let data = StaticSoundData {
             sample_rate: 44_100,
@@ -1074,6 +1141,7 @@ mod tests {
             &source,
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
+            1.0,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
@@ -1086,6 +1154,7 @@ mod tests {
             &source,
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
+            1.0,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
@@ -1128,6 +1197,7 @@ mod tests {
             &source,
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
+            1.0,
             0.016,
         );
         std::thread::sleep(std::time::Duration::from_millis(80));
@@ -1136,6 +1206,7 @@ mod tests {
             &source,
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
+            1.0,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
@@ -1154,6 +1225,7 @@ mod tests {
             &source,
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
+            1.0,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
@@ -1195,6 +1267,7 @@ mod tests {
             &source,
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
+            1.0,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
@@ -1206,6 +1279,7 @@ mod tests {
             &source,
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
+            1.0,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);

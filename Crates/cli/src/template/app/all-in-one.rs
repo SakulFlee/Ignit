@@ -27,8 +27,8 @@ use ignit::logging::{error, info};
 use ignit::physics::{CollisionPhase, PhysicsPose3D};
 use ignit::physics_3d::{
     CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, CollisionEvent3D,
-    JumpRequest3D, KinematicTarget3D, PhysicsDebug3D, PhysicsModule3D, RigidBody3D,
-    TeleportRequest3D,
+    JumpRequest3D, KinematicTarget3D, PhysicsAudioOcclusion, PhysicsDebug3D, PhysicsModule3D,
+    RigidBody3D, TeleportRequest3D,
 };
 use ignit::procgeo::scene::SceneBuilder;
 use ignit::procgeo::shapes::{box_, capsule, uv_sphere};
@@ -1205,6 +1205,8 @@ pub fn entrypoint(
         // Installs the Rapier 3D world and its frame system. Registering it
         // before the scene module puts physics ahead of the exhibit driver.
         .add_module(PhysicsModule3D::new())
+        // Raycasts listener-to-emitter line of sight for audio occlusion.
+        .add_module(PhysicsAudioOcclusion::new())
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
