@@ -195,6 +195,13 @@ pub struct SphereInstance {
 #[derive(Debug, Clone, Default)]
 pub struct DebugLineSegments(pub Vec<[f32; 6]>);
 
+/// World-space line vertices published by the audio debugger.
+///
+/// Kept separate from [`DebugLineSegments`] so the physics and audio overlays
+/// can both be enabled without one producer clearing the other's lines.
+#[derive(Debug, Clone, Default)]
+pub struct AudioDebugLineSegments(pub Vec<[f32; 6]>);
+
 // ---------------------------------------------------------------------------
 // DebugRenderer — standalone GPU debug overlay
 // ---------------------------------------------------------------------------
@@ -710,12 +717,16 @@ impl LayerRenderer for DebugRenderOverlay {
         // this module's built-in categories are off, otherwise F9 would draw
         // nothing until the user also found the separate debug overlay key.
         let external = ctx.ecs.get_resource::<DebugLineSegments>();
-        let external_lines: &[[f32; 6]] = external
-            .as_ref()
-            .map(|lines| lines.0.as_slice())
-            .unwrap_or_default();
+        let audio = ctx.ecs.get_resource::<AudioDebugLineSegments>();
+        let mut external_lines = Vec::new();
+        if let Some(lines) = external.as_ref() {
+            external_lines.extend_from_slice(&lines.0);
+        }
+        if let Some(lines) = audio.as_ref() {
+            external_lines.extend_from_slice(&lines.0);
+        }
 
-        if !overlay_should_draw(&settings, external_lines) {
+        if !overlay_should_draw(&settings, &external_lines) {
             return;
         }
 
@@ -755,7 +766,7 @@ impl LayerRenderer for DebugRenderOverlay {
         if settings.weights {
             extra_lines.extend(collect_weight_lines(ctx.ecs, &settings));
         }
-        extra_lines.extend_from_slice(external_lines);
+        extra_lines.extend_from_slice(&external_lines);
 
         let live_corners = settings
             .frustum
