@@ -112,7 +112,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 |------|---------|
 | `Crates/ignit` | Facade crate. Re-exports `twod`, `animation`, `app`, `audio`, `billboard`, `camera`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `editor`, `editor_app`, `file_manager`, `importer`, `physics`, feature-gated `physics_2d`/`physics_3d`, `procgeo`, `renderer`, `resources`, `scene_editor`, `shader_compute`, `shader_preprocessor`, `text`, `touch_ui`, `ui`, `ui_editor`, `ui_render`, `ui_text`, plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
 | `Crates/app` | `App` builder, `Module` trait, `ModuleRuntime`, core/game schedules, realization systems, render layers and overlays. |
-| `Crates/audio` | Audio foundation (`AudioBusId`, `AudioSettings`, `AudioDiagnostics`, `AudioStatus`) plus the Kira/cpal backend behind the `kira` feature. |
+| `Crates/audio` | Audio foundation (`AudioBusId`, `AudioSettings`, `AudioClipHandle`, `AudioEvent`, listener/emitter components, diagnostics) plus the Kira/cpal backend, clip decoding, and spatial tracks behind the `kira` feature. |
 | `Crates/ecs` (`ignit_ecs`) | ECS: world, entities, components, queries, systems, schedules, events. |
 | `Crates/ecs_bridge` | Engine-specific ECS components/resources: camera, model, light, time, input snapshots, GPU resources, and importer state. |
 | `Crates/core` | Caches, logging, MIP helpers, quaternion/projection utilities, `wgpu_util`. |
@@ -222,6 +222,31 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
 - 3D model entities render from `ModelInstances`. `PhysicsSystem3D` writes the selected instance (lowest ULID by default, or `ModelInstanceSelector3D`) and only sets `ModelDirty` when the pose changed.
 - Debug overlays are opt-in: `PhysicsDebug2D` (F8) uses `Renderer2D`; `PhysicsDebug3D` (F9) contributes lines to `DebugModule` through `DebugLineSegments`. `PhysicsDiagnostics2D` and `PhysicsDiagnostics3D` feed the debug UI's Physics sections.
 - Examples: `minimal-2d` is the 2D reference; the all-in-one **Physics** room is the 3D reference. Both are mirrored into the CLI templates.
+
+### Audio
+
+- `ignit_audio` has a foundation layer that always compiles (buses, settings,
+  clips, events, listener/emitter components, diagnostics) and a Kira/cpal
+  backend behind the `kira` feature. The facade `audio` feature is default-on.
+- Kira stays inside the backend. Gameplay uses `AudioSource`, `AudioListener`,
+  `AudioPlayback`, `AudioEvent`, `AudioBusId`, and `AudioSettings`; do not
+  expose Kira handles.
+- `AudioSystem` runs in the game schedule after gameplay and physics. Register
+  `AudioModule` last. The listener is the first enabled `AudioListener`, then
+  the `ActiveCamera` entity, then the origin; pose comes from `Position` and
+  `Rotation`.
+- Spatial sources get a Kira spatial track routed through their bus, with
+  distance attenuation, panning, and an optional lowpass. `PlaybackSettings`
+  controls loop, volume, rate, distances, and spatialization.
+- Clips are path-based (`Audio/Room.ogg`), decoded on the rayon pool, cached in
+  `AudioAssets`, and played when ready. `AudioEvent::Play` queues until the
+  decode finishes.
+- Buses are Master, Music, Sfx, Ui, Ambient, and Voice; custom buses are created
+  on first use. `AudioDiagnostics` feeds the debug UI.
+- Linux needs ALSA (`libasound2-dev`); Android uses AAudio and needs API 26
+  (the CLI default `min_sdk`); iOS activates an `AVAudioSession`.
+- Zones (#1594), occlusion (#1597), Doppler (#1598), and HRTF (#1599) are not
+  implemented yet. `docs/audio/README.md` is the deep dive.
 
 ### Shaders and rendering
 
@@ -474,7 +499,8 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **Examples own their assets.** There is no repository-wide `Assets/` tree; the all-in-one example keeps its scene and models under `Examples/all-in-one/Assets/`.
 - **Physics is opt-in.** Enable `physics2d` and/or `physics3d` on the `ignit` facade. Registering neither backend must keep Rapier out of the build.
 - **Audio is default-on.** The facade `audio` feature compiles Kira/cpal and adds `ignit::audio::AudioModule`; disable default features to build without it. Linux needs ALSA development files (`libasound2-dev`), and a missing output device must stay non-fatal (`AudioStatus::Unavailable`, no-op commands). Android uses cpal’s AAudio backend, so the CLI default Android `min_sdk` is 26; iOS activates an `AVAudioSession` during backend startup.
-- **Kira types stay in `ignit_audio`.** Gameplay uses `AudioBusId`, `AudioSettings`, and `AudioDiagnostics`; do not expose Kira handles through the facade.
+- **Kira types stay in `ignit_audio`.** Gameplay uses `AudioBusId`, `AudioSettings`, `AudioClipHandle`, `AudioEvent`, and the audio components; do not expose Kira handles through the facade.
+- **Audio runs after gameplay.** Register `AudioModule` last; spatial sources read `Position`/`Rotation` and the game schedule drains `AudioEvent`s once per frame.
 - **Rapier stays in the backends.** Do not expose Rapier types through gameplay or the facade. Use engine components, `PhysicsPose2D/3D`, `QueryFilter`, and entity-returning queries.
 - **World-2D is +Y up.** Screen-space UI is +Y down; use `world_to_screen`/`screen_to_world` rather than flipping axes by hand. 2D physics positions are metres, not pixels.
 - **Physics owns dynamic poses.** Do not write a dynamic body's `Transform2D`/`Position` as gameplay intent; use `TeleportRequest2D/3D`. Requests are consumed on the next physics pass.
@@ -524,9 +550,13 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/editor_app/src/module.rs` | Unified editor chrome, document tabs, shared panels, and centre switching. |
 | `Crates/app/src/systems/realize.rs` | GPU realization for cameras, models, lights, environments. |
 | `Crates/app/src/systems/import.rs` | Import queue polling and entity spawning. |
-| `Crates/audio/src/engine.rs` | Kira manager, named buses, device fallback, and diagnostics. |
+| `Crates/audio/src/engine.rs` | Kira manager, buses, playback, spatial tracks, device fallback, diagnostics. |
+| `Crates/audio/src/assets.rs` | Background clip decoding and the `AudioAssets` cache. |
+| `Crates/audio/src/components.rs` | `AudioListener`, `AudioSource`, and `AudioPlayback`. |
+| `Crates/audio/src/events.rs` | `AudioEvent` and `AudioPlayRequest`. |
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
-| `Crates/audio/src/system.rs` | Applies `AudioSettings` and refreshes `AudioDiagnostics`. |
+| `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
+| `docs/audio/README.md` | Audio architecture, backend decision, platforms, and testing. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |
 | `Crates/ecs/src/query/query.rs` | Query API. |
