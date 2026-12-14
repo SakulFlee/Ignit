@@ -468,11 +468,10 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 }
                 "debug_audio_loop" => {
                     if let Ok(looping) = value.parse::<bool>() {
-                        if let Some(source) = update_source(world, entity, |source| {
+                        update_source(world, entity, |source| {
                             source.settings.looping = looping;
-                        }) {
-                            restart_source(world, entity, source);
-                        }
+                        });
+                        send_event(world, AudioEvent::SetLooping { entity, looping });
                         return true;
                     }
                 }
