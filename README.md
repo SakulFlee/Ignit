@@ -32,6 +32,7 @@ The goal of this project is to bridge well established industry-standard techniq
 | **Screen-Space Reflections** | Polished deferred surfaces reflect on-screen geometry, blended with image-based lighting; an optional planar pass mirrors a floor plane for off-screen reflections |
 | **GLTF 2.0 Support** | Full import capabilities for complex 3D scenes, materials, and animations |
 | **2D & 3D Physics** | Opt-in Rapier backends with ECS components, queries, events, characters, and debug overlays |
+| **Spatial Audio** | Kira/cpal mixer with ECS emitters, listener tracking, distance attenuation, buses, and async clip loading |
 | **Cross-Platform** | Unified rendering across desktop platforms via WGPU abstraction |
 | **Modular Architecture** | Flexible element system with message-based communication |
 | **Modern Shaders** | WGSL-based shaders for cross-platform compatibility |
@@ -113,6 +114,40 @@ ignit = { version = "…", features = ["physics2d"] } # or "physics3d", or both
 
 See [`docs/physics/2d.md`](docs/physics/2d.md) and
 [`docs/physics/3d.md`](docs/physics/3d.md).
+
+### Audio
+
+Audio is enabled by default through the facade's `audio` feature:
+
+```toml
+[dependencies]
+ignit = "…"
+# or, for a headless build without a device:
+# ignit = { version = "…", default-features = false, features = ["gamepad_input", "gamepad_input_poll", "auto_request_redraw"] }
+```
+
+Register `AudioModule` after gameplay and physics:
+
+```text
+App::new()
+    .add_module(MyGame)
+    .add_module(AudioModule::new())
+    .liftoff(event_loop, settings)
+```
+
+- `AudioSource` + `Position` creates a spatial emitter; the listener follows an
+  `AudioListener` entity or the `ActiveCamera`.
+- `AudioEvent` plays one-shots and controls pause/resume/stop/seek/volume/rate.
+- The mixer has `Master`, `Music`, `Sfx`, `Ui`, `Ambient`, and `Voice` buses;
+  custom buses are created on first use.
+- Clips decode on a worker thread and are cached by path. A missing output
+  device is non-fatal.
+
+The all-in-one **R11** room has a looping spatial ambience and an entry chime.
+Linux needs `libasound2-dev` (or `alsa-lib` on NixOS). Android audio uses
+AAudio and requires API 26; iOS activates an `AVAudioSession`.
+
+See [`docs/audio/README.md`](docs/audio/README.md).
 
 `minimal-3d` and `minimal-2d` need no asset files. `all-in-one` ships the scene, the PBR
 helmet, and the animated Fox gallery it uses in `Examples/all-in-one/Assets/`.

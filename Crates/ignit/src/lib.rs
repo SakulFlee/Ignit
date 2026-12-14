@@ -71,6 +71,7 @@
 //! - [Modules and schedules](guide::modules_and_schedules)
 //! - [Rendering and assets](guide::rendering_and_assets)
 //! - [Physics](guide::physics)
+//! - [Audio](guide::audio)
 //! - [UI](guide::ui)
 //! - [Feature flags](guide::feature_flags)
 //!
@@ -107,6 +108,10 @@ pub mod guide {
     /// The opt-in 2D and 3D physics backends.
     #[doc = include_str!("../docs/physics.md")]
     pub mod physics {}
+
+    /// Clips, mixer buses, listener tracking, and spatial emitters.
+    #[doc = include_str!("../docs/audio.md")]
+    pub mod audio {}
 
     /// The retained UI stack, documents, docking, and editors.
     #[doc = include_str!("../docs/ui.md")]
