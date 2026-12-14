@@ -1,12 +1,13 @@
 use cgmath::{Point3, Quaternion};
 use glam::{Quat, Vec3};
 use hashbrown::HashSet;
-use ignit_ecs::{Commands, ComponentAccess, Events, System, World};
-use ignit_ecs_bridge::{ActiveCamera, DeltaTime, Position, Rotation};
+use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
+use ignit_ecs_bridge::{ActiveCamera, DeltaTime, Position, Rotation, TotalTime};
 
 use crate::{
     AudioAssets, AudioClipState, AudioDiagnostics, AudioEngine, AudioEvent, AudioListener,
-    AudioOcclusionFactor, AudioPlayback, AudioSettings, AudioSource,
+    AudioOcclusionFactor, AudioPlayback, AudioSettings, AudioSource, AudioZone, AudioZoneEvent,
+    AudioZoneEventKind, AudioZoneState, AudioZoneTrigger, AudioZoneTriggerMode, PlaybackSettings,
 };
 
 /// Applies [`AudioSettings`] to the mixer, polls clip loading, processes
@@ -41,9 +42,14 @@ impl AudioSystem {
                 .reads::<AudioListener>()
                 .reads::<AudioOcclusionFactor>()
                 .reads::<AudioSource>()
+                .reads::<AudioZone>()
+                .reads::<AudioZoneTrigger>()
+                .reads::<TotalTime>()
                 .reads::<Position>()
                 .reads::<Rotation>()
                 .writes::<AudioPlayback>()
+                .writes::<AudioZoneState>()
+                .writes::<Events<AudioZoneEvent>>()
                 .writes::<AudioDiagnostics>(),
         }
     }
@@ -72,6 +78,13 @@ impl System for AudioSystem {
             .map_or(0.0, |delta| delta.0 as f32);
         let (position, orientation) = resolve_listener(world);
         engine.set_listener_pose(position, orientation, delta_seconds);
+
+        let total_time = world.get_resource::<TotalTime>().map_or(0.0, |time| time.0);
+        update_zones(
+            world,
+            Point3::new(position.x, position.y, position.z),
+            total_time,
+        );
 
         let Some(mut assets) = world.get_resource_mut::<AudioAssets>() else {
             return;
@@ -136,6 +149,10 @@ fn update_emitters(
     let positions = world.get_component_store::<Position>();
     let sources = world.get_component_store::<AudioSource>();
     let occlusion = world.get_component_store::<AudioOcclusionFactor>();
+    let zones = zone_entries(world);
+    let zone_state = world
+        .get_resource::<AudioZoneState>()
+        .map(|state| state.clone());
     let mut playback = world.get_component_store_mut::<AudioPlayback>();
 
     let mut active = HashSet::new();
@@ -160,9 +177,29 @@ fn update_emitters(
                 .as_ref()
                 .and_then(|store| store.get_component(entity.index))
                 .map_or(1.0, |factor| factor.0);
+            let emitter_zone = position
+                .and_then(|position| pick_zone(&zones, position))
+                .map(|zone| zone.entity);
+            let acoustics = emitter_zone
+                .and_then(|zone| zones.iter().find(|entry| entry.entity == zone))
+                .map(|entry| entry.zone.acoustics);
+            let muffle = muffle_for(
+                zone_state.as_ref().and_then(|state| state.listener_zone),
+                emitter_zone,
+                &zones,
+            );
             snapshots.push((
                 entity,
-                engine.update_emitter(entity, source, position, assets, factor, delta_seconds),
+                engine.update_emitter(
+                    entity,
+                    source,
+                    position,
+                    assets,
+                    factor,
+                    muffle,
+                    acoustics,
+                    delta_seconds,
+                ),
             ));
         }
     }
@@ -177,6 +214,207 @@ fn update_emitters(
                 store.get_mut_store().attach(entity.index, snapshot);
             }
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ZoneEntry {
+    entity: Entity,
+    zone: AudioZone,
+    center: Point3<f32>,
+}
+
+fn zone_entries(world: &World) -> Vec<ZoneEntry> {
+    let Some(zones) = world.get_component_store::<AudioZone>() else {
+        return Vec::new();
+    };
+    let Some(positions) = world.get_component_store::<Position>() else {
+        return Vec::new();
+    };
+    let mut entries: Vec<ZoneEntry> = world
+        .entities()
+        .filter_map(|entity| {
+            let zone = zones.get_component(entity.index)?;
+            if !zone.enabled {
+                return None;
+            }
+            let center = positions.get_component(entity.index)?.0;
+            Some(ZoneEntry {
+                entity,
+                zone: zone.clone(),
+                center,
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.zone
+            .priority
+            .cmp(&a.zone.priority)
+            .then_with(|| zone_volume(&a.zone).total_cmp(&zone_volume(&b.zone)))
+    });
+    entries
+}
+
+fn zone_volume(zone: &AudioZone) -> f32 {
+    match zone.shape {
+        crate::AudioZoneShape::Sphere { radius } => {
+            4.0 / 3.0 * std::f32::consts::PI * radius.max(0.0).powi(3)
+        }
+        crate::AudioZoneShape::Box { half_extents } => {
+            8.0 * half_extents.x.max(0.0) * half_extents.y.max(0.0) * half_extents.z.max(0.0)
+        }
+    }
+}
+
+fn pick_zone(zones: &[ZoneEntry], position: Point3<f32>) -> Option<&ZoneEntry> {
+    zones
+        .iter()
+        .find(|entry| entry.zone.contains(entry.center, position))
+}
+
+fn muffle_for(
+    listener_zone: Option<Entity>,
+    emitter_zone: Option<Entity>,
+    zones: &[ZoneEntry],
+) -> f32 {
+    let Some(listener_entity) = listener_zone else {
+        return emitter_zone
+            .and_then(|zone| zones.iter().find(|entry| entry.entity == zone))
+            .map_or(
+                0.0,
+                |entry| {
+                    if entry.zone.audible_outside { 0.0 } else { 1.0 }
+                },
+            );
+    };
+    if emitter_zone == Some(listener_entity) {
+        return 0.0;
+    }
+    let Some(listener) = zones.iter().find(|entry| entry.entity == listener_entity) else {
+        return 0.0;
+    };
+    if !listener.zone.audible_outside && emitter_zone != Some(listener_entity) {
+        1.0
+    } else {
+        listener.zone.isolation.clamp(0.0, 1.0)
+    }
+}
+
+fn update_zones(world: &World, listener: Point3<f32>, now: f64) {
+    let zones = zone_entries(world);
+    let matching: Vec<Entity> = zones
+        .iter()
+        .filter(|entry| entry.zone.contains(entry.center, listener))
+        .map(|entry| entry.entity)
+        .collect();
+
+    let previous = world
+        .get_resource::<AudioZoneState>()
+        .map(|state| state.listener_zones.clone())
+        .unwrap_or_default();
+
+    let entered: Vec<Entity> = matching
+        .iter()
+        .copied()
+        .filter(|entity| !previous.contains(entity))
+        .collect();
+    let exited: Vec<Entity> = previous
+        .iter()
+        .copied()
+        .filter(|entity| !matching.contains(entity))
+        .collect();
+
+    if (!entered.is_empty() || !exited.is_empty())
+        && let Some(mut events) = world.get_resource_mut::<Events<AudioZoneEvent>>()
+    {
+        for zone in &entered {
+            events.send(AudioZoneEvent {
+                zone: *zone,
+                kind: AudioZoneEventKind::Entered,
+            });
+        }
+        for zone in &exited {
+            events.send(AudioZoneEvent {
+                zone: *zone,
+                kind: AudioZoneEventKind::Exited,
+            });
+        }
+    }
+
+    let triggers: Vec<(Entity, AudioZoneTrigger, Point3<f32>)> = zones
+        .iter()
+        .filter_map(|entry| {
+            let trigger = world
+                .get_component_store::<AudioZoneTrigger>()
+                .and_then(|store| store.get_component(entry.entity.index).cloned())?;
+            Some((entry.entity, trigger, entry.center))
+        })
+        .collect();
+
+    let Some(mut state) = world.get_resource_mut::<AudioZoneState>() else {
+        return;
+    };
+
+    for zone in &entered {
+        let Some((_, trigger, center)) = triggers.iter().find(|(entity, _, _)| entity == zone)
+        else {
+            continue;
+        };
+        match trigger.mode {
+            AudioZoneTriggerMode::Once => {
+                if state.played_once.insert(*zone) {
+                    play_trigger(world, *zone, trigger, *center, false);
+                }
+            }
+            AudioZoneTriggerMode::EveryEnter => {
+                let last = state
+                    .last_trigger
+                    .get(zone)
+                    .copied()
+                    .unwrap_or(f64::NEG_INFINITY);
+                if now - last >= trigger.cooldown.max(0.0) as f64 {
+                    state.last_trigger.insert(*zone, now);
+                    play_trigger(world, *zone, trigger, *center, false);
+                }
+            }
+            AudioZoneTriggerMode::LoopWhileInside => {
+                if state.playing_triggers.insert(*zone) {
+                    play_trigger(world, *zone, trigger, *center, true);
+                }
+            }
+        }
+    }
+
+    for zone in &exited {
+        if state.playing_triggers.remove(zone)
+            && let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>()
+        {
+            events.send(AudioEvent::Stop(*zone));
+        }
+    }
+
+    state.listener_zones = matching;
+    state.listener_zone = state.listener_zones.first().copied();
+}
+
+fn play_trigger(
+    world: &World,
+    zone: Entity,
+    trigger: &AudioZoneTrigger,
+    center: Point3<f32>,
+    looping: bool,
+) {
+    let request = crate::AudioPlayRequest {
+        clip: trigger.clip.clone(),
+        entity: Some(zone),
+        position: Some(center),
+        bus: trigger.bus.clone(),
+        settings: PlaybackSettings::new()
+            .with_volume(trigger.volume)
+            .with_looping(looping),
+    };
+    if let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>() {
+        events.send(AudioEvent::Play(request));
     }
 }
 
@@ -245,6 +483,44 @@ mod tests {
     fn points_convert_without_axis_swaps() {
         let point = Point3::new(1.0, 2.0, 3.0);
         assert_eq!(to_glam_point(point), Vec3::new(1.0, 2.0, 3.0));
+    }
+
+    #[test]
+    fn zones_publish_enter_events_for_the_listener() {
+        let mut world = World::new();
+        let camera = world.spawn_bundle((
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation(Quaternion::new(1.0, 0.0, 0.0, 0.0)),
+        ));
+        world.insert_resource(ActiveCamera(camera));
+        let zone = world.spawn_bundle((
+            crate::AudioZone::new(crate::AudioZoneShape::Sphere { radius: 5.0 }),
+            Position(Point3::new(0.0, 0.0, 0.0)),
+        ));
+
+        world.insert_resource(AudioEngine::disabled());
+        world.insert_resource(AudioSettings::new());
+        world.insert_resource(AudioAssets::new());
+        world.insert_resource(Events::<AudioEvent>::new());
+        world.insert_resource(Events::<crate::AudioZoneEvent>::new());
+        world.insert_resource(crate::AudioZoneState::default());
+        world.insert_resource(AudioDiagnostics::default());
+
+        let mut system = AudioSystem::new();
+        system.run(&world, &mut Commands::new());
+
+        let state = world
+            .get_resource::<crate::AudioZoneState>()
+            .expect("zone state");
+        assert_eq!(state.listener_zone, Some(zone));
+        let events = world
+            .get_resource::<Events<crate::AudioZoneEvent>>()
+            .expect("zone events");
+        assert!(
+            events
+                .read()
+                .any(|event| event.zone == zone && event.kind == crate::AudioZoneEventKind::Entered)
+        );
     }
 
     #[test]

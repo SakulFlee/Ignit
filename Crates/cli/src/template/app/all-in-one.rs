@@ -7,7 +7,10 @@ use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
     sys_camera_controller, sys_ortho_dolly,
 };
-use ignit::audio::{AudioBusId, AudioEvent, AudioPlayRequest, AudioSource, PlaybackSettings};
+use ignit::audio::{
+    AudioBusId, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape, AudioZoneTrigger,
+    AudioZoneTriggerMode, PlaybackSettings,
+};
 use ignit::billboard::{
     Billboard, BillboardMode, BillboardModule, SharedTextAtlas, Text, text_billboard_with_atlas,
 };
@@ -1303,13 +1306,11 @@ impl System for AsyncRoomLabels {
 
 // ── Audio room demo (R11) ─────────────────────────────────────────────
 
-/// Orbits the R11 audio emitter around the room and plays a chime when the
-/// player enters the room.
+/// Orbits the R11 audio emitter and its beacon around the room.
 struct AudioDemo {
     emitter: Entity,
     light: Entity,
     time: f32,
-    inside: bool,
     access: ComponentAccess,
 }
 
@@ -1319,12 +1320,9 @@ impl AudioDemo {
             emitter,
             light,
             time: 0.0,
-            inside: false,
             access: ComponentAccess::new()
                 .writes::<Position>()
-                .reads::<ActiveCamera>()
-                .writes::<LightDirty>()
-                .writes::<Events<AudioEvent>>(),
+                .writes::<LightDirty>(),
         }
     }
 }
@@ -1356,34 +1354,6 @@ impl System for AudioDemo {
         commands.attach_component(&self.emitter, Position(position));
         commands.attach_component(&self.light, Position(position));
         commands.attach_component(&self.light, LightDirty(true));
-
-        let camera = world.get_resource::<ActiveCamera>().map(|camera| camera.0);
-        let camera_position = camera.and_then(|camera| {
-            world
-                .get_component_store::<Position>()
-                .and_then(|store| store.get_component(camera.index).copied())
-        });
-        let inside = camera_position.is_some_and(|position| {
-            let position = position.0;
-            (25.5..34.5).contains(&position.x) && (-4.5..4.5).contains(&position.z)
-        });
-
-        if inside
-            && !self.inside
-            && let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>()
-        {
-            events.send(AudioEvent::Play(
-                AudioPlayRequest::new("Audio/room_enter.wav")
-                    .on_bus(AudioBusId::Sfx)
-                    .at(center)
-                    .with_settings(
-                        PlaybackSettings::new()
-                            .with_volume(0.85)
-                            .with_distances(1.0, 12.0),
-                    ),
-            ));
-        }
-        self.inside = inside;
     }
 }
 
@@ -2017,6 +1987,26 @@ impl Module for ProcgeoSceneModule {
             LightDescriptor::new_point(Vector3::new(0.35, 0.65, 1.0), 18.0),
             Position(Point3::new(30.0, 2.0, 0.0)),
             LightDirty(true),
+        ));
+        ecs.spawn_bundle((
+            AudioZone {
+                shape: AudioZoneShape::Box {
+                    half_extents: Vector3::new(5.0, 5.0, 5.0),
+                },
+                priority: 0,
+                acoustics: AudioZoneAcoustics::Hall,
+                isolation: 0.55,
+                audible_outside: true,
+                enabled: true,
+            },
+            AudioZoneTrigger {
+                clip: "Audio/room_enter.wav".into(),
+                bus: AudioBusId::Sfx,
+                mode: AudioZoneTriggerMode::EveryEnter,
+                volume: 0.85,
+                cooldown: 0.5,
+            },
+            Position(Point3::new(30.0, 5.0, 0.0)),
         ));
 
         let mut systems = vec![

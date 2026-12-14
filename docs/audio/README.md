@@ -265,6 +265,28 @@ Manual checklist:
       running app.
 - [ ] Check master/bus volume changes are reflected in `AudioDiagnostics`.
 
+## Zones and rooms
+
+`AudioZone` marks a sphere or axis-aligned box around an entity's `Position`.
+Each zone selects an acoustics preset (`Outdoor`, `SmallRoom`, `Hall`, `Cave`,
+`Muffled`) and can muffle sources outside it with `isolation` and
+`audible_outside`.
+
+- Emitters inside a zone route to that preset's reverb send. The engine creates
+  every emitter track with silent routes to all presets, then crossfades the
+  active send because Kira cannot add routes after a track is created.
+- The listener's zone is resolved by priority, then volume. Entering or leaving
+  publishes `AudioZoneEvent`.
+- `AudioZoneTrigger` can play a clip on entry (`Once`), on every entry with a
+  cooldown (`EveryEnter`), or loop while inside (`LoopWhileInside`).
+- Sources outside the listener's zone are muffled by `isolation`; set
+  `audible_outside = false` to silence them entirely.
+- Zone rotation is not modelled yet; boxes are axis-aligned. Portals between
+  zones are not implemented.
+
+The all-in-one R11 room is a `Hall` zone with isolation and an `EveryEnter`
+chime trigger.
+
 ## Debug overlay
 
 `AudioDebug` draws the listener axes, emitter spheres, min/max distance rings,
@@ -275,10 +297,6 @@ the physics overlay's `DebugLineSegments`.
 
 ## Future work
 
-- **Zones and rooms (#1594):** per-zone reverb sends, isolation, and enter/exit
-  triggers. The design creates every emitter track with routes to all acoustic
-  presets at silence, then crossfades the send volumes and a per-emitter
-  lowpass as zones change. Kira cannot add routes after a track is created.
 - **HRTF (#1599):** a custom Kira `Effect` behind `add_built_effect`, with the
   listener-relative direction published through lock-free state.
 - **Streaming:** `AudioAssets` currently decodes whole files. Streaming music

@@ -62,6 +62,7 @@ mod events;
 mod playback;
 mod settings;
 mod status;
+mod zones;
 
 #[cfg(feature = "kira")]
 mod assets;
@@ -85,6 +86,10 @@ pub use events::{AudioEvent, AudioPlayRequest};
 pub use playback::{Attenuation, PlaybackSettings};
 pub use settings::AudioSettings;
 pub use status::AudioStatus;
+pub use zones::{
+    AudioZone, AudioZoneAcoustics, AudioZoneEvent, AudioZoneEventKind, AudioZoneShape,
+    AudioZoneState, AudioZoneTrigger, AudioZoneTriggerMode,
+};
 
 #[cfg(feature = "kira")]
 pub use assets::AudioAssets;
