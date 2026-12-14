@@ -247,9 +247,12 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
   and distance lines through `AudioDebugLineSegments`.
 - Doppler is opt-in per source (`PlaybackSettings::doppler`) and updates the
   live `playback_rate` from listener/source radial velocity.
+- `PhysicsAudioOcclusion` (register after `PhysicsModule3D`) raycasts
+  listener-to-emitter line of sight and writes `AudioOcclusionFactor`; the audio
+  system smooths it into a per-emitter lowpass and gain.
 - Linux needs ALSA (`libasound2-dev`); Android uses AAudio and needs API 26
   (the CLI default `min_sdk`); iOS activates an `AVAudioSession`.
-- Zones (#1594), occlusion (#1597), and HRTF (#1599) are not implemented yet. `docs/audio/README.md` is the deep dive.
+- Zones (#1594) and HRTF (#1599) are not implemented yet. `docs/audio/README.md` is the deep dive.
 
 ### Shaders and rendering
 

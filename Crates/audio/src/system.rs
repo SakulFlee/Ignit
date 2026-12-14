@@ -6,7 +6,7 @@ use ignit_ecs_bridge::{ActiveCamera, DeltaTime, Position, Rotation};
 
 use crate::{
     AudioAssets, AudioClipState, AudioDiagnostics, AudioEngine, AudioEvent, AudioListener,
-    AudioPlayback, AudioSettings, AudioSource,
+    AudioOcclusionFactor, AudioPlayback, AudioSettings, AudioSource,
 };
 
 /// Applies [`AudioSettings`] to the mixer, polls clip loading, processes
@@ -39,6 +39,7 @@ impl AudioSystem {
                 .reads::<ActiveCamera>()
                 .reads::<DeltaTime>()
                 .reads::<AudioListener>()
+                .reads::<AudioOcclusionFactor>()
                 .reads::<AudioSource>()
                 .reads::<Position>()
                 .reads::<Rotation>()
@@ -134,6 +135,7 @@ fn update_emitters(
 ) {
     let positions = world.get_component_store::<Position>();
     let sources = world.get_component_store::<AudioSource>();
+    let occlusion = world.get_component_store::<AudioOcclusionFactor>();
     let mut playback = world.get_component_store_mut::<AudioPlayback>();
 
     let mut active = HashSet::new();
@@ -154,9 +156,13 @@ fn update_emitters(
                 .as_ref()
                 .and_then(|store| store.get_component(entity.index))
                 .map(|position| position.0);
+            let factor = occlusion
+                .as_ref()
+                .and_then(|store| store.get_component(entity.index))
+                .map_or(1.0, |factor| factor.0);
             snapshots.push((
                 entity,
-                engine.update_emitter(entity, source, position, assets, delta_seconds),
+                engine.update_emitter(entity, source, position, assets, factor, delta_seconds),
             ));
         }
     }

@@ -3,8 +3,8 @@ use ignit_ecs::{Events, System, World};
 use wgpu::{Device, Queue};
 
 use crate::{
-    AudioAssets, AudioDiagnostics, AudioEngine, AudioEvent, AudioPlayback, AudioSettings,
-    AudioSystem,
+    AudioAssets, AudioDiagnostics, AudioEngine, AudioEvent, AudioOcclusionFactor, AudioPlayback,
+    AudioSettings, AudioSystem,
 };
 
 /// Installs the audio backend, its resources, and the audio system.
@@ -90,7 +90,7 @@ pub(crate) fn install(ecs: &mut World, engine: AudioEngine, settings: AudioSetti
 
     // Register the AudioPlayback store before the first frame so the system
     // can attach snapshots without waiting for an entity to spawn with it.
-    let probe = ecs.spawn_bundle((AudioPlayback::default(),));
+    let probe = ecs.spawn_bundle((AudioPlayback::default(), AudioOcclusionFactor::default()));
     ecs.despawn_entity(&probe);
 }
 

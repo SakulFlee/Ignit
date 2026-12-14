@@ -97,7 +97,8 @@ silent switch.
 
 ## Current limits
 
-- No HRTF, occlusion, or room zones yet; those are tracked as separate issues.
+- No HRTF or room zones yet; those are tracked as separate issues.
 - Doppler is opt-in per source (`PlaybackSettings::with_doppler(true)`).
+- Occlusion needs `PhysicsAudioOcclusion` after the 3D physics module.
 - Music is decoded in memory; streaming from `AssetSource` is not implemented.
 - One primary listener.
