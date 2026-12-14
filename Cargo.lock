@@ -2193,6 +2193,7 @@ dependencies = [
  "ignit-winit",
  "ignit_animation",
  "ignit_app",
+ "ignit_audio",
  "ignit_billboard",
  "ignit_camera",
  "ignit_core",

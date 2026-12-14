@@ -62,6 +62,8 @@ pub enum DebugMessage {
     RemoveModelInstance { entity: Entity, ulid: u128 },
     /// Select the entity the animation panel controls.
     SelectAnimationEntity(Option<Entity>),
+    /// Select the entity the audio panel controls.
+    SelectAudioEntity(Option<Entity>),
     /// Pause or resume one entity's animation.
     SetAnimationPlaying { entity: Entity, playing: bool },
     /// Enable or disable looping for one entity's animation.
@@ -304,6 +306,7 @@ pub enum PanelId {
     Rendering,
     Animation,
     Pipeline,
+    Audio,
 }
 
 impl PanelId {
@@ -316,6 +319,7 @@ impl PanelId {
             Self::Rendering => 3,
             Self::Animation => 4,
             Self::Pipeline => 5,
+            Self::Audio => 6,
         }
     }
 
@@ -328,6 +332,7 @@ impl PanelId {
             3 => Some(Self::Rendering),
             4 => Some(Self::Animation),
             5 => Some(Self::Pipeline),
+            6 => Some(Self::Audio),
             _ => None,
         }
     }
@@ -341,12 +346,13 @@ impl PanelId {
             Self::Rendering => "Rendering",
             Self::Animation => "Animation",
             Self::Pipeline => "Pipeline",
+            Self::Audio => "Audio",
         }
     }
 }
 
 /// Number of registered debug panels.
-pub const PANEL_COUNT: usize = 6;
+pub const PANEL_COUNT: usize = 7;
 
 /// How many characters of a component's `Debug` output to show before
 /// truncating.
@@ -378,6 +384,8 @@ pub struct DebugUiState {
     pub selected: Option<Entity>,
     /// The entity whose animation the Animation panel controls.
     pub animation_entity: Option<Entity>,
+    /// The entity whose audio source the Audio panel controls.
+    pub audio_entity: Option<Entity>,
     /// Entities whose component list is expanded.
     pub expanded: HashSet<Entity>,
     /// Read-only component previews the user expanded to their full text.
@@ -439,7 +447,7 @@ pub struct DebugUiState {
     /// detection.
     next_toggle_was_pressed: bool,
     /// Per-key edge state for the F1–F8 debug shortcuts.
-    shortcut_was_pressed: [bool; 8],
+    shortcut_was_pressed: [bool; 9],
     /// Whether the shortcut help window is open.
     pub help_visible: bool,
     /// Whether a host owns the overlay root's visibility.
@@ -459,6 +467,7 @@ impl DebugUiState {
             active_tab: 0,
             selected: None,
             animation_entity: None,
+            audio_entity: None,
             expanded: HashSet::new(),
             expanded_details: HashSet::new(),
             filter: String::new(),
@@ -475,10 +484,10 @@ impl DebugUiState {
             toggle_key,
             toggle_was_pressed: false,
             next_visible: false,
-            next_panels: [true, false, false, false, false, false],
+            next_panels: [true, false, false, false, false, false, false],
             next_toggle_key: toggle_key,
             next_toggle_was_pressed: false,
-            shortcut_was_pressed: [false; 8],
+            shortcut_was_pressed: [false; 9],
             help_visible: false,
             root_managed: false,
         }
@@ -630,6 +639,10 @@ impl DebugUiState {
             }
             DebugMessage::SelectAnimationEntity(entity) => {
                 self.animation_entity = *entity;
+                self.dirty = true;
+            }
+            DebugMessage::SelectAudioEntity(entity) => {
+                self.audio_entity = *entity;
                 self.dirty = true;
             }
             DebugMessage::ToggleEntity(entity) => {

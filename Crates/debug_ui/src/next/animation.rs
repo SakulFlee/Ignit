@@ -255,7 +255,7 @@ pub(super) fn build() -> UiDocumentNode {
         .child(body)
 }
 
-fn text_style() -> UiStyle {
+pub(super) fn text_style() -> UiStyle {
     UiStyle::default().padding_text(UiTextStyle {
         size: 11.0,
         wrap: ignit_ui::UiTextWrap::Word,
@@ -263,7 +263,7 @@ fn text_style() -> UiStyle {
     })
 }
 
-fn dropdown_style() -> UiStyle {
+pub(super) fn dropdown_style() -> UiStyle {
     UiStyle::default().class("panel").padding_text(UiTextStyle {
         size: 11.0,
         wrap: ignit_ui::UiTextWrap::NoWrap,
@@ -271,7 +271,7 @@ fn dropdown_style() -> UiStyle {
     })
 }
 
-fn note_style() -> UiStyle {
+pub(super) fn note_style() -> UiStyle {
     UiStyle::default().padding_text(UiTextStyle {
         size: 10.0,
         color: UiColor::token("text_muted"),
@@ -280,7 +280,7 @@ fn note_style() -> UiStyle {
     })
 }
 
-fn row_style(visible: bool, selected: bool) -> UiStyle {
+pub(super) fn row_style(visible: bool, selected: bool) -> UiStyle {
     UiStyle::default()
         .radius(4.0)
         .padding_text(UiTextStyle {
@@ -678,7 +678,7 @@ fn parse_index(action: &str, prefix: &str) -> Option<usize> {
     action.strip_prefix(prefix)?.parse().ok()
 }
 
-fn set_row_style(world: &mut World, id: &str, visible: bool, selected: bool) {
+pub(super) fn set_row_style(world: &mut World, id: &str, visible: bool, selected: bool) {
     let Some(entity) = find(world, id) else {
         return;
     };
@@ -696,7 +696,7 @@ fn set_row_style(world: &mut World, id: &str, visible: bool, selected: bool) {
     }
 }
 
-fn set_toggle(world: &mut World, id: &str, on: bool) {
+pub(super) fn set_toggle(world: &mut World, id: &str, on: bool) {
     let Some(entity) = find(world, id) else {
         return;
     };
@@ -714,7 +714,7 @@ fn set_toggle(world: &mut World, id: &str, on: bool) {
     }
 }
 
-fn set_slider(world: &mut World, id: &str, min: f32, max: f32, value: f32) {
+pub(super) fn set_slider(world: &mut World, id: &str, min: f32, max: f32, value: f32) {
     let Some(entity) = find(world, id) else {
         return;
     };

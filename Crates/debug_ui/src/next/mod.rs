@@ -25,6 +25,7 @@ use winit::keyboard::KeyCode;
 use crate::state::{DebugMessage, DebugUiState, GraphMetric, GraphSeries, PanelId, format_seconds};
 
 mod animation;
+mod audio;
 mod console;
 mod ecs;
 mod pipeline;
@@ -45,13 +46,14 @@ const MOBILE_TOGGLE_ACTION: &str = "debug_next_mobile_toggle";
 ///
 /// Editors that host the panels in their own dock use these IDs to place and
 /// reparent the existing floating windows.
-pub const EDITOR_PANEL_IDS: [&str; 6] = [
+pub const EDITOR_PANEL_IDS: [&str; 7] = [
     PANEL_ID,
     console::WINDOW_ID,
     rendering::WINDOW_ID,
     animation::WINDOW_ID,
     ecs::WINDOW_ID,
     pipeline::WINDOW_ID,
+    audio::WINDOW_ID,
 ];
 /// One slot per selectable series, hidden until it is pinned.
 const GRAPH_SLOTS: usize = ignit_ecs_bridge::TIMING_STAGES.len() + 2;
@@ -171,7 +173,7 @@ impl Module for DebugUiModule {
         };
         if !shared_state {
             let mut state = DebugUiState::new(self.toggle_key);
-            state.panels = [true, false, false, false, false, false];
+            state.panels = [true, false, false, false, false, false, false];
             state.next_toggle_key = self.toggle_key;
             ecs.insert_resource(state);
         }
@@ -316,6 +318,7 @@ impl UiSystem for DebugUiSystem {
                         panel_needs_refresh(&state, dock, PanelId::Animation),
                         panel_needs_refresh(&state, dock, PanelId::Ecs),
                         panel_needs_refresh(&state, dock, PanelId::Pipeline),
+                        panel_needs_refresh(&state, dock, PanelId::Audio),
                     )
                 })
                 .unwrap_or_default()
@@ -338,6 +341,9 @@ impl UiSystem for DebugUiSystem {
         if panels.5 {
             pipeline::refresh(world);
         }
+        if panels.6 {
+            audio::refresh(world);
+        }
     }
 }
 
@@ -348,6 +354,7 @@ fn handle_events(world: &mut World, panel: Entity) {
         .unwrap_or_default();
     for event in events {
         if animation::handle_event(world, &event)
+            || audio::handle_event(world, &event)
             || rendering::handle_event(world, &event)
             || pipeline::handle_event(world, &event)
         {
@@ -459,6 +466,12 @@ fn handle_events(world: &mut World, panel: Entity) {
             UiEvent::Action { action, .. } if action.name == "debug_toggle_animation" => {
                 crate::handle_debug_message_world(
                     DebugMessage::ToggleNextPanel(PanelId::Animation),
+                    world,
+                );
+            }
+            UiEvent::Action { action, .. } if action.name == "debug_toggle_audio" => {
+                crate::handle_debug_message_world(
+                    DebugMessage::ToggleNextPanel(PanelId::Audio),
                     world,
                 );
             }
@@ -574,6 +587,7 @@ fn help_window() -> UiDocumentNode {
         ("F6", "Animation panel"),
         ("F7", "Pipeline panel"),
         ("F8", "This shortcut window"),
+        ("F10", "Audio panel"),
         ("Shift+F1", "Freeze the culling frustum"),
         ("Shift+F2", "Debug render overlay"),
     ]
@@ -872,6 +886,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
         .child(console::build())
         .child(rendering::build(world))
         .child(animation::build())
+        .child(audio::build())
         .child(ecs::build())
         .child(pipeline::build(world))
         .child(help_window());
@@ -1727,6 +1742,7 @@ fn toolbar() -> UiDocumentNode {
             "debug_toggle_animation",
             100.0,
         ),
+        ("debug_toolbar_audio", "Audio", "debug_toggle_audio", 64.0),
         ("debug_toolbar_help", "Keys", "debug_toggle_help", 52.0),
     ] {
         row = row.child(
@@ -2239,6 +2255,7 @@ pub(crate) fn panel_window_id(panel: PanelId) -> &'static str {
         PanelId::Animation => EDITOR_PANEL_IDS[3],
         PanelId::Ecs => EDITOR_PANEL_IDS[4],
         PanelId::Pipeline => EDITOR_PANEL_IDS[5],
+        PanelId::Audio => EDITOR_PANEL_IDS[6],
     }
 }
 
@@ -2274,6 +2291,7 @@ fn panel_for_window(window: &UiId) -> Option<PanelId> {
         PanelId::Animation,
         PanelId::Ecs,
         PanelId::Pipeline,
+        PanelId::Audio,
     ]
     .into_iter()
     .find(|panel| panel_window_id(*panel) == window.as_str())
@@ -2292,6 +2310,7 @@ fn sync_windows(world: &mut World) {
         (PanelId::Animation, animation::WINDOW_ID),
         (PanelId::Ecs, ecs::WINDOW_ID),
         (PanelId::Pipeline, pipeline::WINDOW_ID),
+        (PanelId::Audio, audio::WINDOW_ID),
     ] {
         let open = world
             .get_resource::<DebugUiState>()
@@ -2462,6 +2481,7 @@ mod tests {
             PanelId::Animation,
             PanelId::Ecs,
             PanelId::Pipeline,
+            PanelId::Audio,
         ] {
             assert_eq!(
                 panel_for_window(&UiId::from(panel_window_id(panel))),
@@ -2705,7 +2725,7 @@ mod tests {
             DebugMessage::HideNextPanel(PanelId::Animation),
             &mut world,
         );
-        if let Some(entity) = find(&mut world, pipeline::WINDOW_ID) {
+        if let Some(entity) = find(&world, pipeline::WINDOW_ID) {
             set_panel_open(&mut world, entity, false);
         }
         set_visible(&mut world, root, true);
@@ -3092,7 +3112,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(DebugUiState::new(KeyCode::F1));
         let (root, panel) = build_document(&mut world).expect("document");
-        if let Some(entity) = find(&mut world, pipeline::WINDOW_ID) {
+        if let Some(entity) = find(&world, pipeline::WINDOW_ID) {
             set_panel_open(&mut world, entity, false);
         }
         set_visible(&mut world, root, true);
