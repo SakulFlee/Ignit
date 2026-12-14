@@ -2,7 +2,7 @@ use cgmath::{Point3, Quaternion};
 use glam::{Quat, Vec3};
 use hashbrown::HashSet;
 use ignit_ecs::{Commands, ComponentAccess, Events, System, World};
-use ignit_ecs_bridge::{ActiveCamera, Position, Rotation};
+use ignit_ecs_bridge::{ActiveCamera, DeltaTime, Position, Rotation};
 
 use crate::{
     AudioAssets, AudioClipState, AudioDiagnostics, AudioEngine, AudioEvent, AudioListener,
@@ -37,6 +37,7 @@ impl AudioSystem {
                 .writes::<AudioAssets>()
                 .writes::<Events<AudioEvent>>()
                 .reads::<ActiveCamera>()
+                .reads::<DeltaTime>()
                 .reads::<AudioListener>()
                 .reads::<AudioSource>()
                 .reads::<Position>()
@@ -65,8 +66,11 @@ impl System for AudioSystem {
             engine.apply_settings(&settings);
         }
 
+        let delta_seconds = world
+            .get_resource::<DeltaTime>()
+            .map_or(0.0, |delta| delta.0 as f32);
         let (position, orientation) = resolve_listener(world);
-        engine.set_listener_pose(position, orientation);
+        engine.set_listener_pose(position, orientation, delta_seconds);
 
         let Some(mut assets) = world.get_resource_mut::<AudioAssets>() else {
             return;
@@ -80,7 +84,7 @@ impl System for AudioSystem {
         }
 
         engine.flush_pending(&assets);
-        update_emitters(&mut engine, world, &mut assets);
+        update_emitters(&mut engine, world, &mut assets, delta_seconds);
         engine.tick();
 
         if let Some(mut diagnostics) = world.get_resource_mut::<AudioDiagnostics>() {
@@ -122,7 +126,12 @@ fn resolve_listener(world: &World) -> (Vec3, Quat) {
     (position, orientation)
 }
 
-fn update_emitters(engine: &mut AudioEngine, world: &World, assets: &mut AudioAssets) {
+fn update_emitters(
+    engine: &mut AudioEngine,
+    world: &World,
+    assets: &mut AudioAssets,
+    delta_seconds: f32,
+) {
     let positions = world.get_component_store::<Position>();
     let sources = world.get_component_store::<AudioSource>();
     let mut playback = world.get_component_store_mut::<AudioPlayback>();
@@ -147,7 +156,7 @@ fn update_emitters(engine: &mut AudioEngine, world: &World, assets: &mut AudioAs
                 .map(|position| position.0);
             snapshots.push((
                 entity,
-                engine.update_emitter(entity, source, position, assets),
+                engine.update_emitter(entity, source, position, assets, delta_seconds),
             ));
         }
     }

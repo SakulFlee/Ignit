@@ -97,7 +97,7 @@ silent switch.
 
 ## Current limits
 
-- No HRTF, occlusion, Doppler, or room zones yet; those are tracked as separate
-  issues.
+- No HRTF, occlusion, or room zones yet; those are tracked as separate issues.
+- Doppler is opt-in per source (`PlaybackSettings::with_doppler(true)`).
 - Music is decoded in memory; streaming from `AssetSource` is not implemented.
 - One primary listener.

@@ -45,7 +45,7 @@ inside `ignit_audio`; gameplay never touches a Kira handle.
 | Looping, seek, playback rate, volume | yes |
 | HRTF / binaural rendering | no; tracked in #1599 |
 | Wall occlusion | no; tracked in #1597 |
-| Doppler | no; tracked in #1598 |
+| Doppler pitch shift | yes (opt-in per source) |
 | Room zones and portals | no; tracked in #1594 |
 
 ## Architecture
@@ -165,6 +165,9 @@ applies:
 - Distance attenuation between `min_distance` and `max_distance`.
 - Left/right panning scaled by `spatialization_strength`.
 - An optional distance-driven lowpass (`lowpass = true`).
+- Optional Doppler shift from the listener/source radial velocity
+  (`doppler = true`). `doppler_strength`, `speed_of_sound` (343 m/s), and
+  `max_doppler_ratio` tune it; it is off by default.
 
 `AudioPlayback { state, position, duration }` is written to the emitter entity
 every frame for UI and gameplay.
@@ -257,7 +260,6 @@ the physics overlay's `DebugLineSegments`.
   lowpass as zones change. Kira cannot add routes after a track is created.
 - **Occlusion (#1597):** a physics line-of-sight provider drives volume and
   lowpass, without leaking Rapier into `ignit_audio`.
-- **Doppler (#1598):** radial velocity via `set_playback_rate`.
 - **HRTF (#1599):** a custom Kira `Effect` behind `add_built_effect`, with the
   listener-relative direction published through lock-free state.
 - **Streaming:** `AudioAssets` currently decodes whole files. Streaming music
