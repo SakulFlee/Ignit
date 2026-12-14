@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
-use ignit::app::input::InputButton;
+use ignit::app::input::{InputAxis, InputButton};
 use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
     sys_camera_controller, sys_ortho_dolly,
@@ -19,21 +19,21 @@ use ignit::debug_render::DebugModule;
 use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
     ActiveCamera, CameraDescriptor, CloudSettings, CursorGrabConfig, CursorGrabState, DeltaTime,
-    EnvironmentDescriptorResource, ImportQueueResource, InputSnapshot, LightDescriptor, LightDirty,
-    ModelDescriptor, ModelDirty, ModelInstances, PlanarReflectionSettings, Position, Rotation,
-    SkyClock, VolumetricQuality, VolumetricSettings,
+    EnvironmentDescriptorResource, ImportQueueResource, InputCapture, InputSnapshot,
+    LightDescriptor, LightDirty, ModelDescriptor, ModelDirty, ModelInstances,
+    PlanarReflectionSettings, Position, Rotation, SkyClock, VolumetricQuality, VolumetricSettings,
 };
 use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use ignit::logging;
 use ignit::logging::{error, info};
-use ignit::physics::{CollisionPhase, PhysicsPose3D};
+use ignit::physics::{CollisionPhase, PhysicsPose3D, QueryFilter};
 use ignit::physics_3d::{
     CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, CollisionEvent3D,
     JumpRequest3D, KinematicTarget3D, PhysicsAudioOcclusion, PhysicsDebug3D, PhysicsModule3D,
-    RigidBody3D, TeleportRequest3D,
+    PhysicsWorld3D, RigidBody3D, TeleportRequest3D,
 };
-use ignit::procgeo::scene::SceneBuilder;
+use ignit::procgeo::scene::{SceneBuilder, SceneShape};
 use ignit::procgeo::shapes::{box_, capsule, uv_sphere};
 use ignit::renderer::{AntiAliasing, Camera2DUniform, Renderer2D};
 use ignit::resources::WorldEnvironmentDescriptor;
@@ -395,6 +395,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(ignit::physics_3d::PhysicsWorld3D::new());
         world.insert_resource(DeltaTime(1.0 / 60.0));
+        spawn_scene_colliders(&mut world, &scene);
         let gallery = spawn_physics_gallery(&mut world, &scene);
         (world, gallery)
     }
@@ -515,6 +516,66 @@ mod tests {
             top.y > 2.5,
             "the reset did not rebuild the tower: {}",
             top.y
+        );
+    }
+
+    #[test]
+    fn camera_mode_cycles_third_first_freecam() {
+        assert_eq!(
+            AioCameraMode::ThirdPerson.next(),
+            AioCameraMode::FirstPerson
+        );
+        assert_eq!(AioCameraMode::FirstPerson.next(), AioCameraMode::Freecam);
+        assert_eq!(AioCameraMode::Freecam.next(), AioCameraMode::ThirdPerson);
+    }
+
+    #[test]
+    fn third_person_camera_pulls_in_on_obstruction() {
+        let look = Rotation::identity();
+        let player = Point3::new(0.0, PLAYER_CENTER_Y, 0.0);
+        let open = third_person_camera_position(player, look, THIRD_PERSON_DISTANCE, None);
+        let blocked = third_person_camera_position(player, look, THIRD_PERSON_DISTANCE, Some(1.5));
+        assert!((open - player).magnitude() > (blocked - player).magnitude() + 1.0);
+    }
+
+    #[test]
+    fn gallery_colliders_block_the_player_at_the_hall_end_wall() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld3D::new());
+        world.insert_resource(DeltaTime(1.0 / 60.0));
+        spawn_scene_colliders(&mut world, &scene);
+        let player = spawn_player(&mut world, &scene);
+        if let Some(store) = world.get_component_store_mut::<CharacterController3D>() {
+            let controller = store
+                .get_mut_store()
+                .get_component_mut(player.index)
+                .expect("player controller");
+            controller.desired_velocity = Vector3::new(5.0, 0.0, 0.0);
+        }
+
+        let mut physics = PhysicsSystem3D::new();
+        for _ in 0..600 {
+            let mut commands = Commands::new();
+            physics.run(&world, &mut commands);
+            commands.flush(&mut world).expect("physics flush");
+        }
+
+        let position = world
+            .get_component_store::<Position>()
+            .and_then(|store| store.get_component(player.index).copied())
+            .expect("player position")
+            .0;
+        assert!(
+            (position.y - PLAYER_CENTER_Y).abs() < 0.15,
+            "player left the gallery floor: y={}",
+            position.y
+        );
+        assert!(
+            position.x > 33.0 && position.x < 34.85,
+            "player was not stopped by the hall end wall: x={}",
+            position.x
         );
     }
 
@@ -751,6 +812,334 @@ fn dds_showcase_billboard() -> Billboard {
     .with_mode(BillboardMode::YAxis)
 }
 
+// ── Static level colliders and player ────────────────────────────────
+
+fn is_architecture_label(label: &str) -> bool {
+    is_room_shell(label) || label.starts_with("Hall End ") || label.starts_with("Physics ")
+}
+
+/// Spawns colliders for the gallery floor and every authored/mirrored wall.
+fn spawn_scene_colliders(ecs: &mut World, scene: &SceneBuilder) {
+    for descriptor in &scene.entities {
+        let label = descriptor.label.as_deref().unwrap_or("procgeo");
+        let transform: Transform = descriptor.transform.clone().into();
+        match &descriptor.shape {
+            SceneShape::Plane { size, .. } if label == "Gallery Floor" => {
+                let half_extents = Vector3::new(
+                    size[0] * transform.scale.x.abs() * 0.5,
+                    0.5,
+                    size[1] * transform.scale.z.abs() * 0.5,
+                );
+                let center = Point3::new(
+                    transform.position.x,
+                    transform.position.y - 0.5,
+                    transform.position.z,
+                );
+                spawn_static_collider_rotated(ecs, center, transform.rotation, half_extents, 0.9);
+            }
+            SceneShape::Box { size } if is_architecture_label(label) => {
+                let half_extents = Vector3::new(
+                    size[0] * transform.scale.x.abs() * 0.5,
+                    size[1] * transform.scale.y.abs() * 0.5,
+                    size[2] * transform.scale.z.abs() * 0.5,
+                );
+                let center = Point3::new(
+                    transform.position.x,
+                    transform.position.y,
+                    transform.position.z,
+                );
+                spawn_static_collider_rotated(ecs, center, transform.rotation, half_extents, 0.8);
+                if mirrors_into_second_row(label, transform.position.x) {
+                    let mirrored = Point3::new(
+                        transform.position.x,
+                        transform.position.y,
+                        2.0 * HALLWAY_MIRROR_Z - transform.position.z,
+                    );
+                    spawn_static_collider_rotated(
+                        ecs,
+                        mirrored,
+                        transform.rotation,
+                        half_extents,
+                        0.8,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+const PLAYER_RADIUS: f32 = 0.35;
+const PLAYER_HALF_HEIGHT: f32 = 0.55;
+const PLAYER_CENTER_Y: f32 = PLAYER_HALF_HEIGHT + PLAYER_RADIUS;
+const PLAYER_EYE_OFFSET: f32 = 0.68;
+const THIRD_PERSON_DISTANCE: f32 = 5.0;
+const THIRD_PERSON_TARGET_HEIGHT: f32 = 0.45;
+const PLAYER_SPAWN_X: f32 = 0.0;
+const PLAYER_SPAWN_Z: f32 = HALLWAY_MIRROR_Z;
+
+fn player_controller_config() -> CharacterController3D {
+    CharacterController3D::new()
+        .with_jump_speed(5.0)
+        .with_slopes(50.0, 40.0)
+}
+
+fn spawn_player(ecs: &mut World, scene: &SceneBuilder) -> Entity {
+    let material = scene
+        .materials
+        .get("r3_cyan")
+        .cloned()
+        .unwrap_or_else(|| panic!("scene is missing the r3_cyan material"))
+        .into_material_shader();
+    let pose =
+        PhysicsPose3D::from_position(Point3::new(PLAYER_SPAWN_X, PLAYER_CENTER_Y, PLAYER_SPAWN_Z));
+    let player = spawn_physics_body(
+        ecs,
+        "Player",
+        capsule(PLAYER_RADIUS, PLAYER_HALF_HEIGHT * 2.0, 24, 12),
+        material,
+        transform_from_pose(pose),
+        RigidBody3D::kinematic(),
+        Collider3D::new(ColliderShape3D::capsule(PLAYER_HALF_HEIGHT, PLAYER_RADIUS))
+            .with_friction(0.0),
+    );
+    ecs.attach_bundle(
+        &player,
+        (player_controller_config(), CharacterState3D::default()),
+    )
+    .unwrap();
+    player
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AioCameraMode {
+    ThirdPerson,
+    FirstPerson,
+    Freecam,
+}
+
+impl AioCameraMode {
+    fn next(self) -> Self {
+        match self {
+            Self::ThirdPerson => Self::FirstPerson,
+            Self::FirstPerson => Self::Freecam,
+            Self::Freecam => Self::ThirdPerson,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ThirdPerson => "third person",
+            Self::FirstPerson => "first person",
+            Self::Freecam => "freecam",
+        }
+    }
+}
+
+fn third_person_camera_position(
+    player_center: Point3<f32>,
+    look: Rotation,
+    max_distance: f32,
+    obstruction: Option<f32>,
+) -> Point3<f32> {
+    let target = player_center + Vector3::new(0.0, THIRD_PERSON_TARGET_HEIGHT, 0.0);
+    let (forward, _, _) = look.forward_right_up();
+    let distance = match obstruction {
+        Some(distance) => (distance - 0.2).clamp(0.5, max_distance),
+        None => max_distance,
+    };
+    target - forward * distance
+}
+
+fn horizontal(vector: Vector3<f32>) -> Vector3<f32> {
+    let flat = Vector3::new(vector.x, 0.0, vector.z);
+    if flat.magnitude2() > 1.0e-6 {
+        flat.normalize()
+    } else {
+        Vector3::new(0.0, 0.0, 0.0)
+    }
+}
+
+fn set_camera_pose(world: &World, camera: Entity, position: Point3<f32>, rotation: Rotation) {
+    if let Some(positions) = world.get_component_store_mut::<Position>() {
+        let store = positions.get_mut_store();
+        if let Some(current) = store.get_component_mut(camera.index) {
+            current.0 = position;
+        } else {
+            store.attach(camera.index, Position(position));
+        }
+    }
+    if let Some(rotations) = world.get_component_store_mut::<Rotation>() {
+        let store = rotations.get_mut_store();
+        if let Some(current) = store.get_component_mut(camera.index) {
+            *current = rotation;
+        } else {
+            store.attach(camera.index, rotation);
+        }
+    }
+}
+
+/// Drives the walkable player body and the third/first/free camera.
+struct AioPlayerController {
+    player: Entity,
+    camera: Entity,
+    mode: AioCameraMode,
+    look: Rotation,
+    switch_was_pressed: bool,
+    jump_was_pressed: bool,
+    access: ComponentAccess,
+}
+
+impl AioPlayerController {
+    fn new(player: Entity, camera: Entity, mode: AioCameraMode, look: Rotation) -> Self {
+        Self {
+            player,
+            camera,
+            mode,
+            look,
+            switch_was_pressed: false,
+            jump_was_pressed: false,
+            access: ComponentAccess::new()
+                .reads::<InputSnapshot>()
+                .reads::<InputCapture>()
+                .reads::<CursorGrabState>()
+                .reads::<ActiveCamera>()
+                .reads::<PhysicsWorld3D>()
+                .writes::<Position>()
+                .writes::<Rotation>()
+                .writes::<CharacterController3D>()
+                .writes::<JumpRequest3D>(),
+        }
+    }
+
+    fn set_player_velocity(&self, commands: &mut Commands, velocity: Vector3<f32>) {
+        let mut controller = player_controller_config();
+        controller.desired_velocity = velocity;
+        commands.attach_component(&self.player, controller);
+    }
+}
+
+impl System for AioPlayerController {
+    fn name(&self) -> &str {
+        "aio_player_controller"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, commands: &mut Commands) {
+        let Some(input) = world.get_resource::<InputSnapshot>() else {
+            return;
+        };
+        let camera_active = world
+            .get_resource::<ActiveCamera>()
+            .is_some_and(|active| active.0 == self.camera);
+        if !camera_active {
+            self.set_player_velocity(commands, Vector3::new(0.0, 0.0, 0.0));
+            return;
+        }
+
+        let pressed = |key: KeyCode| {
+            input
+                .0
+                .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
+                .map(|(_, pressed)| pressed)
+                .unwrap_or(false)
+        };
+
+        let switch_pressed = pressed(KeyCode::KeyC);
+        if switch_pressed && !self.switch_was_pressed {
+            self.mode = self.mode.next();
+            info!("Camera mode: {}", self.mode.label());
+            if self.mode != AioCameraMode::Freecam
+                && let Some(rotation) = world
+                    .get_component_store::<Rotation>()
+                    .and_then(|store| store.get_component(self.camera.index).copied())
+            {
+                self.look = rotation;
+            }
+        }
+        self.switch_was_pressed = switch_pressed;
+
+        if self.mode == AioCameraMode::Freecam {
+            self.set_player_velocity(commands, Vector3::new(0.0, 0.0, 0.0));
+            self.jump_was_pressed = pressed(KeyCode::Space);
+            return;
+        }
+
+        let cursor_grabbed = world
+            .get_resource::<CursorGrabState>()
+            .is_some_and(|grab| grab.0);
+        let ui_drag = world
+            .get_resource::<InputCapture>()
+            .is_some_and(|capture| capture.mouse_drag);
+
+        if cursor_grabbed
+            && !ui_drag
+            && let Some((_, delta)) = input.0.delta_state_any(&InputAxis::MouseMovement)
+        {
+            self.look
+                .rotate_pitch_clamped(Rad(delta.x as f32 * 1.5), Rad(1.45));
+            self.look.rotate_yaw(Rad(-(delta.y as f32) * 1.5));
+        }
+
+        let (_, move_vec) = input.0.movement_vector(
+            Some(&InputAxis::GamepadLeftStick),
+            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyW)),
+            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyS)),
+            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyA)),
+            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyD)),
+        );
+        let sprint = pressed(KeyCode::ShiftLeft) || pressed(KeyCode::ShiftRight);
+        let speed = if sprint { 7.5 } else { 4.0 };
+        let (forward, right, _) = self.look.forward_right_up();
+        let velocity = horizontal(forward) * (move_vec.x as f32 * speed)
+            + horizontal(right) * (move_vec.y as f32 * speed);
+        self.set_player_velocity(commands, velocity);
+
+        let jump = pressed(KeyCode::Space);
+        if jump && !self.jump_was_pressed {
+            commands.attach_component(&self.player, JumpRequest3D);
+        }
+        self.jump_was_pressed = jump;
+
+        let player_position = world
+            .get_component_store::<Position>()
+            .and_then(|store| store.get_component(self.player.index).copied())
+            .map_or(
+                Point3::new(PLAYER_SPAWN_X, PLAYER_CENTER_Y, PLAYER_SPAWN_Z),
+                |position| position.0,
+            );
+        let camera_position = match self.mode {
+            AioCameraMode::FirstPerson => {
+                player_position + Vector3::new(0.0, PLAYER_EYE_OFFSET, 0.0)
+            }
+            AioCameraMode::ThirdPerson => {
+                let (forward, _, _) = self.look.forward_right_up();
+                let target = player_position + Vector3::new(0.0, THIRD_PERSON_TARGET_HEIGHT, 0.0);
+                let obstruction = world.get_resource::<PhysicsWorld3D>().and_then(|physics| {
+                    let filter = match physics.handle_for(self.player) {
+                        Some(handle) => QueryFilter::new().excluding(handle).with_sensors(false),
+                        None => QueryFilter::new().with_sensors(false),
+                    };
+                    physics
+                        .cast_ray(target, -forward, THIRD_PERSON_DISTANCE, &filter)
+                        .map(|hit| hit.distance)
+                });
+                third_person_camera_position(
+                    player_position,
+                    self.look,
+                    THIRD_PERSON_DISTANCE,
+                    obstruction,
+                )
+            }
+            AioCameraMode::Freecam => unreachable!(),
+        };
+        set_camera_pose(world, self.camera, camera_position, self.look);
+    }
+}
+
 fn spawn_scene_model(
     ecs: &mut World,
     label: &str,
@@ -799,36 +1188,12 @@ fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGaller
             .into_material_shader()
     };
 
-    // The exhibit is a vitrine: colliders match the visible floor, back and
-    // side walls, and an invisible curb across the open entrance keeps
-    // bouncing props on the room floor instead of falling through the hallway.
+    // The floor, side walls and back wall come from the gallery colliders.
+    // An invisible curb across the open entrance keeps bouncing props inside
+    // the room instead of letting them roll into the hallway.
     spawn_static_collider(
         ecs,
-        Point3::new(PHYSICS_ROOM_X, -0.5, PHYSICS_ROOM_Z),
-        Vector3::new(5.0, 0.5, 5.0),
-        0.9,
-    );
-    spawn_static_collider(
-        ecs,
-        Point3::new(25.0, 5.0, 20.0),
-        Vector3::new(0.05, 5.0, 5.0),
-        0.6,
-    );
-    spawn_static_collider(
-        ecs,
-        Point3::new(35.0, 5.0, 20.0),
-        Vector3::new(0.05, 5.0, 5.0),
-        0.6,
-    );
-    spawn_static_collider(
-        ecs,
-        Point3::new(30.0, 5.0, 25.0),
-        Vector3::new(5.0, 5.0, 0.05),
-        0.6,
-    );
-    spawn_static_collider(
-        ecs,
-        Point3::new(30.0, 0.6, 15.0),
+        Point3::new(PHYSICS_ROOM_X, 0.6, PHYSICS_ROOM_Z - 5.0),
         Vector3::new(5.0, 0.6, 0.05),
         0.6,
     );
@@ -964,11 +1329,27 @@ fn spawn_static_collider(
     half_extents: Vector3<f32>,
     friction: f32,
 ) {
+    spawn_static_collider_rotated(
+        ecs,
+        center,
+        Quaternion::new(1.0, 0.0, 0.0, 0.0),
+        half_extents,
+        friction,
+    );
+}
+
+fn spawn_static_collider_rotated(
+    ecs: &mut World,
+    center: Point3<f32>,
+    rotation: Quaternion<f32>,
+    half_extents: Vector3<f32>,
+    friction: f32,
+) {
     ecs.spawn_bundle((
         RigidBody3D::fixed(),
         Collider3D::new(ColliderShape3D::cuboid(half_extents)).with_friction(friction),
         Position(center),
-        Rotation::identity(),
+        Rotation(rotation),
     ));
 }
 
@@ -1594,8 +1975,25 @@ impl Module for ProcgeoSceneModule {
             std::f32::consts::FRAC_1_SQRT_2,
             0.0,
         );
-        // Start just behind the hallway centre so the centred sign below stays
-        // in front of the camera instead of sharing its near plane.
+        let initial_mode = if IS_MOBILE {
+            AioCameraMode::Freecam
+        } else {
+            AioCameraMode::ThirdPerson
+        };
+        let mut initial_look = Rotation(rot);
+        if initial_mode == AioCameraMode::ThirdPerson {
+            initial_look.rotate_pitch(Rad(-0.16));
+        }
+        let initial_camera_position = if initial_mode == AioCameraMode::ThirdPerson {
+            third_person_camera_position(
+                Point3::new(PLAYER_SPAWN_X, PLAYER_CENTER_Y, PLAYER_SPAWN_Z),
+                initial_look,
+                THIRD_PERSON_DISTANCE,
+                None,
+            )
+        } else {
+            Point3::new(0.0, 7.0, HALLWAY_MIRROR_Z + 2.0)
+        };
         let camera = ecs.spawn_bundle((
             CameraDescriptor {
                 label: "Default".into(),
@@ -1607,8 +2005,8 @@ impl Module for ProcgeoSceneModule {
                 far: 10000.0,
                 global_gamma: 2.2,
             },
-            Position(Point3::new(0.0, 7.0, HALLWAY_MIRROR_Z + 2.0)),
-            Rotation(rot),
+            Position(initial_camera_position),
+            Rotation(initial_look.0),
         ));
         ecs.insert_resource(ActiveCamera(camera));
         ecs.insert_resource(CursorGrabConfig(true));
@@ -1705,6 +2103,8 @@ impl Module for ProcgeoSceneModule {
             }
         }
 
+        spawn_scene_colliders(ecs, &scene);
+
         // Block-compressed DDS showcase. This is the only in-tree consumer of
         // the `.dds` file path; it keeps the desktop BC upload and the mobile
         // fallback observable in the example.
@@ -1749,6 +2149,7 @@ impl Module for ProcgeoSceneModule {
         // render through `ModelInstances`, so the driver below keeps those in
         // sync with the simulated poses.
         let physics_gallery = spawn_physics_gallery(ecs, &scene);
+        let player = spawn_player(ecs, &scene);
 
         // Floating SDF labels for both room rows.
         //
@@ -2013,6 +2414,12 @@ impl Module for ProcgeoSceneModule {
             sys_camera_controller(),
             sys_ortho_dolly(),
             Box::new(CursorToggle::new(true)),
+            Box::new(AioPlayerController::new(
+                player,
+                camera,
+                initial_mode,
+                initial_look,
+            )),
             Box::new(moving_spot),
             Box::new(PhysicsGalleryDriver::new(physics_gallery)),
             Box::new(AudioDemo::new(audio_emitter, audio_light)),

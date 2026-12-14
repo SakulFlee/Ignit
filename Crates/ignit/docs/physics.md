@@ -114,5 +114,5 @@ the debug UI.
 
 - [`docs/physics/2d.md`](https://gitlab.com/ignit-gfx/Ignit/-/blob/main/docs/physics/2d.md)
 - [`docs/physics/3d.md`](https://gitlab.com/ignit-gfx/Ignit/-/blob/main/docs/physics/3d.md)
-- `Examples/minimal-2d` (2D reference) and the all-in-one **Physics** room (3D
-  reference).
+- `Examples/minimal-2d` (2D reference) and `Examples/all-in-one` (walkable 3D
+  gallery plus the **Physics** room).
