@@ -39,6 +39,14 @@ pub struct PlaybackSettings {
     /// Left/right panning strength in `0.0..=1.0`. `0.0` keeps the source
     /// centred.
     pub spatialization_strength: f32,
+    /// Shifts pitch based on the listener/source radial velocity.
+    pub doppler: bool,
+    /// Scales the radial velocity before computing the Doppler ratio.
+    pub doppler_strength: f32,
+    /// Speed of sound in metres per second (343 m/s in air).
+    pub speed_of_sound: f32,
+    /// Maximum playback-rate multiplier applied by Doppler.
+    pub max_doppler_ratio: f32,
 }
 
 impl Default for PlaybackSettings {
@@ -53,6 +61,10 @@ impl Default for PlaybackSettings {
             max_distance: 100.0,
             lowpass: true,
             spatialization_strength: 1.0,
+            doppler: false,
+            doppler_strength: 1.0,
+            speed_of_sound: 343.0,
+            max_doppler_ratio: 2.0,
         }
     }
 }
@@ -112,6 +124,13 @@ impl PlaybackSettings {
         self.spatialization_strength = strength;
         self
     }
+
+    /// Enables or disables Doppler pitch shifting.
+    #[must_use]
+    pub fn with_doppler(mut self, doppler: bool) -> Self {
+        self.doppler = doppler;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -147,5 +166,9 @@ mod tests {
         assert_eq!(settings.max_distance, 20.0);
         assert!(!settings.lowpass);
         assert_eq!(settings.spatialization_strength, 0.5);
+        assert!(!settings.doppler);
+        assert_eq!(settings.speed_of_sound, 343.0);
+        assert_eq!(settings.max_doppler_ratio, 2.0);
+        assert!(PlaybackSettings::new().with_doppler(true).doppler);
     }
 }

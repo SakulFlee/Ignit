@@ -39,6 +39,8 @@ struct SpatialVoice {
     bus: AudioBusId,
     position: Point3<f32>,
     duration: f64,
+    base_rate: f32,
+    doppler_rate: f32,
 }
 
 struct SpatialOneShot {
@@ -72,6 +74,8 @@ pub struct AudioEngine {
     muted: bool,
     applied_master: Option<f32>,
     applied_listener: Option<(Vec3, Quat)>,
+    previous_listener_position: Option<Vec3>,
+    listener_velocity: Vec3,
     dropped_voices: u64,
 }
 
@@ -100,6 +104,8 @@ impl AudioEngine {
             muted: settings.is_muted(),
             applied_master: None,
             applied_listener: None,
+            previous_listener_position: None,
+            listener_velocity: Vec3::ZERO,
             dropped_voices: 0,
         };
 
@@ -160,6 +166,8 @@ impl AudioEngine {
             muted: false,
             applied_master: None,
             applied_listener: None,
+            previous_listener_position: None,
+            listener_velocity: Vec3::ZERO,
             dropped_voices: 0,
         }
     }
@@ -252,7 +260,19 @@ impl AudioEngine {
     }
 
     /// Updates the primary listener pose.
-    pub fn set_listener_pose(&mut self, position: Vec3, orientation: Quat) {
+    pub fn set_listener_pose(&mut self, position: Vec3, orientation: Quat, delta_seconds: f32) {
+        if delta_seconds > 0.0
+            && let Some(previous) = self.previous_listener_position
+        {
+            let velocity = (position - previous) / delta_seconds;
+            self.listener_velocity = if velocity.length() > 1e-4 {
+                velocity
+            } else {
+                Vec3::ZERO
+            };
+        }
+        self.previous_listener_position = Some(position);
+
         let Some(listener) = self.listener.as_mut() else {
             return;
         };
@@ -275,6 +295,7 @@ impl AudioEngine {
         source: &AudioSource,
         position: Option<Point3<f32>>,
         assets: &AudioAssets,
+        delta_seconds: f32,
     ) -> AudioPlayback {
         self.source_entities.insert(entity);
 
@@ -297,12 +318,22 @@ impl AudioEngine {
             }
 
             if let Some(voice) = self.spatial.get_mut(&entity) {
-                if voice.position != position {
+                let previous = voice.position;
+                if previous != position {
                     voice
                         .track
                         .set_position(to_glam_point(position), Tween::default());
                     voice.position = position;
                 }
+                apply_doppler(
+                    voice,
+                    previous,
+                    position,
+                    &source.settings,
+                    self.applied_listener.map(|(position, _)| position),
+                    self.listener_velocity,
+                    delta_seconds,
+                );
                 return playback_snapshot(&voice.sound, voice.duration);
             }
 
@@ -342,6 +373,8 @@ impl AudioEngine {
                     bus: source.bus.clone(),
                     position,
                     duration,
+                    base_rate: source.settings.playback_rate,
+                    doppler_rate: 1.0,
                 },
             );
 
@@ -450,11 +483,16 @@ impl AudioEngine {
                 }
             }
             AudioEvent::SetPlaybackRate { entity, rate, fade } => {
-                if let Some(sound) = self.sound_mut(entity) {
-                    sound.set_playback_rate(
-                        PlaybackRate(rate.clamp(0.01, 8.0) as f64),
+                let rate = rate.clamp(0.01, 8.0);
+                if let Some(voice) = self.spatial.get_mut(&entity) {
+                    voice.base_rate = rate;
+                    let effective = (voice.base_rate * voice.doppler_rate).clamp(0.01, 8.0);
+                    voice.sound.set_playback_rate(
+                        PlaybackRate(effective as f64),
                         tween_from_seconds(fade),
                     );
+                } else if let Some(sound) = self.sound_mut(entity) {
+                    sound.set_playback_rate(PlaybackRate(rate as f64), tween_from_seconds(fade));
                 }
             }
             AudioEvent::SetBusVolume { bus, volume, fade } => {
@@ -612,6 +650,8 @@ impl AudioEngine {
                         bus: request.bus,
                         position,
                         duration: 0.0,
+                        base_rate: request.settings.playback_rate,
+                        doppler_rate: 1.0,
                     },
                 );
             } else {
@@ -778,6 +818,63 @@ fn is_stopped(voice: &Voice) -> bool {
     matches!(voice.handle.state(), PlaybackState::Stopped)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn apply_doppler(
+    voice: &mut SpatialVoice,
+    previous: Point3<f32>,
+    current: Point3<f32>,
+    settings: &PlaybackSettings,
+    listener: Option<Vec3>,
+    listener_velocity: Vec3,
+    delta_seconds: f32,
+) {
+    if !settings.doppler {
+        if (voice.doppler_rate - 1.0).abs() > f32::EPSILON {
+            voice.doppler_rate = 1.0;
+            voice.sound.set_playback_rate(
+                PlaybackRate(voice.base_rate.clamp(0.01, 8.0) as f64),
+                Tween::default(),
+            );
+        }
+        return;
+    }
+    if delta_seconds <= 0.0 {
+        return;
+    }
+    let Some(listener_position) = listener else {
+        return;
+    };
+
+    let current = to_glam_point(current);
+    let previous = to_glam_point(previous);
+    let source_velocity = (current - previous) / delta_seconds;
+    let direction = (current - listener_position).normalize_or_zero();
+    let radial = (source_velocity - listener_velocity).dot(direction);
+    let target = doppler_ratio(
+        radial,
+        settings.speed_of_sound,
+        settings.doppler_strength,
+        settings.max_doppler_ratio,
+    );
+    let alpha = (delta_seconds * 8.0).clamp(0.05, 1.0);
+    voice.doppler_rate += (target - voice.doppler_rate) * alpha;
+    let rate = (voice.base_rate * voice.doppler_rate).clamp(0.01, 8.0);
+    voice
+        .sound
+        .set_playback_rate(PlaybackRate(rate as f64), Tween::default());
+}
+
+fn doppler_ratio(radial_velocity: f32, speed_of_sound: f32, strength: f32, max_ratio: f32) -> f32 {
+    let speed = speed_of_sound.max(1.0);
+    let radial = radial_velocity * strength.clamp(0.0, 10.0);
+    let denominator = speed + radial;
+    let max_ratio = max_ratio.clamp(1.0, 8.0);
+    if denominator <= 1e-3 {
+        return max_ratio;
+    }
+    (speed / denominator).clamp(1.0 / max_ratio, max_ratio)
+}
+
 fn playback_snapshot(sound: &StaticSoundHandle, duration: f64) -> AudioPlayback {
     AudioPlayback {
         state: playback_state(sound.state()),
@@ -919,6 +1016,15 @@ mod tests {
     }
 
     #[test]
+    fn doppler_ratio_moves_in_the_expected_direction() {
+        assert!((doppler_ratio(0.0, 343.0, 1.0, 2.0) - 1.0).abs() < 1e-6);
+        assert!(doppler_ratio(-100.0, 343.0, 1.0, 2.0) > 1.0);
+        assert!(doppler_ratio(100.0, 343.0, 1.0, 2.0) < 1.0);
+        assert_eq!(doppler_ratio(-10_000.0, 343.0, 1.0, 2.0), 2.0);
+        assert_eq!(doppler_ratio(10_000.0, 343.0, 1.0, 2.0), 0.5);
+    }
+
+    #[test]
     fn loop_setting_controls_the_loop_region() {
         let data = StaticSoundData {
             sample_rate: 44_100,
@@ -963,15 +1069,25 @@ mod tests {
         let mut assets = AudioAssets::new();
         assets.insert_loaded_for_test(source.clip.clone(), data);
 
-        let playback =
-            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        let playback = engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            0.016,
+        );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
 
         engine.handle_event(AudioEvent::Stop(entity), &mut assets);
         assert!(engine.spatial.is_empty());
 
-        let playback =
-            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        let playback = engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            0.016,
+        );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
         assert!(engine.spatial.is_empty());
     }
@@ -1007,10 +1123,21 @@ mod tests {
         let mut assets = AudioAssets::new();
         assets.insert_loaded_for_test(source.clip.clone(), data);
 
-        engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            0.016,
+        );
         std::thread::sleep(std::time::Duration::from_millis(80));
-        let playback =
-            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        let playback = engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            0.016,
+        );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
 
         engine.handle_event(
@@ -1022,8 +1149,13 @@ mod tests {
         );
         std::thread::sleep(std::time::Duration::from_millis(80));
         engine.tick();
-        let playback =
-            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        let playback = engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            0.016,
+        );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
     }
 
@@ -1058,14 +1190,24 @@ mod tests {
         let mut assets = AudioAssets::new();
         assets.insert_loaded_for_test(source.clip.clone(), data);
 
-        let playback =
-            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        let playback = engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            0.016,
+        );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
 
         std::thread::sleep(std::time::Duration::from_millis(80));
         engine.tick();
-        let playback =
-            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        let playback = engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            0.016,
+        );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
         assert!(engine.spatial.is_empty());
     }
