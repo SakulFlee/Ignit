@@ -98,7 +98,7 @@ impl System for DebugUiCursorSync {
 
 /// Shows or hides the whole overlay when the configured key is pressed.
 ///
-/// Shortcut handler for the F1–F8 debug keys.
+/// Shortcut handler for the F1–F8 and F10 debug keys.
 ///
 /// Plain debug keys must not fire while Shift/Ctrl/Alt/Super is held; those are
 /// reserved for debug-render shortcuts such as Shift+F1/F2.
@@ -124,7 +124,7 @@ impl System for DebugUiToggleSystem {
     }
 
     fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
-        const SHORTCUTS: [KeyCode; 8] = [
+        const SHORTCUTS: [KeyCode; 9] = [
             KeyCode::F1,
             KeyCode::F2,
             KeyCode::F3,
@@ -133,6 +133,7 @@ impl System for DebugUiToggleSystem {
             KeyCode::F6,
             KeyCode::F7,
             KeyCode::F8,
+            KeyCode::F10,
         ];
 
         let Some(input) = world.get_resource::<InputSnapshot>() else {
@@ -168,7 +169,7 @@ impl System for DebugUiToggleSystem {
 }
 
 fn apply_debug_shortcut(ui: &mut DebugUiState, index: usize) {
-    const PANELS: [Option<PanelId>; 8] = [
+    const PANELS: [Option<PanelId>; 9] = [
         None,
         Some(PanelId::Performance),
         Some(PanelId::Ecs),
@@ -177,6 +178,7 @@ fn apply_debug_shortcut(ui: &mut DebugUiState, index: usize) {
         Some(PanelId::Animation),
         Some(PanelId::Pipeline),
         None,
+        Some(PanelId::Audio),
     ];
 
     if index == 0 {

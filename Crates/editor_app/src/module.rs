@@ -100,7 +100,7 @@ pub struct EditorAppState {
     /// Whether the editor chrome is currently shown.
     pub visible: bool,
     toggle_was_pressed: bool,
-    shortcut_was_pressed: [bool; 6],
+    shortcut_was_pressed: [bool; 7],
     saved_camera: Option<Entity>,
     saved_camera_aspect: Option<f32>,
     debug_docked: bool,
@@ -128,7 +128,7 @@ impl Default for EditorAppState {
             status: "Ready".to_string(),
             visible: true,
             toggle_was_pressed: false,
-            shortcut_was_pressed: [false; 6],
+            shortcut_was_pressed: [false; 7],
             saved_camera: None,
             saved_camera_aspect: None,
             debug_docked: false,
@@ -440,15 +440,16 @@ fn adopt_debug_panels(world: &mut World) {
 }
 
 fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState) {
-    const KEYS: [KeyCode; 6] = [
+    const KEYS: [KeyCode; 7] = [
         KeyCode::F2,
         KeyCode::F3,
         KeyCode::F4,
         KeyCode::F5,
         KeyCode::F6,
         KeyCode::F7,
+        KeyCode::F10,
     ];
-    let pressed: [bool; 6] = {
+    let pressed: [bool; 7] = {
         let Some(input) = world.get_resource::<InputSnapshot>() else {
             return;
         };
@@ -504,6 +505,7 @@ fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
         3 => Some(PanelId::Animation),
         4 => Some(PanelId::Ecs),
         5 => Some(PanelId::Pipeline),
+        6 => Some(PanelId::Audio),
         _ => None,
     }
 }
@@ -812,6 +814,7 @@ fn editor_menus() -> Vec<UiMenu> {
                         UiMenuItem::action("Animation", "view.animation").shortcut("F5"),
                         UiMenuItem::action("ECS", "view.ecs").shortcut("F6"),
                         UiMenuItem::action("Pipeline", "view.pipeline").shortcut("F7"),
+                        UiMenuItem::action("Audio", "view.audio").shortcut("F10"),
                     ],
                 ),
             ],
@@ -979,8 +982,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             &[
                 ("F1", "Show or hide the editor"),
                 (
-                    "F2 – F7",
-                    "Toggle the Performance, Console, Rendering, Animation, ECS and Pipeline panels",
+                    "F2 – F7, F10",
+                    "Toggle the Performance, Console, Rendering, Animation, ECS, Pipeline and Audio panels",
                 ),
                 ("Ctrl+S", "Save the active document"),
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
@@ -1000,7 +1003,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Engine", "Ignit — a cross-platform real-time 3D engine"),
                 ("Editor", "Unified scene and UI editor"),
                 ("Docs", "See docs/editor/README.md"),
-                ("Panels", "View → Debug Panels, or press F2 – F7"),
+                ("Panels", "View → Debug Panels, or press F2 – F7 or F10"),
             ],
         ));
     root.view = Some(UiView {
@@ -1302,6 +1305,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.animation" => toggle_debug_panel(world, state, 3),
         "view.ecs" => toggle_debug_panel(world, state, 4),
         "view.pipeline" => toggle_debug_panel(world, state, 5),
+        "view.audio" => toggle_debug_panel(world, state, 6),
         "editor.help.shortcuts" => open_help(world, state, HELP_SHORTCUTS),
         "editor.help.about" => open_help(world, state, HELP_ABOUT),
         _ => {}

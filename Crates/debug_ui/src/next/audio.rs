@@ -1,0 +1,736 @@
+//! Audio debug panel.
+//!
+//! Lists retained `AudioSource` entities and edits their playback through
+//! `AudioEvent`s. Mixer and backend diagnostics are read-only except for the
+//! master and bus volume sliders.
+
+use ignit_audio::{
+    AudioBusId, AudioDiagnostics, AudioEvent, AudioPlayRequest, AudioPlayback, AudioPlaybackState,
+    AudioSettings, AudioSource,
+};
+use ignit_ecs::{Entity, Events, World};
+use ignit_ecs_bridge::Position;
+use ignit_ui::{UiAction, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiWidget, UiWidgetSpec};
+
+use crate::state::{DebugMessage, DebugUiState, PanelId};
+
+use super::animation::{
+    dropdown_style, note_style, row_style, set_row_style, set_slider, set_toggle, text_style,
+};
+
+pub(super) const WINDOW_ID: &str = "debug_audio_window";
+const ENTITY_PREFIX: &str = "debug_audio_entity_";
+const ROWS: usize = 64;
+const BUS_ROWS: [AudioBusId; 5] = [
+    AudioBusId::Music,
+    AudioBusId::Sfx,
+    AudioBusId::Ui,
+    AudioBusId::Ambient,
+    AudioBusId::Voice,
+];
+const ALL_BUSES: [AudioBusId; 6] = [
+    AudioBusId::Master,
+    AudioBusId::Music,
+    AudioBusId::Sfx,
+    AudioBusId::Ui,
+    AudioBusId::Ambient,
+    AudioBusId::Voice,
+];
+
+pub(super) fn build() -> UiDocumentNode {
+    let mut left = UiDocumentNode::new("debug_audio_entities").layout(
+        UiLayout::column()
+            .width(200.0)
+            .height_full()
+            .gap(2.0)
+            .shrink(0.0),
+    );
+    left = left.scroll();
+    for index in 0..ROWS {
+        left = left.child(
+            UiDocumentNode::new(format!("{ENTITY_PREFIX}{index}"))
+                .layout(UiLayout::default().width_full().height(20.0).shrink(0.0))
+                .widget(UiWidgetSpec::Button {
+                    label: String::new(),
+                })
+                .action(UiAction::new(format!("{ENTITY_PREFIX}{index}")))
+                .focusable()
+                .style(row_style(false, false)),
+        );
+    }
+
+    let mut buses =
+        UiDocumentNode::new("debug_audio_buses").layout(UiLayout::column().width_full().gap(2.0));
+    buses = buses.child(
+        UiDocumentNode::new("debug_audio_master_label")
+            .text("Master")
+            .style(text_style()),
+    );
+    buses = buses.child(
+        UiDocumentNode::new("debug_audio_master")
+            .layout(UiLayout::default().width_full().height(20.0))
+            .widget(UiWidgetSpec::Slider {
+                value: 1.0,
+                min: 0.0,
+                max: 1.0,
+            })
+            .focusable(),
+    );
+    for bus in BUS_ROWS {
+        let id = bus.name();
+        buses = buses
+            .child(
+                UiDocumentNode::new(format!("debug_audio_bus_label_{id}"))
+                    .text(bus_label(&bus))
+                    .style(text_style()),
+            )
+            .child(
+                UiDocumentNode::new(format!("debug_audio_bus_{id}"))
+                    .layout(UiLayout::default().width_full().height(20.0))
+                    .widget(UiWidgetSpec::Slider {
+                        value: 1.0,
+                        min: 0.0,
+                        max: 1.0,
+                    })
+                    .focusable(),
+            );
+    }
+
+    let right = UiDocumentNode::new("debug_audio_right")
+        .layout(UiLayout {
+            flex_grow: 1.0,
+            min_width: UiDimension::Length(0.0),
+            ..UiLayout::column().height_full().gap(4.0)
+        })
+        .child(
+            UiDocumentNode::new("debug_audio_selected")
+                .text("No audio source")
+                .style(text_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_buttons")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(24.0)
+                        .gap(8.0)
+                        .shrink(0.0),
+                )
+                .child(
+                    UiDocumentNode::new("debug_audio_play")
+                        .layout(UiLayout::row().size(70.0, 22.0))
+                        .widget(UiWidgetSpec::Button {
+                            label: "Play".into(),
+                        })
+                        .action(UiAction::new("debug_audio_play"))
+                        .focusable()
+                        .style(ignit_ui::UiStyle::default().class("panel"))
+                        .child(UiDocumentNode::new("debug_audio_play_label").text("Play")),
+                )
+                .child(
+                    UiDocumentNode::new("debug_audio_stop")
+                        .layout(UiLayout::row().size(60.0, 22.0))
+                        .widget(UiWidgetSpec::Button {
+                            label: "Stop".into(),
+                        })
+                        .action(UiAction::new("debug_audio_stop"))
+                        .focusable()
+                        .style(ignit_ui::UiStyle::default().class("panel"))
+                        .child(UiDocumentNode::new("debug_audio_stop_label").text("Stop")),
+                ),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_volume_label")
+                .text("Volume 1.00")
+                .style(text_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_volume")
+                .layout(UiLayout::default().width_full().height(20.0))
+                .widget(UiWidgetSpec::Slider {
+                    value: 1.0,
+                    min: 0.0,
+                    max: 1.0,
+                })
+                .focusable(),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_seek_label")
+                .text("Time 0.00s")
+                .style(text_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_seek")
+                .layout(UiLayout::default().width_full().height(20.0))
+                .widget(UiWidgetSpec::Slider {
+                    value: 0.0,
+                    min: 0.0,
+                    max: 1.0,
+                })
+                .focusable(),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_rate_label")
+                .text("Rate 1.00")
+                .style(text_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_rate")
+                .layout(UiLayout::default().width_full().height(20.0))
+                .widget(UiWidgetSpec::Slider {
+                    value: 1.0,
+                    min: 0.1,
+                    max: 4.0,
+                })
+                .focusable(),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_toggles")
+                .layout(UiLayout::row().height(24.0).gap(12.0))
+                .child(UiDocumentNode::new("debug_audio_loop_label").text("Loop"))
+                .child(
+                    UiDocumentNode::new("debug_audio_loop")
+                        .layout(UiLayout::default().size(40.0, 22.0))
+                        .widget(UiWidgetSpec::Toggle { on: false }),
+                )
+                .child(UiDocumentNode::new("debug_audio_spatial_label").text("Spatial"))
+                .child(
+                    UiDocumentNode::new("debug_audio_spatial")
+                        .layout(UiLayout::default().size(40.0, 22.0))
+                        .widget(UiWidgetSpec::Toggle { on: true }),
+                ),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_bus_label")
+                .text("Source bus")
+                .style(text_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_bus")
+                .layout(UiLayout::default().width_full().height(24.0))
+                .widget(UiWidgetSpec::Dropdown {
+                    options: ALL_BUSES.iter().map(bus_label).collect(),
+                    selected: 0,
+                    open: false,
+                })
+                .focusable()
+                .style(dropdown_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_mixer_heading")
+                .text("Mixer")
+                .style(note_style()),
+        )
+        .child(buses)
+        .child(
+            UiDocumentNode::new("debug_audio_status")
+                .text("Audio backend: unknown")
+                .style(note_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_voices")
+                .text("")
+                .style(note_style()),
+        )
+        .child(
+            UiDocumentNode::new("debug_audio_clips")
+                .text("")
+                .style(note_style()),
+        )
+        .scroll();
+
+    let body = UiDocumentNode::new("debug_audio_body")
+        .layout(
+            UiLayout::row()
+                .absolute()
+                .inset(ignit_ui::UiEdges {
+                    left: UiDimension::Length(8.0),
+                    right: UiDimension::Length(8.0),
+                    top: UiDimension::Length(34.0),
+                    bottom: UiDimension::Length(8.0),
+                })
+                .gap(8.0),
+        )
+        .child(left)
+        .child(right)
+        .child(
+            UiDocumentNode::new("debug_audio_empty")
+                .layout(
+                    UiLayout::default()
+                        .width_full()
+                        .height(24.0)
+                        .absolute()
+                        .inset(ignit_ui::UiEdges {
+                            left: UiDimension::Length(12.0),
+                            right: UiDimension::Length(12.0),
+                            top: UiDimension::Length(8.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .text("No audio sources in this scene")
+                .style(note_style()),
+        );
+
+    UiDocumentNode::new(WINDOW_ID)
+        .layout(
+            UiLayout::column()
+                .width(480.0)
+                .height(470.0)
+                .absolute()
+                .inset(ignit_ui::UiEdges {
+                    left: UiDimension::Length(560.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(180.0),
+                    bottom: UiDimension::Auto,
+                }),
+        )
+        .widget(UiWidgetSpec::FloatingWindow {
+            title: "Audio".into(),
+            open: true,
+        })
+        .style(ignit_ui::UiStyle::default().class("panel"))
+        .child(body)
+}
+
+pub(super) fn refresh(world: &mut World) {
+    let entities = audio_entities(world);
+    let empty = entities.is_empty();
+    if let Some(entity) = super::find(world, "debug_audio_entities") {
+        super::set_visible(world, entity, !empty);
+    }
+    if let Some(entity) = super::find(world, "debug_audio_right") {
+        super::set_visible(world, entity, !empty);
+    }
+    if let Some(entity) = super::find(world, "debug_audio_empty") {
+        super::set_visible(world, entity, empty);
+    }
+    let open = world
+        .get_resource::<DebugUiState>()
+        .is_some_and(|state| state.is_next_panel_visible(PanelId::Audio));
+    if let Some(entity) = super::find(world, WINDOW_ID) {
+        super::set_panel_open(world, entity, open);
+    }
+
+    let selected = selected_entity(world, &entities);
+    for index in 0..ROWS {
+        let id = format!("{ENTITY_PREFIX}{index}");
+        if let Some(entity) = entities.get(index) {
+            let label = crate::panels::entity_label(world, entity)
+                .unwrap_or_else(|| format!("Entity #{}", entity.index));
+            let clip = source_for(world, *entity)
+                .map(|source| source.clip.path().to_string())
+                .unwrap_or_default();
+            super::set_text(world, &id, format!("#{} {label}  {clip}", entity.index));
+            set_row_style(world, &id, true, Some(*entity) == selected);
+        } else {
+            set_row_style(world, &id, false, false);
+        }
+    }
+
+    refresh_diagnostics(world);
+
+    let Some(selected) = selected else {
+        super::set_text(world, "debug_audio_selected", "No audio source".into());
+        return;
+    };
+    let Some(source) = source_for(world, selected) else {
+        return;
+    };
+    let playback = playback_for(world, selected).unwrap_or_default();
+    let duration = playback.duration.max(0.0);
+    let volume = source.settings.volume.clamp(0.0, 1.0);
+    let rate = source.settings.playback_rate.clamp(0.1, 4.0);
+    let state = match playback.state {
+        AudioPlaybackState::Playing => "Playing",
+        AudioPlaybackState::Paused => "Paused",
+        AudioPlaybackState::Stopped => "Stopped",
+    };
+
+    super::set_text(
+        world,
+        "debug_audio_selected",
+        format!("{}  ({state})\n{}", source.clip.path(), source.bus.name()),
+    );
+    super::set_text(
+        world,
+        "debug_audio_play_label",
+        if playback.state == AudioPlaybackState::Playing {
+            "Pause".into()
+        } else {
+            "Play".into()
+        },
+    );
+    set_slider(world, "debug_audio_volume", 0.0, 1.0, volume);
+    super::set_text(
+        world,
+        "debug_audio_volume_label",
+        format!("Volume {volume:.2}"),
+    );
+    set_slider(
+        world,
+        "debug_audio_seek",
+        0.0,
+        duration.max(0.001) as f32,
+        playback.position as f32,
+    );
+    super::set_text(
+        world,
+        "debug_audio_seek_label",
+        format!("Time {:.2}s / {:.2}s", playback.position, duration),
+    );
+    set_slider(world, "debug_audio_rate", 0.1, 4.0, rate);
+    super::set_text(world, "debug_audio_rate_label", format!("Rate {rate:.2}"));
+    set_toggle(world, "debug_audio_loop", source.settings.looping);
+    set_toggle(world, "debug_audio_spatial", source.settings.spatial);
+    if let Some(index) = ALL_BUSES.iter().position(|bus| *bus == source.bus) {
+        set_dropdown(world, "debug_audio_bus", index);
+    }
+}
+
+pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
+    match event {
+        UiEvent::Action { action, .. } if action.name.starts_with(ENTITY_PREFIX) => {
+            if let Some(index) = parse_index(&action.name, ENTITY_PREFIX)
+                && let Some(entity) = audio_entities(world).get(index).copied()
+            {
+                crate::handle_debug_message_world(
+                    DebugMessage::SelectAudioEntity(Some(entity)),
+                    world,
+                );
+                return true;
+            }
+            false
+        }
+        UiEvent::Action { action, .. } if action.name == "debug_audio_play" => {
+            let Some(entity) = selected_entity_any(world) else {
+                return false;
+            };
+            let playback = playback_for(world, entity).unwrap_or_default();
+            match playback.state {
+                AudioPlaybackState::Playing => send_event(world, AudioEvent::Pause(entity)),
+                AudioPlaybackState::Paused => send_event(world, AudioEvent::Resume(entity)),
+                AudioPlaybackState::Stopped => source_for(world, entity).is_some_and(|source| {
+                    send_event(world, AudioEvent::Play(play_request(world, entity, source)))
+                }),
+            }
+        }
+        UiEvent::Action { action, .. } if action.name == "debug_audio_stop" => {
+            if let Some(entity) = selected_entity_any(world) {
+                send_event(world, AudioEvent::Stop(entity));
+                return true;
+            }
+            false
+        }
+        UiEvent::ValueChanged { id, value, .. } => {
+            let Some(entity) = selected_entity_any(world) else {
+                return false;
+            };
+            match id.as_str() {
+                "debug_audio_volume" => {
+                    if let Ok(volume) = value.parse::<f32>() {
+                        let volume = volume.clamp(0.0, 1.0);
+                        update_source(world, entity, |source| {
+                            source.settings.volume = volume;
+                        });
+                        send_event(
+                            world,
+                            AudioEvent::SetVolume {
+                                entity,
+                                volume,
+                                fade: None,
+                            },
+                        );
+                        return true;
+                    }
+                }
+                "debug_audio_rate" => {
+                    if let Ok(rate) = value.parse::<f32>() {
+                        let rate = rate.clamp(0.1, 4.0);
+                        update_source(world, entity, |source| {
+                            source.settings.playback_rate = rate;
+                        });
+                        send_event(
+                            world,
+                            AudioEvent::SetPlaybackRate {
+                                entity,
+                                rate,
+                                fade: None,
+                            },
+                        );
+                        return true;
+                    }
+                }
+                "debug_audio_seek" => {
+                    if let Ok(position) = value.parse::<f64>() {
+                        send_event(world, AudioEvent::Seek { entity, position });
+                        return true;
+                    }
+                }
+                "debug_audio_loop" => {
+                    if let Ok(looping) = value.parse::<bool>() {
+                        if let Some(source) = update_source(world, entity, |source| {
+                            source.settings.looping = looping;
+                        }) {
+                            restart_source(world, entity, source);
+                        }
+                        return true;
+                    }
+                }
+                "debug_audio_spatial" => {
+                    if let Ok(spatial) = value.parse::<bool>() {
+                        if let Some(source) = update_source(world, entity, |source| {
+                            source.settings.spatial = spatial;
+                        }) {
+                            restart_source(world, entity, source);
+                        }
+                        return true;
+                    }
+                }
+                "debug_audio_bus" => {
+                    if let Ok(index) = value.parse::<usize>()
+                        && let Some(bus) = ALL_BUSES.get(index).cloned()
+                    {
+                        if let Some(source) = update_source(world, entity, |source| {
+                            source.bus = bus;
+                        }) {
+                            restart_source(world, entity, source);
+                        }
+                        return true;
+                    }
+                }
+                "debug_audio_master" => {
+                    if let Ok(volume) = value.parse::<f32>()
+                        && let Some(mut settings) = world.get_resource_mut::<AudioSettings>()
+                    {
+                        settings.set_master_volume(volume);
+                        return true;
+                    }
+                }
+                _ if id.as_str().starts_with("debug_audio_bus_") => {
+                    if let Some(bus) = id.as_str().strip_prefix("debug_audio_bus_")
+                        && let Ok(volume) = value.parse::<f32>()
+                    {
+                        let bus = AudioBusId::from_name(bus);
+                        send_event(
+                            world,
+                            AudioEvent::SetBusVolume {
+                                bus,
+                                volume: volume.clamp(0.0, 1.0),
+                                fade: None,
+                            },
+                        );
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn audio_entities(world: &World) -> Vec<Entity> {
+    let Some(store) = world.get_component_store::<AudioSource>() else {
+        return Vec::new();
+    };
+    world
+        .entities()
+        .filter(|entity| store.get_component(entity.index).is_some())
+        .take(ROWS)
+        .collect()
+}
+
+fn selected_entity(world: &World, entities: &[Entity]) -> Option<Entity> {
+    world
+        .get_resource::<DebugUiState>()
+        .and_then(|state| state.audio_entity)
+        .filter(|entity| entities.contains(entity))
+        .or_else(|| entities.first().copied())
+}
+
+fn selected_entity_any(world: &World) -> Option<Entity> {
+    let entities = audio_entities(world);
+    selected_entity(world, &entities)
+}
+
+fn source_for(world: &World, entity: Entity) -> Option<AudioSource> {
+    world
+        .get_component_store::<AudioSource>()
+        .and_then(|store| {
+            store
+                .sparse
+                .get(entity.index)
+                .copied()
+                .flatten()
+                .and_then(|row| store.components.get(row))
+                .cloned()
+        })
+}
+
+fn playback_for(world: &World, entity: Entity) -> Option<AudioPlayback> {
+    world
+        .get_component_store::<AudioPlayback>()
+        .and_then(|store| {
+            store
+                .sparse
+                .get(entity.index)
+                .copied()
+                .flatten()
+                .and_then(|row| store.components.get(row))
+                .copied()
+        })
+}
+
+fn update_source(
+    world: &mut World,
+    entity: Entity,
+    update: impl FnOnce(&mut AudioSource),
+) -> Option<AudioSource> {
+    let store = world.get_component_store_mut::<AudioSource>()?;
+    let source = store.get_mut_store().get_component_mut(entity.index)?;
+    update(source);
+    Some(source.clone())
+}
+
+fn play_request(world: &World, entity: Entity, source: AudioSource) -> AudioPlayRequest {
+    let position = world
+        .get_component_store::<Position>()
+        .and_then(|store| store.get_component(entity.index).copied())
+        .map(|position| position.0);
+    let mut request = AudioPlayRequest::new(source.clip).on_bus(source.bus);
+    request = request.with_settings(source.settings);
+    request.entity = Some(entity);
+    request.position = position;
+    request
+}
+
+fn restart_source(world: &mut World, entity: Entity, source: AudioSource) {
+    send_event(world, AudioEvent::Stop(entity));
+    send_event(world, AudioEvent::Play(play_request(world, entity, source)));
+}
+
+fn send_event(world: &mut World, event: AudioEvent) -> bool {
+    if let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>() {
+        events.send(event);
+        true
+    } else {
+        false
+    }
+}
+
+fn refresh_diagnostics(world: &mut World) {
+    let diagnostics = world
+        .get_resource::<AudioDiagnostics>()
+        .map(|values| (*values).clone());
+    let settings = world
+        .get_resource::<AudioSettings>()
+        .map(|values| (*values).clone());
+    let (status, voices, clips, listener) = match diagnostics {
+        Some(ref diagnostics) => (
+            format!("Audio backend: {}", diagnostics.status),
+            format!(
+                "Voices: {} active, {} dropped",
+                diagnostics.active_voices, diagnostics.dropped_voices
+            ),
+            format!(
+                "Clips: {} loaded, {} failed",
+                diagnostics.loaded_clips, diagnostics.failed_clips
+            ),
+            diagnostics.listener,
+        ),
+        None => (
+            "Audio backend: not installed".to_string(),
+            String::new(),
+            String::new(),
+            false,
+        ),
+    };
+    super::set_text(world, "debug_audio_status", status);
+    super::set_text(world, "debug_audio_voices", voices);
+    super::set_text(world, "debug_audio_clips", clips);
+    super::set_text(
+        world,
+        "debug_audio_master_label",
+        format!(
+            "Master {:.2}{}",
+            settings.as_ref().map_or(1.0, AudioSettings::master_volume),
+            if listener { "" } else { " (no listener)" }
+        ),
+    );
+    set_slider(
+        world,
+        "debug_audio_master",
+        0.0,
+        1.0,
+        settings.as_ref().map_or(1.0, AudioSettings::master_volume),
+    );
+
+    for bus in BUS_ROWS {
+        let id = format!("debug_audio_bus_{}", bus.name());
+        let volume = diagnostics
+            .as_ref()
+            .and_then(|diagnostics| {
+                diagnostics
+                    .bus_volumes
+                    .iter()
+                    .find(|(candidate, _)| *candidate == bus)
+                    .map(|(_, volume)| *volume)
+            })
+            .unwrap_or(1.0);
+        set_slider(world, &id, 0.0, 1.0, volume);
+        super::set_text(
+            world,
+            &format!("debug_audio_bus_label_{}", bus.name()),
+            format!("{} {volume:.2}", bus_label(&bus)),
+        );
+    }
+}
+
+fn set_dropdown(world: &mut World, id: &str, selected: usize) {
+    if let Some(entity) = super::find(world, id)
+        && let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::Dropdown {
+            selected: current, ..
+        } = &mut widget.spec
+    {
+        *current = selected;
+    }
+}
+
+fn bus_label(bus: &AudioBusId) -> String {
+    match bus {
+        AudioBusId::Master => "Master".to_string(),
+        AudioBusId::Music => "Music".to_string(),
+        AudioBusId::Sfx => "Sfx".to_string(),
+        AudioBusId::Ui => "Ui".to_string(),
+        AudioBusId::Ambient => "Ambient".to_string(),
+        AudioBusId::Voice => "Voice".to_string(),
+        AudioBusId::Custom(name) => name.to_string(),
+    }
+}
+
+fn parse_index(name: &str, prefix: &str) -> Option<usize> {
+    name.strip_prefix(prefix)?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bus_labels_cover_custom_buses() {
+        assert_eq!(bus_label(&AudioBusId::Sfx), "Sfx");
+        assert_eq!(bus_label(&AudioBusId::custom("dialogue")), "dialogue");
+    }
+
+    #[test]
+    fn parse_index_requires_the_prefix() {
+        assert_eq!(
+            parse_index("debug_audio_entity_12", ENTITY_PREFIX),
+            Some(12)
+        );
+        assert_eq!(parse_index("other_12", ENTITY_PREFIX), None);
+    }
+}
