@@ -250,9 +250,12 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
 - `PhysicsAudioOcclusion` (register after `PhysicsModule3D`) raycasts
   listener-to-emitter line of sight and writes `AudioOcclusionFactor`; the audio
   system smooths it into a per-emitter lowpass and gain.
+- `AudioZone` provides sphere/box rooms with reverb presets, isolation, and
+  `AudioZoneTrigger` entries. Emitter tracks pre-route to every preset send
+  because Kira cannot add routes later.
 - Linux needs ALSA (`libasound2-dev`); Android uses AAudio and needs API 26
   (the CLI default `min_sdk`); iOS activates an `AVAudioSession`.
-- Zones (#1594) and HRTF (#1599) are not implemented yet. `docs/audio/README.md` is the deep dive.
+- HRTF (#1599) is not implemented yet. `docs/audio/README.md` is the deep dive.
 
 ### Shaders and rendering
 

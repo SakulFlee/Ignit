@@ -4,7 +4,7 @@ use wgpu::{Device, Queue};
 
 use crate::{
     AudioAssets, AudioDiagnostics, AudioEngine, AudioEvent, AudioOcclusionFactor, AudioPlayback,
-    AudioSettings, AudioSystem,
+    AudioSettings, AudioSystem, AudioZoneEvent, AudioZoneState,
 };
 
 /// Installs the audio backend, its resources, and the audio system.
@@ -86,6 +86,8 @@ pub(crate) fn install(ecs: &mut World, engine: AudioEngine, settings: AudioSetti
     ecs.insert_resource(settings);
     ecs.insert_resource(AudioAssets::new());
     ecs.insert_resource(Events::<AudioEvent>::new());
+    ecs.insert_resource(Events::<AudioZoneEvent>::new());
+    ecs.insert_resource(AudioZoneState::default());
     ecs.insert_resource(AudioDiagnostics::default());
 
     // Register the AudioPlayback store before the first frame so the system

@@ -6,21 +6,27 @@ use glam::{Quat, Vec3};
 use hashbrown::{HashMap, HashSet};
 use ignit_ecs::Entity;
 use kira::{
-    AudioManager, AudioManagerSettings, Decibels, Easing, Mapping, PlaybackRate, Tween, Value,
+    AudioManager, AudioManagerSettings, Decibels, Easing, Mapping, Mix, PlaybackRate, Tween, Value,
     backend::DefaultBackend,
-    effect::filter::{FilterBuilder, FilterHandle, FilterMode},
+    effect::{
+        filter::{FilterBuilder, FilterHandle, FilterMode},
+        reverb::ReverbBuilder,
+    },
     listener::ListenerHandle,
     sound::{
         EndPosition, PlaybackPosition, PlaybackState, Region,
         static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings},
     },
-    track::{SpatialTrackBuilder, SpatialTrackHandle, TrackBuilder, TrackHandle},
+    track::{
+        SendTrackBuilder, SendTrackHandle, SendTrackId, SpatialTrackBuilder, SpatialTrackHandle,
+        TrackBuilder, TrackHandle,
+    },
 };
 
 use crate::{
     Attenuation, AudioAssets, AudioBusId, AudioClipHandle, AudioClipState, AudioDiagnostics,
     AudioError, AudioEvent, AudioPlayRequest, AudioPlayback, AudioPlaybackState, AudioSettings,
-    AudioSource, AudioStatus, PlaybackSettings,
+    AudioSource, AudioStatus, AudioZoneAcoustics, PlaybackSettings,
 };
 
 struct Bus {
@@ -43,6 +49,7 @@ struct SpatialVoice {
     doppler_rate: f32,
     occlusion_filter: Option<FilterHandle>,
     occlusion_visibility: f32,
+    zone_acoustics: Option<AudioZoneAcoustics>,
 }
 
 struct SpatialOneShot {
@@ -64,6 +71,8 @@ pub struct AudioEngine {
     /// listener from the mixer.
     listener: Option<ListenerHandle>,
     buses: HashMap<AudioBusId, Bus>,
+    zone_sends: HashMap<AudioZoneAcoustics, SendTrackId>,
+    zone_send_handles: Vec<SendTrackHandle>,
     voices: HashMap<Entity, Voice>,
     one_shots: Vec<Voice>,
     spatial: HashMap<Entity, SpatialVoice>,
@@ -94,6 +103,8 @@ impl AudioEngine {
             manager: None,
             listener: None,
             buses: HashMap::new(),
+            zone_sends: HashMap::new(),
+            zone_send_handles: Vec::new(),
             voices: HashMap::new(),
             one_shots: Vec::new(),
             spatial: HashMap::new(),
@@ -122,6 +133,7 @@ impl AudioEngine {
                 engine.manager = Some(manager);
                 engine.status = AudioStatus::Active;
                 engine.apply_master_volume();
+                engine.create_zone_sends();
 
                 for bus in [
                     AudioBusId::Music,
@@ -156,6 +168,8 @@ impl AudioEngine {
             manager: None,
             listener: None,
             buses: HashMap::new(),
+            zone_sends: HashMap::new(),
+            zone_send_handles: Vec::new(),
             voices: HashMap::new(),
             one_shots: Vec::new(),
             spatial: HashMap::new(),
@@ -291,6 +305,7 @@ impl AudioEngine {
     /// The caller is responsible for requesting the clip from
     /// [`AudioAssets`]. Until the decode finishes this returns a stopped
     /// snapshot and the source starts on a later frame.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_emitter(
         &mut self,
         entity: Entity,
@@ -298,6 +313,8 @@ impl AudioEngine {
         position: Option<Point3<f32>>,
         assets: &AudioAssets,
         occlusion: f32,
+        muffle: f32,
+        zone: Option<AudioZoneAcoustics>,
         delta_seconds: f32,
     ) -> AudioPlayback {
         self.source_entities.insert(entity);
@@ -337,7 +354,8 @@ impl AudioEngine {
                     self.listener_velocity,
                     delta_seconds,
                 );
-                apply_occlusion(voice, occlusion, &source.settings, delta_seconds);
+                apply_zone(voice, zone, &self.zone_sends);
+                apply_occlusion(voice, occlusion, muffle, &source.settings, delta_seconds);
                 return playback_snapshot(&voice.sound, voice.duration);
             }
 
@@ -381,8 +399,12 @@ impl AudioEngine {
                     doppler_rate: 1.0,
                     occlusion_filter,
                     occlusion_visibility: 1.0,
+                    zone_acoustics: None,
                 },
             );
+            if let Some(voice) = self.spatial.get_mut(&entity) {
+                apply_zone(voice, zone, &self.zone_sends);
+            }
 
             let voice = self.spatial.get(&entity).expect("just inserted");
             return playback_snapshot(&voice.sound, voice.duration);
@@ -648,6 +670,9 @@ impl AudioEngine {
 
             if let Some(entity) = request.entity {
                 self.stopped_sources.remove(&entity);
+                if let Some(mut previous) = self.spatial.remove(&entity) {
+                    previous.sound.stop(Tween::default());
+                }
                 self.spatial.insert(
                     entity,
                     SpatialVoice {
@@ -661,6 +686,7 @@ impl AudioEngine {
                         doppler_rate: 1.0,
                         occlusion_filter,
                         occlusion_visibility: 1.0,
+                        zone_acoustics: None,
                     },
                 );
             } else {
@@ -732,6 +758,32 @@ impl AudioEngine {
         self.spatial.get_mut(&entity).map(|voice| &mut voice.sound)
     }
 
+    fn create_zone_sends(&mut self) {
+        for preset in AudioZoneAcoustics::ALL {
+            if preset == AudioZoneAcoustics::Outdoor {
+                continue;
+            }
+            let builder = SendTrackBuilder::new().with_effect(
+                ReverbBuilder::new()
+                    .feedback(preset.feedback())
+                    .damping(preset.damping())
+                    .mix(Mix::WET),
+            );
+            let Some(manager) = self.manager.as_mut() else {
+                return;
+            };
+            match manager.add_send_track(builder) {
+                Ok(handle) => {
+                    self.zone_sends.insert(preset, handle.id());
+                    self.zone_send_handles.push(handle);
+                }
+                Err(error) => {
+                    log::warn!("Could not create audio zone send: {error}");
+                }
+            }
+        }
+    }
+
     fn create_spatial_track(
         &mut self,
         bus: &AudioBusId,
@@ -773,6 +825,10 @@ impl AudioEngine {
                     .mix(1.0),
             )
         });
+        let send_ids: Vec<SendTrackId> = self.zone_sends.values().copied().collect();
+        for send in send_ids {
+            builder = builder.with_send(send, Decibels::SILENCE);
+        }
 
         let position = to_glam_point(position);
         if *bus == AudioBusId::Master {
@@ -883,9 +939,31 @@ fn apply_doppler(
         .set_playback_rate(PlaybackRate(rate as f64), Tween::default());
 }
 
+fn apply_zone(
+    voice: &mut SpatialVoice,
+    acoustics: Option<AudioZoneAcoustics>,
+    sends: &HashMap<AudioZoneAcoustics, SendTrackId>,
+) {
+    if voice.zone_acoustics == acoustics {
+        return;
+    }
+    for (preset, send) in sends {
+        let volume = if Some(*preset) == acoustics {
+            preset.wet_volume()
+        } else {
+            0.0
+        };
+        let _ = voice
+            .track
+            .set_send(*send, amplitude_to_decibels(volume), Tween::default());
+    }
+    voice.zone_acoustics = acoustics;
+}
+
 fn apply_occlusion(
     voice: &mut SpatialVoice,
     factor: f32,
+    muffle: f32,
     settings: &PlaybackSettings,
     delta_seconds: f32,
 ) {
@@ -895,7 +973,7 @@ fn apply_occlusion(
     let Some(filter) = voice.occlusion_filter.as_mut() else {
         return;
     };
-    let target = factor.clamp(0.0, 1.0);
+    let target = factor.clamp(0.0, 1.0) * (1.0 - muffle.clamp(0.0, 1.0));
     let alpha = if delta_seconds > 0.0 {
         (delta_seconds * 6.0).clamp(0.05, 1.0)
     } else {
@@ -1142,6 +1220,8 @@ mod tests {
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
             1.0,
+            0.0,
+            None,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
@@ -1155,6 +1235,8 @@ mod tests {
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
             1.0,
+            0.0,
+            None,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
@@ -1198,6 +1280,8 @@ mod tests {
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
             1.0,
+            0.0,
+            None,
             0.016,
         );
         std::thread::sleep(std::time::Duration::from_millis(80));
@@ -1207,6 +1291,8 @@ mod tests {
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
             1.0,
+            0.0,
+            None,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
@@ -1226,6 +1312,8 @@ mod tests {
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
             1.0,
+            0.0,
+            None,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
@@ -1268,6 +1356,8 @@ mod tests {
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
             1.0,
+            0.0,
+            None,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Playing);
@@ -1280,6 +1370,8 @@ mod tests {
             Some(Point3::new(1.0, 0.0, 0.0)),
             &assets,
             1.0,
+            0.0,
+            None,
             0.016,
         );
         assert_eq!(playback.state, AudioPlaybackState::Stopped);
