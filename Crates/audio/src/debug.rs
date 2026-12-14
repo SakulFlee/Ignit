@@ -289,6 +289,7 @@ fn append_zones(world: &World, lines: &mut Vec<[f32; 6]>) {
         return;
     };
     let positions = world.get_component_store::<Position>();
+    let rotations = world.get_component_store::<Rotation>();
     let mut drawn = 0;
     for entity in world.entities() {
         if drawn >= MAX_ZONES {
@@ -307,7 +308,17 @@ fn append_zones(world: &World, lines: &mut Vec<[f32; 6]>) {
         else {
             continue;
         };
-        append_zone(lines, center, zone.shape, zone_color(zone.acoustics));
+        let rotation = rotations
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .map_or(Quaternion::new(1.0, 0.0, 0.0, 0.0), |rotation| rotation.0);
+        append_zone(
+            lines,
+            center,
+            rotation,
+            zone.shape,
+            zone_color(zone.acoustics),
+        );
         drawn += 1;
     }
 }
@@ -315,6 +326,7 @@ fn append_zones(world: &World, lines: &mut Vec<[f32; 6]>) {
 fn append_zone(
     lines: &mut Vec<[f32; 6]>,
     center: Point3<f32>,
+    rotation: Quaternion<f32>,
     shape: AudioZoneShape,
     color: [f32; 3],
 ) {
@@ -335,11 +347,7 @@ fn append_zone(
                 let sx = if index & 1 == 0 { -1.0 } else { 1.0 };
                 let sy = if index & 2 == 0 { -1.0 } else { 1.0 };
                 let sz = if index & 4 == 0 { -1.0 } else { 1.0 };
-                *corner = Point3::new(
-                    center.x + sx * half.x,
-                    center.y + sy * half.y,
-                    center.z + sz * half.z,
-                );
+                *corner = center + rotation * Vector3::new(sx * half.x, sy * half.y, sz * half.z);
             }
             for (a, b) in [
                 (0, 1),
@@ -492,6 +500,7 @@ mod tests {
         append_zone(
             &mut sphere,
             Point3::new(0.0, 0.0, 0.0),
+            Quaternion::new(1.0, 0.0, 0.0, 0.0),
             AudioZoneShape::Sphere { radius: 2.0 },
             [1.0, 0.0, 0.0],
         );
@@ -501,12 +510,29 @@ mod tests {
         append_zone(
             &mut box_lines,
             Point3::new(0.0, 0.0, 0.0),
+            Quaternion::new(1.0, 0.0, 0.0, 0.0),
             AudioZoneShape::Box {
                 half_extents: Vector3::new(1.0, 2.0, 3.0),
             },
             [0.0, 1.0, 0.0],
         );
         assert_eq!(box_lines.len(), 12 * 2);
+
+        use cgmath::{Rad, Rotation3};
+        let rotation =
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad(std::f32::consts::FRAC_PI_2));
+        let mut rotated = Vec::new();
+        append_zone(
+            &mut rotated,
+            Point3::new(5.0, 0.0, 0.0),
+            rotation,
+            AudioZoneShape::Box {
+                half_extents: Vector3::new(1.0, 2.0, 3.0),
+            },
+            [0.0, 0.0, 1.0],
+        );
+        let expected = Point3::new(5.0, 0.0, 0.0) + rotation * Vector3::new(-1.0, -2.0, -3.0);
+        assert_eq!(rotated[0][0..3], [expected.x, expected.y, expected.z]);
     }
 
     #[test]
