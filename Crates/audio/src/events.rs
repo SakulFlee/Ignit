@@ -76,6 +76,13 @@ pub enum AudioEvent {
     Resume(Entity),
     /// Stop a retained playback and release its voice.
     Stop(Entity),
+    /// Enable or disable looping on a retained playback without restarting it.
+    SetLooping {
+        /// Target entity.
+        entity: Entity,
+        /// Whether the sound should loop.
+        looping: bool,
+    },
     /// Seek a retained playback to a position in seconds.
     Seek {
         /// Target entity.

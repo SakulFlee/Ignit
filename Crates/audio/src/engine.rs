@@ -65,6 +65,7 @@ pub struct AudioEngine {
     spatial: HashMap<Entity, SpatialVoice>,
     spatial_one_shots: Vec<SpatialOneShot>,
     source_entities: HashSet<Entity>,
+    stopped_sources: HashSet<Entity>,
     pending: Vec<AudioPlayRequest>,
     status: AudioStatus,
     master_volume: f32,
@@ -92,6 +93,7 @@ impl AudioEngine {
             spatial: HashMap::new(),
             spatial_one_shots: Vec::new(),
             source_entities: HashSet::new(),
+            stopped_sources: HashSet::new(),
             pending: Vec::new(),
             status: AudioStatus::Disabled,
             master_volume: settings.master_volume(),
@@ -151,6 +153,7 @@ impl AudioEngine {
             spatial: HashMap::new(),
             spatial_one_shots: Vec::new(),
             source_entities: HashSet::new(),
+            stopped_sources: HashSet::new(),
             pending: Vec::new(),
             status: AudioStatus::Disabled,
             master_volume: 1.0,
@@ -275,7 +278,7 @@ impl AudioEngine {
     ) -> AudioPlayback {
         self.source_entities.insert(entity);
 
-        if !self.is_active() || !source.autoplay {
+        if !self.is_active() || !source.autoplay || self.stopped_sources.contains(&entity) {
             return AudioPlayback::default();
         }
 
@@ -393,6 +396,8 @@ impl AudioEngine {
             }
             self.stop_entity(entity);
         }
+        self.stopped_sources
+            .retain(|entity| active.contains(entity));
     }
 
     /// Processes one audio command.
@@ -422,6 +427,14 @@ impl AudioEngine {
                 }
             }
             AudioEvent::Stop(entity) => self.stop_entity(entity),
+            AudioEvent::SetLooping { entity, looping } => {
+                if let Some(sound) = self.sound_mut(entity) {
+                    sound.set_loop_region(looping.then_some(Region {
+                        start: PlaybackPosition::Seconds(0.0),
+                        end: EndPosition::EndOfAudio,
+                    }));
+                }
+            }
             AudioEvent::Seek { entity, position } => {
                 if let Some(sound) = self.sound_mut(entity) {
                     sound.seek_to(position);
@@ -487,6 +500,30 @@ impl AudioEngine {
 
     /// Releases finished one-shots and stale entity voices.
     pub fn tick(&mut self) {
+        let finished_spatial: Vec<Entity> = self
+            .spatial
+            .iter()
+            .filter(|(_, voice)| matches!(voice.sound.state(), PlaybackState::Stopped))
+            .map(|(entity, _)| *entity)
+            .collect();
+        for entity in finished_spatial {
+            if self.source_entities.contains(&entity) {
+                self.stopped_sources.insert(entity);
+            }
+        }
+
+        let finished_voices: Vec<Entity> = self
+            .voices
+            .iter()
+            .filter(|(_, voice)| matches!(voice.handle.state(), PlaybackState::Stopped))
+            .map(|(entity, _)| *entity)
+            .collect();
+        for entity in finished_voices {
+            if self.source_entities.contains(&entity) {
+                self.stopped_sources.insert(entity);
+            }
+        }
+
         self.one_shots.retain(|voice| !is_stopped(voice));
         self.voices.retain(|_, voice| !is_stopped(voice));
         self.spatial
@@ -565,6 +602,7 @@ impl AudioEngine {
                 .map_err(|error| AudioError::Playback(error.to_string()))?;
 
             if let Some(entity) = request.entity {
+                self.stopped_sources.remove(&entity);
                 self.spatial.insert(
                     entity,
                     SpatialVoice {
@@ -589,6 +627,7 @@ impl AudioEngine {
         let voice = Voice { handle };
 
         if let Some(entity) = request.entity {
+            self.stopped_sources.remove(&entity);
             if let Some(mut previous) = self.voices.remove(&entity) {
                 previous.handle.stop(Tween::default());
             }
@@ -631,6 +670,9 @@ impl AudioEngine {
         }
         if let Some(mut voice) = self.spatial.remove(&entity) {
             voice.sound.stop(Tween::default());
+        }
+        if self.source_entities.contains(&entity) {
+            self.stopped_sources.insert(entity);
         }
     }
 
@@ -874,6 +916,158 @@ mod tests {
         engine.apply_settings(&settings);
         assert_eq!(engine.master_volume(), 0.75);
         assert_eq!(engine.diagnostics().master_volume, 0.75);
+    }
+
+    #[test]
+    fn loop_setting_controls_the_loop_region() {
+        let data = StaticSoundData {
+            sample_rate: 44_100,
+            frames: std::iter::once(kira::Frame::ZERO)
+                .collect::<Vec<_>>()
+                .into(),
+            settings: StaticSoundSettings::default(),
+            slice: None,
+        };
+        let looping = apply_sound_settings(
+            Arc::new(data.clone()),
+            &crate::PlaybackSettings::new().with_looping(true),
+        );
+        assert!(looping.settings.loop_region.is_some());
+        let once = apply_sound_settings(
+            Arc::new(data),
+            &crate::PlaybackSettings::new().with_looping(false),
+        );
+        assert!(once.settings.loop_region.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a working audio output device"]
+    fn stopped_source_does_not_restart_from_autoplay() {
+        let mut engine = AudioEngine::new(&AudioSettings::default());
+        assert!(engine.is_active(), "expected an active audio backend");
+
+        let entity = Entity::new(0, 0);
+        let source = crate::AudioSource::new("Audio/stopped-test.wav").with_settings(
+            crate::PlaybackSettings::new()
+                .with_looping(true)
+                .with_volume(0.01),
+        );
+        let data = StaticSoundData {
+            sample_rate: 44_100,
+            frames: std::iter::once(kira::Frame::ZERO)
+                .collect::<Vec<_>>()
+                .into(),
+            settings: StaticSoundSettings::default(),
+            slice: None,
+        };
+        let mut assets = AudioAssets::new();
+        assets.insert_loaded_for_test(source.clip.clone(), data);
+
+        let playback =
+            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        assert_eq!(playback.state, AudioPlaybackState::Playing);
+
+        engine.handle_event(AudioEvent::Stop(entity), &mut assets);
+        assert!(engine.spatial.is_empty());
+
+        let playback =
+            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        assert_eq!(playback.state, AudioPlaybackState::Stopped);
+        assert!(engine.spatial.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a working audio output device"]
+    fn set_looping_stops_a_looping_source_at_its_end() {
+        let mut engine = AudioEngine::new(&AudioSettings::default());
+        assert!(engine.is_active(), "expected an active audio backend");
+
+        let entity = Entity::new(2, 0);
+        let source = crate::AudioSource::new("Audio/loop-toggle-test.wav").with_settings(
+            crate::PlaybackSettings::new()
+                .with_looping(true)
+                .with_volume(0.01),
+        );
+        let data = StaticSoundData {
+            sample_rate: 44_100,
+            frames: (0..882)
+                .map(|index| {
+                    let time = index as f32 / 44_100.0;
+                    let sample = (time * 440.0 * std::f32::consts::TAU).sin() * 0.01;
+                    kira::Frame {
+                        left: sample,
+                        right: sample,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            settings: StaticSoundSettings::default(),
+            slice: None,
+        };
+        let mut assets = AudioAssets::new();
+        assets.insert_loaded_for_test(source.clip.clone(), data);
+
+        engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let playback =
+            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        assert_eq!(playback.state, AudioPlaybackState::Playing);
+
+        engine.handle_event(
+            AudioEvent::SetLooping {
+                entity,
+                looping: false,
+            },
+            &mut assets,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        engine.tick();
+        let playback =
+            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        assert_eq!(playback.state, AudioPlaybackState::Stopped);
+    }
+
+    #[test]
+    #[ignore = "requires a working audio output device"]
+    fn non_looping_source_stops_and_does_not_restart() {
+        let mut engine = AudioEngine::new(&AudioSettings::default());
+        assert!(engine.is_active(), "expected an active audio backend");
+
+        let entity = Entity::new(1, 0);
+        let source = crate::AudioSource::new("Audio/one-shot-test.wav").with_settings(
+            crate::PlaybackSettings::new()
+                .with_looping(false)
+                .with_volume(0.01),
+        );
+        let data = StaticSoundData {
+            sample_rate: 44_100,
+            frames: (0..882)
+                .map(|index| {
+                    let time = index as f32 / 44_100.0;
+                    let sample = (time * 440.0 * std::f32::consts::TAU).sin() * 0.01;
+                    kira::Frame {
+                        left: sample,
+                        right: sample,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            settings: StaticSoundSettings::default(),
+            slice: None,
+        };
+        let mut assets = AudioAssets::new();
+        assets.insert_loaded_for_test(source.clip.clone(), data);
+
+        let playback =
+            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        assert_eq!(playback.state, AudioPlaybackState::Playing);
+
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        engine.tick();
+        let playback =
+            engine.update_emitter(entity, &source, Some(Point3::new(1.0, 0.0, 0.0)), &assets);
+        assert_eq!(playback.state, AudioPlaybackState::Stopped);
+        assert!(engine.spatial.is_empty());
     }
 
     #[test]
