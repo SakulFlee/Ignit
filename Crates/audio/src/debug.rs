@@ -1,20 +1,22 @@
 //! Audio debug overlay.
 //!
-//! Draws the listener axes, emitter spheres, attenuation rings, and a
-//! listener-to-emitter line through [`AudioDebugLineSegments`]. The overlay is
-//! off by default; `F11` toggles it.
+//! Draws the listener axes, emitter spheres, attenuation rings, zone
+//! boundaries, and a listener-to-emitter line through
+//! [`AudioDebugLineSegments`]. The overlay is off by default; `Shift+F10`
+//! toggles it.
 
 use cgmath::{InnerSpace, Point3, Quaternion, Vector3};
 use ignit_app::Module;
 use ignit_debug_render::AudioDebugLineSegments;
 use ignit_ecs::{Commands, ComponentAccess, System, World};
-use ignit_ecs_bridge::{ActiveCamera, InputSnapshot, Position, Rotation};
+use ignit_ecs_bridge::{ActiveCamera, InputModifiers, InputSnapshot, Position, Rotation};
 use wgpu::{Device, Queue};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
-use crate::{AudioListener, AudioSource};
+use crate::{AudioListener, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape};
 
 const MAX_EMITTERS: usize = 64;
+const MAX_ZONES: usize = 64;
 const RING_SEGMENTS: usize = 24;
 
 /// Which audio debug categories to draw.
@@ -28,6 +30,8 @@ pub struct AudioDebugSettings {
     pub emitters: bool,
     /// Draw the min/max distance rings around spatial emitters.
     pub distances: bool,
+    /// Draw the zone boundaries.
+    pub zones: bool,
     /// Axis length in metres.
     pub axis_length: f32,
     /// Emitter sphere radius in metres.
@@ -41,6 +45,7 @@ impl Default for AudioDebugSettings {
             listener: true,
             emitters: true,
             distances: true,
+            zones: true,
             axis_length: 0.6,
             emitter_radius: 0.25,
         }
@@ -51,14 +56,25 @@ impl Default for AudioDebugSettings {
 #[derive(Debug, Clone, Copy)]
 pub struct AudioDebugToggle {
     pub key: KeyCode,
+    pub require_shift: bool,
     was_pressed: bool,
 }
 
 impl AudioDebugToggle {
-    /// Creates a toggle for `key`.
+    /// Creates a toggle for `key` without a modifier requirement.
     pub fn new(key: KeyCode) -> Self {
         Self {
             key,
+            require_shift: false,
+            was_pressed: false,
+        }
+    }
+
+    /// Creates a toggle that requires Shift to be held.
+    pub fn with_shift(key: KeyCode) -> Self {
+        Self {
+            key,
+            require_shift: true,
             was_pressed: false,
         }
     }
@@ -78,6 +94,7 @@ impl AudioDebugToggle {
 #[derive(Debug, Clone)]
 pub struct AudioDebug {
     toggle_key: KeyCode,
+    require_shift: bool,
 }
 
 impl Default for AudioDebug {
@@ -87,16 +104,25 @@ impl Default for AudioDebug {
 }
 
 impl AudioDebug {
-    /// Creates the module with `F11` as the toggle key and drawing disabled.
+    /// Creates the module with `Shift+F10` as the toggle and drawing disabled.
     pub fn new() -> Self {
         Self {
-            toggle_key: KeyCode::F11,
+            toggle_key: KeyCode::F10,
+            require_shift: true,
         }
     }
 
-    /// Replaces the toggle key.
+    /// Replaces the toggle key and removes the Shift requirement.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = key;
+        self.require_shift = false;
+        self
+    }
+
+    /// Replaces the toggle key and requires Shift to be held.
+    pub fn with_shift_toggle_key(mut self, key: KeyCode) -> Self {
+        self.toggle_key = key;
+        self.require_shift = true;
         self
     }
 }
@@ -107,7 +133,11 @@ impl Module for AudioDebug {
             ecs.insert_resource(AudioDebugSettings::default());
         }
         if ecs.get_resource::<AudioDebugToggle>().is_none() {
-            ecs.insert_resource(AudioDebugToggle::new(self.toggle_key));
+            ecs.insert_resource(if self.require_shift {
+                AudioDebugToggle::with_shift(self.toggle_key)
+            } else {
+                AudioDebugToggle::new(self.toggle_key)
+            });
         }
         if ecs.get_resource::<AudioDebugLineSegments>().is_none() {
             ecs.insert_resource(AudioDebugLineSegments::default());
@@ -125,11 +155,13 @@ impl AudioDebugSystem {
     fn new() -> Self {
         Self {
             access: ComponentAccess::new()
+                .reads::<InputModifiers>()
                 .reads::<InputSnapshot>()
                 .reads::<Position>()
                 .reads::<Rotation>()
                 .reads::<AudioSource>()
                 .reads::<AudioListener>()
+                .reads::<AudioZone>()
                 .reads::<ActiveCamera>()
                 .writes::<AudioDebugSettings>()
                 .writes::<AudioDebugToggle>()
@@ -152,9 +184,14 @@ impl System for AudioDebugSystem {
             return;
         };
 
-        let toggle_key = world
+        let (toggle_key, require_shift) = world
             .get_resource::<AudioDebugToggle>()
-            .map(|toggle| toggle.key);
+            .map_or((None, false), |toggle| {
+                (Some(toggle.key), toggle.require_shift)
+            });
+        let shift_down = world
+            .get_resource::<InputModifiers>()
+            .is_some_and(|modifiers| modifiers.0.contains(winit::keyboard::ModifiersState::SHIFT));
         let pressed = toggle_key.is_some_and(|key| {
             world
                 .get_resource::<InputSnapshot>()
@@ -167,9 +204,12 @@ impl System for AudioDebugSystem {
                         .map(|(_, pressed)| pressed)
                 })
                 .unwrap_or(false)
+                && (!require_shift || shift_down)
         });
-        if let Some(mut toggle) = world.get_resource_mut::<AudioDebugToggle>() {
-            toggle.update(pressed, &mut settings);
+        if let Some(mut toggle) = world.get_resource_mut::<AudioDebugToggle>()
+            && toggle.update(pressed, &mut settings)
+        {
+            log::debug!("Audio debug overlay enabled: {}", settings.enabled);
         }
 
         let Some(mut lines) = world.get_resource_mut::<AudioDebugLineSegments>() else {
@@ -185,6 +225,10 @@ impl System for AudioDebugSystem {
             && let Some((position, orientation)) = listener
         {
             append_axes(&mut lines.0, position, orientation, settings.axis_length);
+        }
+
+        if settings.zones {
+            append_zones(world, &mut lines.0);
         }
 
         let Some(sources) = world.get_component_store::<AudioSource>() else {
@@ -237,6 +281,93 @@ impl System for AudioDebugSystem {
                 }
             }
         }
+    }
+}
+
+fn append_zones(world: &World, lines: &mut Vec<[f32; 6]>) {
+    let Some(zones) = world.get_component_store::<AudioZone>() else {
+        return;
+    };
+    let positions = world.get_component_store::<Position>();
+    let mut drawn = 0;
+    for entity in world.entities() {
+        if drawn >= MAX_ZONES {
+            break;
+        }
+        let Some(zone) = zones.get_component(entity.index) else {
+            continue;
+        };
+        if !zone.enabled {
+            continue;
+        }
+        let Some(center) = positions
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .map(|position| position.0)
+        else {
+            continue;
+        };
+        append_zone(lines, center, zone.shape, zone_color(zone.acoustics));
+        drawn += 1;
+    }
+}
+
+fn append_zone(
+    lines: &mut Vec<[f32; 6]>,
+    center: Point3<f32>,
+    shape: AudioZoneShape,
+    color: [f32; 3],
+) {
+    match shape {
+        AudioZoneShape::Sphere { radius } => {
+            for plane in 0..3 {
+                push_circle(lines, center, radius.max(0.01), plane, color);
+            }
+        }
+        AudioZoneShape::Box { half_extents } => {
+            let half = Vector3::new(
+                half_extents.x.max(0.0),
+                half_extents.y.max(0.0),
+                half_extents.z.max(0.0),
+            );
+            let mut corners = [Point3::new(0.0, 0.0, 0.0); 8];
+            for (index, corner) in corners.iter_mut().enumerate() {
+                let sx = if index & 1 == 0 { -1.0 } else { 1.0 };
+                let sy = if index & 2 == 0 { -1.0 } else { 1.0 };
+                let sz = if index & 4 == 0 { -1.0 } else { 1.0 };
+                *corner = Point3::new(
+                    center.x + sx * half.x,
+                    center.y + sy * half.y,
+                    center.z + sz * half.z,
+                );
+            }
+            for (a, b) in [
+                (0, 1),
+                (2, 3),
+                (4, 5),
+                (6, 7),
+                (0, 2),
+                (1, 3),
+                (4, 6),
+                (5, 7),
+                (0, 4),
+                (1, 5),
+                (2, 6),
+                (3, 7),
+            ] {
+                push_line(lines, corners[a], corners[b], color);
+            }
+        }
+    }
+}
+
+fn zone_color(acoustics: AudioZoneAcoustics) -> [f32; 3] {
+    match acoustics {
+        AudioZoneAcoustics::Outdoor => [0.4, 0.85, 0.45],
+        AudioZoneAcoustics::SmallRoom => [0.95, 0.82, 0.3],
+        AudioZoneAcoustics::Hall => [0.35, 0.62, 1.0],
+        AudioZoneAcoustics::Cave => [0.72, 0.4, 0.95],
+        AudioZoneAcoustics::Muffled => [0.65, 0.65, 0.65],
     }
 }
 
@@ -356,8 +487,60 @@ mod tests {
     }
 
     #[test]
+    fn zones_draw_spheres_and_boxes() {
+        let mut sphere = Vec::new();
+        append_zone(
+            &mut sphere,
+            Point3::new(0.0, 0.0, 0.0),
+            AudioZoneShape::Sphere { radius: 2.0 },
+            [1.0, 0.0, 0.0],
+        );
+        assert_eq!(sphere.len(), 3 * RING_SEGMENTS * 2);
+
+        let mut box_lines = Vec::new();
+        append_zone(
+            &mut box_lines,
+            Point3::new(0.0, 0.0, 0.0),
+            AudioZoneShape::Box {
+                half_extents: Vector3::new(1.0, 2.0, 3.0),
+            },
+            [0.0, 1.0, 0.0],
+        );
+        assert_eq!(box_lines.len(), 12 * 2);
+    }
+
+    #[test]
+    fn enabled_overlay_publishes_zone_wireframes() {
+        let mut world = World::new();
+        world.insert_resource(AudioDebugSettings {
+            enabled: true,
+            listener: false,
+            emitters: false,
+            distances: false,
+            zones: true,
+            ..Default::default()
+        });
+        world.insert_resource(AudioDebugToggle::with_shift(KeyCode::F10));
+        world.insert_resource(AudioDebugLineSegments::default());
+        world.spawn_bundle((
+            AudioZone::new(AudioZoneShape::Box {
+                half_extents: Vector3::new(1.0, 2.0, 3.0),
+            }),
+            Position(Point3::new(2.0, 3.0, 4.0)),
+        ));
+
+        let mut system = AudioDebugSystem::new();
+        system.run(&world, &mut Commands::new());
+
+        let lines = world
+            .get_resource::<AudioDebugLineSegments>()
+            .expect("audio debug lines");
+        assert_eq!(lines.0.len(), 12 * 2);
+    }
+
+    #[test]
     fn toggle_is_edge_detected() {
-        let mut toggle = AudioDebugToggle::new(KeyCode::F11);
+        let mut toggle = AudioDebugToggle::with_shift(KeyCode::F10);
         let mut settings = AudioDebugSettings::default();
         assert!(toggle.update(true, &mut settings));
         assert!(settings.enabled);

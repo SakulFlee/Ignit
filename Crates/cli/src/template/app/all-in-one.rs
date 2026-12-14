@@ -1215,7 +1215,7 @@ pub fn entrypoint(
         .add_module(DebugModule::new())
         // F9 toggles collider, axis, and contact overlays for the physics room.
         .add_module(PhysicsDebug3D::new())
-        // F11 draws the audio listener axes, emitter spheres, and distance rings.
+        // Shift+F10 draws the audio listener axes, emitter spheres, distance rings, and zones.
         .add_module(ignit::audio::AudioDebug::new())
         // F1 toggles the editor overlay; F2-F7 toggle its panel windows;
         // Shift+F1/F2 drive the debug renderer.

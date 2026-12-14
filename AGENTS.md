@@ -243,8 +243,9 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
   decode finishes.
 - Buses are Master, Music, Sfx, Ui, Ambient, and Voice; custom buses are created
   on first use. `AudioDiagnostics` feeds the Audio debug panel (#1600).
-- `AudioDebug` (F11) draws listener axes, emitter spheres, attenuation rings,
-  and distance lines through `AudioDebugLineSegments`.
+- `AudioDebug` (Shift+F10; F10 is the Audio panel) draws listener axes, emitter
+  spheres, attenuation rings, zone wireframes, and distance lines through
+  `AudioDebugLineSegments`.
 - Doppler is opt-in per source (`PlaybackSettings::doppler`) and updates the
   live `playback_rate` from listener/source radial velocity.
 - `PhysicsAudioOcclusion` (register after `PhysicsModule3D`) raycasts
@@ -565,7 +566,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/audio/src/events.rs` | `AudioEvent` and `AudioPlayRequest`. |
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
 | `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
-| `Crates/audio/src/debug.rs` | F11 listener/emitter overlay through `AudioDebugLineSegments`. |
+| `Crates/audio/src/debug.rs` | Shift+F10 listener/emitter/zone overlay through `AudioDebugLineSegments`. |
 | `docs/audio/README.md` | Audio architecture, backend decision, platforms, and testing. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |

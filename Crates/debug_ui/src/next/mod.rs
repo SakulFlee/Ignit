@@ -587,7 +587,9 @@ fn help_window() -> UiDocumentNode {
         ("F6", "Animation panel"),
         ("F7", "Pipeline panel"),
         ("F8", "This shortcut window"),
+        ("F9", "Physics debug overlay"),
         ("F10", "Audio panel"),
+        ("Shift+F10", "Audio debug overlay"),
         ("Shift+F1", "Freeze the culling frustum"),
         ("Shift+F2", "Debug render overlay"),
     ]
