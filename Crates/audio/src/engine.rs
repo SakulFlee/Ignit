@@ -338,6 +338,7 @@ impl AudioEngine {
             }
 
             if let Some(voice) = self.spatial.get_mut(&entity) {
+                voice.duration = duration;
                 let previous = voice.position;
                 if previous != position {
                     voice
@@ -658,6 +659,7 @@ impl AudioEngine {
         data: Arc<StaticSoundData>,
     ) -> Result<(), AudioError> {
         let data = apply_sound_settings(data, &request.settings);
+        let duration = data.duration().as_secs_f64();
 
         if request.settings.spatial
             && let Some(position) = request.position
@@ -681,7 +683,7 @@ impl AudioEngine {
                         clip: request.clip,
                         bus: request.bus,
                         position,
-                        duration: 0.0,
+                        duration,
                         base_rate: request.settings.playback_rate,
                         doppler_rate: 1.0,
                         occlusion_filter,
@@ -1208,6 +1210,65 @@ mod tests {
             &crate::PlaybackSettings::new().with_looping(false),
         );
         assert!(once.settings.loop_region.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a working audio output device"]
+    fn spatial_event_play_keeps_the_clip_duration() {
+        let mut engine = AudioEngine::new(&AudioSettings::default());
+        assert!(engine.is_active(), "expected an active audio backend");
+
+        let entity = Entity::new(9, 0);
+        let clip = AudioClipHandle::new("Audio/duration-test.wav");
+        let data = StaticSoundData {
+            sample_rate: 44_100,
+            frames: (0..4_410)
+                .map(|index| {
+                    let time = index as f32 / 44_100.0;
+                    let sample = (time * 440.0 * std::f32::consts::TAU).sin() * 0.01;
+                    kira::Frame {
+                        left: sample,
+                        right: sample,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into(),
+            settings: StaticSoundSettings::default(),
+            slice: None,
+        };
+        let mut assets = AudioAssets::new();
+        assets.insert_loaded_for_test(clip.clone(), data);
+
+        engine.handle_event(
+            AudioEvent::Play(
+                AudioPlayRequest::new(clip)
+                    .on_entity(entity)
+                    .at(Point3::new(1.0, 0.0, 0.0))
+                    .with_settings(crate::PlaybackSettings::new().with_volume(0.01)),
+            ),
+            &mut assets,
+        );
+        let source = AudioSource::new("Audio/duration-test.wav").with_settings(
+            crate::PlaybackSettings::new()
+                .with_volume(0.01)
+                .with_spatial(true),
+        );
+        let playback = engine.update_emitter(
+            entity,
+            &source,
+            Some(Point3::new(1.0, 0.0, 0.0)),
+            &assets,
+            1.0,
+            0.0,
+            None,
+            0.016,
+        );
+        assert_eq!(playback.state, AudioPlaybackState::Playing);
+        assert!(
+            (playback.duration - 0.1).abs() < 1e-3,
+            "expected 0.1s duration, got {}",
+            playback.duration
+        );
     }
 
     #[test]
