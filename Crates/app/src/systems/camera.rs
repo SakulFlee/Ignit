@@ -9,7 +9,8 @@ use cgmath::{Rad, Vector2};
 use ignit_camera::{CameraDescriptor as CameraLimits, ProjectionMode};
 use ignit_ecs::{ComponentAccess, Res, System, World};
 use ignit_ecs_bridge::{
-    CameraDescriptor, CursorGrabState, DeltaTime, InputCapture, InputSnapshot, Position, Rotation,
+    ActiveCamera, CameraDescriptor, CursorGrabState, DeltaTime, InputCapture, InputSnapshot,
+    Position, Rotation,
 };
 use ignit_input::{InputAxis, InputButton, InputState};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -113,6 +114,7 @@ impl CameraControllerSystem {
     fn new() -> Self {
         Self {
             access: ComponentAccess::new()
+                .reads::<ActiveCamera>()
                 .writes::<Position>()
                 .writes::<Rotation>(),
             state: ControllerState::default(),
@@ -190,21 +192,27 @@ impl System for CameraControllerSystem {
     }
 }
 
-/// Entities the controller may move: cameras not owned by an editor viewport.
+/// Entities the controller may move: the active camera, unless an editor
+/// viewport owns it.
 ///
 /// Physics bodies also own `Position`/`Rotation`, so pivoting on the raw
 /// transform stores would drag and rotate them with WASD and mouse look.
 /// [`EditorCamera`](ignit_ecs_bridge::EditorCamera) entities keep their own
-/// orbit/free-flight controls.
+/// orbit/free-flight controls. When an editor camera is active, the game
+/// camera must not keep listening to gameplay input in the background.
 fn camera_entities(world: &World) -> Vec<usize> {
     let Some(cameras) = world.get_component_store::<CameraDescriptor>() else {
         return Vec::new();
     };
     let editor = world.get_component_store::<ignit_ecs_bridge::EditorCamera>();
+    let active = world
+        .get_resource::<ActiveCamera>()
+        .map(|active| active.0.index);
     cameras
         .dense
         .iter()
         .copied()
+        .filter(|index| active.is_none_or(|active| *index == active))
         .filter(|index| {
             editor
                 .as_ref()
@@ -693,6 +701,63 @@ mod tests {
         let targets = camera_entities(&world);
         assert_eq!(targets, vec![camera.index]);
         assert!(!targets.contains(&body.index));
+    }
+
+    #[test]
+    fn an_active_editor_camera_stops_the_game_camera_listening() {
+        let mut world = World::new();
+        let game_camera = world.spawn_bundle((
+            CameraDescriptor {
+                label: "Game camera".into(),
+                aspect: 16.0 / 9.0,
+                fovy: Rad(std::f32::consts::FRAC_PI_4),
+                projection_mode: Default::default(),
+                ortho_height: 10.0,
+                near: 0.1,
+                far: 100.0,
+                global_gamma: 2.2,
+            },
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation::identity(),
+        ));
+        let editor_camera = world.spawn_bundle((
+            CameraDescriptor {
+                label: "Scene editor camera".into(),
+                aspect: 16.0 / 9.0,
+                fovy: Rad(std::f32::consts::FRAC_PI_4),
+                projection_mode: Default::default(),
+                ortho_height: 10.0,
+                near: 0.1,
+                far: 100.0,
+                global_gamma: 2.2,
+            },
+            Position(Point3::new(2.0, 0.0, 0.0)),
+            Rotation::identity(),
+            ignit_ecs_bridge::EditorCamera,
+        ));
+        world.insert_resource(ActiveCamera(game_camera));
+        assert_eq!(camera_entities(&world), vec![game_camera.index]);
+
+        world.insert_resource(ActiveCamera(editor_camera));
+        assert!(camera_entities(&world).is_empty());
+    }
+
+    #[test]
+    fn the_controller_only_targets_the_active_game_camera() {
+        let mut world = World::new();
+        let first = world.spawn_bundle((
+            CameraDescriptor::default(),
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation::identity(),
+        ));
+        let second = world.spawn_bundle((
+            CameraDescriptor::default(),
+            Position(Point3::new(1.0, 0.0, 0.0)),
+            Rotation::identity(),
+        ));
+        world.insert_resource(ActiveCamera(second));
+        assert_eq!(camera_entities(&world), vec![second.index]);
+        assert_ne!(first.index, second.index);
     }
 
     #[test]
