@@ -68,7 +68,9 @@ ecs.spawn_bundle((
 The listener is the first enabled `AudioListener` entity, then the
 `ActiveCamera` entity, then the world origin. Listener pose comes from
 `Position` and `Rotation`. Sources without a position, or with
-`spatial = false`, play on their bus without spatialization.
+`spatial = false`, play on their bus without spatialization. Spatial panning
+applies up to +3.5 dB of loudness compensation at full strength so 100% volume
+stays close to non-spatial playback.
 
 The engine writes `AudioPlayback { state, position, duration }` on the emitter
 every frame.

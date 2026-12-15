@@ -163,7 +163,9 @@ Each spatial source gets a Kira spatial track routed through its bus. The track
 applies:
 
 - Distance attenuation between `min_distance` and `max_distance`.
-- Left/right panning scaled by `spatialization_strength`.
+- Left/right panning scaled by `spatialization_strength`. Spatial voices apply
+  up to +3.5 dB of loudness compensation at full panning strength to offset
+  Kira's mono fold-down and ear panning.
 - An optional distance-driven lowpass (`lowpass = true`).
 - Optional Doppler shift from the listener/source radial velocity
   (`doppler = true`). `doppler_strength`, `speed_of_sound` (343 m/s), and
