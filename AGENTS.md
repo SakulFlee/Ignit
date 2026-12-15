@@ -354,7 +354,7 @@ opens the shortcut help window.
 | Directory | Package | Notes |
 |-----------|---------|-------|
 | `Examples/minimal-3d` | `template_minimal_3d` | Procedural 3D scene; no asset files. |
-| `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, overlays, and the 3D **Physics** room. Ships its own minimal `Assets/`. |
+| `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, overlays, a walkable physics gallery with switchable third/first/freecam camera, and the 3D **Physics** room. Ships its own minimal `Assets/`. |
 | `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and F8 debug overlay; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |

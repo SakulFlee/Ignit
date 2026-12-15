@@ -68,7 +68,7 @@ The official project templates live in the `Examples/` directory. They are
 workspace members and mirror the templates used by `ignit init`:
 
 - **minimal-3d**: A small procedural 3D scene with a camera and a spotlight
-- **all-in-one**: Procedural scene, glTF import, lighting, shadows, UI, overlays, and a 3D physics room
+- **all-in-one**: Procedural scene, glTF import, lighting, shadows, UI, overlays, and a walkable 3D physics gallery with third/first/freecam modes
 - **minimal-2d**: A 2D physics showcase with falling props, stacking, a character, a sensor, and a debug overlay
 - **ui**: ECS-native UI showcase with code- and RON-authored screens, themes, and widgets
 - **editor**: Unified editor for UI and scene documents in one process, with document tabs and per-document undo
@@ -105,9 +105,11 @@ ignit = { version = "…", features = ["physics2d"] } # or "physics3d", or both
 - **2D** uses metres and **+Y up**; the UI stays +Y down. `minimal-2d` is the
   runnable reference, including a kinematic character and a sensor. Press F8 for
   collider and contact debug drawing.
-- **3D** uses metres and +Y up. `all-in-one` has a physics room with a
-  collapsing tower, bouncing balls, a moving platform, a character, and a
-  trigger. Press F9 for collider, axis, and contact debug drawing.
+- **3D** uses metres and +Y up. `all-in-one` makes the gallery walkable with a
+  capsule player (WASD, Space, `C` cycles third person / first person / freecam)
+  and has a physics room with a collapsing tower, bouncing balls, a moving
+  platform, a second character, and a trigger. Press F9 for collider, axis, and
+  contact debug drawing.
 - Gameplay writes intent (`TeleportRequest2D/3D`, `KinematicTarget2D/3D`,
   `Velocity2D/3D`); physics owns the confirmed pose and writes the interpolated
   render pose. Rapier types stay inside the backend crates.
