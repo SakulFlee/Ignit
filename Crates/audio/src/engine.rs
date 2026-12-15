@@ -49,6 +49,7 @@ struct SpatialVoice {
     doppler_rate: f32,
     occlusion_filter: FilterHandle,
     occlusion_visibility: f32,
+    spatial_gain: f32,
     zone_acoustics: Option<AudioZoneAcoustics>,
 }
 
@@ -339,6 +340,7 @@ impl AudioEngine {
 
             if let Some(voice) = self.spatial.get_mut(&entity) {
                 voice.duration = duration;
+                voice.spatial_gain = spatial_loudness_gain(source.settings.spatialization_strength);
                 let previous = voice.position;
                 if previous != position {
                     voice
@@ -400,6 +402,7 @@ impl AudioEngine {
                     doppler_rate: 1.0,
                     occlusion_filter,
                     occlusion_visibility: 1.0,
+                    spatial_gain: spatial_loudness_gain(source.settings.spatialization_strength),
                     zone_acoustics: None,
                 },
             );
@@ -688,6 +691,9 @@ impl AudioEngine {
                         doppler_rate: 1.0,
                         occlusion_filter,
                         occlusion_visibility: 1.0,
+                        spatial_gain: spatial_loudness_gain(
+                            request.settings.spatialization_strength,
+                        ),
                         zone_acoustics: None,
                     },
                 );
@@ -803,6 +809,9 @@ impl AudioEngine {
         let min_distance = settings.min_distance.clamp(0.01, max_distance - 0.01);
 
         let mut builder = SpatialTrackBuilder::new()
+            .volume(amplitude_to_decibels(spatial_loudness_gain(
+                settings.spatialization_strength,
+            )))
             .distances((min_distance, max_distance))
             .attenuation_function(attenuation_to_easing(settings.attenuation))
             .spatialization_strength(settings.spatialization_strength.clamp(0.0, 1.0));
@@ -988,9 +997,17 @@ fn apply_occlusion(
     voice
         .occlusion_filter
         .set_cutoff(Value::Fixed(cutoff), Tween::default());
-    voice
-        .track
-        .set_volume(amplitude_to_decibels(gain), Tween::default());
+    voice.track.set_volume(
+        amplitude_to_decibels(gain * voice.spatial_gain),
+        Tween::default(),
+    );
+}
+
+fn spatial_loudness_gain(spatialization_strength: f32) -> f32 {
+    // Kira folds stereo to mono and splits it across the ears when spatializing,
+    // which leaves a centred source about 6 dB below its non-spatial playback at
+    // full strength. Compensate progressively with the panning strength.
+    1.0 + 0.5 * spatialization_strength.clamp(0.0, 1.0)
 }
 
 fn occlusion_target(factor: f32, muffle: f32, occlusion_enabled: bool) -> f32 {
@@ -1188,6 +1205,14 @@ mod tests {
         assert!((occlusion_target(0.5, 0.5, true) - 0.25).abs() < 1e-6);
         assert_eq!(occlusion_target(0.0, 0.0, false), 1.0);
         assert!((occlusion_target(0.0, 0.5, false) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spatial_loudness_gain_tracks_spatialization_strength() {
+        assert_eq!(spatial_loudness_gain(0.0), 1.0);
+        assert!((spatial_loudness_gain(1.0) - 1.5).abs() < 1e-6);
+        assert!(spatial_loudness_gain(0.75) > spatial_loudness_gain(0.25));
+        assert_eq!(spatial_loudness_gain(2.0), 1.5);
     }
 
     #[test]
