@@ -33,7 +33,7 @@ struct GlareParams {
     camera_position: vec4<f32>,
     // xy = tonemap target size, z = active light count, w = glare radius.
     viewport: vec4<f32>,
-    // x = near plane, y = far plane.
+    // x = near plane, y = far plane, z = displayed viewport aspect.
     camera_params: vec4<f32>,
     // xy = scene depth texture size. May be smaller than the target when
     // render scaling is active.
@@ -118,8 +118,7 @@ fn sample_light_glare(uv: vec2<f32>, pixel: vec2<i32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
 
-    let viewport = glare.viewport.xy;
-    let aspect = viewport.x / max(viewport.y, 1.0);
+    let aspect = max(glare.camera_params.z, 1.0e-4);
     let radius2 = glare.viewport.w * glare.viewport.w;
     let near = glare.camera_params.x;
     let far = glare.camera_params.y;

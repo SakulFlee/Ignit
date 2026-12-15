@@ -600,7 +600,10 @@ impl Tonemap {
     /// anti-aliasing enabled it is the internal render resolution; with AA
     /// disabled it is the native surface resolution. `depth_resolution` is the
     /// resolution of the scene depth texture, which may be smaller than
-    /// `output_resolution` when render scaling is active.
+    /// `output_resolution` when render scaling is active. `display_aspect` is
+    /// the aspect of the final displayed viewport, which can differ from the
+    /// internal target when the scene is composited into an inset dock
+    /// viewport.
     #[allow(clippy::too_many_arguments)]
     pub fn set_glare(
         &self,
@@ -609,6 +612,7 @@ impl Tonemap {
         camera_position: Point3<f32>,
         output_resolution: Vector2<u32>,
         depth_resolution: Vector2<u32>,
+        display_aspect: f32,
         near: f32,
         far: f32,
         lights: &[GlareLight],
@@ -641,6 +645,7 @@ impl Tonemap {
         write_f32(&mut data, 92, GLARE_RADIUS);
         write_f32(&mut data, 96, near);
         write_f32(&mut data, 100, far);
+        write_f32(&mut data, 104, display_aspect.max(1.0e-4));
         write_f32(&mut data, 112, depth_resolution.x.max(1) as f32);
         write_f32(&mut data, 116, depth_resolution.y.max(1) as f32);
 
