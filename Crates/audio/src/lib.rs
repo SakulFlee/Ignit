@@ -71,6 +71,8 @@ mod debug;
 #[cfg(feature = "kira")]
 mod engine;
 #[cfg(feature = "kira")]
+mod hrtf;
+#[cfg(feature = "kira")]
 mod module;
 #[cfg(feature = "kira")]
 mod system;
@@ -83,7 +85,7 @@ pub use components::{
 pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use events::{AudioEvent, AudioPlayRequest};
-pub use playback::{Attenuation, PlaybackSettings};
+pub use playback::{Attenuation, HrtfQuality, HrtfSettings, PlaybackSettings};
 pub use settings::AudioSettings;
 pub use status::AudioStatus;
 pub use zones::{

@@ -9,7 +9,7 @@ use ignit::app::{
 };
 use ignit::audio::{
     AudioBusId, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape, AudioZoneTrigger,
-    AudioZoneTriggerMode, PlaybackSettings,
+    AudioZoneTriggerMode, HrtfSettings, PlaybackSettings,
 };
 use ignit::billboard::{
     Billboard, BillboardMode, BillboardModule, SharedTextAtlas, Text, text_billboard_with_atlas,
@@ -2370,9 +2370,10 @@ impl Module for ProcgeoSceneModule {
         ));
 
         // ── R11 — audio room ────────────────────────────────────────
-        // A looping spatial ambience orbits a bluish beacon. Walk into the
-        // room and the source pans around the listener; entering also fires a
-        // one-shot chime through an AudioEvent.
+        // A looping HRTF spatial ambience orbits a bluish beacon. Walk into
+        // the room and the source pans around the listener with binaural
+        // front/back and elevation cues; entering also fires a one-shot chime
+        // through an AudioEvent with the non-HRTF panning path.
         let audio_emitter = ecs.spawn_bundle((
             AudioSource::new("Audio/room_ambience.wav")
                 .on_bus(AudioBusId::Ambient)
@@ -2380,7 +2381,8 @@ impl Module for ProcgeoSceneModule {
                     PlaybackSettings::new()
                         .with_looping(true)
                         .with_volume(0.5)
-                        .with_distances(1.5, 16.0),
+                        .with_distances(1.5, 16.0)
+                        .with_hrtf(HrtfSettings::new().with_enabled(true)),
                 ),
             Position(Point3::new(30.0, 2.0, 0.0)),
         ));
