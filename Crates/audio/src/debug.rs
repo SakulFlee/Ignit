@@ -235,7 +235,11 @@ impl System for AudioDebugSystem {
             return;
         };
         let positions = world.get_component_store::<Position>();
-        for entity in world.entities().take(MAX_EMITTERS) {
+        let mut drawn = 0;
+        for entity in world.entities() {
+            if drawn >= MAX_EMITTERS {
+                break;
+            }
             let Some(source) = sources.get_component(entity.index) else {
                 continue;
             };
@@ -246,6 +250,7 @@ impl System for AudioDebugSystem {
             else {
                 continue;
             };
+            drawn += 1;
 
             if settings.emitters {
                 append_emitter(&mut lines.0, position, settings.emitter_radius);
@@ -562,6 +567,49 @@ mod tests {
             .get_resource::<AudioDebugLineSegments>()
             .expect("audio debug lines");
         assert_eq!(lines.0.len(), 12 * 2);
+    }
+
+    #[test]
+    fn emitters_past_the_first_entity_batch_are_drawn() {
+        let mut world = World::new();
+        for _ in 0..(MAX_EMITTERS + 12) {
+            world.spawn_bundle(());
+        }
+        let camera = world.spawn_bundle((
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation(quaternion_identity()),
+        ));
+        world.insert_resource(ActiveCamera(camera));
+        world.spawn_bundle((
+            AudioSource::new("Audio/test.wav"),
+            Position(Point3::new(2.0, 0.0, 0.0)),
+        ));
+        world.insert_resource(AudioDebugSettings {
+            enabled: true,
+            listener: false,
+            emitters: true,
+            distances: true,
+            zones: false,
+            ..Default::default()
+        });
+        world.insert_resource(AudioDebugToggle::with_shift(KeyCode::F10));
+        world.insert_resource(AudioDebugLineSegments::default());
+
+        let mut system = AudioDebugSystem::new();
+        system.run(&world, &mut Commands::new());
+
+        let lines = world
+            .get_resource::<AudioDebugLineSegments>()
+            .expect("audio debug lines");
+        // Three emitter circles, the listener line, and min/max distance rings.
+        assert_eq!(
+            lines.0.len(),
+            3 * RING_SEGMENTS * 2 + 2 + 2 * RING_SEGMENTS * 2
+        );
+    }
+
+    fn quaternion_identity() -> Quaternion<f32> {
+        Quaternion::new(1.0, 0.0, 0.0, 0.0)
     }
 
     #[test]
