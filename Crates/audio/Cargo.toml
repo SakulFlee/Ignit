@@ -14,6 +14,7 @@ ignit_ecs = { path = "../ecs", version = "1.8.0" }
 thiserror = { workspace = true }
 
 glam = { workspace = true, optional = true }
+hrtf = { workspace = true, optional = true }
 hashbrown = { workspace = true, optional = true }
 ignit_app = { path = "../app", version = "1.8.0", optional = true }
 ignit_debug_render = { path = "../debug_render", version = "1.8.0", optional = true }
@@ -31,6 +32,7 @@ default = ["kira"]
 kira = [
     "dep:glam",
     "dep:hashbrown",
+    "dep:hrtf",
     "dep:ignit_app",
     "dep:ignit_debug_render",
     "dep:ignit_ecs_bridge",

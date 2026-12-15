@@ -1,0 +1,17 @@
+Ignit's built-in HRTF profiles (sadie-low.hrir, sadie-medium.hrir, sadie-high.hrir)
+are compact spherical subsets derived from the SADIE II Database.
+
+Dataset: SADIE II Database, version 2-1, D1 / Neumann KU100
+Authors / Institution: University of York Audio Lab; SADIE II measurements
+Record: https://zenodo.org/records/10886409
+DOI: https://doi.org/10.5281/zenodo.10886409
+Upstream file: https://sofacoustics.org/data/database/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa
+License: Apache License 2.0
+
+The profiles were sampled from the prepared D1/KU100 bank distributed by
+OpenJOC (https://github.com/chyinan/OpenJOC, Apache-2.0) at 48 kHz. Each file
+stores f32 left/right impulse responses interpolated onto an icosphere mesh
+(42 vertices with the first 64 taps for Low, 162 vertices with the first 128
+taps for Medium, and 162 vertices with all 256 taps for High). Directions
+below the dataset's measured elevation limit are filled from the nearest
+measured kernels so the mesh is closed.

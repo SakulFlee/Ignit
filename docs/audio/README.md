@@ -43,7 +43,7 @@ inside `ignit_audio`; gameplay never touches a Kira handle.
 | Distance-driven lowpass | yes (`PlaybackSettings::lowpass`) |
 | Mixer buses, master volume, mute, fades | yes |
 | Looping, seek, playback rate, volume | yes |
-| HRTF / binaural rendering | no; tracked in #1599 |
+| HRTF / binaural rendering | yes (opt-in per source) |
 | Wall occlusion | yes, with `PhysicsAudioOcclusion` |
 | Doppler pitch shift | yes (opt-in per source) |
 | Room zones | yes; portals and propagation are not implemented |
@@ -170,9 +170,64 @@ applies:
 - Optional Doppler shift from the listener/source radial velocity
   (`doppler = true`). `doppler_strength`, `speed_of_sound` (343 m/s), and
   `max_doppler_ratio` tune it; it is off by default.
+- Optional binaural HRTF rendering (`PlaybackSettings::hrtf`), described
+  below.
 
 `AudioPlayback { state, position, duration }` is written to the emitter entity
 every frame for UI and gameplay.
+
+## HRTF and binaural rendering
+
+HRTF is off by default. Enable it per source:
+
+```text
+use ignit::audio::{HrtfQuality, HrtfSettings};
+
+PlaybackSettings::new().with_hrtf(
+    HrtfSettings::new()
+        .with_enabled(true)
+        .with_quality(HrtfQuality::Medium),
+);
+```
+
+The built-in profiles are compact spherical subsets of the measured SADIE II
+D1/KU100 dataset (48 kHz, Apache-2.0; provenance and license are in
+`Crates/audio/assets/NOTICE`). `HrtfQuality::Low` uses a 42-vertex sphere with
+64-tap impulse responses, `Medium` a 162-vertex sphere with 128 taps, and
+`High` a 162-vertex sphere with 256 taps. SADIE II does not measure below
+about -60 degrees elevation; those bottom vertices are filled from the nearest
+measured kernels so the mesh stays closed.
+
+Set `HrtfSettings::with_profile("Audio/profile.hrir")` to load a custom binary
+HRIR sphere in the `hrtf` crate's format instead. If a custom profile cannot
+be read or parsed, the engine logs a warning and keeps Kira's panning path.
+
+When HRTF is active, the spatial track sets Kira's panning strength to zero so
+the source is not double-panned. Distance attenuation, zone sends, occlusion,
+Doppler, and the optional distance lowpass still apply. The effect is a custom
+Kira `Effect` attached with `add_built_effect`; it runs `hrtf::HrtfProcessor`
+overlap-save FFT convolution. The game thread resolves the listener-relative
+direction from `Position` and `Rotation` each frame and publishes a coherent
+`(right, up, front)` vector through a lock-free sequence lock. `init` parses
+and resamples the profile and plans the FFTs on the caller thread; `process`
+uses only preallocated buffers (129-frame processing blocks, a fixed output
+FIFO with constant 129-frame latency, and fixed history buffers) and performs
+no heap allocation or locking.
+
+Release-build CPU cost per active voice on a desktop x86_64 machine (measured
+with `cargo test --release -p ignit_audio hrtf_cpu_cost_benchmark -- --ignored
+--nocapture`):
+
+| Quality | Cost per 1 s of audio | Share of one core |
+| --- | --- | --- |
+| Low | 1.09 ms | 0.11% |
+| Medium | 1.29 ms | 0.13% |
+| High | 1.82 ms | 0.18% |
+
+The values scale with voice count and vary by CPU. A practical desktop budget
+is up to 32 High or 64 Medium HRTF voices before HRTF convolution alone uses
+around 6-8% of one core; prefer Low on mobile and keep HRTF off for distant or
+background emitters.
 
 ## Occlusion
 
@@ -215,9 +270,12 @@ and loaded/failed clips.
 `Examples/all-in-one` has an audio room in **R11** (the empty first-row room at
 `x: 25..35, z: -5..5`):
 
-- A looping spatial pad orbits the room on a blue beacon.
-- Entering the room sends a one-shot chime.
-- Walking around the source pans it; leaving the room attenuates it.
+- A looping HRTF spatial pad orbits the room on a blue beacon.
+- A looping high-frequency HRTF click track (`Audio/hrtf_ping.wav`) shares the
+  beacon position, making front/back and elevation cues easy to hear.
+- Entering the room sends a one-shot chime through the non-HRTF panning path.
+- Walking around the source pans it and changes its front/back timbre;
+  leaving the room attenuates it.
 
 Run it from the repository root:
 
@@ -246,8 +304,10 @@ cargo test -p ignit_audio
 ```
 
 Tests cover the amplitude/decibel conversion, bus and settings behaviour, clip
-decoding from generated WAV data, the async cache, listener resolution, and
-system wiring. Device tests are marked `#[ignore]`:
+decoding from generated WAV data, the async cache, listener resolution,
+HRTF impulse/left-right/front-back/elevation cues and arbitrary block lengths,
+and system wiring. Device tests and the HRTF CPU benchmark are marked
+`#[ignore]`:
 
 ```shell
 cargo test -p ignit_audio -- --ignored
@@ -259,6 +319,9 @@ has an ignored device test for the ambience source.
 Manual checklist:
 
 - [ ] Walk around the R11 source and confirm panning follows the direction.
+- [ ] Confirm the orbiting HRTF pad has clear left/right separation and that
+      the broadband HRTF ping clicks change front/back/elevation timbre as the
+      beacon orbits, while the chime keeps the non-HRTF panning path.
 - [ ] Walk away and confirm distance attenuation and muffling.
 - [ ] Enter the room and confirm the chime plays once per entry.
 - [ ] Pause/resume/seek/volume/rate through `AudioEvent` and confirm the
@@ -306,8 +369,8 @@ the physics overlay's `DebugLineSegments`.
 
 ## Future work
 
-- **HRTF (#1599):** a custom Kira `Effect` behind `add_built_effect`, with the
-  listener-relative direction published through lock-free state.
+- **HRTF:** head tracking, personalized profiles, ambisonics, and
+  room/occlusion-aware HRTF are not implemented.
 - **Streaming:** `AudioAssets` currently decodes whole files. Streaming music
   needs an asset reader API; `AssetSource` only exposes `read_bytes`.
 - **Editor placement:** audio sources and zones are not yet authorable in the

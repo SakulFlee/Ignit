@@ -9,7 +9,7 @@ use ignit::app::{
 };
 use ignit::audio::{
     AudioBusId, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape, AudioZoneTrigger,
-    AudioZoneTriggerMode, PlaybackSettings,
+    AudioZoneTriggerMode, HrtfQuality, HrtfSettings, PlaybackSettings,
 };
 use ignit::billboard::{
     Billboard, BillboardMode, BillboardModule, SharedTextAtlas, Text, text_billboard_with_atlas,
@@ -74,21 +74,24 @@ mod tests {
         let mut assets = ignit::audio::AudioAssets::new();
         let ambience = ignit::audio::AudioClipHandle::new("Audio/room_ambience.wav");
         let chime = ignit::audio::AudioClipHandle::new("Audio/room_enter.wav");
+        let ping = ignit::audio::AudioClipHandle::new("Audio/hrtf_ping.wav");
         assets.preload(ambience.clone());
         assets.preload(chime.clone());
+        assets.preload(ping.clone());
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while assets.loaded_count() < 2 && std::time::Instant::now() < deadline {
+        while assets.loaded_count() < 3 && std::time::Instant::now() < deadline {
             assets.poll();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
 
         assert_eq!(
             assets.loaded_count(),
-            2,
-            "audio assets did not decode: ambience={:?} chime={:?}",
+            3,
+            "audio assets did not decode: ambience={:?} chime={:?} ping={:?}",
             assets.state(&ambience),
-            assets.state(&chime)
+            assets.state(&chime),
+            assets.state(&ping)
         );
     }
 
@@ -1690,15 +1693,17 @@ impl System for AsyncRoomLabels {
 /// Orbits the R11 audio emitter and its beacon around the room.
 struct AudioDemo {
     emitter: Entity,
+    ping: Entity,
     light: Entity,
     time: f32,
     access: ComponentAccess,
 }
 
 impl AudioDemo {
-    fn new(emitter: Entity, light: Entity) -> Self {
+    fn new(emitter: Entity, ping: Entity, light: Entity) -> Self {
         Self {
             emitter,
+            ping,
             light,
             time: 0.0,
             access: ComponentAccess::new()
@@ -1733,6 +1738,7 @@ impl System for AudioDemo {
         );
 
         commands.attach_component(&self.emitter, Position(position));
+        commands.attach_component(&self.ping, Position(position));
         commands.attach_component(&self.light, Position(position));
         commands.attach_component(&self.light, LightDirty(true));
     }
@@ -2370,9 +2376,13 @@ impl Module for ProcgeoSceneModule {
         ));
 
         // ── R11 — audio room ────────────────────────────────────────
-        // A looping spatial ambience orbits a bluish beacon. Walk into the
-        // room and the source pans around the listener; entering also fires a
-        // one-shot chime through an AudioEvent.
+        // A looping HRTF spatial ambience orbits a bluish beacon. Walk into
+        // the room and the source pans around the listener with binaural
+        // front/back and elevation cues; entering also fires a one-shot chime
+        // through an AudioEvent with the non-HRTF panning path. A second
+        // looping HRTF source shares the beacon and plays short broadband
+        // clicks (`Audio/hrtf_ping.wav`) so front/back and elevation cues are
+        // easy to hear on headphones.
         let audio_emitter = ecs.spawn_bundle((
             AudioSource::new("Audio/room_ambience.wav")
                 .on_bus(AudioBusId::Ambient)
@@ -2380,7 +2390,24 @@ impl Module for ProcgeoSceneModule {
                     PlaybackSettings::new()
                         .with_looping(true)
                         .with_volume(0.5)
-                        .with_distances(1.5, 16.0),
+                        .with_distances(1.5, 16.0)
+                        .with_hrtf(HrtfSettings::new().with_enabled(true)),
+                ),
+            Position(Point3::new(30.0, 2.0, 0.0)),
+        ));
+        let audio_ping = ecs.spawn_bundle((
+            AudioSource::new("Audio/hrtf_ping.wav")
+                .on_bus(AudioBusId::Sfx)
+                .with_settings(
+                    PlaybackSettings::new()
+                        .with_looping(true)
+                        .with_volume(0.35)
+                        .with_distances(1.5, 16.0)
+                        .with_hrtf(
+                            HrtfSettings::new()
+                                .with_enabled(true)
+                                .with_quality(HrtfQuality::High),
+                        ),
                 ),
             Position(Point3::new(30.0, 2.0, 0.0)),
         ));
@@ -2422,7 +2449,7 @@ impl Module for ProcgeoSceneModule {
             )),
             Box::new(moving_spot),
             Box::new(PhysicsGalleryDriver::new(physics_gallery)),
-            Box::new(AudioDemo::new(audio_emitter, audio_light)),
+            Box::new(AudioDemo::new(audio_emitter, audio_ping, audio_light)),
         ];
         if let Some(async_room_labels) = async_room_labels {
             systems.push(async_room_labels);

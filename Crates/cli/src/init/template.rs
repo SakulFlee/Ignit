@@ -158,6 +158,11 @@ fn write_all_in_one_assets(project_dir: &Path) -> Result<()> {
     )
     .context("Failed to write Assets/Audio/room_enter.wav")?;
     fs::write(
+        assets.join("Audio").join("hrtf_ping.wav"),
+        ALL_IN_ONE_AUDIO_PING,
+    )
+    .context("Failed to write Assets/Audio/hrtf_ping.wav")?;
+    fs::write(
         assets.join("Audio").join("CREDITS.md"),
         ALL_IN_ONE_AUDIO_CREDITS,
     )
@@ -327,6 +332,7 @@ const ALL_IN_ONE_CREDITS: &str = include_str!("../template/app/CREDITS.md");
 const ALL_IN_ONE_DDS: &[u8] = include_bytes!("../template/app/ignit-bc1.dds");
 const ALL_IN_ONE_AUDIO_AMBIENCE: &[u8] = include_bytes!("../template/app/room_ambience.wav");
 const ALL_IN_ONE_AUDIO_CHIME: &[u8] = include_bytes!("../template/app/room_enter.wav");
+const ALL_IN_ONE_AUDIO_PING: &[u8] = include_bytes!("../template/app/hrtf_ping.wav");
 const ALL_IN_ONE_AUDIO_CREDITS: &str = include_str!("../template/app/audio-CREDITS.md");
 
 const ALL_IN_ONE_CUSTOM_SHADER: &str =
