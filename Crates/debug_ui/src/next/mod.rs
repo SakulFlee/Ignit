@@ -122,7 +122,7 @@ impl DebugUiModule {
         self
     }
 
-    /// Disables the debug overlay's own toggle and F1-F8 shortcuts.
+    /// Disables the debug overlay's own toggle and F1-F10 shortcuts.
     ///
     /// Use when a host (for example the editor) owns panel visibility.
     pub fn without_toggle(mut self) -> Self {
@@ -587,11 +587,38 @@ fn help_window() -> UiDocumentNode {
         ("F6", "Animation panel"),
         ("F7", "Pipeline panel"),
         ("F8", "This shortcut window"),
-        ("F9", "Physics debug overlay"),
         ("F10", "Audio panel"),
-        ("Shift+F10", "Audio debug overlay"),
-        ("Shift+F1", "Freeze the culling frustum"),
-        ("Shift+F2", "Debug render overlay"),
+        ("Shift+F1", "Toggle the debug render overlay"),
+        ("Shift+F2", "Cycle model bounds"),
+        ("Shift+F3", "Toggle camera / culling frustum"),
+        ("Shift+F4", "Toggle light indicators"),
+        ("Shift+F5", "Toggle model wireframe"),
+        ("Shift+F6", "Toggle world grid & axes"),
+        ("Shift+F7", "Toggle shadow frusta"),
+        ("Shift+F8", "Toggle selection highlight"),
+        ("Shift+F9", "Toggle skeleton bones"),
+        ("Shift+F10", "Toggle skin weights"),
+        ("Alt+F1", "Toggle the UI debug overlay"),
+        ("Alt+F2", "Toggle UI debug batches"),
+        ("Alt+F3", "Toggle UI debug clip rectangles"),
+        ("Alt+F4", "Toggle UI debug focus & hover"),
+        ("Alt+F5", "Toggle UI debug text bounds"),
+        ("Alt+F6", "Toggle the audio debug overlay"),
+        ("Alt+F7", "Toggle audio listener axes"),
+        ("Alt+F8", "Toggle audio emitters"),
+        ("Alt+F9", "Toggle audio distance rings"),
+        ("Alt+F10", "Toggle audio zones"),
+        ("Ctrl+F1", "Toggle the physics 3D debug overlay"),
+        ("Ctrl+F2", "Toggle physics 3D colliders"),
+        ("Ctrl+F3", "Toggle physics 3D body axes"),
+        ("Ctrl+F4", "Toggle physics 3D contacts"),
+        ("Ctrl+F5", "Toggle physics 3D sensors"),
+        ("Ctrl+F6", "Toggle the physics 2D debug overlay"),
+        ("Ctrl+F7", "Toggle physics 2D colliders"),
+        ("Ctrl+F8", "Toggle physics 2D body axes"),
+        ("Ctrl+F9", "Toggle physics 2D contacts"),
+        ("Ctrl+F10", "Toggle physics 2D sensors"),
+        ("Ctrl+Shift+F1", "Freeze / unfreeze the culling frustum"),
     ]
     .into_iter()
     .enumerate()
@@ -610,13 +637,13 @@ fn help_window() -> UiDocumentNode {
     UiDocumentNode::new(HELP_WINDOW_ID)
         .layout(
             UiLayout::column()
-                .width(420.0)
-                .height(360.0)
+                .width(460.0)
+                .height(680.0)
                 .absolute()
                 .inset(ignit_ui::UiEdges {
                     left: UiDimension::Length(40.0),
                     right: UiDimension::Auto,
-                    top: UiDimension::Length(300.0),
+                    top: UiDimension::Length(24.0),
                     bottom: UiDimension::Auto,
                 }),
         )

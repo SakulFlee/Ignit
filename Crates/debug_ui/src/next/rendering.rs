@@ -7,6 +7,7 @@
 use std::any::TypeId;
 
 use ignit_app::{CameraControlSettings, OrthographicForwardMode, RenderSettings, Scene2DBatch};
+use ignit_audio::AudioDebugSettings;
 use ignit_camera::ProjectionMode;
 use ignit_debug_render::{BoundsMode, DebugToggleState};
 use ignit_ecs::{Entity, World};
@@ -14,6 +15,7 @@ use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, CloudMode, CloudSettings, ShadowPcf, ShadowSettings, SkyClock,
     VolumetricQuality, VolumetricSettings,
 };
+use ignit_physics::{PhysicsDebugSettings2D, PhysicsDebugSettings3D};
 use ignit_renderer::{AntiAliasing, SmaaQuality};
 use ignit_ui::{
     UiColor, UiDebugSettings, UiDimension, UiDirty, UiDocumentNode, UiEvent, UiLayout, UiStats,
@@ -89,9 +91,34 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
     let debug = world
         .get_resource::<DebugToggleState>()
         .map(|toggle| toggle.settings);
-    let debug_key = world
-        .get_resource::<DebugToggleState>()
-        .map(|toggle| format!("{:?}", toggle.key));
+    let debug_key = world.get_resource::<DebugToggleState>().map(|toggle| {
+        use winit::keyboard::ModifiersState;
+        let mut parts = Vec::new();
+        if toggle.modifiers.contains(ModifiersState::CONTROL) {
+            parts.push("Ctrl");
+        }
+        if toggle.modifiers.contains(ModifiersState::ALT) {
+            parts.push("Alt");
+        }
+        if toggle.modifiers.contains(ModifiersState::SHIFT) {
+            parts.push("Shift");
+        }
+        if toggle.modifiers.contains(ModifiersState::SUPER) {
+            parts.push("Super");
+        }
+        let key = format!("{:?}", toggle.key);
+        parts.push(&key);
+        parts.join("+")
+    });
+    let physics_3d = world
+        .get_resource::<PhysicsDebugSettings3D>()
+        .map(|settings| *settings);
+    let physics_2d = world
+        .get_resource::<PhysicsDebugSettings2D>()
+        .map(|settings| *settings);
+    let audio_debug = world
+        .get_resource::<AudioDebugSettings>()
+        .map(|settings| *settings);
     let ui_debug = world
         .get_resource::<UiDebugSettings>()
         .map(|settings| *settings)
@@ -650,6 +677,126 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         ));
     }
 
+    if let Some(settings) = physics_3d {
+        content = content.child(toggle_row(
+            "Physics 3D overlay",
+            "debug_render_physics3d",
+            settings.enabled,
+        ));
+        let mut details = UiDocumentNode::new("debug_render_physics3d_details")
+            .layout(UiLayout::column().width_full().gap(4.0))
+            .style(UiStyle::default().visible(settings.enabled));
+        details = details
+            .child(toggle_row(
+                "Colliders",
+                "debug_render_physics3d_colliders",
+                settings.colliders,
+            ))
+            .child(toggle_row(
+                "Body axes",
+                "debug_render_physics3d_axes",
+                settings.axes,
+            ))
+            .child(toggle_row(
+                "Contacts",
+                "debug_render_physics3d_contacts",
+                settings.contacts,
+            ))
+            .child(toggle_row(
+                "Sensors",
+                "debug_render_physics3d_sensors",
+                settings.sensors,
+            ));
+        details = details.child(note(
+            "Ctrl+F1 toggles the overlay; Ctrl+F2–F5 toggle the categories.",
+        ));
+        content = content.child(details);
+    } else {
+        content = content.child(note(
+            "PhysicsDebug3D is not installed; 3D collider overlays are unavailable.",
+        ));
+    }
+
+    if let Some(settings) = physics_2d {
+        content = content.child(toggle_row(
+            "Physics 2D overlay",
+            "debug_render_physics2d",
+            settings.enabled,
+        ));
+        let mut details = UiDocumentNode::new("debug_render_physics2d_details")
+            .layout(UiLayout::column().width_full().gap(4.0))
+            .style(UiStyle::default().visible(settings.enabled));
+        details = details
+            .child(toggle_row(
+                "Colliders",
+                "debug_render_physics2d_colliders",
+                settings.colliders,
+            ))
+            .child(toggle_row(
+                "Body axes",
+                "debug_render_physics2d_axes",
+                settings.axes,
+            ))
+            .child(toggle_row(
+                "Contacts",
+                "debug_render_physics2d_contacts",
+                settings.contacts,
+            ))
+            .child(toggle_row(
+                "Sensors",
+                "debug_render_physics2d_sensors",
+                settings.sensors,
+            ));
+        details = details.child(note(
+            "Ctrl+F6 toggles the overlay; Ctrl+F7–F10 toggle the categories.",
+        ));
+        content = content.child(details);
+    } else {
+        content = content.child(note(
+            "PhysicsDebug2D is not installed; 2D collider overlays are unavailable.",
+        ));
+    }
+
+    if let Some(settings) = audio_debug {
+        content = content.child(toggle_row(
+            "Audio overlay",
+            "debug_render_audio",
+            settings.enabled,
+        ));
+        let mut details = UiDocumentNode::new("debug_render_audio_details")
+            .layout(UiLayout::column().width_full().gap(4.0))
+            .style(UiStyle::default().visible(settings.enabled));
+        details = details
+            .child(toggle_row(
+                "Listener axes",
+                "debug_render_audio_listener",
+                settings.listener,
+            ))
+            .child(toggle_row(
+                "Emitters",
+                "debug_render_audio_emitters",
+                settings.emitters,
+            ))
+            .child(toggle_row(
+                "Distance rings",
+                "debug_render_audio_distances",
+                settings.distances,
+            ))
+            .child(toggle_row(
+                "Zones",
+                "debug_render_audio_zones",
+                settings.zones,
+            ));
+        details = details.child(note(
+            "Alt+F6 toggles the overlay; Alt+F7–F10 toggle the categories.",
+        ));
+        content = content.child(details);
+    } else {
+        content = content.child(note(
+            "AudioDebug is not installed; audio overlays are unavailable.",
+        ));
+    }
+
     content = content.child(heading("UI debug"));
     content = content.child(toggle_row(
         "Inspect UI",
@@ -697,6 +844,9 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
                 text_stats.rasterizations
             ),
         ));
+    ui_details = ui_details.child(note(
+        "Alt+F1 toggles the UI debug overlay; Alt+F2–F5 toggle the categories.",
+    ));
     content = content.child(ui_details);
 
     content = content.child(heading("2D scene"));
@@ -954,16 +1104,92 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
         UiEvent::ValueChanged { id, value, .. } => {
             let id = id.as_str();
             if id.starts_with("debug_render_ui_") {
-                if let Some(on) = parse_bool(value)
-                    && let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>()
-                {
-                    match id {
-                        "debug_render_ui_debug" => settings.enabled = on,
-                        "debug_render_ui_batches" => settings.batches = on,
-                        "debug_render_ui_clips" => settings.clips = on,
-                        "debug_render_ui_focus" => settings.focus = on,
-                        "debug_render_ui_text" => settings.text_quads = on,
-                        _ => {}
+                if let Some(on) = parse_bool(value) {
+                    let changed =
+                        if let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>() {
+                            match id {
+                                "debug_render_ui_debug" => settings.enabled = on,
+                                "debug_render_ui_batches" => settings.batches = on,
+                                "debug_render_ui_clips" => settings.clips = on,
+                                "debug_render_ui_focus" => settings.focus = on,
+                                "debug_render_ui_text" => settings.text_quads = on,
+                                _ => {}
+                            }
+                            true
+                        } else {
+                            false
+                        };
+                    if changed {
+                        crate::mark_debug_dirty(world);
+                    }
+                }
+                return true;
+            }
+            if id == "debug_render_physics3d" || id.starts_with("debug_render_physics3d_") {
+                if let Some(on) = parse_bool(value) {
+                    let changed = if let Some(mut settings) =
+                        world.get_resource_mut::<PhysicsDebugSettings3D>()
+                    {
+                        match id {
+                            "debug_render_physics3d" => settings.enabled = on,
+                            "debug_render_physics3d_colliders" => settings.colliders = on,
+                            "debug_render_physics3d_axes" => settings.axes = on,
+                            "debug_render_physics3d_contacts" => settings.contacts = on,
+                            "debug_render_physics3d_sensors" => settings.sensors = on,
+                            _ => {}
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if changed {
+                        crate::mark_debug_dirty(world);
+                    }
+                }
+                return true;
+            }
+            if id == "debug_render_physics2d" || id.starts_with("debug_render_physics2d_") {
+                if let Some(on) = parse_bool(value) {
+                    let changed = if let Some(mut settings) =
+                        world.get_resource_mut::<PhysicsDebugSettings2D>()
+                    {
+                        match id {
+                            "debug_render_physics2d" => settings.enabled = on,
+                            "debug_render_physics2d_colliders" => settings.colliders = on,
+                            "debug_render_physics2d_axes" => settings.axes = on,
+                            "debug_render_physics2d_contacts" => settings.contacts = on,
+                            "debug_render_physics2d_sensors" => settings.sensors = on,
+                            _ => {}
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if changed {
+                        crate::mark_debug_dirty(world);
+                    }
+                }
+                return true;
+            }
+            if id == "debug_render_audio" || id.starts_with("debug_render_audio_") {
+                if let Some(on) = parse_bool(value) {
+                    let changed = if let Some(mut settings) =
+                        world.get_resource_mut::<AudioDebugSettings>()
+                    {
+                        match id {
+                            "debug_render_audio" => settings.enabled = on,
+                            "debug_render_audio_listener" => settings.listener = on,
+                            "debug_render_audio_emitters" => settings.emitters = on,
+                            "debug_render_audio_distances" => settings.distances = on,
+                            "debug_render_audio_zones" => settings.zones = on,
+                            _ => {}
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if changed {
+                        crate::mark_debug_dirty(world);
                     }
                 }
                 return true;
@@ -1583,6 +1809,48 @@ pub(super) fn refresh(world: &mut World) {
         set_toggle(world, "debug_render_weights", debug.weights);
     }
 
+    if let Some(settings) = world
+        .get_resource::<PhysicsDebugSettings3D>()
+        .map(|settings| *settings)
+    {
+        set_toggle(world, "debug_render_physics3d", settings.enabled);
+        super::set_visible_by_id(world, "debug_render_physics3d_details", settings.enabled);
+        set_toggle(
+            world,
+            "debug_render_physics3d_colliders",
+            settings.colliders,
+        );
+        set_toggle(world, "debug_render_physics3d_axes", settings.axes);
+        set_toggle(world, "debug_render_physics3d_contacts", settings.contacts);
+        set_toggle(world, "debug_render_physics3d_sensors", settings.sensors);
+    }
+    if let Some(settings) = world
+        .get_resource::<PhysicsDebugSettings2D>()
+        .map(|settings| *settings)
+    {
+        set_toggle(world, "debug_render_physics2d", settings.enabled);
+        super::set_visible_by_id(world, "debug_render_physics2d_details", settings.enabled);
+        set_toggle(
+            world,
+            "debug_render_physics2d_colliders",
+            settings.colliders,
+        );
+        set_toggle(world, "debug_render_physics2d_axes", settings.axes);
+        set_toggle(world, "debug_render_physics2d_contacts", settings.contacts);
+        set_toggle(world, "debug_render_physics2d_sensors", settings.sensors);
+    }
+    if let Some(settings) = world
+        .get_resource::<AudioDebugSettings>()
+        .map(|settings| *settings)
+    {
+        set_toggle(world, "debug_render_audio", settings.enabled);
+        super::set_visible_by_id(world, "debug_render_audio_details", settings.enabled);
+        set_toggle(world, "debug_render_audio_listener", settings.listener);
+        set_toggle(world, "debug_render_audio_emitters", settings.emitters);
+        set_toggle(world, "debug_render_audio_distances", settings.distances);
+        set_toggle(world, "debug_render_audio_zones", settings.zones);
+    }
+
     let ui_debug = world
         .get_resource::<UiDebugSettings>()
         .map(|settings| *settings)
@@ -1977,6 +2245,10 @@ mod tests {
             orthographic_forward: OrthographicForwardMode::Depth,
             ..Default::default()
         });
+        world.insert_resource(PhysicsDebugSettings3D::default());
+        world.insert_resource(PhysicsDebugSettings2D::default());
+        world.insert_resource(AudioDebugSettings::default());
+        world.insert_resource(ignit_ui::UiDebugSettings::default());
         world.insert_resource(DebugToggleState {
             key: KeyCode::F3,
             modifiers: winit::keyboard::ModifiersState::empty(),
@@ -2385,6 +2657,53 @@ mod tests {
                 .0,
             original
         );
+    }
+
+    #[test]
+    fn physics_and_audio_overlay_toggles_update_their_resources() {
+        let mut world = test_world();
+        let _ = build_document(&mut world).expect("document");
+
+        send(&mut world, "debug_render_physics3d", "true");
+        send(&mut world, "debug_render_physics3d_axes", "true");
+        send(&mut world, "debug_render_physics3d_contacts", "false");
+        let physics3d = *world
+            .get_resource::<PhysicsDebugSettings3D>()
+            .expect("physics 3d settings");
+        assert!(physics3d.enabled);
+        assert!(physics3d.axes);
+        assert!(!physics3d.contacts);
+
+        send(&mut world, "debug_render_physics2d", "true");
+        send(&mut world, "debug_render_physics2d_axes", "true");
+        let physics2d = *world
+            .get_resource::<PhysicsDebugSettings2D>()
+            .expect("physics 2d settings");
+        assert!(physics2d.enabled);
+        assert!(physics2d.axes);
+
+        send(&mut world, "debug_render_audio", "true");
+        send(&mut world, "debug_render_audio_listener", "false");
+        let audio = *world
+            .get_resource::<AudioDebugSettings>()
+            .expect("audio debug settings");
+        assert!(audio.enabled);
+        assert!(!audio.listener);
+
+        refresh(&mut world);
+        assert!(matches!(
+            widget(&world, "debug_render_physics3d").spec,
+            UiWidgetSpec::Toggle { on: true }
+        ));
+        assert_eq!(
+            visible(&world, "debug_render_physics3d_details"),
+            Some(true)
+        );
+        assert_eq!(
+            visible(&world, "debug_render_physics2d_details"),
+            Some(true)
+        );
+        assert_eq!(visible(&world, "debug_render_audio_details"), Some(true));
     }
 
     #[test]

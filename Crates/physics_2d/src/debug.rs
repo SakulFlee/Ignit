@@ -8,8 +8,8 @@
 //!
 //! The module inserts [`PhysicsDebugSettings2D`], which can be edited at
 //! runtime (including the [`enabled`](PhysicsDebugSettings2D::enabled) master
-//! switch). A key toggles that switch; the default is `F8`, and
-//! [`PhysicsDebug2D::with_toggle_key`] replaces it.
+//! switch). The default master toggle is `Ctrl+F6`; `Ctrl+F7`–`Ctrl+F10`
+//! toggle the collider, axis, contact, and sensor categories.
 
 use cgmath::{InnerSpace, Point2, Vector2};
 use ignit_2d::shape::CIRCLE_SEGMENTS;
@@ -17,14 +17,17 @@ use ignit_2d::{Camera2D, ColliderShape, Vertex2D};
 use ignit_app::{LayerRenderer, Module, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{Commands, ComponentAccess, System, World};
 use ignit_ecs_bridge::{
-    ActiveCamera2D, Camera2DComponent, DeviceResource, InputSnapshot, SurfaceFormatResource,
+    ActiveCamera2D, Camera2DComponent, DeviceResource, InputModifiers, InputSnapshot,
+    SurfaceFormatResource,
 };
 use ignit_physics::BodyKind;
 use ignit_renderer::{Camera2DUniform, Renderer2D};
 use wgpu::{BindGroup, Buffer, BufferDescriptor, BufferUsages, Device, Queue};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 use crate::world::{DebugBody2D, DebugCollider2D, PhysicsWorld2D};
+
+pub use ignit_physics::PhysicsDebugSettings2D;
 
 /// Awake dynamic bodies.
 const DYNAMIC_COLOR: [f32; 4] = [0.25, 0.85, 0.35, 0.9];
@@ -43,49 +46,6 @@ const AXIS_X_COLOR: [f32; 4] = [1.0, 0.3, 0.3, 1.0];
 /// Local Y axis.
 const AXIS_Y_COLOR: [f32; 4] = [0.3, 1.0, 0.4, 1.0];
 
-/// Per-category switches and sizes for the 2D physics debug overlay.
-///
-/// Sizes are mixed on purpose: widths and contact crosses are in screen
-/// pixels so they stay readable at any zoom, while axes and contact normals
-/// are in metres so they describe world-space quantities.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PhysicsDebugSettings2D {
-    /// Master switch, toggled by `F8` by default.
-    pub enabled: bool,
-    /// Draw collider outlines.
-    pub colliders: bool,
-    /// Draw each body's local X and Y axes.
-    pub axes: bool,
-    /// Draw narrow-phase contact points and normals.
-    pub contacts: bool,
-    /// Include sensor colliders in the outlines.
-    pub sensors: bool,
-    /// Line width in screen pixels.
-    pub line_width: f32,
-    /// Length of each body axis in metres.
-    pub axis_length: f32,
-    /// Half-extent of the contact cross in screen pixels.
-    pub contact_size: f32,
-    /// Length of the contact-normal line in metres.
-    pub contact_normal_length: f32,
-}
-
-impl Default for PhysicsDebugSettings2D {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            colliders: true,
-            axes: false,
-            contacts: true,
-            sensors: true,
-            line_width: 1.5,
-            axis_length: 0.5,
-            contact_size: 4.0,
-            contact_normal_length: 0.3,
-        }
-    }
-}
-
 /// Toggle state for the debug overlay: the configured key and edge detection.
 ///
 /// Edge detection lives here rather than in the system so the rising-edge
@@ -94,6 +54,8 @@ impl Default for PhysicsDebugSettings2D {
 pub struct PhysicsDebugToggle2D {
     /// Key that flips [`PhysicsDebugSettings2D::enabled`].
     pub key: KeyCode,
+    /// Modifiers that must be held with `key`.
+    pub modifiers: ModifiersState,
     was_pressed: bool,
 }
 
@@ -101,6 +63,16 @@ impl PhysicsDebugToggle2D {
     pub fn new(key: KeyCode) -> Self {
         Self {
             key,
+            modifiers: ModifiersState::empty(),
+            was_pressed: false,
+        }
+    }
+
+    /// Creates a toggle that requires `modifiers` to be held.
+    pub fn with_modifiers(key: KeyCode, modifiers: ModifiersState) -> Self {
+        Self {
+            key,
+            modifiers,
             was_pressed: false,
         }
     }
@@ -126,6 +98,7 @@ impl PhysicsDebugToggle2D {
 #[derive(Debug, Clone)]
 pub struct PhysicsDebug2D {
     toggle_key: KeyCode,
+    toggle_modifiers: ModifiersState,
 }
 
 impl Default for PhysicsDebug2D {
@@ -135,16 +108,25 @@ impl Default for PhysicsDebug2D {
 }
 
 impl PhysicsDebug2D {
-    /// Creates the module with `F8` as the toggle key and drawing disabled.
+    /// Creates the module with `Ctrl+F6` as the master toggle and drawing disabled.
     pub fn new() -> Self {
         Self {
-            toggle_key: KeyCode::F8,
+            toggle_key: KeyCode::F6,
+            toggle_modifiers: ModifiersState::CONTROL,
         }
     }
 
-    /// Replaces the key that toggles the overlay.
+    /// Replaces the master toggle key and removes its modifier requirement.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = key;
+        self.toggle_modifiers = ModifiersState::empty();
+        self
+    }
+
+    /// Replaces the master toggle key and requires `modifiers` to be held.
+    pub fn with_toggle_modifiers(mut self, key: KeyCode, modifiers: ModifiersState) -> Self {
+        self.toggle_key = key;
+        self.toggle_modifiers = modifiers;
         self
     }
 }
@@ -155,7 +137,10 @@ impl Module for PhysicsDebug2D {
             ecs.insert_resource(PhysicsDebugSettings2D::default());
         }
         if ecs.get_resource::<PhysicsDebugToggle2D>().is_none() {
-            ecs.insert_resource(PhysicsDebugToggle2D::new(self.toggle_key));
+            ecs.insert_resource(PhysicsDebugToggle2D::with_modifiers(
+                self.toggle_key,
+                self.toggle_modifiers,
+            ));
         }
 
         vec![Box::new(PhysicsDebugToggleSystem2D::new())]
@@ -182,17 +167,33 @@ impl Module for PhysicsDebug2D {
     }
 }
 
+const SHORTCUT_KEYS: [KeyCode; 4] = [KeyCode::F7, KeyCode::F8, KeyCode::F9, KeyCode::F10];
+
+fn apply_category_shortcut(settings: &mut PhysicsDebugSettings2D, index: usize) {
+    match index {
+        0 => settings.colliders = !settings.colliders,
+        1 => settings.axes = !settings.axes,
+        2 => settings.contacts = !settings.contacts,
+        3 => settings.sensors = !settings.sensors,
+        _ => {}
+    }
+}
+
 /// Toggles [`PhysicsDebugSettings2D::enabled`] on a rising key edge.
 struct PhysicsDebugToggleSystem2D {
     access: ComponentAccess,
+    shortcut_was_pressed: [bool; 4],
 }
 
 impl PhysicsDebugToggleSystem2D {
     fn new() -> Self {
         Self {
             access: ComponentAccess::new()
+                .reads::<InputModifiers>()
+                .reads::<InputSnapshot>()
                 .writes::<PhysicsDebugSettings2D>()
                 .writes::<PhysicsDebugToggle2D>(),
+            shortcut_was_pressed: [false; 4],
         }
     }
 }
@@ -207,23 +208,29 @@ impl System for PhysicsDebugToggleSystem2D {
     }
 
     fn run(&mut self, world: &World, _commands: &mut Commands) {
+        let modifiers = world
+            .get_resource::<InputModifiers>()
+            .map(|modifiers| *modifiers)
+            .unwrap_or_default();
         let Some(input) = world.get_resource::<InputSnapshot>() else {
             return;
         };
-        let Some(key) = world
+        let key_down = |key: KeyCode| {
+            input
+                .0
+                .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
+                    key,
+                )))
+                .map(|(_, pressed)| pressed)
+                .unwrap_or(false)
+        };
+        let Some((key, expected)) = world
             .get_resource::<PhysicsDebugToggle2D>()
-            .map(|toggle| toggle.key)
+            .map(|toggle| (toggle.key, toggle.modifiers))
         else {
             return;
         };
-
-        let pressed = input
-            .0
-            .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
-                key,
-            )))
-            .map(|(_, pressed)| pressed)
-            .unwrap_or(false);
+        let pressed = key_down(key) && modifiers.matches_exactly(expected);
 
         let Some(mut toggle) = world.get_resource_mut::<PhysicsDebugToggle2D>() else {
             return;
@@ -231,8 +238,15 @@ impl System for PhysicsDebugToggleSystem2D {
         let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings2D>() else {
             return;
         };
-
         toggle.update(pressed, &mut settings);
+        let ctrl = modifiers.matches_exactly(ModifiersState::CONTROL);
+        for (index, key) in SHORTCUT_KEYS.into_iter().enumerate() {
+            let pressed = ctrl && key_down(key);
+            if pressed && !self.shortcut_was_pressed[index] {
+                apply_category_shortcut(&mut settings, index);
+            }
+            self.shortcut_was_pressed[index] = pressed;
+        }
     }
 }
 
@@ -564,6 +578,34 @@ mod tests {
 
         assert!(toggle.update(true, &mut settings));
         assert!(!settings.enabled);
+    }
+
+    #[test]
+    fn ctrl_category_shortcuts_flip_each_category() {
+        let mut settings = PhysicsDebugSettings2D::default();
+        for index in 0..4 {
+            let before = (
+                settings.colliders,
+                settings.axes,
+                settings.contacts,
+                settings.sensors,
+            );
+            apply_category_shortcut(&mut settings, index);
+            let after = (
+                settings.colliders,
+                settings.axes,
+                settings.contacts,
+                settings.sensors,
+            );
+            let changed = match index {
+                0 => after.0 != before.0 && after.1 == before.1,
+                1 => after.1 != before.1 && after.0 == before.0,
+                2 => after.2 != before.2 && after.0 == before.0,
+                3 => after.3 != before.3 && after.0 == before.0,
+                _ => false,
+            };
+            assert!(changed, "category {index} did not toggle independently");
+        }
     }
 
     #[test]

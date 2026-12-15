@@ -121,3 +121,19 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,
   clicks do not pick a scene entity.
 
+
+## Debug overlay shortcuts
+
+The debug overlay shortcut families work inside and outside the editor and do
+not conflict with the editor's plain `F1` or panel keys:
+
+| Keys | Toggle |
+| --- | --- |
+| `Shift+F1` | Debug render overlay master |
+| `Shift+F2` | Cycle model bounds (Off / Spheres / Boxes / Both) |
+| `Shift+F3`–`Shift+F10` | Frustum, lights, wireframe, grid/axes, shadow frusta, selection, bones, skin weights |
+| `Alt+F1`–`Alt+F5` | UI debug overlay, batches, clips, focus/hover, text bounds |
+| `Alt+F6`–`Alt+F10` | Audio debug overlay, listener, emitters, distance rings, zones |
+| `Ctrl+F1`–`Ctrl+F5` | Physics 3D debug overlay, colliders, axes, contacts, sensors |
+| `Ctrl+F6`–`Ctrl+F10` | Physics 2D debug overlay, colliders, axes, contacts, sensors |
+| `Ctrl+Shift+F1` | Freeze/unfreeze the culling frustum |

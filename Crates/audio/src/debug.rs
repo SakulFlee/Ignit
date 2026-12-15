@@ -2,8 +2,8 @@
 //!
 //! Draws the listener axes, emitter spheres, attenuation rings, zone
 //! boundaries, and a listener-to-emitter line through
-//! [`AudioDebugLineSegments`]. The overlay is off by default; `Shift+F10`
-//! toggles it.
+//! [`AudioDebugLineSegments`]. The overlay is off by default; `Alt+F6`
+//! toggles it, and `Alt+F7`–`Alt+F10` toggle its categories.
 
 use cgmath::{InnerSpace, Point3, Quaternion, Vector3};
 use ignit_app::Module;
@@ -11,52 +11,21 @@ use ignit_debug_render::AudioDebugLineSegments;
 use ignit_ecs::{Commands, ComponentAccess, System, World};
 use ignit_ecs_bridge::{ActiveCamera, InputModifiers, InputSnapshot, Position, Rotation};
 use wgpu::{Device, Queue};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
-use crate::{AudioListener, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape};
+use crate::{
+    AudioDebugSettings, AudioListener, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape,
+};
 
 const MAX_EMITTERS: usize = 64;
 const MAX_ZONES: usize = 64;
 const RING_SEGMENTS: usize = 24;
 
-/// Which audio debug categories to draw.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AudioDebugSettings {
-    /// Master switch, toggled with the module's key.
-    pub enabled: bool,
-    /// Draw the listener position and forward/up axes.
-    pub listener: bool,
-    /// Draw emitter spheres and their listener lines.
-    pub emitters: bool,
-    /// Draw the min/max distance rings around spatial emitters.
-    pub distances: bool,
-    /// Draw the zone boundaries.
-    pub zones: bool,
-    /// Axis length in metres.
-    pub axis_length: f32,
-    /// Emitter sphere radius in metres.
-    pub emitter_radius: f32,
-}
-
-impl Default for AudioDebugSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            listener: true,
-            emitters: true,
-            distances: true,
-            zones: true,
-            axis_length: 0.6,
-            emitter_radius: 0.25,
-        }
-    }
-}
-
 /// Edge-detected toggle for [`AudioDebugSettings::enabled`].
 #[derive(Debug, Clone, Copy)]
 pub struct AudioDebugToggle {
     pub key: KeyCode,
-    pub require_shift: bool,
+    pub modifiers: ModifiersState,
     was_pressed: bool,
 }
 
@@ -65,16 +34,21 @@ impl AudioDebugToggle {
     pub fn new(key: KeyCode) -> Self {
         Self {
             key,
-            require_shift: false,
+            modifiers: ModifiersState::empty(),
             was_pressed: false,
         }
     }
 
     /// Creates a toggle that requires Shift to be held.
     pub fn with_shift(key: KeyCode) -> Self {
+        Self::with_modifiers(key, ModifiersState::SHIFT)
+    }
+
+    /// Creates a toggle that requires `modifiers` to be held.
+    pub fn with_modifiers(key: KeyCode, modifiers: ModifiersState) -> Self {
         Self {
             key,
-            require_shift: true,
+            modifiers,
             was_pressed: false,
         }
     }
@@ -94,7 +68,7 @@ impl AudioDebugToggle {
 #[derive(Debug, Clone)]
 pub struct AudioDebug {
     toggle_key: KeyCode,
-    require_shift: bool,
+    toggle_modifiers: ModifiersState,
 }
 
 impl Default for AudioDebug {
@@ -104,25 +78,32 @@ impl Default for AudioDebug {
 }
 
 impl AudioDebug {
-    /// Creates the module with `Shift+F10` as the toggle and drawing disabled.
+    /// Creates the module with `Alt+F6` as the master toggle and drawing disabled.
     pub fn new() -> Self {
         Self {
-            toggle_key: KeyCode::F10,
-            require_shift: true,
+            toggle_key: KeyCode::F6,
+            toggle_modifiers: ModifiersState::ALT,
         }
     }
 
-    /// Replaces the toggle key and removes the Shift requirement.
+    /// Replaces the master toggle key and removes its modifier requirement.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = key;
-        self.require_shift = false;
+        self.toggle_modifiers = ModifiersState::empty();
         self
     }
 
-    /// Replaces the toggle key and requires Shift to be held.
+    /// Replaces the master toggle key and requires Shift to be held.
     pub fn with_shift_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = key;
-        self.require_shift = true;
+        self.toggle_modifiers = ModifiersState::SHIFT;
+        self
+    }
+
+    /// Replaces the master toggle key and requires `modifiers` to be held.
+    pub fn with_toggle_modifiers(mut self, key: KeyCode, modifiers: ModifiersState) -> Self {
+        self.toggle_key = key;
+        self.toggle_modifiers = modifiers;
         self
     }
 }
@@ -133,11 +114,10 @@ impl Module for AudioDebug {
             ecs.insert_resource(AudioDebugSettings::default());
         }
         if ecs.get_resource::<AudioDebugToggle>().is_none() {
-            ecs.insert_resource(if self.require_shift {
-                AudioDebugToggle::with_shift(self.toggle_key)
-            } else {
-                AudioDebugToggle::new(self.toggle_key)
-            });
+            ecs.insert_resource(AudioDebugToggle::with_modifiers(
+                self.toggle_key,
+                self.toggle_modifiers,
+            ));
         }
         if ecs.get_resource::<AudioDebugLineSegments>().is_none() {
             ecs.insert_resource(AudioDebugLineSegments::default());
@@ -147,8 +127,21 @@ impl Module for AudioDebug {
     }
 }
 
+const SHORTCUT_KEYS: [KeyCode; 4] = [KeyCode::F7, KeyCode::F8, KeyCode::F9, KeyCode::F10];
+
+fn apply_category_shortcut(settings: &mut AudioDebugSettings, index: usize) {
+    match index {
+        0 => settings.listener = !settings.listener,
+        1 => settings.emitters = !settings.emitters,
+        2 => settings.distances = !settings.distances,
+        3 => settings.zones = !settings.zones,
+        _ => {}
+    }
+}
+
 struct AudioDebugSystem {
     access: ComponentAccess,
+    shortcut_was_pressed: [bool; 4],
 }
 
 impl AudioDebugSystem {
@@ -166,6 +159,7 @@ impl AudioDebugSystem {
                 .writes::<AudioDebugSettings>()
                 .writes::<AudioDebugToggle>()
                 .writes::<AudioDebugLineSegments>(),
+            shortcut_was_pressed: [false; 4],
         }
     }
 }
@@ -184,32 +178,40 @@ impl System for AudioDebugSystem {
             return;
         };
 
-        let (toggle_key, require_shift) = world
-            .get_resource::<AudioDebugToggle>()
-            .map_or((None, false), |toggle| {
-                (Some(toggle.key), toggle.require_shift)
-            });
-        let shift_down = world
+        let modifiers = world
             .get_resource::<InputModifiers>()
-            .is_some_and(|modifiers| modifiers.0.contains(winit::keyboard::ModifiersState::SHIFT));
-        let pressed = toggle_key.is_some_and(|key| {
-            world
-                .get_resource::<InputSnapshot>()
-                .and_then(|input| {
-                    input
-                        .0
-                        .button_state_any(&ignit_app::input::InputButton::Keyboard(
-                            PhysicalKey::Code(key),
-                        ))
-                        .map(|(_, pressed)| pressed)
-                })
-                .unwrap_or(false)
-                && (!require_shift || shift_down)
-        });
+            .map(|modifiers| *modifiers)
+            .unwrap_or_default();
+        let key_down = |key: KeyCode| {
+            world.get_resource::<InputSnapshot>().is_some_and(|input| {
+                input
+                    .0
+                    .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
+                        key,
+                    )))
+                    .map(|(_, pressed)| pressed)
+                    .unwrap_or(false)
+            })
+        };
+        let (toggle_key, toggle_modifiers) = world
+            .get_resource::<AudioDebugToggle>()
+            .map_or((None, ModifiersState::empty()), |toggle| {
+                (Some(toggle.key), toggle.modifiers)
+            });
+        let pressed = toggle_key
+            .is_some_and(|key| key_down(key) && modifiers.matches_exactly(toggle_modifiers));
         if let Some(mut toggle) = world.get_resource_mut::<AudioDebugToggle>()
             && toggle.update(pressed, &mut settings)
         {
             log::debug!("Audio debug overlay enabled: {}", settings.enabled);
+        }
+        let alt = modifiers.matches_exactly(ModifiersState::ALT);
+        for (index, key) in SHORTCUT_KEYS.into_iter().enumerate() {
+            let pressed = alt && key_down(key);
+            if pressed && !self.shortcut_was_pressed[index] {
+                apply_category_shortcut(&mut settings, index);
+            }
+            self.shortcut_was_pressed[index] = pressed;
         }
 
         let Some(mut lines) = world.get_resource_mut::<AudioDebugLineSegments>() else {
@@ -623,5 +625,33 @@ mod tests {
         assert!(!toggle.update(false, &mut settings));
         assert!(toggle.update(true, &mut settings));
         assert!(!settings.enabled);
+    }
+
+    #[test]
+    fn alt_category_shortcuts_flip_each_category() {
+        let mut settings = AudioDebugSettings::default();
+        for index in 0..4 {
+            let before = (
+                settings.listener,
+                settings.emitters,
+                settings.distances,
+                settings.zones,
+            );
+            apply_category_shortcut(&mut settings, index);
+            let after = (
+                settings.listener,
+                settings.emitters,
+                settings.distances,
+                settings.zones,
+            );
+            let changed = match index {
+                0 => after.0 != before.0 && after.1 == before.1,
+                1 => after.1 != before.1 && after.0 == before.0,
+                2 => after.2 != before.2 && after.0 == before.0,
+                3 => after.3 != before.3 && after.0 == before.0,
+                _ => false,
+            };
+            assert!(changed, "category {index} did not toggle independently");
+        }
     }
 }

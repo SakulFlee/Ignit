@@ -1105,6 +1105,25 @@ impl CursorIcon {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputModifiers(pub winit::keyboard::ModifiersState);
 
+impl InputModifiers {
+    /// Whether the active modifiers are exactly `expected`.
+    ///
+    /// Modifier families such as `Shift+F1`, `Alt+F1`, and `Ctrl+F1` use this
+    /// to avoid firing when another modifier is also held.
+    pub fn matches_exactly(self, expected: winit::keyboard::ModifiersState) -> bool {
+        use winit::keyboard::ModifiersState;
+        self.0.contains(expected)
+            && [
+                ModifiersState::SHIFT,
+                ModifiersState::CONTROL,
+                ModifiersState::ALT,
+                ModifiersState::SUPER,
+            ]
+            .into_iter()
+            .all(|modifier| expected.contains(modifier) || !self.0.contains(modifier))
+    }
+}
+
 /// Generic UI input capture for the current frame.
 ///
 /// `pointer`/`wheel`/`keyboard`/`text` mask the corresponding game input.

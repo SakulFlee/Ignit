@@ -103,8 +103,9 @@ impl System for DebugUiCursorSync {
 ///
 /// Shortcut handler for the F1–F8 and F10 debug keys.
 ///
-/// Plain debug keys must not fire while Shift/Ctrl/Alt/Super is held; those are
-/// reserved for debug-render shortcuts such as Shift+F1/F2.
+/// Plain debug keys must not fire while Shift/Ctrl/Alt/Super is held; those
+/// modifier families drive the debug overlays instead (Shift for the render
+/// overlay, Alt for UI/audio, Ctrl for physics).
 struct DebugUiToggleSystem {
     access: ComponentAccess,
 }

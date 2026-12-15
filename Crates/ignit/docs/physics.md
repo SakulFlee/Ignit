@@ -103,9 +103,11 @@ other event queue.
 Both overlays are opt-in modules and draw through the normal engine paths:
 
 - `PhysicsDebug2D` draws colliders, body axes, and contacts through
-  `Renderer2D`. `F8` toggles it by default.
+  `Renderer2D`. `Ctrl+F6` toggles it by default; `Ctrl+F7`–`Ctrl+F10` toggle
+  its categories.
 - `PhysicsDebug3D` contributes line segments to `DebugModule` through
-  `DebugLineSegments`. `F9` toggles it by default.
+  `DebugLineSegments`. `Ctrl+F1` toggles it by default; `Ctrl+F2`–`Ctrl+F5`
+  toggle its categories.
 
 `PhysicsDiagnostics2D` and `PhysicsDiagnostics3D` feed the Physics sections of
 the debug UI.

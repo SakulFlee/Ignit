@@ -243,7 +243,7 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
   decode finishes.
 - Buses are Master, Music, Sfx, Ui, Ambient, and Voice; custom buses are created
   on first use. `AudioDiagnostics` feeds the Audio debug panel (#1600).
-- `AudioDebug` (Shift+F10; F10 is the Audio panel) draws listener axes, emitter
+- `AudioDebug` (Alt+F6; Alt+F7–F10 toggle its categories; F10 is the Audio panel) draws listener axes, emitter
   spheres, attenuation rings, zone wireframes, and distance lines through
   `AudioDebugLineSegments`.
 - Doppler is opt-in per source (`PlaybackSettings::doppler`) and updates the
@@ -355,7 +355,7 @@ opens the shortcut help window.
 |-----------|---------|-------|
 | `Examples/minimal-3d` | `template_minimal_3d` | Procedural 3D scene; no asset files. |
 | `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, overlays, a walkable physics gallery with switchable third/first/freecam camera, and the 3D **Physics** room. Ships its own minimal `Assets/`. |
-| `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and F8 debug overlay; no asset files. |
+| `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and Ctrl+F6 debug overlay; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
 
@@ -566,7 +566,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/audio/src/events.rs` | `AudioEvent` and `AudioPlayRequest`. |
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
 | `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
-| `Crates/audio/src/debug.rs` | Shift+F10 listener/emitter/zone overlay through `AudioDebugLineSegments`. |
+| `Crates/audio/src/debug.rs` | Alt+F6 listener/emitter/zone overlay through `AudioDebugLineSegments` (Alt+F7–F10 toggle categories). |
 | `docs/audio/README.md` | Audio architecture, backend decision, platforms, and testing. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |

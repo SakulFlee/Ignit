@@ -1597,12 +1597,15 @@ pub fn entrypoint(
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
-        // F9 toggles collider, axis, and contact overlays for the physics room.
+        // Ctrl+F1 toggles collider, axis, and contact overlays for the physics
+        // room; Ctrl+F2-F5 toggle the individual physics categories.
         .add_module(PhysicsDebug3D::new())
-        // Shift+F10 draws the audio listener axes, emitter spheres, distance rings, and zones.
+        // Alt+F6 draws the audio listener axes, emitter spheres, distance rings,
+        // and zones; Alt+F7-F10 toggle the individual audio categories.
         .add_module(ignit::audio::AudioDebug::new())
         // F1 toggles the editor overlay; F2-F7 toggle its panel windows;
-        // Shift+F1/F2 drive the debug renderer.
+        // Shift+F1-F10 drive the debug render overlay and its fields; Alt+F1-F5
+        // drive the UI debug overlay.
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
         // The editor opens the AIO scene and owns the debug panels.
         // shares the debug panels.

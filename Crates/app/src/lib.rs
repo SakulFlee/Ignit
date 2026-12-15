@@ -75,7 +75,7 @@ pub use touch_controls::{TouchControlsConfig, set_touch_controls, touch_controls
 #[cfg(all(feature = "gamepad_input_poll", target_os = "ios"))]
 mod ios_gamepad;
 
-/// Key used by the freeze-frustum toggle (default F4).
+/// Key used by the freeze-frustum toggle (default Ctrl+Shift+F1).
 ///
 /// Set by the debug render module during setup and read by the runtime's
 /// redraw path.

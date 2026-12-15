@@ -589,7 +589,7 @@ impl BoundsMode {
 /// Per-category switches for the debug render overlay.
 #[derive(Debug, Clone, Copy)]
 pub struct DebugRenderSettings {
-    /// Master switch, toggled by F3 by default.
+    /// Master switch, toggled by `Shift+F1` by default.
     pub enabled: bool,
     pub bounds: BoundsMode,
     pub frustum: bool,
@@ -638,7 +638,46 @@ pub struct DebugToggleState {
     pub settings: DebugRenderSettings,
 }
 
-/// ECS system that toggles the debug overlay on keypress.
+const SHORTCUT_KEYS: [KeyCode; 9] = [
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+    KeyCode::F6,
+    KeyCode::F7,
+    KeyCode::F8,
+    KeyCode::F9,
+    KeyCode::F10,
+];
+
+#[derive(Default)]
+struct DebugShortcutState {
+    was_pressed: [bool; 9],
+}
+
+fn apply_shortcut(settings: &mut DebugRenderSettings, index: usize) {
+    match index {
+        0 => {
+            settings.bounds = match settings.bounds {
+                BoundsMode::Off => BoundsMode::Spheres,
+                BoundsMode::Spheres => BoundsMode::Boxes,
+                BoundsMode::Boxes => BoundsMode::Both,
+                BoundsMode::Both => BoundsMode::Off,
+            };
+        }
+        1 => settings.frustum = !settings.frustum,
+        2 => settings.lights = !settings.lights,
+        3 => settings.wireframe = !settings.wireframe,
+        4 => settings.grid_axes = !settings.grid_axes,
+        5 => settings.shadow_frusta = !settings.shadow_frusta,
+        6 => settings.selection = !settings.selection,
+        7 => settings.bones = !settings.bones,
+        8 => settings.weights = !settings.weights,
+        _ => {}
+    }
+}
+
+/// ECS system that toggles the debug overlay and its fields on keypress.
 struct DebugToggleSystem {
     access: ComponentAccess,
 }
@@ -646,7 +685,11 @@ struct DebugToggleSystem {
 impl DebugToggleSystem {
     fn new() -> Self {
         Self {
-            access: ComponentAccess::new().writes::<DebugToggleState>(),
+            access: ComponentAccess::new()
+                .reads::<InputModifiers>()
+                .reads::<InputSnapshot>()
+                .writes::<DebugToggleState>()
+                .writes::<DebugShortcutState>(),
         }
     }
 }
@@ -666,23 +709,37 @@ impl System for DebugToggleSystem {
         };
         let modifiers = world
             .get_resource::<InputModifiers>()
-            .map(|modifiers| modifiers.0)
+            .map(|modifiers| *modifiers)
             .unwrap_or_default();
         let Some(mut state) = world.get_resource_mut::<DebugToggleState>() else {
             return;
         };
-        let pressed = input
-            .0
-            .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
-                state.key,
-            )))
-            .map(|(_, s)| s)
-            .unwrap_or(false)
-            && modifiers.contains(state.modifiers);
+        let key_down = |key: KeyCode| {
+            input
+                .0
+                .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
+                    key,
+                )))
+                .map(|(_, s)| s)
+                .unwrap_or(false)
+        };
+        let pressed = key_down(state.key) && modifiers.matches_exactly(state.modifiers);
         if pressed && !state.was_pressed {
             state.settings.enabled = !state.settings.enabled;
         }
         state.was_pressed = pressed;
+
+        let shift = modifiers.matches_exactly(ModifiersState::SHIFT);
+        let mut shortcuts = world
+            .get_resource_mut::<DebugShortcutState>()
+            .unwrap_or_else(|| panic!("DebugShortcutState was not initialised"));
+        for (index, key) in SHORTCUT_KEYS.into_iter().enumerate() {
+            let pressed = shift && key_down(key);
+            if pressed && !shortcuts.was_pressed[index] {
+                apply_shortcut(&mut state.settings, index);
+            }
+            shortcuts.was_pressed[index] = pressed;
+        }
     }
 }
 
@@ -918,7 +975,8 @@ impl DebugModule {
 
     /// Set the key that toggles the debug overlay.
     ///
-    /// Defaults to `Shift+F2` when not called. Setting a key without calling
+    /// Defaults to `Shift+F1` when not called. `Shift+F2`–`Shift+F10` always
+    /// toggle the bounds mode and overlay fields. Setting a key without calling
     /// [`Self::with_toggle_modifiers`] requires no modifiers.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = Some(key);
@@ -934,7 +992,7 @@ impl DebugModule {
 
     /// Set the key that freezes / unfreezes the culling frustum.
     ///
-    /// Defaults to `Shift+F1` when not called. Setting a key without calling
+    /// Defaults to `Ctrl+Shift+F1` when not called. Setting a key without calling
     /// [`Self::with_freeze_modifiers`] requires no modifiers.
     pub fn with_freeze_key(mut self, key: KeyCode) -> Self {
         self.freeze_key = Some(key);
@@ -959,14 +1017,19 @@ impl Module for DebugModule {
     fn setup(&self, ecs: &mut World, _device: &Device, _queue: &Queue) -> Vec<Box<dyn System>> {
         ecs.insert_resource(ignit_app::FreezeKeyConfig {
             key: self.freeze_key.unwrap_or(KeyCode::F1),
-            modifiers: self.freeze_modifiers.unwrap_or(ModifiersState::SHIFT),
+            modifiers: self
+                .freeze_modifiers
+                .unwrap_or(ModifiersState::CONTROL | ModifiersState::SHIFT),
         });
         ecs.insert_resource(DebugToggleState {
-            key: self.toggle_key.unwrap_or(KeyCode::F2),
+            key: self.toggle_key.unwrap_or(KeyCode::F1),
             modifiers: self.toggle_modifiers.unwrap_or(ModifiersState::SHIFT),
             was_pressed: false,
             settings: DebugRenderSettings::default(),
         });
+        if ecs.get_resource::<DebugShortcutState>().is_none() {
+            ecs.insert_resource(DebugShortcutState::default());
+        }
 
         vec![Box::new(DebugToggleSystem::new())]
     }
@@ -1791,6 +1854,45 @@ mod tests {
         assert!(!settings.weights);
         assert!(settings.weight_entity.is_none());
         assert!(settings.weight_joint.is_none());
+    }
+
+    #[test]
+    fn shift_shortcuts_cycle_bounds_and_flip_fields() {
+        let mut settings = DebugRenderSettings::default();
+        assert_eq!(settings.bounds, BoundsMode::Off);
+        apply_shortcut(&mut settings, 0);
+        assert_eq!(settings.bounds, BoundsMode::Spheres);
+        apply_shortcut(&mut settings, 0);
+        assert_eq!(settings.bounds, BoundsMode::Boxes);
+        apply_shortcut(&mut settings, 0);
+        assert_eq!(settings.bounds, BoundsMode::Both);
+        apply_shortcut(&mut settings, 0);
+        assert_eq!(settings.bounds, BoundsMode::Off);
+
+        let before = (
+            settings.frustum,
+            settings.lights,
+            settings.wireframe,
+            settings.grid_axes,
+            settings.shadow_frusta,
+            settings.selection,
+            settings.bones,
+            settings.weights,
+        );
+        for index in 1..=8 {
+            apply_shortcut(&mut settings, index);
+        }
+        let after = (
+            settings.frustum,
+            settings.lights,
+            settings.wireframe,
+            settings.grid_axes,
+            settings.shadow_frusta,
+            settings.selection,
+            settings.bones,
+            settings.weights,
+        );
+        assert_ne!(before, after);
     }
 
     #[test]

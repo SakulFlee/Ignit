@@ -3,20 +3,20 @@
 use std::sync::{Arc, Mutex};
 
 use ignit_app::{Module, UiSystem};
-use ignit_ecs::{System, World};
+use ignit_ecs::{ComponentAccess, System, World};
 use ignit_ecs_bridge::{
-    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, ScenePresentation,
-    ScenePresentationMode, SceneViewport, SurfaceFormatResource, WindowEvent, WindowEventQueue,
-    WindowScaleFactor, WindowSize,
+    CursorIcon, DeltaTime, DeviceResource, InputCapture, InputModifiers, InputSnapshot,
+    QueueResource, ScenePresentation, ScenePresentationMode, SceneViewport, SurfaceFormatResource,
+    WindowEvent, WindowEventQueue, WindowScaleFactor, WindowSize,
 };
 use ignit_ui::{
-    UiDockState, UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint,
-    UiTextStats, UiView, UiViewportRect,
+    UiDebugSettings, UiDockState, UiInputCapture, UiInputState, UiKey, UiModifiers,
+    UiNotifications, UiPoint, UiTextStats, UiView, UiViewportRect,
 };
 use ignit_ui_text::TextEngine;
 use wgpu::{Device, Queue, TextureFormat};
 use winit::event::{ElementState, MouseScrollDelta, TouchPhase};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 use crate::UiLayerRenderer;
 
@@ -50,7 +50,7 @@ impl Module for UiRenderModule {
         if ecs.get_resource::<InputCapture>().is_none() {
             ecs.insert_resource(InputCapture::default());
         }
-        Vec::new()
+        vec![Box::new(UiDebugShortcutSystem::new())]
     }
 
     fn register_overlays(
@@ -78,6 +78,81 @@ impl Module for UiRenderModule {
 
     fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
         vec![Box::new(UiUpdateSystem::new(Arc::clone(&self.text)))]
+    }
+}
+
+const UI_DEBUG_SHORTCUT_KEYS: [KeyCode; 5] = [
+    KeyCode::F1,
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+];
+
+fn apply_ui_debug_shortcut(settings: &mut UiDebugSettings, index: usize) {
+    match index {
+        0 => settings.enabled = !settings.enabled,
+        1 => settings.batches = !settings.batches,
+        2 => settings.clips = !settings.clips,
+        3 => settings.focus = !settings.focus,
+        4 => settings.text_quads = !settings.text_quads,
+        _ => {}
+    }
+}
+
+/// Toggles the UI inspection overlay and its categories with `Alt+F1`–`Alt+F5`.
+struct UiDebugShortcutSystem {
+    access: ComponentAccess,
+    was_pressed: [bool; 5],
+}
+
+impl UiDebugShortcutSystem {
+    fn new() -> Self {
+        Self {
+            access: ComponentAccess::new()
+                .reads::<InputModifiers>()
+                .reads::<InputSnapshot>()
+                .writes::<UiDebugSettings>(),
+            was_pressed: [false; 5],
+        }
+    }
+}
+
+impl System for UiDebugShortcutSystem {
+    fn name(&self) -> &str {
+        "ui_debug_shortcuts"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
+        let modifiers = world
+            .get_resource::<InputModifiers>()
+            .map(|modifiers| *modifiers)
+            .unwrap_or_default();
+        let Some(input) = world.get_resource::<InputSnapshot>() else {
+            return;
+        };
+        let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>() else {
+            return;
+        };
+        let alt = modifiers.matches_exactly(ModifiersState::ALT);
+        for (index, key) in UI_DEBUG_SHORTCUT_KEYS.into_iter().enumerate() {
+            let pressed = alt
+                && input
+                    .0
+                    .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
+                        key,
+                    )))
+                    .map(|(_, pressed)| pressed)
+                    .unwrap_or(false);
+            if pressed && !self.was_pressed[index] {
+                apply_ui_debug_shortcut(&mut settings, index);
+            }
+            self.was_pressed[index] = pressed;
+        }
     }
 }
 
@@ -419,6 +494,18 @@ fn ui_key(key: &Key) -> Option<UiKey> {
         Key::Named(NamedKey::End) => Some(UiKey::End),
         Key::Named(NamedKey::PageUp) => Some(UiKey::PageUp),
         Key::Named(NamedKey::PageDown) => Some(UiKey::PageDown),
+        Key::Named(NamedKey::F1) => Some(UiKey::Function(1)),
+        Key::Named(NamedKey::F2) => Some(UiKey::Function(2)),
+        Key::Named(NamedKey::F3) => Some(UiKey::Function(3)),
+        Key::Named(NamedKey::F4) => Some(UiKey::Function(4)),
+        Key::Named(NamedKey::F5) => Some(UiKey::Function(5)),
+        Key::Named(NamedKey::F6) => Some(UiKey::Function(6)),
+        Key::Named(NamedKey::F7) => Some(UiKey::Function(7)),
+        Key::Named(NamedKey::F8) => Some(UiKey::Function(8)),
+        Key::Named(NamedKey::F9) => Some(UiKey::Function(9)),
+        Key::Named(NamedKey::F10) => Some(UiKey::Function(10)),
+        Key::Named(NamedKey::F11) => Some(UiKey::Function(11)),
+        Key::Named(NamedKey::F12) => Some(UiKey::Function(12)),
         Key::Named(NamedKey::Space) => Some(UiKey::Space),
         Key::Character(text) => text.chars().next().map(UiKey::Character),
         _ => None,
@@ -739,5 +826,28 @@ mod notification_tests {
                 .any(|command| matches!(command, ignit_ui::UiDrawCommand::Text { text, .. } if text == "Runtime toast")),
             "notification was not painted"
         );
+    }
+    #[test]
+    fn alt_shortcuts_toggle_ui_debug_settings() {
+        let mut settings = UiDebugSettings::default();
+        assert!(!settings.enabled);
+        apply_ui_debug_shortcut(&mut settings, 0);
+        assert!(settings.enabled);
+        let before = (
+            settings.batches,
+            settings.clips,
+            settings.focus,
+            settings.text_quads,
+        );
+        for index in 1..=4 {
+            apply_ui_debug_shortcut(&mut settings, index);
+        }
+        let after = (
+            settings.batches,
+            settings.clips,
+            settings.focus,
+            settings.text_quads,
+        );
+        assert_ne!(before, after);
     }
 }

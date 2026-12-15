@@ -1333,7 +1333,7 @@ impl ModuleRuntime {
         let t_cull_start = Instant::now();
         let d_stagger = t_cull_start - t_stagger_start;
 
-        // Freeze/unfreeze the culling frustum (default F4)
+        // Freeze/unfreeze the culling frustum (default Ctrl+Shift+F1)
         {
             use ignit_input::InputButton;
             use std::sync::atomic::Ordering;
@@ -1348,7 +1348,8 @@ impl ModuleRuntime {
                 .map(|c| (c.key, c.modifiers))
                 .unwrap_or((
                     winit::keyboard::KeyCode::F1,
-                    winit::keyboard::ModifiersState::SHIFT,
+                    winit::keyboard::ModifiersState::CONTROL
+                        | winit::keyboard::ModifiersState::SHIFT,
                 ));
             let modifiers = self
                 .ecs_world
