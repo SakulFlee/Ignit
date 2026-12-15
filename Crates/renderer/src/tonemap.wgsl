@@ -34,7 +34,7 @@ struct GlareParams {
     camera_position: vec4<f32>,
     // xy = tonemap target size, z = active light count, w = glare radius.
     viewport: vec4<f32>,
-    // x = near plane, y = far plane.
+    // x = near plane, y = far plane, z = displayed viewport aspect.
     camera_params: vec4<f32>,
     // xy = scene depth texture size. May be smaller than the target when
     // render scaling is active.

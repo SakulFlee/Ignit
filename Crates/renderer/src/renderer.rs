@@ -751,6 +751,18 @@ impl SceneViewportRect {
     }
 }
 
+/// Aspect ratio of the final displayed scene, used by screen-space glare shapes.
+fn glare_display_aspect(
+    viewport: Option<SceneViewportRect>,
+    surface_resolution: Vector2<u32>,
+) -> f32 {
+    let (width, height) = viewport.filter(|viewport| !viewport.is_empty()).map_or(
+        (surface_resolution.x as f32, surface_resolution.y as f32),
+        |viewport| (viewport.width as f32, viewport.height as f32),
+    );
+    width / height.max(1.0)
+}
+
 /// Composite state for the pass that writes the final scene to the surface.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SurfaceComposite {
@@ -2021,6 +2033,7 @@ impl Renderer {
             AntiAliasing::Off | AntiAliasing::Taa => self.surface_resolution,
             AntiAliasing::Fxaa | AntiAliasing::Smaa => self.resolution,
         };
+        let display_aspect = glare_display_aspect(self.scene_viewport, self.surface_resolution);
         let has_bloom = self.bloom_enabled && self.bloom_intensity > 0.0;
         let has_glare = has_bloom && self.light_glare && !scene.glare_lights.is_empty();
         self.tonemap.set_glare(
@@ -2029,6 +2042,7 @@ impl Renderer {
             glare_camera_position,
             tonemap_resolution,
             self.resolution,
+            display_aspect,
             glare_near,
             glare_far,
             if self.light_glare {
@@ -3737,6 +3751,14 @@ mod tests {
                 "tonemap"
             ]
         );
+    }
+
+    #[test]
+    fn glare_aspect_follows_inset_scene_viewport() {
+        let surface = Vector2::new(1280, 720);
+        assert!((glare_display_aspect(None, surface) - 1280.0 / 720.0).abs() < 1.0e-6);
+        let viewport = SceneViewportRect::new(200, 40, 800, 600);
+        assert!((glare_display_aspect(Some(viewport), surface) - 800.0 / 600.0).abs() < 1.0e-6);
     }
 
     #[test]
