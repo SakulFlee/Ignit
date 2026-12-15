@@ -256,8 +256,17 @@ impl SceneViewport {
     }
 
     /// Whether free-flight currently owns the cursor.
-    fn owns_pointer(&self) -> bool {
-        self.is_flying() && self.grab_restore.is_some()
+    ///
+    /// The grab can be released externally (for example by the Alt cursor
+    /// toggle), so consult the live cursor state rather than only remembering
+    /// that this viewport requested the grab. A missing resource falls back
+    /// to the viewport's own grab bookkeeping.
+    fn owns_pointer(&self, world: &World) -> bool {
+        self.is_flying()
+            && self.grab_restore.is_some()
+            && world
+                .get_resource::<CursorGrabState>()
+                .is_none_or(|state| state.0)
     }
 
     /// Moves the orbit pivot in front of the free-flight camera.
@@ -627,7 +636,7 @@ impl SceneViewport {
                 self.exit_free_flight(world);
                 return None;
             }
-            if input.wheel.y.abs() > 0.01 && (inside || self.owns_pointer()) {
+            if input.wheel.y.abs() > 0.01 && (inside || self.owns_pointer(world)) {
                 // Scrolling up speeds the fly camera up, scrolling down slows
                 // it down. Positive wheel is scroll-down on winit platforms.
                 let step = self.controls.speed_step.max(1.01);
@@ -642,10 +651,10 @@ impl SceneViewport {
                 .get_resource::<DeltaTime>()
                 .map(|time| (time.0 as f32).clamp(0.0, 0.1))
                 .unwrap_or(0.0);
-            if !text_input && (inside || self.owns_pointer()) {
+            if !text_input && (inside || self.owns_pointer(world)) {
                 self.fly_move(input, dt);
             }
-            let looking = self.owns_pointer() || (inside && input.secondary_down);
+            let looking = self.owns_pointer(world) || (inside && input.secondary_down);
             if looking {
                 if !self.fly_look_active {
                     // Skip the activation frame so a pointer jump from a grab
@@ -661,7 +670,7 @@ impl SceneViewport {
             } else {
                 self.fly_look_active = false;
             }
-            if input.primary_pressed && inside && !self.owns_pointer() {
+            if input.primary_pressed && inside && !self.owns_pointer(world) {
                 self.press_start = Some(input.pointer);
             }
             if input.primary_released {
@@ -1246,6 +1255,26 @@ mod tests {
         input.pointer_delta = UiPoint::new(0.0, 100_000.0);
         viewport.handle_input(&mut world, &input);
         assert!(viewport.fly.pitch <= viewport.controls.pitch_limit + 1.0e-4);
+    }
+
+    #[test]
+    fn unlocking_the_cursor_stops_free_flight_mouse_look() {
+        let mut world = viewport_world();
+        world.insert_resource(CursorGrabState(false));
+        let mut viewport = fly_viewport(&mut world);
+        assert!(world.get_resource::<CursorGrabState>().unwrap().0);
+
+        let mut input = viewport_input(UiPoint::new(400.0, 300.0));
+        input.pointer_delta = UiPoint::new(100.0, 0.0);
+        viewport.handle_input(&mut world, &input);
+        viewport.handle_input(&mut world, &input);
+        let yaw_before_unlock = viewport.fly.yaw;
+        assert!((yaw_before_unlock - 0.0).abs() > 1.0e-3);
+
+        world.get_resource_mut::<CursorGrabState>().unwrap().0 = false;
+        input.pointer_delta = UiPoint::new(100.0, 0.0);
+        viewport.handle_input(&mut world, &input);
+        assert!((viewport.fly.yaw - yaw_before_unlock).abs() < 1.0e-6);
     }
 
     #[test]
