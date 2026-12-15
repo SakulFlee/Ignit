@@ -26,7 +26,7 @@ use kira::{
 use crate::{
     Attenuation, AudioAssets, AudioBusId, AudioClipHandle, AudioClipState, AudioDiagnostics,
     AudioError, AudioEvent, AudioPlayRequest, AudioPlayback, AudioPlaybackState, AudioSettings,
-    AudioSource, AudioStatus, AudioZoneAcoustics, PlaybackSettings,
+    AudioSource, AudioStatus, AudioZoneAcoustics, HrtfSettings, PlaybackSettings,
 };
 
 struct Bus {
@@ -50,6 +50,8 @@ struct SpatialVoice {
     occlusion_filter: FilterHandle,
     occlusion_visibility: f32,
     spatial_gain: f32,
+    hrtf: Option<crate::hrtf::HrtfHandle>,
+    hrtf_settings: HrtfSettings,
     zone_acoustics: Option<AudioZoneAcoustics>,
 }
 
@@ -297,7 +299,10 @@ impl AudioEngine {
             return;
         }
         listener.set_position(position, Tween::default());
-        listener.set_orientation(orientation, Tween::default());
+        listener.set_orientation(
+            crate::hrtf::listener_orientation(orientation),
+            Tween::default(),
+        );
         self.applied_listener = Some((position, orientation));
     }
 
@@ -331,13 +336,18 @@ impl AudioEngine {
             let position = position.expect("spatial source has a position");
 
             let needs_recreate = match self.spatial.get(&entity) {
-                Some(voice) => voice.clip != source.clip || voice.bus != source.bus,
+                Some(voice) => {
+                    voice.clip != source.clip
+                        || voice.bus != source.bus
+                        || voice.hrtf_settings != source.settings.hrtf
+                }
                 None => false,
             };
             if needs_recreate {
                 self.spatial.remove(&entity);
             }
 
+            let listener_pose = self.applied_listener;
             if let Some(voice) = self.spatial.get_mut(&entity) {
                 voice.duration = duration;
                 voice.spatial_gain = spatial_loudness_gain(source.settings.spatialization_strength);
@@ -357,6 +367,9 @@ impl AudioEngine {
                     self.listener_velocity,
                     delta_seconds,
                 );
+                if let Some(handle) = voice.hrtf.as_ref() {
+                    crate::hrtf::update_direction(handle, position, listener_pose);
+                }
                 apply_zone(voice, zone, &self.zone_sends);
                 apply_occlusion(voice, occlusion, muffle, &source.settings, delta_seconds);
                 return playback_snapshot(&voice.sound, voice.duration);
@@ -366,7 +379,7 @@ impl AudioEngine {
                 return AudioPlayback::default();
             };
 
-            let (mut track, occlusion_filter) =
+            let (mut track, occlusion_filter, hrtf) =
                 match self.create_spatial_track(&source.bus, position, &source.settings) {
                     Ok(track) => track,
                     Err(error) => {
@@ -403,10 +416,15 @@ impl AudioEngine {
                     occlusion_filter,
                     occlusion_visibility: 1.0,
                     spatial_gain: spatial_loudness_gain(source.settings.spatialization_strength),
+                    hrtf,
+                    hrtf_settings: source.settings.hrtf.clone(),
                     zone_acoustics: None,
                 },
             );
             if let Some(voice) = self.spatial.get_mut(&entity) {
+                if let Some(handle) = voice.hrtf.as_ref() {
+                    crate::hrtf::update_direction(handle, position, listener_pose);
+                }
                 apply_zone(voice, zone, &self.zone_sends);
             }
 
@@ -663,15 +681,20 @@ impl AudioEngine {
     ) -> Result<(), AudioError> {
         let data = apply_sound_settings(data, &request.settings);
         let duration = data.duration().as_secs_f64();
+        let hrtf_settings = request.settings.hrtf.clone();
+        let listener_pose = self.applied_listener;
 
         if request.settings.spatial
             && let Some(position) = request.position
         {
-            let (mut track, occlusion_filter) =
+            let (mut track, occlusion_filter, hrtf) =
                 self.create_spatial_track(&request.bus, position, &request.settings)?;
             let sound = track
                 .play(data)
                 .map_err(|error| AudioError::Playback(error.to_string()))?;
+            if let Some(handle) = hrtf.as_ref() {
+                crate::hrtf::update_direction(handle, position, listener_pose);
+            }
 
             if let Some(entity) = request.entity {
                 self.stopped_sources.remove(&entity);
@@ -694,6 +717,8 @@ impl AudioEngine {
                         spatial_gain: spatial_loudness_gain(
                             request.settings.spatialization_strength,
                         ),
+                        hrtf,
+                        hrtf_settings,
                         zone_acoustics: None,
                     },
                 );
@@ -797,7 +822,14 @@ impl AudioEngine {
         bus: &AudioBusId,
         position: Point3<f32>,
         settings: &PlaybackSettings,
-    ) -> Result<(SpatialTrackHandle, FilterHandle), AudioError> {
+    ) -> Result<
+        (
+            SpatialTrackHandle,
+            FilterHandle,
+            Option<crate::hrtf::HrtfHandle>,
+        ),
+        AudioError,
+    > {
         let Some(listener_id) = self.listener.as_ref().map(ListenerHandle::id) else {
             return Err(AudioError::Device("audio listener is unavailable".into()));
         };
@@ -808,13 +840,29 @@ impl AudioEngine {
             .max(0.02);
         let min_distance = settings.min_distance.clamp(0.01, max_distance - 0.01);
 
+        let hrtf_request = if settings.hrtf.enabled {
+            crate::hrtf::create_hrtf_effect(&settings.hrtf)
+        } else {
+            None
+        };
+        let using_hrtf = hrtf_request.is_some();
         let mut builder = SpatialTrackBuilder::new()
             .volume(amplitude_to_decibels(spatial_loudness_gain(
                 settings.spatialization_strength,
             )))
             .distances((min_distance, max_distance))
             .attenuation_function(attenuation_to_easing(settings.attenuation))
-            .spatialization_strength(settings.spatialization_strength.clamp(0.0, 1.0));
+            .spatialization_strength(if using_hrtf {
+                0.0
+            } else {
+                settings.spatialization_strength.clamp(0.0, 1.0)
+            });
+        let hrtf = if let Some((effect, handle)) = hrtf_request {
+            builder.add_built_effect(effect);
+            Some(handle)
+        } else {
+            None
+        };
 
         if settings.lowpass {
             builder = builder.with_effect(
@@ -848,7 +896,7 @@ impl AudioEngine {
             };
             return manager
                 .add_spatial_sub_track(listener_id, position, builder)
-                .map(|track| (track, occlusion_filter))
+                .map(|track| (track, occlusion_filter, hrtf))
                 .map_err(|error| AudioError::ResourceLimit(error.to_string()));
         }
 
@@ -859,7 +907,7 @@ impl AudioEngine {
         entry
             .track
             .add_spatial_sub_track(listener_id, position, builder)
-            .map(|track| (track, occlusion_filter))
+            .map(|track| (track, occlusion_filter, hrtf))
             .map_err(|error| AudioError::ResourceLimit(error.to_string()))
     }
 

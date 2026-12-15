@@ -72,6 +72,13 @@ The listener is the first enabled `AudioListener` entity, then the
 applies up to +3.5 dB of loudness compensation at full strength so 100% volume
 stays close to non-spatial playback.
 
+Opt-in binaural rendering is available per source with
+`PlaybackSettings::with_hrtf(HrtfSettings::new().with_enabled(true))`. The
+built-in measured SADIE II profiles (Low/Medium/High) add elevation and
+front/back cues and replace Kira's left/right panning for that source; a custom
+`.hrir` sphere can be supplied with `HrtfSettings::with_profile`. Invalid
+profiles fall back to Kira panning.
+
 The engine writes `AudioPlayback { state, position, duration }` on the emitter
 every frame.
 
@@ -99,7 +106,9 @@ silent switch.
 
 ## Current limits
 
-- No HRTF yet; it is tracked as a separate issue.
+- HRTF is opt-in per source with built-in measured SADIE II profiles or a
+  custom `.hrir` sphere; head tracking and personalized profiles are not
+  supported.
 - Doppler is opt-in per source (`PlaybackSettings::with_doppler(true)`).
 - Occlusion needs `PhysicsAudioOcclusion` after the 3D physics module.
 - Zones support sphere/box containment (boxes follow entity rotation), reverb

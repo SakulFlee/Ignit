@@ -13,6 +13,65 @@ pub enum Attenuation {
     None,
 }
 
+/// Resolution of the built-in measured HRTF profile.
+///
+/// The built-in profiles are compact subsets of the SADIE II D1/KU100
+/// measurements; see `Crates/audio/assets/NOTICE` for attribution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HrtfQuality {
+    /// 42-vertex sphere with 64-tap impulse responses; lowest CPU cost.
+    Low,
+    /// 162-vertex sphere with 128-tap impulse responses; balanced cost.
+    #[default]
+    Medium,
+    /// 162-vertex sphere with 256-tap impulse responses; highest detail.
+    High,
+}
+
+/// Optional binaural HRTF rendering for a spatial source.
+///
+/// Disabled by default. With no profile path, a built-in measured SADIE II
+/// profile is used; a custom path points at a binary HRIR sphere in the
+/// `hrtf` crate's format. If a custom profile cannot be loaded, the source
+/// falls back to Kira's distance panning.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HrtfSettings {
+    /// Enables binaural rendering for this source.
+    pub enabled: bool,
+    /// Optional asset-relative path to a custom `.hrir` sphere.
+    pub profile: Option<String>,
+    /// Resolution of the built-in profile. Ignored for custom profiles.
+    pub quality: HrtfQuality,
+}
+
+impl HrtfSettings {
+    /// Creates disabled HRTF settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Enables or disables HRTF rendering.
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Uses a custom HRIR sphere at `profile`.
+    #[must_use]
+    pub fn with_profile(mut self, profile: impl Into<String>) -> Self {
+        self.profile = Some(profile.into());
+        self
+    }
+
+    /// Selects the built-in profile quality.
+    #[must_use]
+    pub fn with_quality(mut self, quality: HrtfQuality) -> Self {
+        self.quality = quality;
+        self
+    }
+}
+
 /// Playback configuration shared by retained sources and one-shot requests.
 ///
 /// Volumes are linear amplitudes in `0.0..=1.0`. Distances are metres, matching
@@ -47,6 +106,8 @@ pub struct PlaybackSettings {
     pub speed_of_sound: f32,
     /// Maximum playback-rate multiplier applied by Doppler.
     pub max_doppler_ratio: f32,
+    /// Optional binaural HRTF rendering for spatial sources.
+    pub hrtf: HrtfSettings,
     /// Applies line-of-sight occlusion when a provider publishes a factor.
     pub occlusion: bool,
     /// Lowpass cutoff when fully occluded, in hertz.
@@ -71,6 +132,7 @@ impl Default for PlaybackSettings {
             doppler_strength: 1.0,
             speed_of_sound: 343.0,
             max_doppler_ratio: 2.0,
+            hrtf: HrtfSettings::default(),
             occlusion: true,
             occlusion_lowpass: 800.0,
             occlusion_gain: 0.35,
@@ -147,6 +209,13 @@ impl PlaybackSettings {
         self.occlusion = occlusion;
         self
     }
+
+    /// Sets the HRTF rendering settings.
+    #[must_use]
+    pub fn with_hrtf(mut self, hrtf: HrtfSettings) -> Self {
+        self.hrtf = hrtf;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +231,7 @@ mod tests {
         assert!(!settings.looping);
         assert_eq!(settings.min_distance, 1.0);
         assert_eq!(settings.max_distance, 100.0);
+        assert!(!settings.hrtf.enabled);
     }
 
     #[test]
@@ -173,7 +243,13 @@ mod tests {
             .with_spatial(false)
             .with_distances(2.0, 20.0)
             .with_lowpass(false)
-            .with_spatialization_strength(0.5);
+            .with_spatialization_strength(0.5)
+            .with_hrtf(
+                HrtfSettings::new()
+                    .with_enabled(true)
+                    .with_profile("Audio/profile.hrir")
+                    .with_quality(HrtfQuality::High),
+            );
         assert_eq!(settings.volume, 0.4);
         assert_eq!(settings.playback_rate, 1.5);
         assert!(settings.looping);
@@ -186,6 +262,9 @@ mod tests {
         assert_eq!(settings.speed_of_sound, 343.0);
         assert_eq!(settings.max_doppler_ratio, 2.0);
         assert!(PlaybackSettings::new().with_doppler(true).doppler);
+        assert!(settings.hrtf.enabled);
+        assert_eq!(settings.hrtf.profile.as_deref(), Some("Audio/profile.hrir"));
+        assert_eq!(settings.hrtf.quality, HrtfQuality::High);
         assert!(settings.occlusion);
         assert_eq!(settings.occlusion_lowpass, 800.0);
         assert_eq!(settings.occlusion_gain, 0.35);
