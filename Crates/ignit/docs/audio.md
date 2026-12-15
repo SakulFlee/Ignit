@@ -95,7 +95,8 @@ engine.set_bus_volume("dialogue", 0.8)?;
 `AudioSettings` holds the master volume and mute state. `AudioDiagnostics`
 reports backend status, bus volumes, listener presence, active/dropped voices,
 and loaded/failed clips. The all-in-one **R11** room demonstrates a looping
-spatial source, a moving beacon, and an entry chime.
+spatial source, a moving HRTF beacon with a broadband click test track, and an
+entry chime.
 
 ## Platforms
 

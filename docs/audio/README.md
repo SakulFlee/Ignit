@@ -271,6 +271,8 @@ and loaded/failed clips.
 `x: 25..35, z: -5..5`):
 
 - A looping HRTF spatial pad orbits the room on a blue beacon.
+- A looping high-frequency HRTF click track (`Audio/hrtf_ping.wav`) shares the
+  beacon position, making front/back and elevation cues easy to hear.
 - Entering the room sends a one-shot chime through the non-HRTF panning path.
 - Walking around the source pans it and changes its front/back timbre;
   leaving the room attenuates it.
@@ -317,9 +319,9 @@ has an ignored device test for the ambience source.
 Manual checklist:
 
 - [ ] Walk around the R11 source and confirm panning follows the direction.
-- [ ] Confirm the orbiting HRTF pad has clear left/right separation and
-      audible front/back/elevation timbre changes, while the chime keeps the
-      non-HRTF panning path.
+- [ ] Confirm the orbiting HRTF pad has clear left/right separation and that
+      the broadband HRTF ping clicks change front/back/elevation timbre as the
+      beacon orbits, while the chime keeps the non-HRTF panning path.
 - [ ] Walk away and confirm distance attenuation and muffling.
 - [ ] Enter the room and confirm the chime plays once per entry.
 - [ ] Pause/resume/seek/volume/rate through `AudioEvent` and confirm the

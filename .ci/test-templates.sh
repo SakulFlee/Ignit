@@ -21,6 +21,7 @@ required_example_assets=(
     "Examples/all-in-one/Assets/Textures/marble_roughness.png"
     "Examples/all-in-one/Assets/Audio/room_ambience.wav"
     "Examples/all-in-one/Assets/Audio/room_enter.wav"
+    "Examples/all-in-one/Assets/Audio/hrtf_ping.wav"
     "Examples/all-in-one/Assets/Audio/CREDITS.md"
 )
 
@@ -49,6 +50,7 @@ vendored_templates=(
     "Examples/all-in-one/Assets/Textures/marble_roughness.png:Crates/cli/src/template/app/marble_roughness.png"
     "Examples/all-in-one/Assets/Audio/room_ambience.wav:Crates/cli/src/template/app/room_ambience.wav"
     "Examples/all-in-one/Assets/Audio/room_enter.wav:Crates/cli/src/template/app/room_enter.wav"
+    "Examples/all-in-one/Assets/Audio/hrtf_ping.wav:Crates/cli/src/template/app/hrtf_ping.wav"
     "Examples/all-in-one/Assets/Audio/CREDITS.md:Crates/cli/src/template/app/audio-CREDITS.md"
 )
 
@@ -109,6 +111,7 @@ for template in minimal-3d all-in-one minimal-2d; do
             Assets/Textures/marble_roughness.png \
             Assets/Audio/room_ambience.wav \
             Assets/Audio/room_enter.wav \
+            Assets/Audio/hrtf_ping.wav \
             Assets/Audio/CREDITS.md; do
             if [[ ! -s "$project/$file" ]]; then
                 echo "Missing generated all-in-one asset: $project/$file" >&2
