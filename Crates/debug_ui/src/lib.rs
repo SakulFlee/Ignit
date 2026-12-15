@@ -51,7 +51,10 @@ struct DebugUiCursorSync {
 impl DebugUiCursorSync {
     fn new() -> Self {
         Self {
-            access: ComponentAccess::new(),
+            access: ComponentAccess::new()
+                .reads::<DebugUiState>()
+                .writes::<CursorGrabState>()
+                .writes::<EngineEvents>(),
             last_visible: None,
             restore_grab: None,
         }

@@ -217,7 +217,7 @@ impl Module for EditorAppModule {
 
         if debug_docked {
             adopt_debug_panels(ecs);
-            install_docked_debug_state(ecs);
+            install_docked_debug_state(ecs, self.settings.start_visible);
             sync_docked_panel_flags(ecs);
         }
         close_orphaned_windows(ecs, debug_docked);
@@ -586,10 +586,10 @@ fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize)
     state.status = format!("Opened {panel}");
 }
 
-fn install_docked_debug_state(world: &mut World) {
+fn install_docked_debug_state(world: &mut World, visible: bool) {
     if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
-        debug.next_visible = true;
-        debug.visible = true;
+        debug.next_visible = visible;
+        debug.visible = visible;
         debug.help_visible = false;
         debug.root_managed = true;
     }
@@ -2149,7 +2149,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         set_cursor_grabbed(world, false);
         state.scene_view.activate_camera(world);
         if state.debug_docked {
-            install_docked_debug_state(world);
+            install_docked_debug_state(world, true);
         }
     } else {
         state.scene_view.exit_free_flight(world);
@@ -2297,6 +2297,23 @@ fn set_label(world: &mut World, id: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_editor_keeps_docked_debug_state_hidden() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(ignit_debug_ui::state::DebugUiState::new(KeyCode::F1));
+        world.insert_resource(ignit_ui::UiForest::default());
+
+        install_docked_debug_state(&mut world, false);
+
+        let debug = world
+            .get_resource::<ignit_debug_ui::state::DebugUiState>()
+            .unwrap();
+        assert!(debug.root_managed);
+        assert!(!debug.visible);
+        assert!(!debug.next_visible);
+    }
 
     #[test]
     fn chrome_has_panels_and_a_centre_viewport() {
@@ -2451,7 +2468,7 @@ mod tests {
         debug.next_panels = [false; ignit_debug_ui::state::PANEL_COUNT];
         world.insert_resource(debug);
 
-        install_docked_debug_state(&mut world);
+        install_docked_debug_state(&mut world, true);
         sync_docked_panel_flags(&mut world);
 
         let debug = world
@@ -2587,7 +2604,7 @@ mod tests {
         debug.next_panels[0] = true;
         world.insert_resource(debug);
 
-        install_docked_debug_state(&mut world);
+        install_docked_debug_state(&mut world, true);
         sync_docked_panel_flags(&mut world);
 
         let debug = world
