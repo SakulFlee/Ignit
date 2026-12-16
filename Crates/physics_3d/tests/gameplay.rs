@@ -158,6 +158,33 @@ fn a_character_walks_and_jumps() {
 }
 
 #[test]
+fn a_character_pushes_dynamic_boxes() {
+    let mut world = world();
+    floor(&mut world);
+    let _character = world.spawn_bundle((
+        Position(Point3::new(0.0, 1.0, 0.0)),
+        Rotation(Quaternion::new(1.0, 0.0, 0.0, 0.0)),
+        RigidBody3D::kinematic(),
+        Collider3D::new(ColliderShape3D::capsule(0.5, 0.3)),
+        CharacterController3D::new().with_desired_velocity(Vector3::new(2.0, 0.0, 0.0)),
+    ));
+    let box_entity = world.spawn_bundle((
+        Position(Point3::new(1.3, 0.5, 0.0)),
+        Rotation(Quaternion::new(1.0, 0.0, 0.0, 0.0)),
+        RigidBody3D::dynamic(),
+        Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.5, 0.5, 0.5))),
+    ));
+
+    let start_x = position(&world, box_entity).x;
+    run(&mut world, 90);
+    let end_x = position(&world, box_entity).x;
+    assert!(
+        end_x > start_x + 0.2,
+        "the character did not push the dynamic box: {start_x} -> {end_x}"
+    );
+}
+
+#[test]
 fn the_selected_model_instance_follows_physics() {
     let mut world = world();
     floor(&mut world);
