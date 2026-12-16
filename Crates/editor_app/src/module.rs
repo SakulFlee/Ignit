@@ -3,12 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use ignit_app::input::InputButton;
 use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::{
-    ActiveCamera, CursorGrabState, EngineEvent, EngineEvents, InputModifiers, InputSnapshot,
-};
+use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents};
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
     PropertyDescriptor, PropertyKind, Selection,
@@ -25,7 +22,7 @@ use ignit_ui::{
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
 use ignit_ui_editor::chrome;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::KeyCode;
 
 const ROOT: &str = "editor_app_root";
 const TOPBAR: &str = "editor_app_topbar";
@@ -102,7 +99,6 @@ pub struct EditorAppState {
     /// Whether the editor chrome is currently shown.
     pub visible: bool,
     toggle_was_pressed: bool,
-    shortcut_was_pressed: [bool; 7],
     saved_camera: Option<Entity>,
     saved_camera_aspect: Option<f32>,
     debug_docked: bool,
@@ -130,7 +126,6 @@ impl Default for EditorAppState {
             status: "Ready".to_string(),
             visible: true,
             toggle_was_pressed: false,
-            shortcut_was_pressed: [false; 7],
             saved_camera: None,
             saved_camera_aspect: None,
             debug_docked: false,
@@ -286,17 +281,13 @@ impl UiSystem for EditorAppSystem {
             .map(|state| (*state).clone())
             .unwrap_or_default();
 
-        if let Some(key) = self.toggle_key {
-            let pressed = world
-                .get_resource::<InputSnapshot>()
-                .and_then(|input| {
-                    input
-                        .0
-                        .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
-                        .map(|(_, pressed)| pressed)
-                })
-                .unwrap_or(false);
-            if pressed && !state.toggle_was_pressed {
+        if let Some(key) = self.toggle_key
+            && let Some(function) = function_key_number(key)
+        {
+            let key = UiKey::Function(function);
+            let modifiers_empty = input.modifiers.is_empty();
+            let pressed = input.key_down(key);
+            if input.key_pressed(key) && !state.toggle_was_pressed && modifiers_empty {
                 let next = !state.visible;
                 set_editor_visible(world, &mut state, next);
             }
@@ -326,7 +317,7 @@ impl UiSystem for EditorAppSystem {
         if state.debug_docked {
             hide_debug_root(world);
             close_hidden_docked_panels(world);
-            handle_panel_shortcuts(world, &mut state);
+            handle_panel_shortcuts(world, &mut state, &input);
         } else {
             let debug_visible = world
                 .get_resource::<ignit_debug_ui::state::DebugUiState>()
@@ -441,37 +432,33 @@ fn adopt_debug_panels(world: &mut World) {
     }
 }
 
-fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState) {
-    const KEYS: [KeyCode; 7] = [
-        KeyCode::F2,
-        KeyCode::F3,
-        KeyCode::F4,
-        KeyCode::F5,
-        KeyCode::F6,
-        KeyCode::F7,
-        KeyCode::F10,
-    ];
-    let modifiers_empty = world
-        .get_resource::<InputModifiers>()
-        .is_none_or(|modifiers| modifiers.0.is_empty());
-    let pressed: [bool; 7] = {
-        let Some(input) = world.get_resource::<InputSnapshot>() else {
-            return;
-        };
-        std::array::from_fn(|index| {
-            modifiers_empty
-                && input
-                    .0
-                    .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(KEYS[index])))
-                    .map(|(_, pressed)| pressed)
-                    .unwrap_or(false)
-        })
-    };
-    for (index, pressed) in pressed.into_iter().enumerate() {
-        if pressed && !state.shortcut_was_pressed[index] {
+fn function_key_number(key: KeyCode) -> Option<u8> {
+    match key {
+        KeyCode::F1 => Some(1),
+        KeyCode::F2 => Some(2),
+        KeyCode::F3 => Some(3),
+        KeyCode::F4 => Some(4),
+        KeyCode::F5 => Some(5),
+        KeyCode::F6 => Some(6),
+        KeyCode::F7 => Some(7),
+        KeyCode::F8 => Some(8),
+        KeyCode::F9 => Some(9),
+        KeyCode::F10 => Some(10),
+        KeyCode::F11 => Some(11),
+        KeyCode::F12 => Some(12),
+        _ => None,
+    }
+}
+
+fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
+    const FUNCTIONS: [u8; 7] = [2, 3, 4, 5, 6, 7, 10];
+    if !input.modifiers.is_empty() {
+        return;
+    }
+    for (index, function) in FUNCTIONS.into_iter().enumerate() {
+        if input.key_pressed(UiKey::Function(function)) {
             toggle_debug_panel(world, state, index);
         }
-        state.shortcut_was_pressed[index] = pressed;
     }
 }
 
@@ -991,10 +978,13 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     "F2 – F7, F10",
                     "Toggle the Performance, Console, Rendering, Animation, ECS, Pipeline and Audio panels",
                 ),
-                ("F9", "Toggle the physics debug overlay (when the scene registers it)"),
                 (
-                    "Shift+F10",
-                    "Toggle the audio debug overlay (listener, emitters, and zones)",
+                    "`",
+                    "Open or close the searchable Quick Settings menu for all debug overlays",
+                ),
+                (
+                    "L1+R1",
+                    "Open or close Quick Settings with a controller",
                 ),
                 ("Ctrl+S", "Save the active document"),
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
@@ -2158,6 +2148,11 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
             if let Some(aspect) = state.saved_camera_aspect {
                 set_camera_aspect(world, camera, aspect);
             }
+            // The preview scene duplicates authored models and lights in the
+            // shared world. Clear it while the editor is hidden so the game
+            // scene (and its debug overlays) is not drawn over or alongside
+            // editor preview entities. The next show resynchronizes it.
+            state.scene_view.hide_content(world);
         }
         if state.restore_grab.take().is_some_and(|grabbed| grabbed) {
             set_cursor_grabbed(world, true);

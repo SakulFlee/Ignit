@@ -2712,19 +2712,61 @@ fn path_key(path: &[usize]) -> String {
     }
 }
 
-/// Topmost floating or docked window under `point`.
+/// Topmost floating or docked window, popup, menu, or dock strip under `point`.
 ///
-/// Editors use this to keep canvas/scene input from acting through a window
-/// that happens to overlap the viewport.
+/// Editors use this to keep canvas/scene input from acting through UI that
+/// overlaps the viewport, including open dropdown lists and menu popups whose
+/// nodes are not floating windows.
 pub fn window_at(world: &World, point: UiPoint) -> Option<UiId> {
     let skip_floating = world.get_resource::<UiDockState>().and_then(|state| {
         state
             .viewport_floating()
             .then_some(UiId::from(FLOATING_VIEWPORT_WINDOW))
     });
-    top_floating_at(world, point, None)
-        .map(|(id, _)| id)
-        .filter(|id| skip_floating.as_ref() != Some(id))
+    let widgets = world.get_component_store::<UiWidget>()?;
+    let computed = world.get_component_store::<crate::node::UiComputed>()?;
+    let nodes = world.get_component_store::<UiNode>()?;
+    let mut best: Option<(i32, usize, UiId)> = None;
+    for entity in world.entities() {
+        let Some(widget) = widgets.get_component(entity.index) else {
+            continue;
+        };
+        let blocks_viewport = matches!(
+            &widget.spec,
+            UiWidgetSpec::FloatingWindow { .. }
+                | UiWidgetSpec::Menu { open: true }
+                | UiWidgetSpec::Popup { open: true }
+                | UiWidgetSpec::Modal { open: true }
+                | UiWidgetSpec::Dropdown { open: true, .. }
+                | UiWidgetSpec::Tabs { .. }
+        );
+        if !blocks_viewport {
+            continue;
+        }
+        let Some(rect) = computed.get_component(entity.index) else {
+            continue;
+        };
+        if !rect.is_hit(point) {
+            continue;
+        }
+        let Some(id) = nodes
+            .get_component(entity.index)
+            .map(|node| node.id.clone())
+        else {
+            continue;
+        };
+        if skip_floating.as_ref() == Some(&id) {
+            continue;
+        }
+        let key = (rect.z_index, entity.index);
+        if best
+            .as_ref()
+            .is_none_or(|(z, index, _)| key >= (*z, *index))
+        {
+            best = Some((key.0, key.1, id));
+        }
+    }
+    best.map(|(_, _, id)| id)
 }
 
 /// Topmost floating-window widget under `point`, ignoring `ignore`.
@@ -4551,6 +4593,69 @@ mod tests {
             .get_component_store::<UiStyle>()?
             .get_component(entity.index)?
             .visible
+    }
+
+    #[test]
+    fn window_at_blocks_open_popups_and_dock_strips() {
+        use crate::node::{UiComputed, UiNode};
+        use crate::widgets::{UiWidget, UiWidgetSpec};
+
+        let mut world = World::new();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, UiNode::new("menu_popup"))
+            .unwrap();
+        world
+            .attach_component(&entity, UiWidget::new(UiWidgetSpec::Menu { open: true }))
+            .unwrap();
+        world
+            .attach_component(
+                &entity,
+                UiComputed {
+                    rect: UiRect::new(100.0, 100.0, 160.0, 120.0),
+                    content: UiRect::new(100.0, 100.0, 160.0, 120.0),
+                    clip: None,
+                    z_index: 1_000_000,
+                    visible: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            window_at(&world, UiPoint::new(140.0, 140.0)),
+            Some(UiId::from("menu_popup"))
+        );
+        assert_eq!(window_at(&world, UiPoint::new(10.0, 10.0)), None);
+
+        let dropdown = world.spawn_entity();
+        world
+            .attach_component(&dropdown, UiNode::new("open_dropdown"))
+            .unwrap();
+        world
+            .attach_component(
+                &dropdown,
+                UiWidget::new(UiWidgetSpec::Dropdown {
+                    options: vec!["Off".into(), "On".into()],
+                    selected: 0,
+                    open: true,
+                }),
+            )
+            .unwrap();
+        world
+            .attach_component(
+                &dropdown,
+                UiComputed {
+                    rect: UiRect::new(300.0, 200.0, 120.0, 72.0),
+                    content: UiRect::new(300.0, 200.0, 120.0, 72.0),
+                    clip: None,
+                    z_index: 2_000_000,
+                    visible: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            window_at(&world, UiPoint::new(340.0, 240.0)),
+            Some(UiId::from("open_dropdown"))
+        );
     }
 
     #[test]

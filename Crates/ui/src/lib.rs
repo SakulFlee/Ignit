@@ -26,6 +26,7 @@ pub mod layout_engine;
 pub mod menu;
 pub mod node;
 pub mod notifications;
+pub mod quick_menu;
 pub mod style;
 pub mod style_pass;
 pub mod widgets;
@@ -72,6 +73,10 @@ pub use node::{
 pub use notifications::{
     UiNotification, UiNotificationPlacement, UiNotificationSeverity, UiNotifications,
     append_notification_commands,
+};
+pub use quick_menu::{
+    QuickMenuRegistry, QuickMenuState, QuickSetting, QuickSettingChange, QuickSettingValue,
+    filtered_indices, fuzzy_match,
 };
 pub use style::{
     UiBorder, UiColor, UiCorners, UiCursorIcon, UiImage, UiImageStyle, UiResolvedBorder,
@@ -144,6 +149,12 @@ pub fn init(world: &mut World) {
     }
     if world.get_resource::<UiDocumentRegistry>().is_none() {
         world.insert_resource(UiDocumentRegistry::default());
+    }
+    if world.get_resource::<QuickMenuRegistry>().is_none() {
+        world.insert_resource(QuickMenuRegistry::default());
+    }
+    if world.get_resource::<QuickMenuState>().is_none() {
+        world.insert_resource(QuickMenuState::default());
     }
     dock::init(world);
 }

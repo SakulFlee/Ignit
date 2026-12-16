@@ -1,5 +1,6 @@
 //! Ignit UI renderer: batched quads, glyphs, textures, and scissor clipping.
 
+mod quick_menu;
 mod renderer;
 mod runtime;
 

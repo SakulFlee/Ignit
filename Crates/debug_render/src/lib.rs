@@ -589,7 +589,7 @@ impl BoundsMode {
 /// Per-category switches for the debug render overlay.
 #[derive(Debug, Clone, Copy)]
 pub struct DebugRenderSettings {
-    /// Master switch, toggled by F3 by default.
+    /// Master switch. Toggle it from the quick settings menu or the debug UI.
     pub enabled: bool,
     pub bounds: BoundsMode,
     pub frustum: bool,
@@ -630,15 +630,15 @@ impl Default for DebugRenderSettings {
     }
 }
 
-/// Toggle state — stores configured key, edge-detection state, and settings.
+/// Toggle state — stores optional configured key, edge-detection state, and settings.
 pub struct DebugToggleState {
-    pub key: winit::keyboard::KeyCode,
+    pub key: Option<winit::keyboard::KeyCode>,
     pub modifiers: ModifiersState,
     pub was_pressed: bool,
     pub settings: DebugRenderSettings,
 }
 
-/// ECS system that toggles the debug overlay on keypress.
+/// ECS system that toggles the debug overlay on an optional configured key.
 struct DebugToggleSystem {
     access: ComponentAccess,
 }
@@ -646,7 +646,10 @@ struct DebugToggleSystem {
 impl DebugToggleSystem {
     fn new() -> Self {
         Self {
-            access: ComponentAccess::new().writes::<DebugToggleState>(),
+            access: ComponentAccess::new()
+                .reads::<InputModifiers>()
+                .reads::<InputSnapshot>()
+                .writes::<DebugToggleState>(),
         }
     }
 }
@@ -666,19 +669,21 @@ impl System for DebugToggleSystem {
         };
         let modifiers = world
             .get_resource::<InputModifiers>()
-            .map(|modifiers| modifiers.0)
+            .map(|modifiers| *modifiers)
             .unwrap_or_default();
         let Some(mut state) = world.get_resource_mut::<DebugToggleState>() else {
             return;
         };
-        let pressed = input
-            .0
-            .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
-                state.key,
-            )))
-            .map(|(_, s)| s)
-            .unwrap_or(false)
-            && modifiers.contains(state.modifiers);
+        let pressed = state.key.is_some_and(|key| {
+            input
+                .0
+                .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
+                    key,
+                )))
+                .map(|(_, s)| s)
+                .unwrap_or(false)
+                && modifiers.matches_exactly(state.modifiers)
+        });
         if pressed && !state.was_pressed {
             state.settings.enabled = !state.settings.enabled;
         }
@@ -916,9 +921,10 @@ impl DebugModule {
         }
     }
 
-    /// Set the key that toggles the debug overlay.
+    /// Set an optional key that toggles the debug overlay.
     ///
-    /// Defaults to `Shift+F2` when not called. Setting a key without calling
+    /// No shortcut is installed by default; overlay settings live in the quick
+    /// settings menu. Setting a key without calling
     /// [`Self::with_toggle_modifiers`] requires no modifiers.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = Some(key);
@@ -932,9 +938,9 @@ impl DebugModule {
         self
     }
 
-    /// Set the key that freezes / unfreezes the culling frustum.
+    /// Set an optional key that freezes / unfreezes the culling frustum.
     ///
-    /// Defaults to `Shift+F1` when not called. Setting a key without calling
+    /// No shortcut is installed by default. Setting a key without calling
     /// [`Self::with_freeze_modifiers`] requires no modifiers.
     pub fn with_freeze_key(mut self, key: KeyCode) -> Self {
         self.freeze_key = Some(key);
@@ -958,12 +964,12 @@ impl Default for DebugModule {
 impl Module for DebugModule {
     fn setup(&self, ecs: &mut World, _device: &Device, _queue: &Queue) -> Vec<Box<dyn System>> {
         ecs.insert_resource(ignit_app::FreezeKeyConfig {
-            key: self.freeze_key.unwrap_or(KeyCode::F1),
-            modifiers: self.freeze_modifiers.unwrap_or(ModifiersState::SHIFT),
+            key: self.freeze_key,
+            modifiers: self.freeze_modifiers.unwrap_or(ModifiersState::empty()),
         });
         ecs.insert_resource(DebugToggleState {
-            key: self.toggle_key.unwrap_or(KeyCode::F2),
-            modifiers: self.toggle_modifiers.unwrap_or(ModifiersState::SHIFT),
+            key: self.toggle_key,
+            modifiers: self.toggle_modifiers.unwrap_or(ModifiersState::empty()),
             was_pressed: false,
             settings: DebugRenderSettings::default(),
         });

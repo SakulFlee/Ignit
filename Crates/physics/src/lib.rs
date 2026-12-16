@@ -32,6 +32,7 @@
 //! the backend crates.
 
 pub mod debug;
+pub mod debug_settings;
 pub mod diagnostics;
 pub mod events;
 pub mod fixed_step;
@@ -42,6 +43,7 @@ pub mod queries;
 pub mod spring_bone;
 
 pub use debug::{DebugLine2D, DebugLine3D, DebugLines};
+pub use debug_settings::{PhysicsDebugSettings2D, PhysicsDebugSettings3D};
 pub use diagnostics::{
     PhysicsDiagnostics, PhysicsDiagnostics2D, PhysicsDiagnostics3D, PhysicsStageTimings,
     PhysicsTimingHistory, PhysicsTimingMetric, PhysicsTimingSample,

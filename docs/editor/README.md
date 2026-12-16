@@ -121,3 +121,36 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,
   clicks do not pick a scene entity.
 
+
+## Quick settings
+
+Debug overlay settings live in the searchable quick settings menu, opened and
+closed with the physical backquote key (`` ` ``) or the controller `L1+R1`
+chord. The menu is modal: while open it owns keyboard, pointer, wheel, and
+gamepad input so gameplay and editor shortcuts do not fire through it.
+
+- Type to fuzzy-filter by label, section, or tags (for example `Sphere bounds`
+  or `Model wireframes`).
+- `Up`/`Down` (or the D-pad/left stick) selects a row; `Enter`/`A` toggles a
+  boolean or advances a choice; `Left`/`Right` changes a choice.
+- Mouse hover selects a row, clicking a row toggles it or selects the clicked
+  radio option, and the wheel scrolls the list. Clicking outside the panel does
+  not close the menu. Selection follows the visible edge with minimal scrolling
+  instead of recentering on every hover.
+- `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it. The footer
+  keeps compact keyboard and controller hint lines visible.
+- Enabling a category setting (for example model bounds or physics colliders)
+  automatically enables that overlay's master switch.
+
+The panel centres in the current window and shrinks to fit smaller windows.
+Boolean rows use the normal toggle switch; choice rows use a horizontal radio
+group. The first pass registers every debug overlay setting, grouped into
+**Debug render overlay** (master, model bounds Off/Spheres/Boxes/Both, frustum,
+lights, wireframe, grid/axes, shadow frusta, selection, skeleton bones, skin
+weights),
+**Physics 3D**, **Physics 2D**, **Audio**, and **UI debug** (master plus
+categories). The Rendering panel mirrors the same subsections and toggles.
+
+Plain keys are unchanged: `F1` toggles the editor/debug UI and `F2`–`F7` and
+`F10` toggle panels. The older modifier+F debug-overlay shortcut families and
+the culling-frustum freeze shortcut are removed.

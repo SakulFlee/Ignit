@@ -16,12 +16,21 @@ use ignit_ui::{
 use ignit_ui_text::TextEngine;
 use wgpu::{Device, Queue, TextureFormat};
 use winit::event::{ElementState, MouseScrollDelta, TouchPhase};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 use crate::UiLayerRenderer;
 
 #[derive(Clone)]
 pub struct UiTextResource(pub Arc<Mutex<TextEngine>>);
+
+/// Tracks whether a dead-key accent is armed by the quick-menu toggle key.
+///
+/// On layouts where the physical Backquote key is a dead accent (for example
+/// German `^`), winit composes the next character into an accented glyph.
+/// Normalizing that first character to its base letter keeps search input
+/// predictable while retaining the layout-independent physical key binding.
+#[derive(Debug, Default)]
+struct DeadKeyPending(bool);
 
 /// Adds the UI layer renderer and the pre-game UI update phase.
 pub struct UiRenderModule {
@@ -49,6 +58,10 @@ impl Module for UiRenderModule {
         ecs.insert_resource(UiTextResource(Arc::clone(&self.text)));
         if ecs.get_resource::<InputCapture>().is_none() {
             ecs.insert_resource(InputCapture::default());
+        }
+        crate::quick_menu::init(ecs);
+        if ecs.get_resource::<DeadKeyPending>().is_none() {
+            ecs.insert_resource(DeadKeyPending::default());
         }
         Vec::new()
     }
@@ -99,6 +112,12 @@ impl UiSystem for UiUpdateSystem {
 
     fn run(&mut self, world: &mut World) {
         apply_window_events(world, &mut self.touch);
+        let mut input = world
+            .get_resource::<UiInputState>()
+            .map(|input| (*input).clone())
+            .unwrap_or_default();
+        let quick_menu_active = crate::quick_menu::update(world, &mut input);
+        world.insert_resource(input);
         let delta = world
             .get_resource::<DeltaTime>()
             .map(|time| time.0)
@@ -109,6 +128,14 @@ impl UiSystem for UiUpdateSystem {
         let mut text = self.text.lock().expect("ui text mutex poisoned");
         text.set_scale(max_ui_scale(world));
         ignit_ui::update(world, &mut *text);
+        if quick_menu_active && let Some(mut capture) = world.get_resource_mut::<UiInputCapture>() {
+            capture.pointer = true;
+            capture.wheel = true;
+            capture.keyboard = true;
+            capture.text = true;
+            capture.gamepad = true;
+            capture.modal = true;
+        }
         ignit_ui::publish_floating_viewport(world);
         let stats = text.stats();
         world.insert_resource(UiTextStats {
@@ -224,6 +251,9 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
         .max(0.5);
 
     let mut resize = None;
+    let mut dead_key = world
+        .get_resource::<DeadKeyPending>()
+        .is_some_and(|state| state.0);
     let mut input = world
         .get_resource::<UiInputState>()
         .map(|input| (*input).clone())
@@ -279,14 +309,20 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 input.wheel.x += x;
                 input.wheel.y += y;
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(key) = ui_key(&event.logical_key) {
-                    match event.state {
-                        ElementState::Pressed => input.press_key(key),
-                        ElementState::Released => input.release_key(key),
+            WindowEvent::KeyboardInput { event, .. } => match event.state {
+                ElementState::Pressed => {
+                    if let Some(key) =
+                        ui_key_press(&event.physical_key, &event.logical_key, &mut dead_key)
+                    {
+                        input.press_key(key);
                     }
                 }
-            }
+                ElementState::Released => {
+                    if let Some(key) = ui_key_for(&event.physical_key, &event.logical_key) {
+                        input.release_key(key);
+                    }
+                }
+            },
             WindowEvent::ModifiersChanged(modifiers) => {
                 input.modifiers = UiModifiers {
                     shift: modifiers.shift_key(),
@@ -312,6 +348,7 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                     input.keys_pressed.clear();
                     // A blurred window never delivers the matching releases.
                     input.keys_down.clear();
+                    dead_key = false;
                 }
             }
             WindowEvent::Touch(touch_event) => {
@@ -334,12 +371,23 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 }
             }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                let text = if dead_key {
+                    dead_key = false;
+                    strip_dead_accent(&text)
+                } else {
+                    text
+                };
                 input.text.push_str(&text);
             }
             WindowEvent::Ime(_) => {}
         }
     }
 
+    if let Some(mut state) = world.get_resource_mut::<DeadKeyPending>() {
+        state.0 = dead_key;
+    } else if dead_key {
+        world.insert_resource(DeadKeyPending(true));
+    }
     world.insert_resource(input);
     if let Some(size) = resize {
         let logical = (size.width as f32 / scale, size.height as f32 / scale);
@@ -375,6 +423,8 @@ fn publish_capture(world: &mut World, touch: Option<u64>) {
     capture.wheel |= ui_capture.wheel;
     capture.keyboard |= ui_capture.keyboard;
     capture.text |= ui_capture.text;
+    capture.gamepad |= ui_capture.gamepad;
+    capture.modal |= ui_capture.modal;
     capture.cursor = ui_capture.cursor.map(engine_cursor);
     if let Some(id) = touch
         && ui_capture.pointer
@@ -404,6 +454,105 @@ fn engine_cursor(cursor: ignit_ui::UiCursorIcon) -> CursorIcon {
     }
 }
 
+fn is_modifier_key(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::Hyper
+                | NamedKey::CapsLock
+                | NamedKey::NumLock
+                | NamedKey::ScrollLock
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Symbol
+                | NamedKey::SymbolLock
+        )
+    )
+}
+
+fn ui_key_press(physical: &PhysicalKey, logical: &Key, dead_key: &mut bool) -> Option<UiKey> {
+    if matches!(physical, PhysicalKey::Code(KeyCode::Backquote)) {
+        *dead_key = true;
+        return Some(UiKey::Backquote);
+    }
+    if *dead_key {
+        if matches!(logical, Key::Dead(_)) {
+            return None;
+        }
+        if is_modifier_key(logical) {
+            return ui_key(logical);
+        }
+        if matches!(physical, PhysicalKey::Code(KeyCode::Space)) {
+            *dead_key = false;
+            return Some(UiKey::Space);
+        }
+        *dead_key = false;
+        if let Key::Character(text) = logical {
+            let normalized = strip_dead_accent(text);
+            return normalized.chars().next().map(UiKey::Character);
+        }
+    }
+    ui_key_for(physical, logical)
+}
+
+/// Removes a dead-key accent from the first character of `text`.
+fn strip_dead_accent(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let lower = first.to_lowercase().next().unwrap_or(first);
+    let base = match lower {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' | 'ŧ' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        _ => first,
+    };
+    let base = if first != lower && base.is_ascii_lowercase() {
+        base.to_ascii_uppercase()
+    } else {
+        base
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push(base);
+    for ch in chars {
+        if !('\u{0300}'..='\u{036f}').contains(&ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn ui_key_for(physical: &PhysicalKey, logical: &Key) -> Option<UiKey> {
+    if matches!(physical, PhysicalKey::Code(KeyCode::Backquote)) {
+        Some(UiKey::Backquote)
+    } else {
+        ui_key(logical)
+    }
+}
+
 fn ui_key(key: &Key) -> Option<UiKey> {
     match key {
         Key::Named(NamedKey::Tab) => Some(UiKey::Tab),
@@ -419,6 +568,18 @@ fn ui_key(key: &Key) -> Option<UiKey> {
         Key::Named(NamedKey::End) => Some(UiKey::End),
         Key::Named(NamedKey::PageUp) => Some(UiKey::PageUp),
         Key::Named(NamedKey::PageDown) => Some(UiKey::PageDown),
+        Key::Named(NamedKey::F1) => Some(UiKey::Function(1)),
+        Key::Named(NamedKey::F2) => Some(UiKey::Function(2)),
+        Key::Named(NamedKey::F3) => Some(UiKey::Function(3)),
+        Key::Named(NamedKey::F4) => Some(UiKey::Function(4)),
+        Key::Named(NamedKey::F5) => Some(UiKey::Function(5)),
+        Key::Named(NamedKey::F6) => Some(UiKey::Function(6)),
+        Key::Named(NamedKey::F7) => Some(UiKey::Function(7)),
+        Key::Named(NamedKey::F8) => Some(UiKey::Function(8)),
+        Key::Named(NamedKey::F9) => Some(UiKey::Function(9)),
+        Key::Named(NamedKey::F10) => Some(UiKey::Function(10)),
+        Key::Named(NamedKey::F11) => Some(UiKey::Function(11)),
+        Key::Named(NamedKey::F12) => Some(UiKey::Function(12)),
         Key::Named(NamedKey::Space) => Some(UiKey::Space),
         Key::Character(text) => text.chars().next().map(UiKey::Character),
         _ => None,
@@ -497,6 +658,20 @@ mod tests {
         assert!(!input.middle_down);
         assert!(input.middle_released);
         assert!(!input.middle_pressed);
+    }
+
+    #[test]
+    fn backquote_uses_the_physical_key() {
+        let key = ui_key_for(
+            &PhysicalKey::Code(KeyCode::Backquote),
+            &Key::Character("^".into()),
+        );
+        assert_eq!(key, Some(UiKey::Backquote));
+        let key = ui_key_for(
+            &PhysicalKey::Code(KeyCode::KeyA),
+            &Key::Character("a".into()),
+        );
+        assert_eq!(key, Some(UiKey::Character('a')));
     }
 
     #[test]
@@ -676,6 +851,8 @@ mod tests {
             capture.pointer = true;
             capture.keyboard = true;
             capture.text = true;
+            capture.gamepad = true;
+            capture.modal = true;
             capture.cursor = Some(ignit_ui::UiCursorIcon::Text);
         }
         publish_capture(&mut world, Some(7));
@@ -683,8 +860,58 @@ mod tests {
         assert!(capture.pointer);
         assert!(capture.keyboard);
         assert!(capture.text);
+        assert!(capture.gamepad);
+        assert!(capture.modal);
         assert_eq!(capture.cursor, Some(CursorIcon::Text));
         assert!(capture.captures_touch(7));
+    }
+
+    #[test]
+    fn dead_key_accent_is_stripped_after_backquote() {
+        let mut dead = false;
+        let backquote = ui_key_press(
+            &PhysicalKey::Code(KeyCode::Backquote),
+            &Key::Dead(Some('^')),
+            &mut dead,
+        );
+        assert_eq!(backquote, Some(UiKey::Backquote));
+        assert!(dead);
+
+        let a = ui_key_press(
+            &PhysicalKey::Code(KeyCode::KeyA),
+            &Key::Character("â".into()),
+            &mut dead,
+        );
+        assert_eq!(a, Some(UiKey::Character('a')));
+        assert!(!dead);
+
+        let mut dead = true;
+        let uppercase = ui_key_press(
+            &PhysicalKey::Code(KeyCode::KeyA),
+            &Key::Character("Â".into()),
+            &mut dead,
+        );
+        assert_eq!(uppercase, Some(UiKey::Character('A')));
+        assert!(!dead);
+
+        let mut dead = true;
+        let space = ui_key_press(
+            &PhysicalKey::Code(KeyCode::Space),
+            &Key::Character("^".into()),
+            &mut dead,
+        );
+        assert_eq!(space, Some(UiKey::Space));
+        assert!(!dead);
+
+        let mut dead = true;
+        let plain = ui_key_press(
+            &PhysicalKey::Code(KeyCode::KeyM),
+            &Key::Character("m".into()),
+            &mut dead,
+        );
+        assert_eq!(plain, Some(UiKey::Character('m')));
+        assert!(!dead);
+        assert_eq!(strip_dead_accent("école"), "ecole");
     }
 
     #[test]
@@ -709,6 +936,93 @@ mod tests {
 mod notification_tests {
     use super::*;
     use ignit_ui::{UiBuilder, UiDocumentNode, UiLayout, UiNotification, UiNotifications, UiView};
+
+    struct DummySetting;
+
+    impl ignit_ui::QuickSetting for DummySetting {
+        fn id(&self) -> &'static str {
+            "test.dummy"
+        }
+        fn section(&self) -> &'static str {
+            "Test"
+        }
+        fn label(&self) -> &'static str {
+            "Dummy"
+        }
+        fn value(&self, _world: &World) -> Option<ignit_ui::QuickSettingValue> {
+            Some(ignit_ui::QuickSettingValue::Toggle(false))
+        }
+        fn apply(&self, _world: &mut World, _change: ignit_ui::QuickSettingChange) {}
+    }
+
+    #[test]
+    fn ui_update_system_publishes_modal_capture_for_the_quick_menu() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(InputCapture::default());
+        world.insert_resource(UiInputState::default());
+        world.insert_resource(DeltaTime(0.016));
+        {
+            let mut registry = world
+                .get_resource_mut::<ignit_ui::QuickMenuRegistry>()
+                .unwrap();
+            registry.register(Box::new(DummySetting));
+        }
+        let text = Arc::new(Mutex::new(TextEngine::new()));
+        world.insert_resource(UiTextResource(Arc::clone(&text)));
+        let mut system = UiUpdateSystem::new(text);
+
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .press_key(UiKey::Backquote);
+        system.run(&mut world);
+        assert!(
+            world
+                .get_resource::<ignit_ui::QuickMenuState>()
+                .unwrap()
+                .open
+        );
+        {
+            let capture = world.get_resource::<InputCapture>().unwrap();
+            assert!(capture.modal && capture.gamepad && capture.text);
+        }
+        assert!(
+            world
+                .get_resource::<UiInputState>()
+                .unwrap()
+                .keys_pressed
+                .is_empty()
+        );
+
+        // Release and re-press Backquote to close; the closing frame still
+        // captures input so the key cannot leak into gameplay.
+        world.insert_resource(InputCapture::default());
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .release_key(UiKey::Backquote);
+        system.run(&mut world);
+        assert!(world.get_resource::<InputCapture>().unwrap().modal);
+
+        world.insert_resource(InputCapture::default());
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .press_key(UiKey::Backquote);
+        system.run(&mut world);
+        assert!(
+            !world
+                .get_resource::<ignit_ui::QuickMenuState>()
+                .unwrap()
+                .open
+        );
+        assert!(world.get_resource::<InputCapture>().unwrap().modal);
+
+        world.get_resource_mut::<InputCapture>().unwrap().clear();
+        system.run(&mut world);
+        assert!(!world.get_resource::<InputCapture>().unwrap().modal);
+    }
 
     #[test]
     fn ui_update_system_paints_notifications() {
