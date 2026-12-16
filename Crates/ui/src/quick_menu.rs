@@ -57,6 +57,8 @@ pub enum QuickSettingChange {
     Activate,
     /// Move a choice forward/backward by a delta.
     Step(i32),
+    /// Select an exact choice index.
+    Set(usize),
 }
 
 /// One searchable quick setting contributed by an engine module or game.

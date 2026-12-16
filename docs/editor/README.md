@@ -133,13 +133,17 @@ gamepad input so gameplay and editor shortcuts do not fire through it.
   or `Model wireframes`).
 - `Up`/`Down` (or the D-pad/left stick) selects a row; `Enter`/`A` toggles a
   boolean or advances a choice; `Left`/`Right` changes a choice.
-- Mouse hover selects a row, clicking toggles it, the wheel scrolls, and
-  clicking outside the panel closes the menu.
+- Mouse hover selects a row, clicking a row toggles it or selects the clicked
+  radio option, and the wheel scrolls the list. Clicking outside the panel does
+  not close the menu.
 - `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it.
 
-The first pass registers every debug overlay setting, grouped into **Debug
-render overlay** (master, model bounds Off/Spheres/Boxes/Both, frustum, lights,
-wireframe, grid/axes, shadow frusta, selection, skeleton bones, skin weights),
+The panel centres in the current window and shrinks to fit smaller windows.
+Boolean rows use the normal toggle switch; choice rows use a horizontal radio
+group. The first pass registers every debug overlay setting, grouped into
+**Debug render overlay** (master, model bounds Off/Spheres/Boxes/Both, frustum,
+lights, wireframe, grid/axes, shadow frusta, selection, skeleton bones, skin
+weights),
 **Physics 3D**, **Physics 2D**, **Audio**, and **UI debug** (master plus
 categories). The Rendering panel mirrors the same subsections and toggles.
 

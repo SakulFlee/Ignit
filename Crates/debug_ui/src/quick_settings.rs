@@ -80,11 +80,16 @@ impl QuickSetting for ChoiceSetting {
         if len == 0 {
             return;
         }
-        let delta = match change {
-            QuickSettingChange::Activate => 1,
-            QuickSettingChange::Step(step) => step,
+        let next = match change {
+            QuickSettingChange::Activate => (current as i32 + 1).rem_euclid(len) as usize,
+            QuickSettingChange::Step(step) => (current as i32 + step).rem_euclid(len) as usize,
+            QuickSettingChange::Set(index) => {
+                if index >= self.labels.len() {
+                    return;
+                }
+                index
+            }
         };
-        let next = (current as i32 + delta).rem_euclid(len) as usize;
         (self.set)(world, next);
     }
 }
@@ -722,6 +727,19 @@ mod tests {
                 .settings
                 .bounds,
             BoundsMode::Both
+        );
+        apply(
+            &mut world,
+            "debug_render.bounds",
+            QuickSettingChange::Set(1),
+        );
+        assert_eq!(
+            world
+                .get_resource::<DebugToggleState>()
+                .unwrap()
+                .settings
+                .bounds,
+            BoundsMode::Spheres
         );
 
         apply(&mut world, "audio.emitters", QuickSettingChange::Activate);

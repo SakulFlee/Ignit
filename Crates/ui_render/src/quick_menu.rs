@@ -7,12 +7,15 @@
 use std::collections::HashMap;
 
 use ignit_ecs::World;
-use ignit_ecs_bridge::{DeltaTime, UiGamepadInput};
+use ignit_ecs_bridge::{
+    CursorGrabState, DeltaTime, EngineEvent, EngineEvents, UiGamepadInput, WindowScaleFactor,
+    WindowSize,
+};
 use ignit_ui::{
     QuickMenuRegistry, QuickMenuState, QuickSettingChange, QuickSettingValue, UiAlign, UiBorder,
-    UiBuilder, UiColor, UiDocumentNode, UiEdges, UiHandle, UiId, UiInputState, UiJustify, UiKey,
-    UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiTextWrap, UiView,
-    UiWidgetSpec, filtered_indices,
+    UiBuilder, UiColor, UiDimension, UiDirty, UiDocumentNode, UiEdges, UiHandle, UiId,
+    UiInputState, UiJustify, UiKey, UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText,
+    UiTextStyle, UiTextWrap, UiView, UiWidget, UiWidgetSpec, filtered_indices,
 };
 
 const ROOT_ID: &str = "__quick_menu_root";
@@ -24,16 +27,22 @@ const EMPTY_ID: &str = "__quick_menu_empty";
 const FOOTER_ID: &str = "__quick_menu_footer";
 const FOOTER_KEYBOARD_ID: &str = "__quick_menu_footer_keyboard";
 const FOOTER_CONTROLLER_ID: &str = "__quick_menu_footer_controller";
-const ROW_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: f32 = 30.0;
 const HEADER_HEIGHT: f32 = 24.0;
 const ROW_GAP: f32 = 2.0;
 const STICK_THRESHOLD: f32 = 0.55;
+const CHOICE_WIDTH: f32 = 280.0;
+const PANEL_MAX_WIDTH: f32 = 620.0;
+const PANEL_MAX_HEIGHT: f32 = 520.0;
+const PANEL_MARGIN: f32 = 24.0;
+const FALLBACK_VIEW: (f32, f32) = (1280.0, 720.0);
 
 #[derive(Clone, Debug)]
 struct RowUi {
     setting_index: usize,
     section: &'static str,
     handle: UiHandle,
+    control: UiHandle,
     header: Option<UiHandle>,
 }
 
@@ -106,6 +115,7 @@ pub(crate) struct QuickMenuUi {
     last_open: bool,
     last_selected: usize,
     last_query: String,
+    saved_cursor_grab: Option<bool>,
 }
 
 /// Creates the quick-menu state resource if needed.
@@ -122,6 +132,7 @@ fn text_style(size: f32, color: UiColor, weight: u16) -> UiTextStyle {
         color,
         weight,
         wrap: UiTextWrap::NoWrap,
+        ellipsis: true,
         ..Default::default()
     }
 }
@@ -130,7 +141,6 @@ fn row_style(selected: bool) -> UiStyle {
     UiStyle {
         background: selected.then(|| UiColor::rgba([0.28, 0.55, 0.86, 0.30])),
         radius: ignit_ui::UiCorners::all(5.0),
-        text: Some(text_style(13.0, UiColor::token("text"), 400)),
         cursor: Some(ignit_ui::UiCursorIcon::Pointer),
         ..Default::default()
     }
@@ -143,8 +153,51 @@ fn section_style() -> UiStyle {
     }
 }
 
+fn label_style() -> UiStyle {
+    UiStyle {
+        text: Some(text_style(13.0, UiColor::token("text"), 400)),
+        ..Default::default()
+    }
+}
+
+fn control_style() -> UiStyle {
+    UiStyle {
+        text: Some(text_style(11.0, UiColor::token("text"), 400)),
+        ..Default::default()
+    }
+}
+
+fn logical_view(world: &World) -> (f32, f32, f32) {
+    let scale = world
+        .get_resource::<WindowScaleFactor>()
+        .map(|scale| scale.0 as f32)
+        .unwrap_or(1.0)
+        .max(0.01);
+    let (width, height) = world
+        .get_resource::<WindowSize>()
+        .map(|size| (size.0.x as f32, size.0.y as f32))
+        .unwrap_or((0.0, 0.0));
+    if width <= 0.0 || height <= 0.0 {
+        (FALLBACK_VIEW.0, FALLBACK_VIEW.1, 1.0)
+    } else {
+        (width / scale, height / scale, scale)
+    }
+}
+
+fn panel_layout(world: &World) -> UiLayout {
+    let (view_width, view_height, _) = logical_view(world);
+    let width = (view_width - PANEL_MARGIN * 2.0).clamp(360.0, PANEL_MAX_WIDTH);
+    let height = (view_height - PANEL_MARGIN * 2.0).clamp(240.0, PANEL_MAX_HEIGHT);
+    UiLayout::column()
+        .width(width)
+        .height(height)
+        .padding(14.0)
+        .gap(8.0)
+        .shrink(0.0)
+}
+
 fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
-    let entries: Vec<(usize, &'static str, &'static str)> = {
+    let entries: Vec<(usize, &'static str, &'static str, Option<QuickSettingValue>)> = {
         let registry = world.get_resource::<QuickMenuRegistry>()?;
         if registry.settings().is_empty() {
             return None;
@@ -153,14 +206,21 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
             .settings()
             .iter()
             .enumerate()
-            .map(|(index, setting)| (index, setting.section(), setting.label()))
+            .map(|(index, setting)| {
+                (
+                    index,
+                    setting.section(),
+                    setting.label(),
+                    setting.value(world),
+                )
+            })
             .collect()
     };
 
     let mut rows_doc = Vec::new();
-    let mut row_specs: Vec<(usize, &'static str, String, Option<String>)> = Vec::new();
+    let mut row_specs: Vec<(usize, &'static str, String, String, Option<String>)> = Vec::new();
     let mut previous_section = None;
-    for (index, section, label) in entries {
+    for (index, section, label, _) in entries {
         let header_id = if previous_section != Some(section) {
             let header_id = format!("__quick_menu_section_{index}");
             let header = UiDocumentNode::new(header_id.clone())
@@ -186,6 +246,8 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
             None
         };
         let row_id = format!("__quick_menu_row_{index}");
+        let label_id = format!("__quick_menu_label_{index}");
+        let control_id = format!("__quick_menu_control_{index}");
         let row = UiDocumentNode::new(row_id.clone())
             .layout(
                 UiLayout::row()
@@ -197,13 +259,31 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
                         top: ignit_ui::UiLengthPercentage::Zero,
                         bottom: ignit_ui::UiLengthPercentage::Zero,
                     })
+                    .gap(8.0)
                     .align_items(UiAlign::Center)
                     .shrink(0.0),
             )
-            .text(label)
-            .style(row_style(false).visible(false));
+            .style(row_style(false).visible(false))
+            .child(
+                UiDocumentNode::new(label_id)
+                    .layout(
+                        UiLayout::row()
+                            .grow()
+                            .shrink(1.0)
+                            .height_full()
+                            .align_items(UiAlign::Center),
+                    )
+                    .text(label)
+                    .style(label_style()),
+            )
+            .child(
+                UiDocumentNode::new(control_id.clone())
+                    .layout(UiLayout::default().size(40.0, 22.0).shrink(0.0))
+                    .widget(UiWidgetSpec::Toggle { on: false })
+                    .style(control_style()),
+            );
         rows_doc.push(row);
-        row_specs.push((index, section, row_id, header_id));
+        row_specs.push((index, section, row_id, control_id, header_id));
     }
 
     let search = UiDocumentNode::new(SEARCH_ID)
@@ -239,7 +319,7 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
             UiDocumentNode::new(FOOTER_KEYBOARD_ID)
                 .layout(UiLayout::row().width_full().height(15.0).shrink(0.0))
                 .text(
-                    "Type to search  |  Up/Down select  |  Enter toggle  |  Left/Right change  |  Esc close",
+                    "Type to search  ·  Up/Down select  ·  Enter toggle  ·  Left/Right change  ·  Esc close",
                 )
                 .style(UiStyle {
                     text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
@@ -249,21 +329,23 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         .child(
             UiDocumentNode::new(FOOTER_CONTROLLER_ID)
                 .layout(UiLayout::row().width_full().height(15.0).shrink(0.0))
-                .text("L1+R1 open/close  |  D-pad select  |  A toggle  |  Left/Right change  |  B/Start close")
+                .text("L1+R1 toggle  ·  D-pad select  ·  A toggle  ·  B/Start close")
                 .style(UiStyle {
                     text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
                     ..Default::default()
                 }),
         );
 
+    let mut scroll_layout = UiLayout::column()
+        .width_full()
+        .grow()
+        .gap(ROW_GAP)
+        .shrink(1.0);
+    scroll_layout.min_height = UiDimension::Length(0.0);
+    scroll_layout.min_width = UiDimension::Length(0.0);
+    scroll_layout.flex_basis = UiDimension::Length(0.0);
     let mut scroll = UiDocumentNode::new(SCROLL_ID)
-        .layout(
-            UiLayout::column()
-                .width_full()
-                .grow()
-                .gap(ROW_GAP)
-                .shrink(1.0),
-        )
+        .layout(scroll_layout)
         .scroll();
     for row in rows_doc {
         scroll = scroll.child(row);
@@ -292,14 +374,7 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
     );
 
     let panel = UiDocumentNode::new(PANEL_ID)
-        .layout(
-            UiLayout::column()
-                .width(620.0)
-                .height(520.0)
-                .padding(14.0)
-                .gap(8.0)
-                .shrink(0.0),
-        )
+        .layout(panel_layout(world))
         .style(UiStyle {
             background: Some(UiColor::token("surface")),
             border: Some(UiBorder {
@@ -323,6 +398,7 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         .child(scroll)
         .child(footer);
 
+    let (view_width, view_height, scale) = logical_view(world);
     let mut root = UiDocumentNode::new(ROOT_ID)
         .layout(
             UiLayout::column()
@@ -335,7 +411,8 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         .style(UiStyle::default().visible(false))
         .child(panel);
     root.view = Some(UiView {
-        size: UiSize::new(1280.0, 720.0),
+        size: UiSize::new(view_width, view_height),
+        scale,
         order: 100,
         ..Default::default()
     });
@@ -351,13 +428,15 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
     let empty = UiHandle::find(world, &UiId::from(EMPTY_ID));
 
     let mut rows = Vec::with_capacity(row_specs.len());
-    for (setting_index, section, row_id, header_id) in row_specs {
+    for (setting_index, section, row_id, control_id, header_id) in row_specs {
         let handle = UiHandle::find(world, &UiId::from(row_id.as_str()))?;
+        let control = UiHandle::find(world, &UiId::from(control_id.as_str()))?;
         let header = header_id.and_then(|id| UiHandle::find(world, &UiId::from(id.as_str())));
         rows.push(RowUi {
             setting_index,
             section,
             handle,
+            control,
             header,
         });
     }
@@ -415,6 +494,37 @@ fn ensure_built(world: &mut World, ui: &mut QuickMenuUi) -> bool {
     true
 }
 
+fn sync_layout(world: &mut World, ui: &QuickMenuUi) {
+    let (view_width, view_height, scale) = logical_view(world);
+    if let Some(root) = ui.root.as_ref() {
+        let current = world
+            .get_component_store::<UiView>()
+            .and_then(|store| store.get_component(root.entity.index).copied());
+        let differs = current.is_none_or(|view| {
+            (view.size.width - view_width).abs() > 0.5
+                || (view.size.height - view_height).abs() > 0.5
+                || (view.scale - scale).abs() > 0.001
+                || view.order != 100
+        });
+        if differs {
+            let mut view = current.unwrap_or_else(|| UiView::new(view_width, view_height));
+            view.size = UiSize::new(view_width, view_height);
+            view.scale = scale;
+            view.order = 100;
+            root.set_view(world, view);
+        }
+    }
+    if let Some(panel) = ui.panel.as_ref() {
+        let layout = panel_layout(world);
+        let current = world
+            .get_component_store::<UiLayout>()
+            .and_then(|store| store.get_component(panel.entity.index).cloned());
+        if current.as_ref() != Some(&layout) {
+            panel.set_layout(world, layout);
+        }
+    }
+}
+
 fn set_visible(handle: &UiHandle, world: &mut World, visible: bool) {
     let current = world
         .get_component_store::<UiStyle>()
@@ -442,6 +552,103 @@ fn set_style(handle: &UiHandle, world: &mut World, style: UiStyle) {
         .and_then(|store| store.get_component(handle.entity.index).cloned());
     if current.as_ref() != Some(&style) {
         handle.set_style(world, style);
+    }
+}
+
+fn mark_dirty(world: &mut World, entity: ignit_ecs::Entity, dirty: UiDirty) {
+    if let Some(store) = world.get_component_store_mut::<UiDirty>() {
+        let store = store.get_mut_store();
+        let next = store
+            .get_component(entity.index)
+            .copied()
+            .unwrap_or_default()
+            | dirty;
+        store.attach(entity.index, next);
+    }
+}
+
+fn set_control_layout(handle: &UiHandle, world: &mut World, layout: UiLayout) {
+    let current = world
+        .get_component_store::<UiLayout>()
+        .and_then(|store| store.get_component(handle.entity.index).cloned());
+    if current.as_ref() != Some(&layout) {
+        handle.set_layout(world, layout);
+    }
+}
+
+fn update_row_control(world: &mut World, row: &RowUi, value: Option<&QuickSettingValue>) {
+    let control = &row.control;
+    let mut paint_changed = false;
+    match value {
+        Some(QuickSettingValue::Toggle(on)) => {
+            set_control_layout(
+                control,
+                world,
+                UiLayout::default().size(40.0, 22.0).shrink(0.0),
+            );
+            if let Some(store) = world.get_component_store_mut::<UiWidget>()
+                && let Some(widget) = store
+                    .get_mut_store()
+                    .get_component_mut(control.entity.index)
+            {
+                match &mut widget.spec {
+                    UiWidgetSpec::Toggle { on: current } => {
+                        if *current != *on {
+                            *current = *on;
+                            paint_changed = true;
+                        }
+                    }
+                    _ => {
+                        widget.spec = UiWidgetSpec::Toggle { on: *on };
+                        paint_changed = true;
+                    }
+                }
+            }
+        }
+        Some(QuickSettingValue::Choice { selected, labels }) => {
+            set_control_layout(
+                control,
+                world,
+                UiLayout::row().width(CHOICE_WIDTH).height(22.0).shrink(0.0),
+            );
+            if let Some(store) = world.get_component_store_mut::<UiWidget>()
+                && let Some(widget) = store
+                    .get_mut_store()
+                    .get_component_mut(control.entity.index)
+            {
+                let same_options = match &mut widget.spec {
+                    UiWidgetSpec::RadioGroup {
+                        options,
+                        selected: current,
+                        horizontal,
+                    } => {
+                        if *current != *selected {
+                            *current = *selected;
+                            paint_changed = true;
+                        }
+                        if !*horizontal {
+                            *horizontal = true;
+                            paint_changed = true;
+                        }
+                        options.len() == labels.len()
+                            && options.iter().zip(labels.iter()).all(|(a, b)| a == b)
+                    }
+                    _ => false,
+                };
+                if !same_options {
+                    widget.spec = UiWidgetSpec::RadioGroup {
+                        options: labels.iter().map(|label| (*label).to_string()).collect(),
+                        selected: *selected,
+                        horizontal: true,
+                    };
+                    paint_changed = true;
+                }
+            }
+        }
+        None => {}
+    }
+    if paint_changed {
+        mark_dirty(world, control.entity, UiDirty::PAINT);
     }
 }
 
@@ -479,11 +686,57 @@ fn row_rect(world: &World, handle: &UiHandle) -> Option<UiRect> {
         })
 }
 
-fn inside_panel(world: &World, ui: &QuickMenuUi, point: UiPoint) -> bool {
-    ui.panel
-        .as_ref()
-        .and_then(|panel| row_rect(world, panel))
-        .is_some_and(|rect| rect.contains(point))
+fn row_click_change(world: &World, row: &RowUi, pointer: UiPoint) -> QuickSettingChange {
+    let options = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| {
+            store
+                .get_component(row.control.entity.index)
+                .and_then(|widget| match &widget.spec {
+                    UiWidgetSpec::RadioGroup { options, .. } => Some(options.len()),
+                    _ => None,
+                })
+        })
+        .unwrap_or(0);
+    if options > 0
+        && let Some(rect) = row_rect(world, &row.control)
+        && rect.contains(pointer)
+    {
+        let index = ((pointer.x - rect.x) / (rect.width / options as f32)).floor();
+        if index >= 0.0 && (index as usize) < options {
+            return QuickSettingChange::Set(index as usize);
+        }
+    }
+    QuickSettingChange::Activate
+}
+
+fn set_cursor_grabbed(world: &mut World, grabbed: bool) {
+    if let Some(mut state) = world.get_resource_mut::<CursorGrabState>() {
+        state.0 = grabbed;
+    }
+    if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
+        events.0.push(EngineEvent::CursorGrabbed(grabbed));
+        events.0.push(EngineEvent::CursorVisible(!grabbed));
+    }
+}
+
+fn release_cursor_for_menu(world: &mut World, ui: &mut QuickMenuUi) {
+    if ui.saved_cursor_grab.is_some() {
+        return;
+    }
+    if world
+        .get_resource::<CursorGrabState>()
+        .is_some_and(|state| state.0)
+    {
+        ui.saved_cursor_grab = Some(true);
+        set_cursor_grabbed(world, false);
+    }
+}
+
+fn restore_cursor_from_menu(world: &mut World, ui: &mut QuickMenuUi) {
+    if let Some(grabbed) = ui.saved_cursor_grab.take() {
+        set_cursor_grabbed(world, grabbed);
+    }
 }
 
 /// Updates the quick menu and consumes its input edges.
@@ -500,6 +753,7 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
         world.insert_resource(ui);
         return false;
     }
+    sync_layout(world, &ui);
     let mut state = world
         .get_resource::<QuickMenuState>()
         .map(|state| (*state).clone())
@@ -520,9 +774,11 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
     if toggle {
         if state.open {
             state.close();
+            restore_cursor_from_menu(world, &mut ui);
         } else {
             state.open();
             ignit_ui::blur(world);
+            release_cursor_for_menu(world, &mut ui);
         }
         ui.up.reset();
         ui.down.reset();
@@ -635,10 +891,13 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
 
         if input.key_pressed(UiKey::Escape) || east_edge || start_edge {
             state.close();
+            restore_cursor_from_menu(world, &mut ui);
         }
 
         if state.open {
-            // Mouse hover/click rows; click outside the panel closes the menu.
+            // Mouse hover/click rows. Outside clicks are intentionally ignored;
+            // the menu stays open until its toggle key, Escape, or a pad close
+            // button is pressed.
             let moved = input.pointer_delta.x != 0.0 || input.pointer_delta.y != 0.0;
             if moved || input.primary_pressed {
                 for (visible_pos, &setting_index) in indices.iter().enumerate() {
@@ -656,19 +915,12 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
                         }
                         if input.primary_pressed {
                             state.selected = visible_pos;
-                            apply_setting(
-                                world,
-                                &indices,
-                                state.selected,
-                                QuickSettingChange::Activate,
-                            );
+                            let change = row_click_change(world, row, input.pointer);
+                            apply_setting(world, &indices, state.selected, change);
                         }
                         break;
                     }
                 }
-            }
-            if input.primary_pressed && !inside_panel(world, &ui, input.pointer) {
-                state.close();
             }
             wheel_y = input.wheel.y;
         }
@@ -683,10 +935,8 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
     // Refresh the visual list and visibility.
     let indices = current_indices(world, &state.query);
     let mut values: Vec<Option<QuickSettingValue>> = Vec::new();
-    let mut metadata: Vec<(&'static str, &'static str)> = Vec::new();
     if let Some(registry) = world.get_resource::<QuickMenuRegistry>() {
         for setting in registry.settings() {
-            metadata.push((setting.section(), setting.label()));
             values.push(setting.value(world));
         }
     }
@@ -721,28 +971,10 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
                 selected_y = content_y;
             }
             content_y += ROW_HEIGHT + ROW_GAP;
-            let text = match values
+            let value = values
                 .get(row.setting_index)
-                .and_then(|value| value.as_ref())
-            {
-                Some(QuickSettingValue::Toggle(on)) => {
-                    let label = metadata
-                        .get(row.setting_index)
-                        .map(|entry| entry.1)
-                        .unwrap_or_default();
-                    format!("[{}] {label}", if *on { "x" } else { " " })
-                }
-                Some(QuickSettingValue::Choice { selected, labels }) => {
-                    let label = metadata
-                        .get(row.setting_index)
-                        .map(|entry| entry.1)
-                        .unwrap_or_default();
-                    let choice = labels.get(*selected).copied().unwrap_or("?");
-                    format!("{label}: {choice}")
-                }
-                None => String::new(),
-            };
-            set_text(&row.handle, world, &text);
+                .and_then(|value| value.as_ref());
+            update_row_control(world, row, value);
             set_style(
                 &row.handle,
                 world,
@@ -761,7 +993,7 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
 
     if let Some(root) = ui.root.as_ref() {
         set_visible(root, world, state.open);
-        if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>()
+        if let Some(store) = world.get_component_store_mut::<UiWidget>()
             && let Some(widget) = store.get_mut_store().get_component_mut(root.entity.index)
             && let UiWidgetSpec::Modal { open } = &mut widget.spec
         {
@@ -788,7 +1020,7 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
             .and_then(|handle| handle.scroll(world))
             .map(|scroll| scroll.viewport_size.height)
             .filter(|height| *height > 1.0)
-            .unwrap_or(360.0);
+            .unwrap_or((PANEL_MAX_HEIGHT - 160.0).max(1.0));
         let max_offset = (content_y - viewport_height).max(0.0);
         let target = if selection_changed {
             (selected_y - viewport_height * 0.5 + ROW_HEIGHT * 0.5).clamp(0.0, max_offset)
@@ -833,6 +1065,9 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
         input.keys_pressed.clear();
         input.text.clear();
     }
+    if !state.open && ui.saved_cursor_grab.is_some() {
+        restore_cursor_from_menu(world, &mut ui);
+    }
     world.insert_resource(ui);
     world.insert_resource(state);
     active
@@ -840,6 +1075,7 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use ignit_ecs_bridge::{EngineEvents, WindowScaleFactor, WindowSize};
     use ignit_ui::{QuickSetting, UiInputCapture, UiWidget, UiWidgetSpec};
 
     use super::*;
@@ -902,12 +1138,19 @@ mod tests {
                 })
         }
         fn apply(&self, world: &mut World, change: QuickSettingChange) {
-            let delta = match change {
-                QuickSettingChange::Activate => 1,
-                QuickSettingChange::Step(delta) => delta,
-            };
             if let Some(mut state) = world.get_resource_mut::<TestState>() {
-                state.mode = (state.mode as i32 + delta).rem_euclid(4) as usize;
+                match change {
+                    QuickSettingChange::Activate => {
+                        state.mode = (state.mode as i32 + 1).rem_euclid(4) as usize;
+                    }
+                    QuickSettingChange::Step(delta) => {
+                        state.mode = (state.mode as i32 + delta).rem_euclid(4) as usize;
+                    }
+                    QuickSettingChange::Set(index) if index < 4 => {
+                        state.mode = index;
+                    }
+                    QuickSettingChange::Set(_) => {}
+                }
             }
         }
     }
@@ -931,6 +1174,8 @@ mod tests {
         world.insert_resource(UiInputCapture::default());
         world.insert_resource(UiGamepadInput::default());
         world.insert_resource(DeltaTime(0.016));
+        world.insert_resource(CursorGrabState(false));
+        world.insert_resource(EngineEvents::default());
         if let Some(mut registry) = world.get_resource_mut::<QuickMenuRegistry>() {
             registry.register(Box::new(TestToggle {
                 id: "test.enabled",
@@ -945,12 +1190,58 @@ mod tests {
         world
     }
 
+    fn add_extra_settings(world: &mut World, count: usize) {
+        if let Some(mut registry) = world.get_resource_mut::<QuickMenuRegistry>() {
+            for index in 0..count {
+                registry.register(Box::new(TestToggle {
+                    id: Box::leak(format!("test.extra.{index}").into_boxed_str()),
+                    section: "Extra",
+                    label: Box::leak(format!("Setting {index}").into_boxed_str()),
+                    tags: &[],
+                    value: |_| Some(false),
+                    set: |_, _| {},
+                }));
+            }
+        }
+    }
+
     fn press(input: &mut UiInputState, key: UiKey) {
         input.press_key(key);
     }
 
     fn release(input: &mut UiInputState, key: UiKey) {
         input.release_key(key);
+    }
+
+    fn open_menu(world: &mut World, input: &mut UiInputState) {
+        press(input, UiKey::Backquote);
+        assert!(update(world, input));
+        input.end_frame();
+        release(input, UiKey::Backquote);
+    }
+
+    fn layout(world: &mut World) {
+        let mut measure = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(world, &mut measure);
+    }
+
+    fn rect(world: &World, id: &str) -> UiRect {
+        let handle =
+            UiHandle::find(world, &UiId::from(id)).unwrap_or_else(|| panic!("{id} exists"));
+        row_rect(world, &handle).unwrap_or_else(|| panic!("{id} has rect"))
+    }
+
+    fn control_spec(world: &World, id: &str) -> UiWidgetSpec {
+        let handle =
+            UiHandle::find(world, &UiId::from(id)).unwrap_or_else(|| panic!("{id} exists"));
+        world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(handle.entity.index)
+                    .map(|widget| widget.spec.clone())
+            })
+            .unwrap_or_else(|| panic!("{id} is a widget"))
     }
 
     #[test]
@@ -977,10 +1268,7 @@ mod tests {
     fn typing_filters_with_spaces_and_activation_flips_toggles() {
         let mut world = world();
         let mut input = UiInputState::default();
-        press(&mut input, UiKey::Backquote);
-        update(&mut world, &mut input);
-        input.end_frame();
-        release(&mut input, UiKey::Backquote);
+        open_menu(&mut world, &mut input);
 
         for key in [
             UiKey::Character('S'),
@@ -1007,7 +1295,6 @@ mod tests {
         }
         assert!(input.keys_pressed.is_empty());
 
-        // Only the "Enable widget" row matches "Sphere bounds".
         let indices = filtered_indices(
             &world.get_resource::<QuickMenuRegistry>().unwrap(),
             &world,
@@ -1015,6 +1302,7 @@ mod tests {
         );
         assert_eq!(indices.len(), 1);
 
+        input.end_frame();
         press(&mut input, UiKey::Enter);
         update(&mut world, &mut input);
         assert!(world.get_resource::<TestState>().unwrap().enabled);
@@ -1024,10 +1312,7 @@ mod tests {
     fn choice_rows_cycle_with_left_right_and_enter() {
         let mut world = world();
         let mut input = UiInputState::default();
-        press(&mut input, UiKey::Backquote);
-        update(&mut world, &mut input);
-        input.end_frame();
-        release(&mut input, UiKey::Backquote);
+        open_menu(&mut world, &mut input);
 
         for key in [
             UiKey::Character('m'),
@@ -1126,31 +1411,73 @@ mod tests {
     }
 
     #[test]
-    fn mouse_click_row_activates_and_outside_click_closes() {
+    fn rows_use_real_toggle_and_radio_controls() {
         let mut world = world();
         let mut input = UiInputState::default();
-        press(&mut input, UiKey::Backquote);
-        update(&mut world, &mut input);
-        input.end_frame();
-        release(&mut input, UiKey::Backquote);
+        open_menu(&mut world, &mut input);
+        layout(&mut world);
 
-        let mut measure = ignit_ui::UiFallbackTextMeasure;
-        ignit_ui::update(&mut world, &mut measure);
-        let row = UiHandle::find(&world, &UiId::from("__quick_menu_row_0")).unwrap();
-        let rect = row_rect(&world, &row).unwrap();
-        let center = UiPoint::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+        assert!(matches!(
+            control_spec(&world, "__quick_menu_control_0"),
+            UiWidgetSpec::Toggle { on: false }
+        ));
+        assert!(matches!(
+            control_spec(&world, "__quick_menu_control_1"),
+            UiWidgetSpec::RadioGroup {
+                selected: 0,
+                horizontal: true,
+                ..
+            }
+        ));
 
-        input.pointer = center;
+        let row = rect(&world, "__quick_menu_row_0");
+        input.pointer = UiPoint::new(row.x + 20.0, row.y + row.height * 0.5);
         input.pointer_delta = UiPoint::new(1.0, 0.0);
         input.primary_pressed = true;
         update(&mut world, &mut input);
         assert!(world.get_resource::<TestState>().unwrap().enabled);
         input.end_frame();
+        layout(&mut world);
+        assert!(matches!(
+            control_spec(&world, "__quick_menu_control_0"),
+            UiWidgetSpec::Toggle { on: true }
+        ));
+    }
 
-        input.pointer = UiPoint::new(1.0, 1.0);
+    #[test]
+    fn mouse_click_toggles_and_selects_choices_while_outside_clicks_stay_open() {
+        let mut world = world();
+        let mut input = UiInputState::default();
+        open_menu(&mut world, &mut input);
+        layout(&mut world);
+
+        let row = rect(&world, "__quick_menu_row_0");
+        input.pointer = UiPoint::new(row.x + 20.0, row.y + row.height * 0.5);
+        input.pointer_delta = UiPoint::new(1.0, 0.0);
         input.primary_pressed = true;
         update(&mut world, &mut input);
-        assert!(!world.get_resource::<QuickMenuState>().unwrap().open);
+        assert!(world.get_resource::<TestState>().unwrap().enabled);
+        input.end_frame();
+        layout(&mut world);
+
+        // Clicking the third radio option selects it directly.
+        let control = rect(&world, "__quick_menu_control_1");
+        input.pointer = UiPoint::new(
+            control.x + control.width * 0.625,
+            control.y + control.height * 0.5,
+        );
+        input.pointer_delta = UiPoint::new(1.0, 0.0);
+        input.primary_pressed = true;
+        update(&mut world, &mut input);
+        assert_eq!(world.get_resource::<TestState>().unwrap().mode, 2);
+        input.end_frame();
+
+        // Clicking outside the panel no longer closes the menu.
+        input.pointer = UiPoint::new(1.0, 1.0);
+        input.pointer_delta = UiPoint::new(1.0, 1.0);
+        input.primary_pressed = true;
+        update(&mut world, &mut input);
+        assert!(world.get_resource::<QuickMenuState>().unwrap().open);
         assert!(!input.primary_pressed);
     }
 
@@ -1177,8 +1504,7 @@ mod tests {
             }));
         }
         update(&mut world, &mut input);
-        let row = UiHandle::find(&world, &UiId::from("__quick_menu_row_2"));
-        assert!(row.is_some(), "late setting row should be built");
+        assert!(UiHandle::find(&world, &UiId::from("__quick_menu_row_2")).is_some());
     }
 
     #[test]
@@ -1196,7 +1522,6 @@ mod tests {
         assert!(!input.primary_pressed);
         assert_eq!(input.wheel, UiPoint::ZERO);
 
-        // Closing also consumes the closing key so it cannot leak to gameplay.
         input.end_frame();
         release(&mut input, UiKey::Backquote);
         update(&mut world, &mut input);
@@ -1205,5 +1530,89 @@ mod tests {
         assert!(active);
         assert!(!world.get_resource::<QuickMenuState>().unwrap().open);
         assert!(input.keys_pressed.is_empty());
+    }
+
+    #[test]
+    fn panel_centers_fits_the_window_and_scrolls_with_the_wheel() {
+        let mut world = world();
+        add_extra_settings(&mut world, 28);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1920, 1080)));
+        world.insert_resource(WindowScaleFactor(1.0));
+        let mut input = UiInputState::default();
+        open_menu(&mut world, &mut input);
+        layout(&mut world);
+
+        let panel = rect(&world, PANEL_ID);
+        assert!((panel.x + panel.width * 0.5 - 960.0).abs() < 0.5);
+        assert!((panel.y + panel.height * 0.5 - 540.0).abs() < 0.5);
+        assert_eq!((panel.width, panel.height), (620.0, 520.0));
+
+        let footer = rect(&world, FOOTER_KEYBOARD_ID);
+        assert!(footer.x >= panel.x && footer.x + footer.width <= panel.x + panel.width);
+        assert!(footer.y >= panel.y && footer.y + footer.height <= panel.y + panel.height);
+
+        let scroll_handle = UiHandle::find(&world, &UiId::from(SCROLL_ID)).unwrap();
+        let scroll = scroll_handle.scroll(&world).unwrap();
+        assert!(scroll.content_size.height > scroll.viewport_size.height);
+        let before = rect(&world, "__quick_menu_row_20");
+
+        input.wheel = UiPoint::new(0.0, 80.0);
+        update(&mut world, &mut input);
+        input.end_frame();
+        layout(&mut world);
+        let scroll = scroll_handle.scroll(&world).unwrap();
+        assert!(scroll.offset.y > 0.0);
+        let after = rect(&world, "__quick_menu_row_20");
+        assert!(after.y < before.y);
+    }
+
+    #[test]
+    fn panel_shrinks_to_fit_small_windows() {
+        let mut world = world();
+        world.insert_resource(WindowSize(cgmath::Vector2::new(640, 480)));
+        world.insert_resource(WindowScaleFactor(1.0));
+        let mut input = UiInputState::default();
+        open_menu(&mut world, &mut input);
+        layout(&mut world);
+        let panel = rect(&world, PANEL_ID);
+        assert!(panel.width <= 640.0 && panel.height <= 480.0);
+        assert!((panel.x + panel.width * 0.5 - 320.0).abs() < 0.5);
+        assert!((panel.y + panel.height * 0.5 - 240.0).abs() < 0.5);
+        let footer = rect(&world, FOOTER_KEYBOARD_ID);
+        assert!(footer.y + footer.height <= panel.y + panel.height);
+    }
+
+    #[test]
+    fn opening_releases_cursor_grab_and_closing_restores_it() {
+        let mut world = world();
+        world.insert_resource(CursorGrabState(true));
+        let mut input = UiInputState::default();
+        open_menu(&mut world, &mut input);
+        assert!(!world.get_resource::<CursorGrabState>().unwrap().0);
+        assert!(
+            world
+                .get_resource::<EngineEvents>()
+                .unwrap()
+                .0
+                .iter()
+                .any(|event| matches!(event, EngineEvent::CursorGrabbed(false)))
+        );
+
+        if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
+            events.0.clear();
+        }
+        input.end_frame();
+        press(&mut input, UiKey::Escape);
+        update(&mut world, &mut input);
+        assert!(!world.get_resource::<QuickMenuState>().unwrap().open);
+        assert!(world.get_resource::<CursorGrabState>().unwrap().0);
+        assert!(
+            world
+                .get_resource::<EngineEvents>()
+                .unwrap()
+                .0
+                .iter()
+                .any(|event| matches!(event, EngineEvent::CursorGrabbed(true)))
+        );
     }
 }

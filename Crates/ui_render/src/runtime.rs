@@ -847,7 +847,7 @@ mod notification_tests {
         );
         assert!(world.get_resource::<InputCapture>().unwrap().modal);
 
-        world.insert_resource(InputCapture::default());
+        world.get_resource_mut::<InputCapture>().unwrap().clear();
         system.run(&mut world);
         assert!(!world.get_resource::<InputCapture>().unwrap().modal);
     }

@@ -1177,6 +1177,8 @@ impl InputCapture {
         self.wheel = false;
         self.keyboard = false;
         self.text = false;
+        self.gamepad = false;
+        self.modal = false;
         self.cursor = None;
         self.captured_touches.clear();
         self.mouse_drag = false;
@@ -1235,6 +1237,26 @@ mod tests {
     use super::*;
 
     #[test]
+    #[test]
+    fn input_capture_clear_resets_gamepad_and_modal_flags() {
+        let mut capture = InputCapture {
+            pointer: true,
+            wheel: true,
+            keyboard: true,
+            text: true,
+            gamepad: true,
+            modal: true,
+            ..Default::default()
+        };
+        capture.clear();
+        assert!(!capture.pointer);
+        assert!(!capture.wheel);
+        assert!(!capture.keyboard);
+        assert!(!capture.text);
+        assert!(!capture.gamepad);
+        assert!(!capture.modal);
+    }
+
     fn cursor_icons_map_to_winit() {
         for (engine, window) in [
             (CursorIcon::Default, winit::window::CursorIcon::Default),
