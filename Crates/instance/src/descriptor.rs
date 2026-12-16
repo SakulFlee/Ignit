@@ -1,10 +1,14 @@
 use cgmath::{Quaternion, Vector3, Zero};
 use ignit_math::Transform;
 
+/// Translation, rotation, and scale describing one model instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InstanceDescriptor {
+    /// World-space translation.
     pub position: Vector3<f32>,
+    /// Rotation quaternion.
     pub rotation: Quaternion<f32>,
+    /// Per-axis scale.
     pub scale: Vector3<f32>,
 }
 

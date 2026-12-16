@@ -20,9 +20,14 @@ const DX10_RESOURCE_DIMENSION_TEXTURE2D: u32 = 3;
 /// A parsed block-compressed DDS image.
 #[derive(Debug, Clone)]
 pub struct DdsImage {
+    /// The block-compressed [`TextureFormat`] selected from the DDS FourCC or
+    /// DXGI format.
     pub format: TextureFormat,
+    /// Base-level width in pixels.
     pub width: u32,
+    /// Base-level height in pixels.
     pub height: u32,
+    /// Number of mip levels present in `data`, clamped to the full chain.
     pub mip_levels: u32,
     /// Tightly packed image data, base level first.
     pub data: Vec<u8>,

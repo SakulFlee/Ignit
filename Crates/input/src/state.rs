@@ -6,6 +6,12 @@ use winit::event::{ElementState, MouseScrollDelta, TouchPhase};
 
 use crate::{InputAxis, InputButton, InputEvent, InputId};
 
+/// Per-frame snapshot of keyboard, mouse, touch, and gamepad input.
+///
+/// Feed [`InputEvent`]s into [`handle_event`](Self::handle_event), read button
+/// and axis state through the `button_state_*` / `delta_state_*` accessors, and
+/// call [`reset_deltas`](Self::reset_deltas) at the end of each frame so
+/// relative motion accumulates per frame instead of forever.
 #[derive(Debug, Clone)]
 pub struct InputState {
     button_states: HashMap<InputId, HashMap<InputButton, bool>>,
@@ -31,6 +37,8 @@ impl Default for InputState {
 }
 
 impl InputState {
+    /// Creates empty input state with no buttons, axes, touches, or surface
+    /// size recorded yet.
     pub fn new() -> Self {
         Self {
             button_states: HashMap::new(),
@@ -70,6 +78,8 @@ impl InputState {
         }
     }
 
+    /// Clears accumulated mouse movement, scroll, and touch deltas while
+    /// preserving button state and touch positions/origins.
     pub fn reset_deltas(&mut self) {
         self.delta_states.iter_mut().for_each(|(_, state)| {
             state
@@ -106,6 +116,11 @@ impl InputState {
         }
     }
 
+    /// Updates button, axis, cursor, and touch state from one [`InputEvent`].
+    ///
+    /// Relative mouse motion and wheel input accumulate in the axis maps;
+    /// gamepad sticks/triggers store the current deflection; touch presses
+    /// record origins and positions and release removes them.
     #[allow(clippy::type_complexity)]
     pub fn handle_event(&mut self, input_event: InputEvent) {
         let (input_id, input_button_state, input_axis_state): (
@@ -284,18 +299,23 @@ impl InputState {
         }
     }
 
+    /// Last absolute mouse cursor position in physical window pixels.
     pub fn mouse_cursor_position_state(&self) -> Vector2<f64> {
         self.mouse_cursor_position_state
     }
 
+    /// Current position of the active finger `finger_id`, if it is touching.
     pub fn touch_position(&self, finger_id: u64) -> Option<Vector2<f64>> {
         self.touch_positions.get(&finger_id).copied()
     }
 
+    /// Position where the active finger `finger_id` first touched down.
     pub fn touch_origin(&self, finger_id: u64) -> Option<Vector2<f64>> {
         self.touch_origins.get(&finger_id).copied()
     }
 
+    /// Accumulated movement delta of the active finger `finger_id` since the
+    /// last [`reset_deltas`](Self::reset_deltas).
     pub fn touch_delta(&self, finger_id: u64) -> Option<Vector2<f64>> {
         self.touch_deltas.get(&finger_id).copied()
     }
@@ -333,6 +353,8 @@ impl InputState {
         self.surface_size
     }
 
+    /// Pressed state of `input_button` on the device identified by
+    /// `input_id`, or `None` if that button has not been seen on the device.
     pub fn button_state_specific(
         &self,
         input_button: &InputButton,
@@ -344,6 +366,8 @@ impl InputState {
             .cloned()
     }
 
+    /// First device that has reported `input_button`, paired with its pressed
+    /// state.
     pub fn button_state_any(&self, input_button: &InputButton) -> Option<(InputId, bool)> {
         self.button_states
             .iter()
@@ -353,6 +377,8 @@ impl InputState {
             })
     }
 
+    /// Pressed state and owning device for each requested button that has
+    /// been seen.
     pub fn button_state_many(
         &self,
         input_buttons: &[&InputButton],
@@ -369,6 +395,8 @@ impl InputState {
             .collect()
     }
 
+    /// Every device that has reported `input_button`, paired with its pressed
+    /// state.
     pub fn button_state_all(&self, input_button: &InputButton) -> Vec<(InputId, bool)> {
         self.button_states
             .iter()
@@ -379,6 +407,7 @@ impl InputState {
             .collect()
     }
 
+    /// Current delta/deflection of `input_axis` on `input_id`, if present.
     pub fn delta_state_specific(
         &self,
         input_axis: &InputAxis,
@@ -390,6 +419,7 @@ impl InputState {
             .cloned()
     }
 
+    /// First device reporting `input_axis`, paired with its delta/deflection.
     pub fn delta_state_any(&self, input_axis: &InputAxis) -> Option<(InputId, Vector2<f64>)> {
         self.delta_states
             .iter()
@@ -397,6 +427,8 @@ impl InputState {
             .and_then(|(input_id, state)| state.get(input_axis).map(|delta| (*input_id, *delta)))
     }
 
+    /// [`delta_state_any`](Self::delta_state_any) scaled to `[-1.0, 1.0]` by
+    /// the given window size (half-extents in `window_size`).
     pub fn delta_state_any_normalized(
         &self,
         input_axis: &InputAxis,
@@ -415,6 +447,7 @@ impl InputState {
         None
     }
 
+    /// Every device reporting `input_axis`, paired with its delta/deflection.
     pub fn delta_state_all(&self, input_axis: &InputAxis) -> Vec<(InputId, Vector2<f64>)> {
         self.delta_states
             .iter()
@@ -423,6 +456,8 @@ impl InputState {
             .collect()
     }
 
+    /// Delta/deflection and owning device for each requested axis that has
+    /// been seen.
     pub fn delta_state_many(
         &self,
         input_axises: &[&InputAxis],
@@ -439,6 +474,11 @@ impl InputState {
             .collect()
     }
 
+    /// Resolves a 2D movement vector from an optional analog axis or from
+    /// forward/backward/left/right buttons.
+    ///
+    /// Returns `(true, vector)` when a non-zero analog axis is active, or
+    /// `(false, vector)` when the button combination produced the vector.
     pub fn movement_vector(
         &self,
         input_axis: Option<&InputAxis>,
@@ -480,6 +520,11 @@ impl InputState {
         (false, movement)
     }
 
+    /// Resolves a camera look vector from an optional gamepad axis, falling
+    /// back to mouse movement.
+    ///
+    /// Returns `(true, vector)` when the gamepad axis is active, or
+    /// `(false, vector)` for mouse/zero input.
     pub fn view_vector(&self, gamepad_input_axis: Option<&InputAxis>) -> (bool, Vector2<f64>) {
         let gamepad_deltas = gamepad_input_axis.and_then(|axis| self.delta_state_any(axis));
         if let Some((_, delta)) = gamepad_deltas
@@ -495,6 +540,8 @@ impl InputState {
         (false, Vector2::zero())
     }
 
+    /// Records the physical surface size used to normalize mouse and touch
+    /// gestures.
     pub fn surface_resize(&mut self, size: PhysicalSize<u32>) {
         self.surface_size = Some(Vector2::new(size.width as u64, size.height as u64));
     }

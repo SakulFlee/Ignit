@@ -2,6 +2,7 @@ use cgmath::Vector3;
 
 use super::Mode;
 
+/// Camera control deltas: a target label plus optional position/angle modes.
 #[derive(Debug, Default)]
 pub struct CameraTransform {
     /// Label of the camera this change should be applied to.
@@ -21,6 +22,7 @@ pub struct CameraTransform {
 }
 
 impl CameraTransform {
+    /// Whether any position or angle change exceeds the engine's dead zone.
     pub fn is_introducing_change(&self) -> bool {
         if self
             .position

@@ -5,33 +5,49 @@ use cgmath::{Vector3, Zero};
 /// glTF `KHR_lights_punctual` lights use their explicit `range` when present.
 pub const DEFAULT_LIGHT_RANGE: f32 = 10.0;
 
+/// The kind of light and its type-specific intensity/cone parameters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LightType {
+    /// Omnidirectional point light.
     Point {
+        /// Radiant intensity in the engine's lighting units.
         intensity: f32,
     },
+    /// Directional light with infinite range, such as the sun or moon.
     Directional {
+        /// Illuminance in the engine's lighting units.
         intensity: f32,
     },
+    /// Cone-shaped spot light.
     Spot {
+        /// Radiant intensity in the engine's lighting units.
         intensity: f32,
+        /// Inner cone angle in radians with full intensity.
         inner_cone_angle: f32,
+        /// Outer cone angle in radians where attenuation reaches zero.
         outer_cone_angle: f32,
     },
 }
 
+/// Complete description of one light source for the renderer's light buffer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LightDescriptor {
+    /// Human-readable name used in diagnostics and editors.
     pub label: String,
+    /// Light kind and type-specific parameters.
     pub light_type: LightType,
+    /// Linear RGB colour.
     pub color: Vector3<f32>,
+    /// World-space position (ignored for directional lights).
     pub position: Vector3<f32>,
+    /// World-space direction the light points along (ignored for point lights).
     pub direction: Vector3<f32>,
     /// Point/spot influence radius in world units. Ignored for directional lights.
     pub range: f32,
 }
 
 impl LightDescriptor {
+    /// Creates a point light at `position` with the default range.
     pub fn new_point(
         label: String,
         position: Vector3<f32>,
@@ -48,6 +64,7 @@ impl LightDescriptor {
         }
     }
 
+    /// Creates a directional light pointing along `direction`.
     pub fn new_directional(
         label: String,
         direction: Vector3<f32>,
@@ -64,6 +81,7 @@ impl LightDescriptor {
         }
     }
 
+    /// Creates a spot light with inner and outer cone angles in radians.
     pub fn new_spot(
         label: String,
         position: Vector3<f32>,
@@ -93,10 +111,14 @@ impl LightDescriptor {
         self
     }
 
+    /// Returns the light's display label.
     pub fn label(&self) -> &str {
         &self.label
     }
 
+    /// Packs the light into the shader's 64-byte GPU record: position, colour
+    /// with intensity, direction with light type, and spot attenuation/range
+    /// parameters.
     pub fn to_buffer_data(&self) -> [u8; 64] {
         let mut data = [0u8; 64];
         let mut offset = 0;

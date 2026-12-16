@@ -5,7 +5,9 @@ use cgmath::{InnerSpace, Matrix4, Point3, Vector3, Vector4};
 /// The normal points **inward** for frustum planes (toward the contained volume).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plane {
+    /// Unit normal pointing toward the interior of the frustum.
     pub normal: Vector3<f32>,
+    /// Plane offset such that `normal · point + d = 0` on the plane.
     pub d: f32,
 }
 
@@ -25,6 +27,7 @@ impl Plane {
 /// `intersects_sphere` can test against all six in a uniform way.
 #[derive(Debug, Clone)]
 pub struct Frustum {
+    /// The six inward-facing planes: left, right, bottom, top, near, far.
     pub planes: [Plane; 6],
 }
 

@@ -1,3 +1,37 @@
+//! Camera descriptors, projection matrices, frustum culling, and GPU uniforms.
+//!
+//! [`CameraDescriptor`] describes a camera's placement and [`ProjectionMode`].
+//! [`CameraProjection::projection_matrix`] builds wgpu-convention (z in
+//! `[0, 1]`) projection matrices, and [`Camera`] owns the uniform buffer read by
+//! shaders. The quaternion-based [`Camera::new`] and
+//! [`Camera::update_from_parts`] constructors avoid gimbal lock for ECS
+//! transforms.
+//!
+//! ```
+//! use ignit_camera::{CameraDescriptor, CameraProjection, ProjectionMode};
+//!
+//! let mut descriptor = CameraDescriptor::default();
+//! descriptor.projection_mode = ProjectionMode::Orthographic;
+//! assert_eq!(
+//!     descriptor.projection(),
+//!     CameraProjection::Orthographic {
+//!         height: 10.0,
+//!         aspect: 16.0 / 9.0,
+//!     }
+//! );
+//! ```
+//!
+//! ```no_run
+//! use ignit_camera::{Camera, CameraDescriptor};
+//!
+//! fn setup_camera(device: &wgpu::Device, queue: &wgpu::Queue) -> Camera {
+//!     let mut descriptor = CameraDescriptor::default();
+//!     descriptor.position = cgmath::Point3::new(0.0, 2.0, 8.0);
+//!     Camera::from_descriptor(descriptor, device, queue)
+//! }
+//! ```
+#![warn(missing_docs)]
+
 use std::mem;
 
 use cgmath::{InnerSpace, Matrix, Matrix4, Point3, Quaternion, SquareMatrix, Vector2, Vector3};
@@ -38,6 +72,7 @@ fn matrix_bytes(matrix: &Matrix4<f32>) -> Vec<u8> {
     bytes
 }
 
+/// A GPU camera with its uniform buffer, matrices, and frustum state.
 #[derive(Debug)]
 pub struct Camera {
     camera_buffer: Buffer,
@@ -52,6 +87,8 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// Creates a camera and its uniform buffer from an Euler-angle
+    /// [`CameraDescriptor`].
     pub fn from_descriptor(descriptor: CameraDescriptor, device: &Device, queue: &Queue) -> Self {
         let camera_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("Camera Buffer"),
@@ -91,6 +128,8 @@ impl Camera {
         camera
     }
 
+    /// Recomputes the view and projection matrices from `descriptor` and
+    /// uploads them to the camera uniform buffer.
     pub fn update_buffer(&mut self, descriptor: &CameraDescriptor, queue: &Queue) {
         self.position = descriptor.position;
         self.near = descriptor.near;
@@ -231,6 +270,8 @@ impl Camera {
         );
     }
 
+    /// Builds the right-handed view matrix from the descriptor's position and
+    /// yaw/pitch/roll angles.
     pub fn calculate_view_projection_matrix(&self, descriptor: &CameraDescriptor) -> Matrix4<f32> {
         // Takes yaw and pitch values and converts them into a target vector for our camera.
         let (pitch_sin, pitch_cos) = descriptor.pitch.sin_cos();
@@ -250,12 +291,15 @@ impl Camera {
         Matrix4::look_to_rh(descriptor.position, forward, rotated_up)
     }
 
+    /// Builds the wgpu-convention projection matrix from the descriptor's
+    /// projection mode, aspect, near, and far planes.
     pub fn calculate_projection_matrix(&self, descriptor: &CameraDescriptor) -> Matrix4<f32> {
         descriptor
             .projection()
             .projection_matrix(descriptor.near, descriptor.far)
     }
 
+    /// Returns the uniform buffer consumed by shaders for camera data.
     pub fn camera_buffer(&self) -> &Buffer {
         &self.camera_buffer
     }
@@ -285,10 +329,14 @@ impl Camera {
         );
     }
 
+    /// Builds the view frustum from this camera's current view-projection
+    /// matrix.
     pub fn frustum(&self) -> Frustum {
         Frustum::from_view_projection_matrix(&self.perspective_view_projection_matrix)
     }
 
+    /// Returns the camera's current view-projection matrix without any
+    /// per-frame TAA jitter.
     pub fn perspective_view_projection_matrix(&self) -> &Matrix4<f32> {
         &self.perspective_view_projection_matrix
     }
@@ -303,14 +351,17 @@ impl Camera {
         &self.view_matrix
     }
 
+    /// World-space camera position.
     pub fn position(&self) -> Point3<f32> {
         self.position
     }
 
+    /// Near clip plane distance.
     pub fn near(&self) -> f32 {
         self.near
     }
 
+    /// Far clip plane distance.
     pub fn far(&self) -> f32 {
         self.far
     }
@@ -356,6 +407,8 @@ impl Camera {
         )
     }
 
+    /// Creates a quaternion-driven camera with an explicit perspective or
+    /// orthographic [`CameraProjection`].
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_projection(
         position: Point3<f32>,
@@ -434,6 +487,8 @@ impl Camera {
         );
     }
 
+    /// Updates the uniform buffer from ECS components using an explicit
+    /// perspective or orthographic [`CameraProjection`].
     #[allow(clippy::too_many_arguments)]
     pub fn update_from_parts_with_projection(
         &mut self,

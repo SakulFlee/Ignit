@@ -13,10 +13,12 @@ use ignit_math::{Mode, Transform};
 
 use ignit_mesh::MeshDescriptor;
 
-/// Descriptor for a model
+/// Descriptor for a model.
 #[derive(Debug, Clone)]
 pub struct ModelDescriptor {
+    /// Human-readable model name used in diagnostics and editors.
     pub label: String,
+    /// Shared CPU mesh data used to create and cache the GPU mesh.
     pub mesh: Arc<MeshDescriptor>,
     /// Multiple -> Multiple materials being rendered on-top
     /// Only define multiple if really required, e.g. "wireframes on-top of solid"

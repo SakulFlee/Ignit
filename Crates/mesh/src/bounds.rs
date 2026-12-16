@@ -1,19 +1,26 @@
 use cgmath::{EuclideanSpace, InnerSpace, Point3, Vector3};
 
+/// A local-space bounding sphere.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundingSphere {
+    /// Sphere centre, the average of the vertex positions.
     pub center: Point3<f32>,
+    /// Distance from `center` to the farthest vertex position.
     pub radius: f32,
 }
 
 /// Axis-aligned local-space bounds of a mesh.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoundingBox {
+    /// Minimum corner of the box.
     pub min: Point3<f32>,
+    /// Maximum corner of the box.
     pub max: Point3<f32>,
 }
 
 impl BoundingBox {
+    /// Computes the tight axis-aligned box around `positions`, or `None` when
+    /// there are no vertices.
     pub fn compute_from_positions(positions: &[Vector3<f32>]) -> Option<Self> {
         let first = positions.first()?;
         let mut min = *first;
@@ -73,6 +80,8 @@ impl BoundingBox {
 }
 
 impl BoundingSphere {
+    /// Computes a bounding sphere around `positions`, or `None` when there are
+    /// no vertices.
     pub fn compute_from_positions(positions: &[Vector3<f32>]) -> Option<Self> {
         if positions.is_empty() {
             return None;

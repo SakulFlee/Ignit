@@ -4,6 +4,8 @@ use crate::TextureSize;
 use crate::filter_mode::FilterMode;
 use wgpu::{Color, Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDimension};
 
+/// Description of a texture to load, build from data, or create with wgpu
+/// descriptors.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextureDescriptor {
     /// Defines a path for a texture to be loaded from.
@@ -13,7 +15,9 @@ pub enum TextureDescriptor {
     /// Files ending in `.dds` are loaded as block-compressed BC1/BC3/BC5/BC7
     /// textures instead.
     File {
+        /// Asset-relative path to an image or `.dds` file.
         path: OsString,
+        /// wgpu usage flags for the created texture.
         usages: TextureUsages,
     },
     /// Same as [`Self::File`], but uploads the image as a linear
@@ -22,7 +26,9 @@ pub enum TextureDescriptor {
     /// Use this for roughness, metallic, occlusion, or normal data. The
     /// regular [`Self::File`] path applies the sRGB transfer function.
     FileLinear {
+        /// Asset-relative path to an image file.
         path: OsString,
+        /// wgpu usage flags for the created texture.
         usages: TextureUsages,
     },
     /// Defines a texture directly from data.
@@ -32,12 +38,19 @@ pub enum TextureDescriptor {
     /// `[TextureChannel::RGBA]` would result in Rgba8UnormSrgb.
     /// `[TextureChannel::R]` would result in R8Unorm.
     Data {
+        /// Tightly packed pixel data in `format`.
         pixels: Vec<u8>,
+        /// Dimensions and mip count of the texture.
         size: TextureSize,
+        /// wgpu usage flags for the created texture.
         usages: TextureUsages,
+        /// Pixel format of `pixels`.
         format: TextureFormat,
+        /// Texture dimension (`D1`, `D2`, or `D3`).
         texture_dimension: TextureDimension,
+        /// View dimension used to sample the texture.
         texture_view_dimension: TextureViewDimension,
+        /// Sampler filtering mode.
         filter_mode: FilterMode,
     },
     /// In case you need a custom set of descriptors.
@@ -51,7 +64,9 @@ pub enum TextureDescriptor {
         /// Texture Sampler Descriptor.
         /// Check `wgpu::SamplerDescriptor` for more information.
         sampler_descriptor: wgpu::SamplerDescriptor<'static>,
+        /// Upload extent for `data`.
         size: Extent3d,
+        /// Pixel data to upload, empty for an uninitialized texture.
         data: Vec<u8>,
     },
     /// Defines a block-compressed 2D texture from tightly packed mip data.
@@ -65,10 +80,15 @@ pub enum TextureDescriptor {
     /// come from an asset pipeline, an importer, or a runtime encoder instead
     /// of the file system.
     Compressed {
+        /// Tightly packed, base-first block-compressed mip chain.
         pixels: Vec<u8>,
+        /// Logical dimensions and mip count of the compressed texture.
         size: TextureSize,
+        /// Block-compressed pixel format (BC1, BC3, BC5, or BC7).
         format: TextureFormat,
+        /// wgpu usage flags for the created texture.
         usages: TextureUsages,
+        /// Sampler filtering mode.
         filter_mode: FilterMode,
     },
 }
@@ -95,6 +115,7 @@ impl TextureDescriptor {
         }
     }
 
+    /// A 1×1 opaque white RGBA texture, sRGB-encoded when `srgb` is true.
     pub fn uniform_rgba_white(srgb: bool) -> Self {
         Self::uniform_rgba_color(
             Color {
@@ -106,6 +127,7 @@ impl TextureDescriptor {
             srgb,
         )
     }
+    /// A 1×1 opaque black RGBA texture, sRGB-encoded when `srgb` is true.
     pub fn uniform_rgba_black(srgb: bool) -> Self {
         Self::uniform_rgba_color(
             Color {
@@ -117,6 +139,7 @@ impl TextureDescriptor {
             srgb,
         )
     }
+    /// A 1×1 opaque mid-grey RGBA texture, sRGB-encoded when `srgb` is true.
     pub fn uniform_rgba_gray(srgb: bool) -> Self {
         Self::uniform_rgba_color(
             Color {
@@ -129,6 +152,10 @@ impl TextureDescriptor {
         )
     }
 
+    /// A 1×1 RGBA texture filled with `color`, using an sRGB format when
+    /// `srgb` is true.
+    ///
+    /// Alpha is normalized to opaque.
     pub fn uniform_rgba_color(color: Color, srgb: bool) -> Self {
         Self::Data {
             pixels: vec![
@@ -156,10 +183,13 @@ impl TextureDescriptor {
         }
     }
 
+    /// A 1×1 RGBA texture from components in `0.0..=1.0`, using an sRGB format
+    /// when `srgb` is true.
     pub fn uniform_rgba_value(r: f64, g: f64, b: f64, a: f64, srgb: bool) -> Self {
         Self::uniform_rgba_color(Color { r, g, b, a }, srgb)
     }
 
+    /// A 1×1 single-channel (`R8Unorm`) black texture.
     pub fn uniform_luma_black() -> Self {
         Self::Data {
             pixels: vec![0u8],
@@ -176,6 +206,7 @@ impl TextureDescriptor {
         }
     }
 
+    /// A 1×1 single-channel (`R8Unorm`) white texture.
     pub fn uniform_luma_white() -> Self {
         Self::Data {
             pixels: vec![255u8],
@@ -192,6 +223,7 @@ impl TextureDescriptor {
         }
     }
 
+    /// A 1×1 single-channel (`R8Unorm`) mid-grey texture.
     pub fn uniform_luma_gray() -> Self {
         Self::Data {
             pixels: vec![128u8],
@@ -209,6 +241,7 @@ impl TextureDescriptor {
         }
     }
 
+    /// A 1×1 single-channel (`R8Unorm`) texture from a value in `0.0..=1.0`.
     pub fn uniform_luma_value(value: f64) -> Self {
         Self::Data {
             pixels: vec![((value.clamp(0.0, 1.0)) * 255.0) as u8],

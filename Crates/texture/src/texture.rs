@@ -66,6 +66,7 @@ fn poll_wait_texture(device: &Device, label: &str) -> Result<(), TextureError> {
     }
 }
 
+/// A realized GPU texture with its view, sampler, and view dimension.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Texture {
     texture: WTexture,
@@ -360,6 +361,13 @@ fn validate_custom_compressed(
 }
 
 impl Texture {
+    /// Realizes a [`TextureDescriptor`].
+    ///
+    /// `File` loads PNG/JPEG/etc. as sRGB or routes `.dds` files through the
+    /// block-compressed loader; `FileLinear` loads linear RGBA data;
+    /// `Data` uploads pixels with validation; `Compressed` uploads a packed
+    /// block-compressed mip chain; and `Custom` creates the texture from
+    /// explicit wgpu descriptors.
     pub fn from_descriptor(
         descriptor: &TextureDescriptor,
         device: &Device,
@@ -489,6 +497,8 @@ impl Texture {
         Self::from_descriptor(&descriptor, device, queue)
     }
 
+    /// Creates an uninitialized 2D texture with six cube-map layers and a cube
+    /// view and sampler.
     pub fn create_empty_cube_texture(
         label: Option<&str>,
         size: Vector2<u32>,
@@ -536,6 +546,8 @@ impl Texture {
         Texture::from_existing(texture, view, sampler, TextureViewDimension::Cube)
     }
 
+    /// Uploads a cube-map environment (six layers per mip, `Rgba16Float`
+    /// layout) from pre-aligned binary data.
     #[allow(clippy::too_many_arguments)]
     pub fn from_binary_data(
         data: &[u8],
@@ -607,6 +619,8 @@ impl Texture {
         texture
     }
 
+    /// Loads an image file from the asset file manager and uploads it with the
+    /// requested [`TextureFormat`].
     pub fn from_path(
         file_path: &OsString,
         usages: TextureUsages,
@@ -649,6 +663,7 @@ impl Texture {
         )
     }
 
+    /// Loads an image file as an sRGB `Rgba8UnormSrgb` texture.
     pub fn from_path_srgb(
         file_path: &OsString,
         usages: TextureUsages,
@@ -811,6 +826,12 @@ impl Texture {
         )
     }
 
+    /// Creates a texture from raw pixel data and uploads it.
+    ///
+    /// Block-compressed formats are routed to the compressed uploader and must
+    /// be 2D. For uncompressed formats, a compact mip chain is uploaded level
+    /// by level; otherwise level 0 is uploaded and undersized buffers return
+    /// [`TextureError::DataSizeMismatch`].
     #[allow(clippy::too_many_arguments)]
     pub fn from_data(
         pixels: &[u8],
@@ -988,6 +1009,8 @@ impl Texture {
         Ok(texture)
     }
 
+    /// Creates a `Depth32Float` depth texture with render-attachment and
+    /// texture-binding usage.
     pub fn depth_texture(size: &Vector2<u32>, device: &Device, queue: &Queue) -> Texture {
         Self::from_descriptors_and_data(
             &WTextureDescriptor {
@@ -1026,6 +1049,11 @@ impl Texture {
         .expect("depth textures carry no pixel data, so size validation cannot fail")
     }
 
+    /// Creates a texture from explicit wgpu texture, view, and sampler
+    /// descriptors, optionally uploading `data` for the given extent.
+    ///
+    /// Compressed custom textures are validated for 2D/single-layer layout and
+    /// adapter support before creation.
     pub fn from_descriptors_and_data(
         texture_descriptor: &WTextureDescriptor,
         view_descriptor: &TextureViewDescriptor,
@@ -1110,6 +1138,7 @@ impl Texture {
         Ok(self_texture)
     }
 
+    /// Wraps an already created wgpu texture, view, and sampler.
     pub fn from_existing(
         texture: WTexture,
         view: TextureView,
@@ -1124,6 +1153,10 @@ impl Texture {
         }
     }
 
+    /// Reads every mip level and layer back from the GPU into a `Rgba16Float`
+    /// byte buffer.
+    ///
+    /// Uses chunked 256 MB readbacks with the required 256-byte row alignment.
     pub fn read_as_binary(&self, device: &Device, queue: &Queue) -> Result<Vec<u8>, TextureError> {
         // 256MB, hard enforced by WGPU. A buffer cannot be bigger than this, thus we need to read in chunks.
         const MAX_BUFFER_SIZE: u64 = 268_435_456;
@@ -1228,18 +1261,22 @@ impl Texture {
         Ok(final_data)
     }
 
+    /// Returns the underlying wgpu texture.
     pub fn texture(&self) -> &WTexture {
         &self.texture
     }
 
+    /// Returns the texture view used for sampling and render attachments.
     pub fn view(&self) -> &TextureView {
         &self.view
     }
 
+    /// Returns the sampler created for this texture.
     pub fn sampler(&self) -> &Sampler {
         &self.sampler
     }
 
+    /// Returns the dimension of the texture view.
     pub fn view_dimension(&self) -> &TextureViewDimension {
         &self.view_dimension
     }

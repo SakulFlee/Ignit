@@ -1,9 +1,15 @@
+/// Dimensions and mip range of a texture upload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureSize {
+    /// Base-level width in pixels.
     pub width: u32,
+    /// Base-level height in pixels.
     pub height: u32,
+    /// Number of array layers or depth slices (usually 1).
     pub depth_or_array_layers: u32,
+    /// First mip level referenced by the texture view.
     pub base_mip: u32,
+    /// Number of mip levels in the upload (at least 1).
     pub mip_levels: u32,
 }
 
