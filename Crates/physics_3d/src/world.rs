@@ -12,7 +12,9 @@ use ignit_physics::{
     BodyKind, FixedStep, HandleRegistry, PhysicsDiagnostics, PhysicsHandle, PhysicsPose3D,
     PhysicsStageTimings, QueryFilter,
 };
-use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::control::{
+    CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::parry::shape::Shape;
 use rapier3d::prelude::{
@@ -863,6 +865,9 @@ impl PhysicsWorld3D {
             return;
         };
         let body_position = body.translation();
+        let character_shape = collider.shared_shape().clone();
+        let collider_position = *collider.position();
+        let collider_groups = collider.collision_groups();
 
         if character.jump_requested {
             if character.grounded {
@@ -888,19 +893,45 @@ impl PhysicsWorld3D {
             Vector::ZERO
         };
 
-        let movement = character_controller(&character.config).move_shape(
-            dt,
-            &self.world.query_pipeline_with_filter(
-                RapierQueryFilter::new()
-                    .exclude_rigid_body(record.body)
-                    .exclude_sensors()
-                    .groups(collider.collision_groups()),
-            ),
-            collider.shape(),
-            collider.position(),
-            desired,
-            |_| {},
-        );
+        let controller = character_controller(&character.config);
+        let mut collisions: Vec<CharacterCollision> = Vec::new();
+        let movement = {
+            let filter = RapierQueryFilter::new()
+                .exclude_rigid_body(record.body)
+                .exclude_sensors()
+                .groups(collider_groups);
+            controller.move_shape(
+                dt,
+                &self.world.query_pipeline_with_filter(filter),
+                character_shape.as_ref(),
+                &collider_position,
+                desired,
+                |collision| collisions.push(collision),
+            )
+        };
+
+        // `move_shape` only reports contacts. Transfer part of the character's
+        // blocked movement into impulses so walking into dynamic bodies pushes
+        // them instead of stopping dead against them.
+        if !collisions.is_empty() {
+            let filter = RapierQueryFilter::new()
+                .exclude_rigid_body(record.body)
+                .exclude_sensors()
+                .groups(collider_groups);
+            let mut query = self.world.broad_phase.as_query_pipeline_mut(
+                self.world.narrow_phase.query_dispatcher(),
+                &mut self.world.bodies,
+                &mut self.world.colliders,
+                filter,
+            );
+            controller.solve_character_collision_impulses(
+                dt,
+                &mut query,
+                character_shape.as_ref(),
+                CHARACTER_PUSH_MASS,
+                &collisions,
+            );
+        }
 
         if let Some(body) = self.world.bodies.get_mut(record.body) {
             body.set_next_kinematic_translation(body_position + movement.translation);
@@ -1028,6 +1059,10 @@ fn shared_shape(shape: &ColliderShape3D) -> Option<SharedShape> {
         }
     }
 }
+
+/// Effective mass used to scale impulses transferred to dynamic bodies when a
+/// character walks into them.
+const CHARACTER_PUSH_MASS: f32 = 70.0;
 
 fn character_controller(config: &CharacterController3D) -> KinematicCharacterController {
     let mut controller = KinematicCharacterController {
