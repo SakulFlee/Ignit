@@ -138,7 +138,7 @@ gamepad input so gameplay and editor shortcuts do not fire through it.
   not close the menu. Selection follows the visible edge with minimal scrolling
   instead of recentering on every hover.
 - `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it. The footer
-  shows a short keyboard or controller hint based on the last input used.
+  keeps compact keyboard and controller hint lines visible.
 - Enabling a category setting (for example model bounds or physics colliders)
   automatically enables that overlay's master switch.
 

@@ -25,10 +25,11 @@ const SEARCH_ID: &str = "__quick_menu_search";
 const SCROLL_ID: &str = "__quick_menu_scroll";
 const EMPTY_ID: &str = "__quick_menu_empty";
 const FOOTER_ID: &str = "__quick_menu_footer";
-const KEYBOARD_HINT: &str =
-    "Type to search  ·  Up/Down select  ·  Enter toggle  ·  Left/Right change  ·  Esc close";
+const FOOTER_KEYBOARD_ID: &str = "__quick_menu_footer_keyboard";
+const FOOTER_CONTROLLER_ID: &str = "__quick_menu_footer_controller";
+const KEYBOARD_HINT: &str = "Keyboard: type to search  ·  Up/Down select  ·  Enter toggle  ·  Left/Right change  ·  Esc close";
 const CONTROLLER_HINT: &str =
-    "D-pad select  ·  A toggle  ·  Left/Right change  ·  L1+R1 or B/Start close";
+    "Controller: D-pad select  ·  A toggle  ·  Left/Right change  ·  L1+R1 or B/Start close";
 const ROW_HEIGHT: f32 = 30.0;
 const HEADER_HEIGHT: f32 = 24.0;
 const ROW_GAP: f32 = 2.0;
@@ -53,7 +54,6 @@ struct BuiltQuickMenu {
     root: UiHandle,
     panel: UiHandle,
     search: UiHandle,
-    footer: UiHandle,
     scroll: UiHandle,
     empty: Option<UiHandle>,
     rows: Vec<RowUi>,
@@ -103,7 +103,6 @@ pub(crate) struct QuickMenuUi {
     root: Option<UiHandle>,
     panel: Option<UiHandle>,
     search: Option<UiHandle>,
-    footer: Option<UiHandle>,
     scroll: Option<UiHandle>,
     empty: Option<UiHandle>,
     rows: Vec<RowUi>,
@@ -120,7 +119,6 @@ pub(crate) struct QuickMenuUi {
     last_selected: usize,
     last_query: String,
     saved_cursor_grab: Option<bool>,
-    gamepad_hint: bool,
 }
 
 /// Creates the quick-menu state resource if needed.
@@ -313,12 +311,31 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         });
 
     let footer = UiDocumentNode::new(FOOTER_ID)
-        .layout(UiLayout::row().width_full().height(18.0).shrink(0.0))
-        .text(KEYBOARD_HINT)
-        .style(UiStyle {
-            text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
-            ..Default::default()
-        });
+        .layout(
+            UiLayout::column()
+                .width_full()
+                .height(34.0)
+                .gap(2.0)
+                .shrink(0.0),
+        )
+        .child(
+            UiDocumentNode::new(FOOTER_KEYBOARD_ID)
+                .layout(UiLayout::row().width_full().height(15.0).shrink(0.0))
+                .text(KEYBOARD_HINT)
+                .style(UiStyle {
+                    text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
+                    ..Default::default()
+                }),
+        )
+        .child(
+            UiDocumentNode::new(FOOTER_CONTROLLER_ID)
+                .layout(UiLayout::row().width_full().height(15.0).shrink(0.0))
+                .text(CONTROLLER_HINT)
+                .style(UiStyle {
+                    text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
+                    ..Default::default()
+                }),
+        );
 
     let mut scroll_layout = UiLayout::column()
         .width_full()
@@ -408,7 +425,6 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         .next()?;
     let panel = UiHandle::find(world, &UiId::from(PANEL_ID))?;
     let search = UiHandle::find(world, &UiId::from(SEARCH_ID))?;
-    let footer = UiHandle::find(world, &UiId::from(FOOTER_ID))?;
     let scroll = UiHandle::find(world, &UiId::from(SCROLL_ID))?;
     let empty = UiHandle::find(world, &UiId::from(EMPTY_ID));
 
@@ -430,7 +446,6 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         root,
         panel,
         search,
-        footer,
         scroll,
         empty,
         rows,
@@ -459,7 +474,6 @@ fn ensure_built(world: &mut World, ui: &mut QuickMenuUi) -> bool {
     ui.built = false;
     ui.panel = None;
     ui.search = None;
-    ui.footer = None;
     ui.scroll = None;
     ui.empty = None;
     ui.rows.clear();
@@ -475,7 +489,6 @@ fn ensure_built(world: &mut World, ui: &mut QuickMenuUi) -> bool {
     ui.root = Some(built.root);
     ui.panel = Some(built.panel);
     ui.search = Some(built.search);
-    ui.footer = Some(built.footer);
     ui.scroll = Some(built.scroll);
     ui.empty = built.empty;
     ui.rows = built.rows;
@@ -784,29 +797,6 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
     ui.previous_east = gamepad.east;
     ui.previous_start = gamepad.start;
 
-    let gamepad_active = chord
-        || gamepad.dpad_up
-        || gamepad.dpad_down
-        || gamepad.dpad_left
-        || gamepad.dpad_right
-        || gamepad.south
-        || gamepad.east
-        || gamepad.north
-        || gamepad.west
-        || gamepad.start
-        || gamepad.left_stick[0].abs() > STICK_THRESHOLD
-        || gamepad.left_stick[1].abs() > STICK_THRESHOLD;
-    if gamepad_active {
-        ui.gamepad_hint = true;
-    } else if !input.keys_pressed.is_empty()
-        || !input.text.is_empty()
-        || input.wheel != UiPoint::ZERO
-        || input.pointer_delta != UiPoint::ZERO
-        || input.primary_pressed
-    {
-        ui.gamepad_hint = false;
-    }
-
     let mut wheel_y = 0.0_f32;
     if state.open {
         let modifiers = input.modifiers;
@@ -1026,17 +1016,6 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
             format!("Search: {}", state.query)
         };
         set_text(search, world, &text);
-    }
-    if let Some(footer) = ui.footer.as_ref() {
-        set_text(
-            footer,
-            world,
-            if ui.gamepad_hint {
-                CONTROLLER_HINT
-            } else {
-                KEYBOARD_HINT
-            },
-        );
     }
 
     // Keep the selected row visible without recentering every hover; mouse
@@ -1632,7 +1611,7 @@ mod tests {
     }
 
     #[test]
-    fn hovering_visible_rows_does_not_scroll_but_gamepad_hint_updates() {
+    fn hovering_visible_rows_does_not_scroll_and_both_hints_are_visible() {
         let mut world = world();
         add_extra_settings(&mut world, 28);
         world.insert_resource(WindowSize(cgmath::Vector2::new(1280, 720)));
@@ -1640,7 +1619,8 @@ mod tests {
         let mut input = UiInputState::default();
         open_menu(&mut world, &mut input);
         layout(&mut world);
-        assert_eq!(text_of(&world, FOOTER_ID), KEYBOARD_HINT);
+        assert_eq!(text_of(&world, FOOTER_KEYBOARD_ID), KEYBOARD_HINT);
+        assert_eq!(text_of(&world, FOOTER_CONTROLLER_ID), CONTROLLER_HINT);
 
         let row = rect(&world, "__quick_menu_row_8");
         input.pointer = UiPoint::new(row.x + 20.0, row.y + row.height * 0.5);
@@ -1653,22 +1633,6 @@ mod tests {
             .unwrap();
         assert_eq!(scroll.offset.y, 0.0);
         assert_eq!(world.get_resource::<QuickMenuState>().unwrap().selected, 8);
-
-        let mut gamepad = UiGamepadInput {
-            dpad_down: true,
-            ..Default::default()
-        };
-        world.insert_resource(gamepad);
-        update(&mut world, &mut input);
-        assert_eq!(text_of(&world, FOOTER_ID), CONTROLLER_HINT);
-        input.end_frame();
-        update(&mut world, &mut input);
-        gamepad.dpad_down = false;
-        world.insert_resource(gamepad);
-
-        press(&mut input, UiKey::Character('m'));
-        update(&mut world, &mut input);
-        assert_eq!(text_of(&world, FOOTER_ID), KEYBOARD_HINT);
     }
 
     #[test]
