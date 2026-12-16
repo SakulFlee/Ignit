@@ -23,6 +23,15 @@ use crate::UiLayerRenderer;
 #[derive(Clone)]
 pub struct UiTextResource(pub Arc<Mutex<TextEngine>>);
 
+/// Tracks whether a dead-key accent is armed by the quick-menu toggle key.
+///
+/// On layouts where the physical Backquote key is a dead accent (for example
+/// German `^`), winit composes the next character into an accented glyph.
+/// Normalizing that first character to its base letter keeps search input
+/// predictable while retaining the layout-independent physical key binding.
+#[derive(Debug, Default)]
+struct DeadKeyPending(bool);
+
 /// Adds the UI layer renderer and the pre-game UI update phase.
 pub struct UiRenderModule {
     text: Arc<Mutex<TextEngine>>,
@@ -51,6 +60,9 @@ impl Module for UiRenderModule {
             ecs.insert_resource(InputCapture::default());
         }
         crate::quick_menu::init(ecs);
+        if ecs.get_resource::<DeadKeyPending>().is_none() {
+            ecs.insert_resource(DeadKeyPending::default());
+        }
         Vec::new()
     }
 
@@ -239,6 +251,9 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
         .max(0.5);
 
     let mut resize = None;
+    let mut dead_key = world
+        .get_resource::<DeadKeyPending>()
+        .is_some_and(|state| state.0);
     let mut input = world
         .get_resource::<UiInputState>()
         .map(|input| (*input).clone())
@@ -294,14 +309,20 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 input.wheel.x += x;
                 input.wheel.y += y;
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(key) = ui_key_for(&event.physical_key, &event.logical_key) {
-                    match event.state {
-                        ElementState::Pressed => input.press_key(key),
-                        ElementState::Released => input.release_key(key),
+            WindowEvent::KeyboardInput { event, .. } => match event.state {
+                ElementState::Pressed => {
+                    if let Some(key) =
+                        ui_key_press(&event.physical_key, &event.logical_key, &mut dead_key)
+                    {
+                        input.press_key(key);
                     }
                 }
-            }
+                ElementState::Released => {
+                    if let Some(key) = ui_key_for(&event.physical_key, &event.logical_key) {
+                        input.release_key(key);
+                    }
+                }
+            },
             WindowEvent::ModifiersChanged(modifiers) => {
                 input.modifiers = UiModifiers {
                     shift: modifiers.shift_key(),
@@ -327,6 +348,7 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                     input.keys_pressed.clear();
                     // A blurred window never delivers the matching releases.
                     input.keys_down.clear();
+                    dead_key = false;
                 }
             }
             WindowEvent::Touch(touch_event) => {
@@ -349,12 +371,23 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 }
             }
             WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                let text = if dead_key {
+                    dead_key = false;
+                    strip_dead_accent(&text)
+                } else {
+                    text
+                };
                 input.text.push_str(&text);
             }
             WindowEvent::Ime(_) => {}
         }
     }
 
+    if let Some(mut state) = world.get_resource_mut::<DeadKeyPending>() {
+        state.0 = dead_key;
+    } else if dead_key {
+        world.insert_resource(DeadKeyPending(true));
+    }
     world.insert_resource(input);
     if let Some(size) = resize {
         let logical = (size.width as f32 / scale, size.height as f32 / scale);
@@ -419,6 +452,97 @@ fn engine_cursor(cursor: ignit_ui::UiCursorIcon) -> CursorIcon {
         ignit_ui::UiCursorIcon::Grab => CursorIcon::Grab,
         ignit_ui::UiCursorIcon::Grabbing => CursorIcon::Grabbing,
     }
+}
+
+fn is_modifier_key(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::Hyper
+                | NamedKey::CapsLock
+                | NamedKey::NumLock
+                | NamedKey::ScrollLock
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Symbol
+                | NamedKey::SymbolLock
+        )
+    )
+}
+
+fn ui_key_press(physical: &PhysicalKey, logical: &Key, dead_key: &mut bool) -> Option<UiKey> {
+    if matches!(physical, PhysicalKey::Code(KeyCode::Backquote)) {
+        *dead_key = true;
+        return Some(UiKey::Backquote);
+    }
+    if *dead_key {
+        if matches!(logical, Key::Dead(_)) {
+            return None;
+        }
+        if is_modifier_key(logical) {
+            return ui_key(logical);
+        }
+        if matches!(physical, PhysicalKey::Code(KeyCode::Space)) {
+            *dead_key = false;
+            return Some(UiKey::Space);
+        }
+        *dead_key = false;
+        if let Key::Character(text) = logical {
+            let normalized = strip_dead_accent(text);
+            return normalized.chars().next().map(UiKey::Character);
+        }
+    }
+    ui_key_for(physical, logical)
+}
+
+/// Removes a dead-key accent from the first character of `text`.
+fn strip_dead_accent(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let lower = first.to_lowercase().next().unwrap_or(first);
+    let base = match lower {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' | 'ŧ' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        _ => first,
+    };
+    let base = if first != lower && base.is_ascii_lowercase() {
+        base.to_ascii_uppercase()
+    } else {
+        base
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push(base);
+    for ch in chars {
+        if !('\u{0300}'..='\u{036f}').contains(&ch) {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn ui_key_for(physical: &PhysicalKey, logical: &Key) -> Option<UiKey> {
@@ -740,6 +864,54 @@ mod tests {
         assert!(capture.modal);
         assert_eq!(capture.cursor, Some(CursorIcon::Text));
         assert!(capture.captures_touch(7));
+    }
+
+    #[test]
+    fn dead_key_accent_is_stripped_after_backquote() {
+        let mut dead = false;
+        let backquote = ui_key_press(
+            &PhysicalKey::Code(KeyCode::Backquote),
+            &Key::Dead(Some('^')),
+            &mut dead,
+        );
+        assert_eq!(backquote, Some(UiKey::Backquote));
+        assert!(dead);
+
+        let a = ui_key_press(
+            &PhysicalKey::Code(KeyCode::KeyA),
+            &Key::Character("â".into()),
+            &mut dead,
+        );
+        assert_eq!(a, Some(UiKey::Character('a')));
+        assert!(!dead);
+
+        let mut dead = true;
+        let uppercase = ui_key_press(
+            &PhysicalKey::Code(KeyCode::KeyA),
+            &Key::Character("Â".into()),
+            &mut dead,
+        );
+        assert_eq!(uppercase, Some(UiKey::Character('A')));
+        assert!(!dead);
+
+        let mut dead = true;
+        let space = ui_key_press(
+            &PhysicalKey::Code(KeyCode::Space),
+            &Key::Character("^".into()),
+            &mut dead,
+        );
+        assert_eq!(space, Some(UiKey::Space));
+        assert!(!dead);
+
+        let mut dead = true;
+        let plain = ui_key_press(
+            &PhysicalKey::Code(KeyCode::KeyM),
+            &Key::Character("m".into()),
+            &mut dead,
+        );
+        assert_eq!(plain, Some(UiKey::Character('m')));
+        assert!(!dead);
+        assert_eq!(strip_dead_accent("école"), "ecole");
     }
 
     #[test]
