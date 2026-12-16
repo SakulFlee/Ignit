@@ -91,25 +91,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
     let debug = world
         .get_resource::<DebugToggleState>()
         .map(|toggle| toggle.settings);
-    let debug_key = world.get_resource::<DebugToggleState>().map(|toggle| {
-        use winit::keyboard::ModifiersState;
-        let mut parts = Vec::new();
-        if toggle.modifiers.contains(ModifiersState::CONTROL) {
-            parts.push("Ctrl");
-        }
-        if toggle.modifiers.contains(ModifiersState::ALT) {
-            parts.push("Alt");
-        }
-        if toggle.modifiers.contains(ModifiersState::SHIFT) {
-            parts.push("Shift");
-        }
-        if toggle.modifiers.contains(ModifiersState::SUPER) {
-            parts.push("Super");
-        }
-        let key = format!("{:?}", toggle.key);
-        parts.push(&key);
-        parts.join("+")
-    });
     let physics_3d = world
         .get_resource::<PhysicsDebugSettings3D>()
         .map(|settings| *settings);
@@ -605,16 +586,16 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
     }
 
     content = content.child(heading("Debug overlays"));
+    content = content.child(note(
+        "Every overlay setting below is also searchable in Quick Settings (` or L1+R1).",
+    ));
+    content = content.child(subheading("Debug render overlay"));
     if let Some(debug) = debug {
         content = content.child(toggle_row(
             "Enable overlay",
             "debug_render_overlay",
             debug.enabled,
         ));
-        if let Some(key) = debug_key {
-            content = content.child(note(&format!("{key} also toggles this overlay.")));
-        }
-
         let mut details = UiDocumentNode::new("debug_render_overlay_details")
             .layout(UiLayout::column().width_full().gap(4.0))
             .style(UiStyle::default().visible(debug.enabled));
@@ -677,6 +658,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         ));
     }
 
+    content = content.child(subheading("Physics 3D"));
     if let Some(settings) = physics_3d {
         content = content.child(toggle_row(
             "Physics 3D overlay",
@@ -707,9 +689,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
                 "debug_render_physics3d_sensors",
                 settings.sensors,
             ));
-        details = details.child(note(
-            "Ctrl+F1 toggles the overlay; Ctrl+F2–F5 toggle the categories.",
-        ));
         content = content.child(details);
     } else {
         content = content.child(note(
@@ -717,6 +696,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         ));
     }
 
+    content = content.child(subheading("Physics 2D"));
     if let Some(settings) = physics_2d {
         content = content.child(toggle_row(
             "Physics 2D overlay",
@@ -747,9 +727,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
                 "debug_render_physics2d_sensors",
                 settings.sensors,
             ));
-        details = details.child(note(
-            "Ctrl+F6 toggles the overlay; Ctrl+F7–F10 toggle the categories.",
-        ));
         content = content.child(details);
     } else {
         content = content.child(note(
@@ -757,6 +734,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         ));
     }
 
+    content = content.child(subheading("Audio"));
     if let Some(settings) = audio_debug {
         content = content.child(toggle_row(
             "Audio overlay",
@@ -787,9 +765,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
                 "debug_render_audio_zones",
                 settings.zones,
             ));
-        details = details.child(note(
-            "Alt+F6 toggles the overlay; Alt+F7–F10 toggle the categories.",
-        ));
         content = content.child(details);
     } else {
         content = content.child(note(
@@ -797,7 +772,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         ));
     }
 
-    content = content.child(heading("UI debug"));
+    content = content.child(subheading("UI debug"));
     content = content.child(toggle_row(
         "Inspect UI",
         "debug_render_ui_debug",
@@ -844,9 +819,6 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
                 text_stats.rasterizations
             ),
         ));
-    ui_details = ui_details.child(note(
-        "Alt+F1 toggles the UI debug overlay; Alt+F2–F5 toggle the categories.",
-    ));
     content = content.child(ui_details);
 
     content = content.child(heading("2D scene"));
@@ -895,6 +867,17 @@ fn heading(text: &str) -> UiDocumentNode {
         .style(UiStyle::default().padding_text(UiTextStyle {
             size: 13.0,
             weight: 600,
+            ..Default::default()
+        }))
+}
+
+fn subheading(text: &str) -> UiDocumentNode {
+    UiDocumentNode::new(format!("debug_render_subheading_{text}"))
+        .text(text)
+        .style(UiStyle::default().padding_text(UiTextStyle {
+            size: 12.0,
+            weight: 600,
+            color: ignit_ui::UiColor::token("text_muted"),
             ..Default::default()
         }))
 }
@@ -2250,7 +2233,7 @@ mod tests {
         world.insert_resource(AudioDebugSettings::default());
         world.insert_resource(ignit_ui::UiDebugSettings::default());
         world.insert_resource(DebugToggleState {
-            key: KeyCode::F3,
+            key: Some(KeyCode::F3),
             modifiers: winit::keyboard::ModifiersState::empty(),
             was_pressed: false,
             settings: DebugRenderSettings {
@@ -2342,6 +2325,24 @@ mod tests {
             state.content_size,
             state.viewport_size
         );
+    }
+
+    #[test]
+    fn overlay_subsections_match_the_quick_settings_groups() {
+        let mut world = test_world();
+        let _ = build_document(&mut world).expect("document");
+        for heading in [
+            "Debug render overlay",
+            "Physics 3D",
+            "Physics 2D",
+            "Audio",
+            "UI debug",
+        ] {
+            assert!(
+                find(&world, &format!("debug_render_subheading_{heading}")).is_some(),
+                "missing subsection {heading}"
+            );
+        }
     }
 
     #[test]

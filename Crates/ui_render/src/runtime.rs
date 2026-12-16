@@ -3,20 +3,20 @@
 use std::sync::{Arc, Mutex};
 
 use ignit_app::{Module, UiSystem};
-use ignit_ecs::{ComponentAccess, System, World};
+use ignit_ecs::{System, World};
 use ignit_ecs_bridge::{
-    CursorIcon, DeltaTime, DeviceResource, InputCapture, InputModifiers, InputSnapshot,
-    QueueResource, ScenePresentation, ScenePresentationMode, SceneViewport, SurfaceFormatResource,
-    WindowEvent, WindowEventQueue, WindowScaleFactor, WindowSize,
+    CursorIcon, DeltaTime, DeviceResource, InputCapture, QueueResource, ScenePresentation,
+    ScenePresentationMode, SceneViewport, SurfaceFormatResource, WindowEvent, WindowEventQueue,
+    WindowScaleFactor, WindowSize,
 };
 use ignit_ui::{
-    UiDebugSettings, UiDockState, UiInputCapture, UiInputState, UiKey, UiModifiers,
-    UiNotifications, UiPoint, UiTextStats, UiView, UiViewportRect,
+    UiDockState, UiInputCapture, UiInputState, UiKey, UiModifiers, UiNotifications, UiPoint,
+    UiTextStats, UiView, UiViewportRect,
 };
 use ignit_ui_text::TextEngine;
 use wgpu::{Device, Queue, TextureFormat};
 use winit::event::{ElementState, MouseScrollDelta, TouchPhase};
-use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 use crate::UiLayerRenderer;
 
@@ -50,7 +50,8 @@ impl Module for UiRenderModule {
         if ecs.get_resource::<InputCapture>().is_none() {
             ecs.insert_resource(InputCapture::default());
         }
-        vec![Box::new(UiDebugShortcutSystem::new())]
+        crate::quick_menu::init(ecs);
+        Vec::new()
     }
 
     fn register_overlays(
@@ -81,81 +82,6 @@ impl Module for UiRenderModule {
     }
 }
 
-const UI_DEBUG_SHORTCUT_KEYS: [KeyCode; 5] = [
-    KeyCode::F1,
-    KeyCode::F2,
-    KeyCode::F3,
-    KeyCode::F4,
-    KeyCode::F5,
-];
-
-fn apply_ui_debug_shortcut(settings: &mut UiDebugSettings, index: usize) {
-    match index {
-        0 => settings.enabled = !settings.enabled,
-        1 => settings.batches = !settings.batches,
-        2 => settings.clips = !settings.clips,
-        3 => settings.focus = !settings.focus,
-        4 => settings.text_quads = !settings.text_quads,
-        _ => {}
-    }
-}
-
-/// Toggles the UI inspection overlay and its categories with `Alt+F1`–`Alt+F5`.
-struct UiDebugShortcutSystem {
-    access: ComponentAccess,
-    was_pressed: [bool; 5],
-}
-
-impl UiDebugShortcutSystem {
-    fn new() -> Self {
-        Self {
-            access: ComponentAccess::new()
-                .reads::<InputModifiers>()
-                .reads::<InputSnapshot>()
-                .writes::<UiDebugSettings>(),
-            was_pressed: [false; 5],
-        }
-    }
-}
-
-impl System for UiDebugShortcutSystem {
-    fn name(&self) -> &str {
-        "ui_debug_shortcuts"
-    }
-
-    fn access(&self) -> &ComponentAccess {
-        &self.access
-    }
-
-    fn run(&mut self, world: &World, _commands: &mut ignit_ecs::Commands) {
-        let modifiers = world
-            .get_resource::<InputModifiers>()
-            .map(|modifiers| *modifiers)
-            .unwrap_or_default();
-        let Some(input) = world.get_resource::<InputSnapshot>() else {
-            return;
-        };
-        let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>() else {
-            return;
-        };
-        let alt = modifiers.matches_exactly(ModifiersState::ALT);
-        for (index, key) in UI_DEBUG_SHORTCUT_KEYS.into_iter().enumerate() {
-            let pressed = alt
-                && input
-                    .0
-                    .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
-                        key,
-                    )))
-                    .map(|(_, pressed)| pressed)
-                    .unwrap_or(false);
-            if pressed && !self.was_pressed[index] {
-                apply_ui_debug_shortcut(&mut settings, index);
-            }
-            self.was_pressed[index] = pressed;
-        }
-    }
-}
-
 pub(crate) struct UiUpdateSystem {
     text: Arc<Mutex<TextEngine>>,
     touch: Option<u64>,
@@ -174,6 +100,12 @@ impl UiSystem for UiUpdateSystem {
 
     fn run(&mut self, world: &mut World) {
         apply_window_events(world, &mut self.touch);
+        let mut input = world
+            .get_resource::<UiInputState>()
+            .map(|input| (*input).clone())
+            .unwrap_or_default();
+        let quick_menu_active = crate::quick_menu::update(world, &mut input);
+        world.insert_resource(input);
         let delta = world
             .get_resource::<DeltaTime>()
             .map(|time| time.0)
@@ -184,6 +116,14 @@ impl UiSystem for UiUpdateSystem {
         let mut text = self.text.lock().expect("ui text mutex poisoned");
         text.set_scale(max_ui_scale(world));
         ignit_ui::update(world, &mut *text);
+        if quick_menu_active && let Some(mut capture) = world.get_resource_mut::<UiInputCapture>() {
+            capture.pointer = true;
+            capture.wheel = true;
+            capture.keyboard = true;
+            capture.text = true;
+            capture.gamepad = true;
+            capture.modal = true;
+        }
         ignit_ui::publish_floating_viewport(world);
         let stats = text.stats();
         world.insert_resource(UiTextStats {
@@ -355,7 +295,7 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 input.wheel.y += y;
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(key) = ui_key(&event.logical_key) {
+                if let Some(key) = ui_key_for(&event.physical_key, &event.logical_key) {
                     match event.state {
                         ElementState::Pressed => input.press_key(key),
                         ElementState::Released => input.release_key(key),
@@ -450,6 +390,8 @@ fn publish_capture(world: &mut World, touch: Option<u64>) {
     capture.wheel |= ui_capture.wheel;
     capture.keyboard |= ui_capture.keyboard;
     capture.text |= ui_capture.text;
+    capture.gamepad |= ui_capture.gamepad;
+    capture.modal |= ui_capture.modal;
     capture.cursor = ui_capture.cursor.map(engine_cursor);
     if let Some(id) = touch
         && ui_capture.pointer
@@ -476,6 +418,14 @@ fn engine_cursor(cursor: ignit_ui::UiCursorIcon) -> CursorIcon {
         ignit_ui::UiCursorIcon::ResizeNeSw => CursorIcon::ResizeNeSw,
         ignit_ui::UiCursorIcon::Grab => CursorIcon::Grab,
         ignit_ui::UiCursorIcon::Grabbing => CursorIcon::Grabbing,
+    }
+}
+
+fn ui_key_for(physical: &PhysicalKey, logical: &Key) -> Option<UiKey> {
+    if matches!(physical, PhysicalKey::Code(KeyCode::Backquote)) {
+        Some(UiKey::Backquote)
+    } else {
+        ui_key(logical)
     }
 }
 
@@ -584,6 +534,20 @@ mod tests {
         assert!(!input.middle_down);
         assert!(input.middle_released);
         assert!(!input.middle_pressed);
+    }
+
+    #[test]
+    fn backquote_uses_the_physical_key() {
+        let key = ui_key_for(
+            &PhysicalKey::Code(KeyCode::Backquote),
+            &Key::Character("^".into()),
+        );
+        assert_eq!(key, Some(UiKey::Backquote));
+        let key = ui_key_for(
+            &PhysicalKey::Code(KeyCode::KeyA),
+            &Key::Character("a".into()),
+        );
+        assert_eq!(key, Some(UiKey::Character('a')));
     }
 
     #[test]
@@ -763,6 +727,8 @@ mod tests {
             capture.pointer = true;
             capture.keyboard = true;
             capture.text = true;
+            capture.gamepad = true;
+            capture.modal = true;
             capture.cursor = Some(ignit_ui::UiCursorIcon::Text);
         }
         publish_capture(&mut world, Some(7));
@@ -770,6 +736,8 @@ mod tests {
         assert!(capture.pointer);
         assert!(capture.keyboard);
         assert!(capture.text);
+        assert!(capture.gamepad);
+        assert!(capture.modal);
         assert_eq!(capture.cursor, Some(CursorIcon::Text));
         assert!(capture.captures_touch(7));
     }
@@ -796,6 +764,93 @@ mod tests {
 mod notification_tests {
     use super::*;
     use ignit_ui::{UiBuilder, UiDocumentNode, UiLayout, UiNotification, UiNotifications, UiView};
+
+    struct DummySetting;
+
+    impl ignit_ui::QuickSetting for DummySetting {
+        fn id(&self) -> &'static str {
+            "test.dummy"
+        }
+        fn section(&self) -> &'static str {
+            "Test"
+        }
+        fn label(&self) -> &'static str {
+            "Dummy"
+        }
+        fn value(&self, _world: &World) -> Option<ignit_ui::QuickSettingValue> {
+            Some(ignit_ui::QuickSettingValue::Toggle(false))
+        }
+        fn apply(&self, _world: &mut World, _change: ignit_ui::QuickSettingChange) {}
+    }
+
+    #[test]
+    fn ui_update_system_publishes_modal_capture_for_the_quick_menu() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(InputCapture::default());
+        world.insert_resource(UiInputState::default());
+        world.insert_resource(DeltaTime(0.016));
+        {
+            let mut registry = world
+                .get_resource_mut::<ignit_ui::QuickMenuRegistry>()
+                .unwrap();
+            registry.register(Box::new(DummySetting));
+        }
+        let text = Arc::new(Mutex::new(TextEngine::new()));
+        world.insert_resource(UiTextResource(Arc::clone(&text)));
+        let mut system = UiUpdateSystem::new(text);
+
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .press_key(UiKey::Backquote);
+        system.run(&mut world);
+        assert!(
+            world
+                .get_resource::<ignit_ui::QuickMenuState>()
+                .unwrap()
+                .open
+        );
+        {
+            let capture = world.get_resource::<InputCapture>().unwrap();
+            assert!(capture.modal && capture.gamepad && capture.text);
+        }
+        assert!(
+            world
+                .get_resource::<UiInputState>()
+                .unwrap()
+                .keys_pressed
+                .is_empty()
+        );
+
+        // Release and re-press Backquote to close; the closing frame still
+        // captures input so the key cannot leak into gameplay.
+        world.insert_resource(InputCapture::default());
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .release_key(UiKey::Backquote);
+        system.run(&mut world);
+        assert!(world.get_resource::<InputCapture>().unwrap().modal);
+
+        world.insert_resource(InputCapture::default());
+        world
+            .get_resource_mut::<UiInputState>()
+            .unwrap()
+            .press_key(UiKey::Backquote);
+        system.run(&mut world);
+        assert!(
+            !world
+                .get_resource::<ignit_ui::QuickMenuState>()
+                .unwrap()
+                .open
+        );
+        assert!(world.get_resource::<InputCapture>().unwrap().modal);
+
+        world.insert_resource(InputCapture::default());
+        system.run(&mut world);
+        assert!(!world.get_resource::<InputCapture>().unwrap().modal);
+    }
 
     #[test]
     fn ui_update_system_paints_notifications() {
@@ -826,28 +881,5 @@ mod notification_tests {
                 .any(|command| matches!(command, ignit_ui::UiDrawCommand::Text { text, .. } if text == "Runtime toast")),
             "notification was not painted"
         );
-    }
-    #[test]
-    fn alt_shortcuts_toggle_ui_debug_settings() {
-        let mut settings = UiDebugSettings::default();
-        assert!(!settings.enabled);
-        apply_ui_debug_shortcut(&mut settings, 0);
-        assert!(settings.enabled);
-        let before = (
-            settings.batches,
-            settings.clips,
-            settings.focus,
-            settings.text_quads,
-        );
-        for index in 1..=4 {
-            apply_ui_debug_shortcut(&mut settings, index);
-        }
-        let after = (
-            settings.batches,
-            settings.clips,
-            settings.focus,
-            settings.text_quads,
-        );
-        assert_ne!(before, after);
     }
 }

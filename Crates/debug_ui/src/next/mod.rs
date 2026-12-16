@@ -1,6 +1,8 @@
 //! ECS-native debug overlay.
 //!
 //! Add [`DebugUiModule`] after `UiRenderModule`, then press its toggle key.
+//! Debug overlay categories are exposed in the searchable Quick Settings menu
+//! opened with the physical backquote key or controller `L1+R1`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -122,9 +124,10 @@ impl DebugUiModule {
         self
     }
 
-    /// Disables the debug overlay's own toggle and F1-F10 shortcuts.
+    /// Disables the debug overlay's own toggle and plain panel shortcuts.
     ///
-    /// Use when a host (for example the editor) owns panel visibility.
+    /// Use when a host (for example the editor) owns panel visibility. Quick
+    /// Settings registrations are still installed.
     pub fn without_toggle(mut self) -> Self {
         self.toggle_enabled = false;
         self
@@ -163,6 +166,7 @@ impl Module for DebugUiModule {
         }
 
         crate::editable::register_builtin_editable_fields();
+        crate::quick_settings::register(ecs);
         let shared_state = if let Some(mut state) = ecs.get_resource_mut::<DebugUiState>() {
             // Reuse the state a host may already have inserted (for example
             // from a custom module) but keep this module's toggle key.
@@ -588,37 +592,12 @@ fn help_window() -> UiDocumentNode {
         ("F7", "Pipeline panel"),
         ("F8", "This shortcut window"),
         ("F10", "Audio panel"),
-        ("Shift+F1", "Toggle the debug render overlay"),
-        ("Shift+F2", "Cycle model bounds"),
-        ("Shift+F3", "Toggle camera / culling frustum"),
-        ("Shift+F4", "Toggle light indicators"),
-        ("Shift+F5", "Toggle model wireframe"),
-        ("Shift+F6", "Toggle world grid & axes"),
-        ("Shift+F7", "Toggle shadow frusta"),
-        ("Shift+F8", "Toggle selection highlight"),
-        ("Shift+F9", "Toggle skeleton bones"),
-        ("Shift+F10", "Toggle skin weights"),
-        ("Alt+F1", "Toggle the UI debug overlay"),
-        ("Alt+F2", "Toggle UI debug batches"),
-        ("Alt+F3", "Toggle UI debug clip rectangles"),
-        ("Alt+F4", "Toggle UI debug focus & hover"),
-        ("Alt+F5", "Toggle UI debug text bounds"),
-        ("Alt+F6", "Toggle the audio debug overlay"),
-        ("Alt+F7", "Toggle audio listener axes"),
-        ("Alt+F8", "Toggle audio emitters"),
-        ("Alt+F9", "Toggle audio distance rings"),
-        ("Alt+F10", "Toggle audio zones"),
-        ("Ctrl+F1", "Toggle the physics 3D debug overlay"),
-        ("Ctrl+F2", "Toggle physics 3D colliders"),
-        ("Ctrl+F3", "Toggle physics 3D body axes"),
-        ("Ctrl+F4", "Toggle physics 3D contacts"),
-        ("Ctrl+F5", "Toggle physics 3D sensors"),
-        ("Ctrl+F6", "Toggle the physics 2D debug overlay"),
-        ("Ctrl+F7", "Toggle physics 2D colliders"),
-        ("Ctrl+F8", "Toggle physics 2D body axes"),
-        ("Ctrl+F9", "Toggle physics 2D contacts"),
-        ("Ctrl+F10", "Toggle physics 2D sensors"),
-        ("Ctrl+Shift+F1", "Freeze / unfreeze the culling frustum"),
+        ("`", "Open/close Quick Settings"),
+        ("L1+R1", "Open/close Quick Settings (controller)"),
+        ("Up/Down", "Select a Quick Settings row"),
+        ("Enter / A", "Toggle or cycle the selected row"),
+        ("Left/Right", "Change the selected choice"),
+        ("Esc / B", "Close Quick Settings"),
     ]
     .into_iter()
     .enumerate()

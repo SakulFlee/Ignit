@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gilrs::Gilrs;
 use ignit_core::logging::{self, debug, error, info, warn};
 use ignit_ecs::Schedule;
-use ignit_input::{InputEvent, InputState};
+use ignit_input::{GamepadButton, InputAxis, InputButton, InputEvent, InputState};
 use wgpu::CurrentSurfaceTexture;
 use wgpu::TextureViewDescriptor;
 use winit::{
@@ -51,7 +51,8 @@ use ignit_ecs_bridge::{
     STAGE_UI_EVENTS, STAGE_UPDATE, STAGE_VOLUMETRICS, SceneColorFormatResource,
     ScenePresentationMode, SceneTargetSurface, SceneViewport, ShadowCubeFaceCount, ShadowDebugData,
     ShadowLayerCount, ShadowSettings, SurfaceFormatResource, TIMING_STAGES, TimingsHistoryConfig,
-    TotalTime, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize, gpu_stage_ms,
+    TotalTime, UiGamepadInput, VolumetricSettings, WindowEventQueue, WindowScaleFactor, WindowSize,
+    gpu_stage_ms,
 };
 use ignit_renderer::GPU_TIMESTAMP_COUNT;
 
@@ -1333,7 +1334,7 @@ impl ModuleRuntime {
         let t_cull_start = Instant::now();
         let d_stagger = t_cull_start - t_stagger_start;
 
-        // Freeze/unfreeze the culling frustum (default Ctrl+Shift+F1)
+        // Optional freeze/unfreeze culling frustum shortcut.
         {
             use ignit_input::InputButton;
             use std::sync::atomic::Ordering;
@@ -1342,15 +1343,10 @@ impl ModuleRuntime {
             static PREV_FREEZE: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
 
-            let (freeze_key, freeze_modifiers) = self
+            let freeze = self
                 .ecs_world
                 .get_resource::<crate::FreezeKeyConfig>()
-                .map(|c| (c.key, c.modifiers))
-                .unwrap_or((
-                    winit::keyboard::KeyCode::F1,
-                    winit::keyboard::ModifiersState::CONTROL
-                        | winit::keyboard::ModifiersState::SHIFT,
-                ));
+                .and_then(|c| c.key.map(|key| (key, c.modifiers)));
             let modifiers = self
                 .ecs_world
                 .get_resource::<InputModifiers>()
@@ -1358,16 +1354,18 @@ impl ModuleRuntime {
                 .unwrap_or_default();
 
             let input_res = self.ecs_world.get_resource::<InputSnapshot>();
-            let pressed = input_res
-                .map(|input| {
-                    input
-                        .0
-                        .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(freeze_key)))
-                        .map(|(_, s)| s)
-                        .unwrap_or(false)
-                })
-                .unwrap_or(false)
-                && modifiers.contains(freeze_modifiers);
+            let pressed = freeze.is_some_and(|(freeze_key, freeze_modifiers)| {
+                input_res
+                    .map(|input| {
+                        input
+                            .0
+                            .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(freeze_key)))
+                            .map(|(_, s)| s)
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+                    && modifiers.contains(freeze_modifiers)
+            });
 
             if pressed && !PREV_FREEZE.load(Ordering::Relaxed) {
                 // Rising edge — toggle frozen state.
@@ -2090,6 +2088,35 @@ impl ModuleRuntime {
         self.update_timings.core_schedule_ms =
             t_core_schedule_start.elapsed().as_secs_f64() * 1000.0;
 
+        // Snapshot gamepad controls for the generic quick menu before any
+        // captured input is masked from the gameplay snapshot.
+        {
+            let pressed = |button: GamepadButton| {
+                self.input_state
+                    .button_state_any(&InputButton::Gamepad(button))
+                    .map(|(_, pressed)| pressed)
+                    .unwrap_or(false)
+            };
+            let (_, stick) = self
+                .input_state
+                .view_vector(Some(&InputAxis::GamepadLeftStick));
+            self.ecs_world.insert_resource(UiGamepadInput {
+                left_bumper: pressed(GamepadButton::LeftTrigger),
+                right_bumper: pressed(GamepadButton::RightTrigger),
+                dpad_up: pressed(GamepadButton::DPadUp),
+                dpad_down: pressed(GamepadButton::DPadDown),
+                dpad_left: pressed(GamepadButton::DPadLeft),
+                dpad_right: pressed(GamepadButton::DPadRight),
+                south: pressed(GamepadButton::South),
+                east: pressed(GamepadButton::East),
+                north: pressed(GamepadButton::North),
+                west: pressed(GamepadButton::West),
+                start: pressed(GamepadButton::Start),
+                // InputState stores gamepad sticks as (forward/up, right).
+                left_stick: [stick.y as f32, stick.x as f32],
+            });
+        }
+
         // UI phase: reconcile, style, layout, hit-test, focus, events, draw
         // list. This runs after the core schedule (so `TotalTime` is current)
         // and before deferred game input and the game schedule.
@@ -2159,14 +2186,19 @@ impl ModuleRuntime {
         // A focused text field owns all game keyboard input. Clear the live
         // input state after all event sources have been polled so typing
         // cannot also move the player or camera.
-        if generic_capture.text {
+        if generic_capture.text && !generic_capture.modal {
             self.input_state.clear();
+        }
+        let mut snapshot = self.input_state.take_snapshot();
+        if generic_capture.modal {
+            snapshot.clear();
+        } else if generic_capture.gamepad {
+            snapshot.clear_gamepad();
         }
 
         // Snapshot input state AFTER deferred touches and UI capture are
         // processed so game systems see the current frame's data and masks.
-        self.ecs_world
-            .insert_resource(InputSnapshot(self.input_state.take_snapshot()));
+        self.ecs_world.insert_resource(InputSnapshot(snapshot));
         self.update_timings.input_ms = t_input_start.elapsed().as_secs_f64() * 1000.0;
 
         // Poll importer for completed glTF imports

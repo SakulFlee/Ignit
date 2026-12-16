@@ -6,7 +6,7 @@
 /// Which audio debug categories to draw.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioDebugSettings {
-    /// Master switch, toggled by `Alt+F6` by default.
+    /// Master switch. Toggle it from the quick settings menu or the debug UI.
     pub enabled: bool,
     /// Draw the listener position and forward/up axes.
     pub listener: bool,

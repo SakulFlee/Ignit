@@ -122,18 +122,27 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   clicks do not pick a scene entity.
 
 
-## Debug overlay shortcuts
+## Quick settings
 
-The debug overlay shortcut families work inside and outside the editor and do
-not conflict with the editor's plain `F1` or panel keys:
+Debug overlay settings live in the searchable quick settings menu, opened and
+closed with the physical backquote key (`` ` ``) or the controller `L1+R1`
+chord. The menu is modal: while open it owns keyboard, pointer, wheel, and
+gamepad input so gameplay and editor shortcuts do not fire through it.
 
-| Keys | Toggle |
-| --- | --- |
-| `Shift+F1` | Debug render overlay master |
-| `Shift+F2` | Cycle model bounds (Off / Spheres / Boxes / Both) |
-| `Shift+F3`–`Shift+F10` | Frustum, lights, wireframe, grid/axes, shadow frusta, selection, bones, skin weights |
-| `Alt+F1`–`Alt+F5` | UI debug overlay, batches, clips, focus/hover, text bounds |
-| `Alt+F6`–`Alt+F10` | Audio debug overlay, listener, emitters, distance rings, zones |
-| `Ctrl+F1`–`Ctrl+F5` | Physics 3D debug overlay, colliders, axes, contacts, sensors |
-| `Ctrl+F6`–`Ctrl+F10` | Physics 2D debug overlay, colliders, axes, contacts, sensors |
-| `Ctrl+Shift+F1` | Freeze/unfreeze the culling frustum |
+- Type to fuzzy-filter by label, section, or tags (for example `Sphere bounds`
+  or `Model wireframes`).
+- `Up`/`Down` (or the D-pad/left stick) selects a row; `Enter`/`A` toggles a
+  boolean or advances a choice; `Left`/`Right` changes a choice.
+- Mouse hover selects a row, clicking toggles it, the wheel scrolls, and
+  clicking outside the panel closes the menu.
+- `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it.
+
+The first pass registers every debug overlay setting, grouped into **Debug
+render overlay** (master, model bounds Off/Spheres/Boxes/Both, frustum, lights,
+wireframe, grid/axes, shadow frusta, selection, skeleton bones, skin weights),
+**Physics 3D**, **Physics 2D**, **Audio**, and **UI debug** (master plus
+categories). The Rendering panel mirrors the same subsections and toggles.
+
+Plain keys are unchanged: `F1` toggles the editor/debug UI and `F2`–`F7` and
+`F10` toggle panels. The older modifier+F debug-overlay shortcut families and
+the culling-frustum freeze shortcut are removed.

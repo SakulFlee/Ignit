@@ -1101,15 +1101,43 @@ impl CursorIcon {
     }
 }
 
+/// Snapshot of gamepad controls for UI navigation.
+///
+/// Captured before the game snapshot is masked so the quick menu can still
+/// navigate while gameplay input is captured.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UiGamepadInput {
+    /// Left shoulder/bumper (`L1`).
+    pub left_bumper: bool,
+    /// Right shoulder/bumper (`R1`).
+    pub right_bumper: bool,
+    pub dpad_up: bool,
+    pub dpad_down: bool,
+    pub dpad_left: bool,
+    pub dpad_right: bool,
+    /// South face button (`A` / Cross).
+    pub south: bool,
+    /// East face button (`B` / Circle).
+    pub east: bool,
+    pub north: bool,
+    pub west: bool,
+    pub start: bool,
+    /// Left stick in UI coordinates: `[x_right, y_up]`.
+    pub left_stick: [f32; 2],
+}
+
 /// Current keyboard modifiers, mirrored for systems that need shortcuts.
+///
+/// Plain debug panel keys ignore held modifiers; the quick settings menu uses
+/// the physical Backquote key and its own capture state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputModifiers(pub winit::keyboard::ModifiersState);
 
 impl InputModifiers {
     /// Whether the active modifiers are exactly `expected`.
     ///
-    /// Modifier families such as `Shift+F1`, `Alt+F1`, and `Ctrl+F1` use this
-    /// to avoid firing when another modifier is also held.
+    /// Custom shortcuts use this to avoid firing when another modifier is
+    /// also held.
     pub fn matches_exactly(self, expected: winit::keyboard::ModifiersState) -> bool {
         use winit::keyboard::ModifiersState;
         self.0.contains(expected)
@@ -1135,6 +1163,9 @@ pub struct InputCapture {
     pub wheel: bool,
     pub keyboard: bool,
     pub text: bool,
+    pub gamepad: bool,
+    /// A modal overlay suppresses all gameplay input while open.
+    pub modal: bool,
     pub cursor: Option<CursorIcon>,
     pub captured_touches: hashbrown::HashSet<u64>,
     pub mouse_drag: bool,

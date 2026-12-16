@@ -979,16 +979,12 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     "Toggle the Performance, Console, Rendering, Animation, ECS, Pipeline and Audio panels",
                 ),
                 (
-                    "Shift+F1 / F2 / F3–F10",
-                    "Toggle the render overlay, cycle bounds, and toggle its fields",
+                    "`",
+                    "Open or close the searchable Quick Settings menu for all debug overlays",
                 ),
                 (
-                    "Alt+F1 / F6",
-                    "Toggle the UI debug overlay (F1–F5) and audio overlay (F6–F10)",
-                ),
-                (
-                    "Ctrl+F1 / F6",
-                    "Toggle the physics 3D (F1–F5) and 2D (F6–F10) debug overlays",
+                    "L1+R1",
+                    "Open or close Quick Settings with a controller",
                 ),
                 ("Ctrl+S", "Save the active document"),
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),

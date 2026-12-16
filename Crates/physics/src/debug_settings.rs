@@ -11,7 +11,7 @@
 /// are in metres so they describe world-space quantities.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicsDebugSettings2D {
-    /// Master switch, toggled by `Ctrl+F6` by default.
+    /// Master switch. Toggle it from the quick settings menu or the debug UI.
     pub enabled: bool,
     /// Draw collider outlines.
     pub colliders: bool,
@@ -50,7 +50,7 @@ impl Default for PhysicsDebugSettings2D {
 /// Which debug categories to draw for the 3D physics debug overlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicsDebugSettings3D {
-    /// Master switch, toggled by `Ctrl+F1` by default.
+    /// Master switch. Toggle it from the quick settings menu or the debug UI.
     pub enabled: bool,
     /// Collider wireframes.
     pub colliders: bool,

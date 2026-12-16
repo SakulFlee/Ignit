@@ -243,7 +243,7 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
   decode finishes.
 - Buses are Master, Music, Sfx, Ui, Ambient, and Voice; custom buses are created
   on first use. `AudioDiagnostics` feeds the Audio debug panel (#1600).
-- `AudioDebug` (Alt+F6; Alt+F7–F10 toggle its categories; F10 is the Audio panel) draws listener axes, emitter
+- `AudioDebug` (settings in the searchable Quick Settings menu, physical backquote or controller `L1+R1`; F10 is the Audio panel) draws listener axes, emitter
   spheres, attenuation rings, zone wireframes, and distance lines through
   `AudioDebugLineSegments`.
 - Doppler is opt-in per source (`PlaybackSettings::doppler`) and updates the
@@ -292,6 +292,7 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport (or the floating viewport's offscreen target).
 - `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document. `EditorAppSettings::toggle_key` makes it a toggleable in-game overlay; `manage_debug_ui` docks the regular debug panels into the editor as optional windows.
 - `ignit_ui::menu` provides the resource-driven `UiMenuBar`/`UiMenu`/`UiMenuItem` model, generated menu buttons and nested popups, outside-click/Escape dismissal, hover submenus, and action emission. The editor top bar uses it for File/Edit/Scene/View/Help.
+- Quick Settings is a reusable searchable modal owned by `ignit_ui::quick_menu` (registry, `QuickSetting` trait, values, fuzzy filtering) and rendered by `ignit_ui_render`. It opens with the physical Backquote key or controller `L1+R1`, supports mouse/keyboard/controller navigation, and captures all gameplay input while open. `DebugUiModule` registers every debug overlay setting, grouped into Debug render overlay, Physics 3D, Physics 2D, Audio, and UI debug; the Rendering panel mirrors the same subsections. Plain `F1` and `F2`–`F7`/`F10` panel keys remain; modifier+F overlay shortcut families and the freeze shortcut are removed.
 - `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, Animation, Audio, and Pipeline panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, the cloud deck controls, sky-clock controls, screen-space reflection controls, and the debug-overlay toggles including skeleton bones. Pipeline shows a live atlas of every render stage, including the reflection and planar buffers, with GPU timings, channel blending, exposure, and bloom-mip/volume-slice/shadow-layer selection; see `docs/rendering/debug-views.md`. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization. The Audio panel lists sources, mixer state, and zones.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
@@ -355,7 +356,7 @@ opens the shortcut help window.
 |-----------|---------|-------|
 | `Examples/minimal-3d` | `template_minimal_3d` | Procedural 3D scene; no asset files. |
 | `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, overlays, a walkable physics gallery with switchable third/first/freecam camera, and the 3D **Physics** room. Ships its own minimal `Assets/`. |
-| `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and Ctrl+F6 debug overlay; no asset files. |
+| `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and a Quick Settings debug overlay; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
 
@@ -566,7 +567,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/audio/src/events.rs` | `AudioEvent` and `AudioPlayRequest`. |
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
 | `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
-| `Crates/audio/src/debug.rs` | Alt+F6 listener/emitter/zone overlay through `AudioDebugLineSegments` (Alt+F7–F10 toggle categories). |
+| `Crates/audio/src/debug.rs` | Listener/emitter/zone overlay through `AudioDebugLineSegments`; categories live in Quick Settings and the Rendering panel. |
 | `docs/audio/README.md` | Audio architecture, backend decision, platforms, and testing. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |

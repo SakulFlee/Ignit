@@ -7,9 +7,7 @@
 //! existing [`Renderer2D`] pipeline.
 //!
 //! The module inserts [`PhysicsDebugSettings2D`], which can be edited at
-//! runtime (including the [`enabled`](PhysicsDebugSettings2D::enabled) master
-//! switch). The default master toggle is `Ctrl+F6`; `Ctrl+F7`–`Ctrl+F10`
-//! toggle the collider, axis, contact, and sensor categories.
+//! runtime from the quick settings menu, the debug UI, or directly.
 
 use cgmath::{InnerSpace, Point2, Vector2};
 use ignit_2d::shape::CIRCLE_SEGMENTS;
@@ -52,8 +50,8 @@ const AXIS_Y_COLOR: [f32; 4] = [0.3, 1.0, 0.4, 1.0];
 /// behaviour can be tested without faking window events.
 #[derive(Debug, Clone, Copy)]
 pub struct PhysicsDebugToggle2D {
-    /// Key that flips [`PhysicsDebugSettings2D::enabled`].
-    pub key: KeyCode,
+    /// Optional key that flips [`PhysicsDebugSettings2D::enabled`].
+    pub key: Option<KeyCode>,
     /// Modifiers that must be held with `key`.
     pub modifiers: ModifiersState,
     was_pressed: bool,
@@ -62,7 +60,7 @@ pub struct PhysicsDebugToggle2D {
 impl PhysicsDebugToggle2D {
     pub fn new(key: KeyCode) -> Self {
         Self {
-            key,
+            key: Some(key),
             modifiers: ModifiersState::empty(),
             was_pressed: false,
         }
@@ -71,8 +69,17 @@ impl PhysicsDebugToggle2D {
     /// Creates a toggle that requires `modifiers` to be held.
     pub fn with_modifiers(key: KeyCode, modifiers: ModifiersState) -> Self {
         Self {
-            key,
+            key: Some(key),
             modifiers,
+            was_pressed: false,
+        }
+    }
+
+    /// Creates a toggle with no shortcut installed.
+    pub fn disabled() -> Self {
+        Self {
+            key: None,
+            modifiers: ModifiersState::empty(),
             was_pressed: false,
         }
     }
@@ -97,7 +104,7 @@ impl PhysicsDebugToggle2D {
 /// [`RenderLayer::Debug`], so it draws over the scene and under the UI.
 #[derive(Debug, Clone)]
 pub struct PhysicsDebug2D {
-    toggle_key: KeyCode,
+    toggle_key: Option<KeyCode>,
     toggle_modifiers: ModifiersState,
 }
 
@@ -108,24 +115,24 @@ impl Default for PhysicsDebug2D {
 }
 
 impl PhysicsDebug2D {
-    /// Creates the module with `Ctrl+F6` as the master toggle and drawing disabled.
+    /// Creates the module with no shortcut and drawing disabled.
     pub fn new() -> Self {
         Self {
-            toggle_key: KeyCode::F6,
-            toggle_modifiers: ModifiersState::CONTROL,
+            toggle_key: None,
+            toggle_modifiers: ModifiersState::empty(),
         }
     }
 
-    /// Replaces the master toggle key and removes its modifier requirement.
+    /// Installs a master toggle key without a modifier requirement.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
-        self.toggle_key = key;
+        self.toggle_key = Some(key);
         self.toggle_modifiers = ModifiersState::empty();
         self
     }
 
-    /// Replaces the master toggle key and requires `modifiers` to be held.
+    /// Installs a master toggle key that requires `modifiers` to be held.
     pub fn with_toggle_modifiers(mut self, key: KeyCode, modifiers: ModifiersState) -> Self {
-        self.toggle_key = key;
+        self.toggle_key = Some(key);
         self.toggle_modifiers = modifiers;
         self
     }
@@ -137,10 +144,10 @@ impl Module for PhysicsDebug2D {
             ecs.insert_resource(PhysicsDebugSettings2D::default());
         }
         if ecs.get_resource::<PhysicsDebugToggle2D>().is_none() {
-            ecs.insert_resource(PhysicsDebugToggle2D::with_modifiers(
-                self.toggle_key,
-                self.toggle_modifiers,
-            ));
+            ecs.insert_resource(match self.toggle_key {
+                Some(key) => PhysicsDebugToggle2D::with_modifiers(key, self.toggle_modifiers),
+                None => PhysicsDebugToggle2D::disabled(),
+            });
         }
 
         vec![Box::new(PhysicsDebugToggleSystem2D::new())]
@@ -167,22 +174,9 @@ impl Module for PhysicsDebug2D {
     }
 }
 
-const SHORTCUT_KEYS: [KeyCode; 4] = [KeyCode::F7, KeyCode::F8, KeyCode::F9, KeyCode::F10];
-
-fn apply_category_shortcut(settings: &mut PhysicsDebugSettings2D, index: usize) {
-    match index {
-        0 => settings.colliders = !settings.colliders,
-        1 => settings.axes = !settings.axes,
-        2 => settings.contacts = !settings.contacts,
-        3 => settings.sensors = !settings.sensors,
-        _ => {}
-    }
-}
-
-/// Toggles [`PhysicsDebugSettings2D::enabled`] on a rising key edge.
+/// Toggles [`PhysicsDebugSettings2D::enabled`] on a rising optional key edge.
 struct PhysicsDebugToggleSystem2D {
     access: ComponentAccess,
-    shortcut_was_pressed: [bool; 4],
 }
 
 impl PhysicsDebugToggleSystem2D {
@@ -193,7 +187,6 @@ impl PhysicsDebugToggleSystem2D {
                 .reads::<InputSnapshot>()
                 .writes::<PhysicsDebugSettings2D>()
                 .writes::<PhysicsDebugToggle2D>(),
-            shortcut_was_pressed: [false; 4],
         }
     }
 }
@@ -224,13 +217,11 @@ impl System for PhysicsDebugToggleSystem2D {
                 .map(|(_, pressed)| pressed)
                 .unwrap_or(false)
         };
-        let Some((key, expected)) = world
+        let toggle = world
             .get_resource::<PhysicsDebugToggle2D>()
-            .map(|toggle| (toggle.key, toggle.modifiers))
-        else {
-            return;
-        };
-        let pressed = key_down(key) && modifiers.matches_exactly(expected);
+            .and_then(|toggle| toggle.key.map(|key| (key, toggle.modifiers)));
+        let pressed = toggle
+            .is_some_and(|(key, expected)| key_down(key) && modifiers.matches_exactly(expected));
 
         let Some(mut toggle) = world.get_resource_mut::<PhysicsDebugToggle2D>() else {
             return;
@@ -239,14 +230,6 @@ impl System for PhysicsDebugToggleSystem2D {
             return;
         };
         toggle.update(pressed, &mut settings);
-        let ctrl = modifiers.matches_exactly(ModifiersState::CONTROL);
-        for (index, key) in SHORTCUT_KEYS.into_iter().enumerate() {
-            let pressed = ctrl && key_down(key);
-            if pressed && !self.shortcut_was_pressed[index] {
-                apply_category_shortcut(&mut settings, index);
-            }
-            self.shortcut_was_pressed[index] = pressed;
-        }
     }
 }
 
@@ -578,34 +561,6 @@ mod tests {
 
         assert!(toggle.update(true, &mut settings));
         assert!(!settings.enabled);
-    }
-
-    #[test]
-    fn ctrl_category_shortcuts_flip_each_category() {
-        let mut settings = PhysicsDebugSettings2D::default();
-        for index in 0..4 {
-            let before = (
-                settings.colliders,
-                settings.axes,
-                settings.contacts,
-                settings.sensors,
-            );
-            apply_category_shortcut(&mut settings, index);
-            let after = (
-                settings.colliders,
-                settings.axes,
-                settings.contacts,
-                settings.sensors,
-            );
-            let changed = match index {
-                0 => after.0 != before.0 && after.1 == before.1,
-                1 => after.1 != before.1 && after.0 == before.0,
-                2 => after.2 != before.2 && after.0 == before.0,
-                3 => after.3 != before.3 && after.0 == before.0,
-                _ => false,
-            };
-            assert!(changed, "category {index} did not toggle independently");
-        }
     }
 
     #[test]

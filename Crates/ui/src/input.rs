@@ -42,6 +42,8 @@ pub enum UiKey {
     Space,
     /// Function key `F1`–`F12`, stored as its number (`1`–`12`).
     Function(u8),
+    /// Physical Backquote key, independent of the keyboard layout label.
+    Backquote,
     Character(char),
 }
 
@@ -167,6 +169,9 @@ pub struct UiInputCapture {
     pub wheel: bool,
     pub keyboard: bool,
     pub text: bool,
+    pub gamepad: bool,
+    /// A modal overlay owns all gameplay input while it is open.
+    pub modal: bool,
     pub cursor: Option<UiCursorIcon>,
 }
 
