@@ -1167,7 +1167,7 @@ impl System for AioPlayerController {
         let move_vec = if gamepad_active {
             gamepad_move
         } else {
-            player_keyboard_movement(|key| pressed(key))
+            player_keyboard_movement(pressed)
         };
         let sprint = pressed(KeyCode::ShiftLeft) || pressed(KeyCode::ShiftRight);
         let speed = if sprint { 7.5 } else { 4.0 };
