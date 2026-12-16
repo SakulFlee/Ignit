@@ -95,6 +95,17 @@ impl InputState {
         self.touch_deltas.clear();
     }
 
+    /// Drops gamepad button and axis state while keeping keyboard/mouse input.
+    pub fn clear_gamepad(&mut self) {
+        #[cfg(feature = "gamepad_input")]
+        {
+            self.button_states
+                .retain(|id, _| !matches!(id, InputId::Gamepad(_)));
+            self.delta_states
+                .retain(|id, _| !matches!(id, InputId::Gamepad(_)));
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     pub fn handle_event(&mut self, input_event: InputEvent) {
         let (input_id, input_button_state, input_axis_state): (

@@ -2,7 +2,9 @@
 //! log console, rendering controls and animation controls.
 //!
 //! Add [`DebugUiModule`] to your app and press its toggle key (F1 by default) to
-//! show or hide the panels.
+//! show or hide the panels. Debug overlay categories are registered in the
+//! searchable quick settings menu opened with the physical backquote key or
+//! controller `L1+R1`.
 //!
 //! ```
 //! use ignit_app::App;
@@ -19,6 +21,7 @@ pub mod editable;
 pub mod light_camera;
 pub mod next;
 pub mod panels;
+mod quick_settings;
 pub mod state;
 
 use std::any::TypeId;
@@ -103,8 +106,8 @@ impl System for DebugUiCursorSync {
 ///
 /// Shortcut handler for the F1–F8 and F10 debug keys.
 ///
-/// Plain debug keys must not fire while Shift/Ctrl/Alt/Super is held; those are
-/// reserved for debug-render shortcuts such as Shift+F1/F2.
+/// Plain debug keys must not fire while Shift/Ctrl/Alt/Super is held; debug
+/// overlay categories live in the quick settings menu instead.
 struct DebugUiToggleSystem {
     access: ComponentAccess,
 }

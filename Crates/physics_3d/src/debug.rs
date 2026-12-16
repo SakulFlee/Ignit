@@ -6,17 +6,19 @@
 //! overlay reads snapshots taken from Rapier after the last completed step, not
 //! the interpolated render pose.
 //!
-//! The default toggle key is `F9`; `PhysicsDebug3D::with_toggle_key` replaces
-//! it. The settings resource can also be edited directly.
+//! Overlay categories are edited from the quick settings menu, the debug UI,
+//! or the settings resource directly.
 
 use cgmath::{InnerSpace, Point3, Vector3};
 use ignit_app::Module;
 use ignit_debug_render::DebugLineSegments;
 use ignit_ecs::{Commands, ComponentAccess, System, World};
-use ignit_ecs_bridge::InputSnapshot;
+use ignit_ecs_bridge::{InputModifiers, InputSnapshot};
 use ignit_physics::{BodyKind, PhysicsPose3D};
 use wgpu::{Device, Queue};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+
+pub use ignit_physics::PhysicsDebugSettings3D;
 
 use crate::components::ColliderShape3D;
 use crate::world::{DebugCollider3D, PhysicsWorld3D};
@@ -28,50 +30,37 @@ const SENSOR_COLOR: [f32; 3] = [1.0, 0.85, 0.2];
 const SLEEPING_COLOR: [f32; 3] = [0.35, 0.38, 0.42];
 const CONTACT_COLOR: [f32; 3] = [1.0, 0.35, 0.25];
 
-/// Which debug categories to draw.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PhysicsDebugSettings3D {
-    /// Master switch.
-    pub enabled: bool,
-    /// Collider wireframes.
-    pub colliders: bool,
-    /// Body axes.
-    pub axes: bool,
-    /// Narrow-phase contact points.
-    pub contacts: bool,
-    /// Sensors (usually triggers).
-    pub sensors: bool,
-    /// Axis and normal lengths in metres.
-    pub axis_length: f32,
-    /// Contact cross size in metres.
-    pub contact_size: f32,
-}
-
-impl Default for PhysicsDebugSettings3D {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            colliders: true,
-            axes: false,
-            contacts: true,
-            sensors: true,
-            axis_length: 0.5,
-            contact_size: 0.06,
-        }
-    }
-}
-
 /// Edge-detected toggle for [`PhysicsDebugSettings3D::enabled`].
 #[derive(Debug, Clone, Copy)]
 pub struct PhysicsDebugToggle3D {
-    pub key: KeyCode,
+    pub key: Option<KeyCode>,
+    pub modifiers: ModifiersState,
     was_pressed: bool,
 }
 
 impl PhysicsDebugToggle3D {
     pub fn new(key: KeyCode) -> Self {
         Self {
-            key,
+            key: Some(key),
+            modifiers: ModifiersState::empty(),
+            was_pressed: false,
+        }
+    }
+
+    /// Creates a toggle that requires `modifiers` to be held.
+    pub fn with_modifiers(key: KeyCode, modifiers: ModifiersState) -> Self {
+        Self {
+            key: Some(key),
+            modifiers,
+            was_pressed: false,
+        }
+    }
+
+    /// Creates a toggle with no shortcut installed.
+    pub fn disabled() -> Self {
+        Self {
+            key: None,
+            modifiers: ModifiersState::empty(),
             was_pressed: false,
         }
     }
@@ -89,7 +78,8 @@ impl PhysicsDebugToggle3D {
 /// Draws 3D colliders, body axes, and contacts through the debug renderer.
 #[derive(Debug, Clone)]
 pub struct PhysicsDebug3D {
-    toggle_key: KeyCode,
+    toggle_key: Option<KeyCode>,
+    toggle_modifiers: ModifiersState,
 }
 
 impl Default for PhysicsDebug3D {
@@ -99,15 +89,25 @@ impl Default for PhysicsDebug3D {
 }
 
 impl PhysicsDebug3D {
-    /// Creates the module with `F9` as the toggle key and drawing disabled.
+    /// Creates the module with no shortcut and drawing disabled.
     pub fn new() -> Self {
         Self {
-            toggle_key: KeyCode::F9,
+            toggle_key: None,
+            toggle_modifiers: ModifiersState::empty(),
         }
     }
 
+    /// Installs a master toggle key without a modifier requirement.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
-        self.toggle_key = key;
+        self.toggle_key = Some(key);
+        self.toggle_modifiers = ModifiersState::empty();
+        self
+    }
+
+    /// Installs a master toggle key that requires `modifiers` to be held.
+    pub fn with_toggle_modifiers(mut self, key: KeyCode, modifiers: ModifiersState) -> Self {
+        self.toggle_key = Some(key);
+        self.toggle_modifiers = modifiers;
         self
     }
 }
@@ -118,7 +118,10 @@ impl Module for PhysicsDebug3D {
             ecs.insert_resource(PhysicsDebugSettings3D::default());
         }
         if ecs.get_resource::<PhysicsDebugToggle3D>().is_none() {
-            ecs.insert_resource(PhysicsDebugToggle3D::new(self.toggle_key));
+            ecs.insert_resource(match self.toggle_key {
+                Some(key) => PhysicsDebugToggle3D::with_modifiers(key, self.toggle_modifiers),
+                None => PhysicsDebugToggle3D::disabled(),
+            });
         }
         if ecs.get_resource::<DebugLineSegments>().is_none() {
             ecs.insert_resource(DebugLineSegments::default());
@@ -136,6 +139,7 @@ impl PhysicsDebugSystem3D {
     fn new() -> Self {
         Self {
             access: ComponentAccess::new()
+                .reads::<InputModifiers>()
                 .reads::<InputSnapshot>()
                 .reads::<PhysicsWorld3D>()
                 .writes::<PhysicsDebugSettings3D>()
@@ -159,27 +163,30 @@ impl System for PhysicsDebugSystem3D {
             return;
         };
 
+        let modifiers = world
+            .get_resource::<InputModifiers>()
+            .map(|modifiers| *modifiers)
+            .unwrap_or_default();
+        let key_down = |key: KeyCode| {
+            world.get_resource::<InputSnapshot>().is_some_and(|input| {
+                input
+                    .0
+                    .button_state_any(&ignit_app::input::InputButton::Keyboard(PhysicalKey::Code(
+                        key,
+                    )))
+                    .map(|(_, pressed)| pressed)
+                    .unwrap_or(false)
+            })
+        };
+
         // Copy the key out of the toggle resource before taking its write lock
         // below. Holding the read guard across `get_resource_mut` for the same
         // resource deadlocks on the `RwLock`, which would stall the whole frame.
-        let toggle_key = world
+        let toggle = world
             .get_resource::<PhysicsDebugToggle3D>()
-            .map(|toggle| toggle.key);
-
-        let pressed = toggle_key.is_some_and(|key| {
-            world
-                .get_resource::<InputSnapshot>()
-                .and_then(|input| {
-                    input
-                        .0
-                        .button_state_any(&ignit_app::input::InputButton::Keyboard(
-                            PhysicalKey::Code(key),
-                        ))
-                        .map(|(_, pressed)| pressed)
-                })
-                .unwrap_or(false)
-        });
-
+            .and_then(|toggle| toggle.key.map(|key| (key, toggle.modifiers)));
+        let pressed = toggle
+            .is_some_and(|(key, expected)| key_down(key) && modifiers.matches_exactly(expected));
         if let Some(mut toggle) = world.get_resource_mut::<PhysicsDebugToggle3D>() {
             toggle.update(pressed, &mut settings);
         }

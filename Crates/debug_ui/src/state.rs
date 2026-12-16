@@ -446,7 +446,7 @@ pub struct DebugUiState {
     /// Whether the debug toggle key was down on the previous frame, for edge
     /// detection.
     next_toggle_was_pressed: bool,
-    /// Per-key edge state for the F1–F8 debug shortcuts.
+    /// Per-key edge state for the F1–F10 debug shortcuts.
     shortcut_was_pressed: [bool; 9],
     /// Whether the shortcut help window is open.
     pub help_visible: bool,

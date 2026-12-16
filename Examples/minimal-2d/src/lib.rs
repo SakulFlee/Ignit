@@ -6,7 +6,8 @@
 //! while it is inside. Falling shapes settle into a stack; the demo driver
 //! drops them again every few seconds.
 //!
-//! Press **F8** to toggle the collider and contact overlay.
+//! Press **`** (or controller **L1+R1**) to open Quick Settings and toggle the
+//! collider, axis, contact, and sensor overlay categories.
 
 use ignit::app::input::InputButton;
 use ignit::app::{App, AppSettings, Module, Scene2DModule};
@@ -61,7 +62,8 @@ pub fn entrypoint(
         .add_module(PhysicsModule2D::new())
         .add_module(Scene2DModule::new())
         .add_module(GameModule)
-        // F8 toggles the collider, axis, and contact overlay.
+        // Quick Settings (` or L1+R1) exposes the collider, axis, contact, and
+        // sensor overlay categories.
         .add_module(PhysicsDebug2D::new())
         // F1 toggles the editor overlay; the editor owns the debug panels.
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
@@ -115,7 +117,7 @@ impl Module for GameModule {
         ecs.insert_resource(ActiveCamera2D(camera));
 
         // The overlay starts enabled, so the first launch already shows the
-        // collider and contact state; F8 still toggles it.
+        // collider and contact state; Quick Settings can toggle it.
         ecs.insert_resource(PhysicsDebugSettings2D {
             enabled: true,
             ..PhysicsDebugSettings2D::default()
