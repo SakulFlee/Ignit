@@ -12,6 +12,30 @@
 //!
 //! Extensions are matched case-insensitively. Paths without a recognised
 //! extension fall back to RON so existing asset and storage paths keep working.
+//!
+//! Use [`DocumentFormat::from_path`] to choose a format, then
+//! [`DocumentFormat::serialize`] and [`DocumentFormat::parse`] to round-trip
+//! `serde` values such as UI documents, themes, and editor projects.
+//!
+//! ```
+//! use ignit_serialization::DocumentFormat;
+//! use serde::{Deserialize, Serialize};
+//!
+//! #[derive(Debug, PartialEq, Serialize, Deserialize)]
+//! struct Config {
+//!     name: String,
+//! }
+//!
+//! let config = Config {
+//!     name: "demo".into(),
+//! };
+//! for format in DocumentFormat::ALL {
+//!     let source = format.serialize(&config).unwrap();
+//!     let parsed: Config = format.parse(&source).unwrap();
+//!     assert_eq!(parsed, config);
+//! }
+//! assert_eq!(DocumentFormat::from_path("scene.ron"), DocumentFormat::Ron);
+//! ```
 
 use std::path::Path;
 
@@ -20,9 +44,13 @@ use serde::{Serialize, de::DeserializeOwned};
 /// One serialization format for engine documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentFormat {
+    /// RON (Rusty Object Notation), the canonical engine document format.
     Ron,
+    /// JSON.
     Json,
+    /// TOML.
     Toml,
+    /// YAML.
     Yaml,
 }
 

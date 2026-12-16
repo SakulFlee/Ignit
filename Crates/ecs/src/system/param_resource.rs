@@ -10,6 +10,7 @@ use crate::system::system::{FunctionSystem, FunctionSystemMetadata, IntoSystem, 
 // ResMut<T> — writable resource handle
 // ---------------------------------------------------------------------------
 
+/// A read-only resource parameter injected into a closure system.
 pub struct Res<'a, T: 'static>(&'a T);
 
 impl<T: 'static> Clone for Res<'_, T> {
@@ -26,6 +27,7 @@ impl<T: 'static> Deref for Res<'_, T> {
     }
 }
 
+/// A mutable resource parameter injected into a closure system.
 pub struct ResMut<'a, T: 'static>(&'a mut T);
 
 impl<T: 'static> Deref for ResMut<'_, T> {

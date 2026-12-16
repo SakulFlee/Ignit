@@ -1,6 +1,8 @@
 use crate::query::data::QueryData;
 use crate::query::filter::QueryFilter;
 
+/// Iterator over entities and query data produced by
+/// [`Query::iter`](crate::Query::iter).
 pub struct QueryIter<'a, 'b: 'a, D: QueryData, F: QueryFilter> {
     pub(crate) state: &'a D::State<'b>,
     pub(crate) filter: &'a F::State<'b>,

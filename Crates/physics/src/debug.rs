@@ -12,16 +12,21 @@ use cgmath::{InnerSpace, Point2, Point3};
 /// A world-space line for 2D debug rendering.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DebugLine2D {
+    /// Start point in world space.
     pub from: Point2<f32>,
+    /// End point in world space.
     pub to: Point2<f32>,
+    /// Linear RGBA colour.
     pub color: [f32; 4],
 }
 
 impl DebugLine2D {
+    /// Creates a 2D debug line from `from` to `to`.
     pub fn new(from: Point2<f32>, to: Point2<f32>, color: [f32; 4]) -> Self {
         Self { from, to, color }
     }
 
+    /// Length of the line in world units.
     pub fn length(&self) -> f32 {
         (self.to - self.from).magnitude()
     }
@@ -30,16 +35,21 @@ impl DebugLine2D {
 /// A world-space line for 3D debug rendering.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DebugLine3D {
+    /// Start point in world space.
     pub from: Point3<f32>,
+    /// End point in world space.
     pub to: Point3<f32>,
+    /// Linear RGBA colour.
     pub color: [f32; 4],
 }
 
 impl DebugLine3D {
+    /// Creates a 3D debug line from `from` to `to`.
     pub fn new(from: Point3<f32>, to: Point3<f32>, color: [f32; 4]) -> Self {
         Self { from, to, color }
     }
 
+    /// Length of the line in world units.
     pub fn length(&self) -> f32 {
         (self.to - self.from).magnitude()
     }
@@ -75,6 +85,7 @@ impl<L> DebugLines<L> {
         Self::new(false)
     }
 
+    /// Whether collection is currently enabled.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }
@@ -101,18 +112,22 @@ impl<L> DebugLines<L> {
         }
     }
 
+    /// Removes all collected lines without changing the enabled state.
     pub fn clear(&mut self) {
         self.lines.clear();
     }
 
+    /// Borrows all collected lines.
     pub fn lines(&self) -> &[L] {
         &self.lines
     }
 
+    /// Number of collected lines.
     pub fn len(&self) -> usize {
         self.lines.len()
     }
 
+    /// Whether no lines have been collected.
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }

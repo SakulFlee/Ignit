@@ -9,10 +9,14 @@ use crate::ComponentStore;
 /// lives: it can report which component type it stores, which entities hold it
 /// and what those values are, all without the caller naming `T`.
 pub trait WorldComponentStorage: Debug + Send + Sync {
+    /// Returns the concrete storage as a shared [`Any`] reference.
     fn as_any(&self) -> &dyn Any;
 
+    /// Returns the concrete storage as a mutable [`Any`] reference.
     fn as_any_mut(&mut self) -> &mut dyn Any;
 
+    /// Removes any component stored for `entity_id`, returning whether one
+    /// was present.
     fn remove_entity(&mut self, entity_id: usize) -> bool;
 
     /// The [`TypeId`](std::any::TypeId) of the component type this store holds.

@@ -29,6 +29,7 @@ pub struct PhysicsCollisionEvent {
 }
 
 impl PhysicsCollisionEvent {
+    /// Creates a collision event for the pair `a`/`b`.
     pub fn new(a: PhysicsHandle, b: PhysicsHandle, phase: CollisionPhase, sensor: bool) -> Self {
         Self {
             a,
@@ -38,7 +39,7 @@ impl PhysicsCollisionEvent {
         }
     }
 
-    /// Whether the pair involves `handle`.
+    /// Whether either side of the pair is `handle`.
     pub fn involves(&self, handle: PhysicsHandle) -> bool {
         self.a == handle || self.b == handle
     }
@@ -61,13 +62,16 @@ impl PhysicsCollisionEvent {
 /// damage without reaching for backend types.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicsContactEvent {
+    /// One side of the contact pair.
     pub a: PhysicsHandle,
+    /// The other side of the contact pair.
     pub b: PhysicsHandle,
     /// Total contact force magnitude in newtons.
     pub total_force_magnitude: f32,
 }
 
 impl PhysicsContactEvent {
+    /// Creates a contact event for the pair `a`/`b` with the given force.
     pub fn new(a: PhysicsHandle, b: PhysicsHandle, total_force_magnitude: f32) -> Self {
         Self {
             a,
@@ -76,6 +80,7 @@ impl PhysicsContactEvent {
         }
     }
 
+    /// Whether either side of the contact pair is `handle`.
     pub fn involves(&self, handle: PhysicsHandle) -> bool {
         self.a == handle || self.b == handle
     }

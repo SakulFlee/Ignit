@@ -1,3 +1,4 @@
+/// Implements [`QueryData`](crate::QueryData) for tuples of query-data items.
 #[macro_export]
 macro_rules! impl_query_data {
     ($idx0:tt => $acc0:ident < $t0:ident>) => {

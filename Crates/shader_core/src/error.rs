@@ -5,15 +5,23 @@ use std::{
     fmt::{Display, Formatter, Result},
 };
 
+/// Errors produced while building a shader module or its bind group.
 #[derive(Debug)]
 pub enum ShaderError {
+    /// The node preprocessor could not resolve the shader source.
     ShaderPreprocessor(ShaderPreprocessorError),
+    /// A declared texture variable failed to load or realize.
     Texture(TextureError),
+    /// A realized variable at `binding` did not match the expected type.
     VariableTypeMismatch {
+        /// Zero-based binding index.
         binding: u32,
+        /// Expected variable kind for diagnostics.
         expected: &'static str,
     },
+    /// A required variable was not present at `binding`.
     MissingVariable {
+        /// Zero-based binding index.
         binding: u32,
     },
 }

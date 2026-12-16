@@ -1,13 +1,20 @@
 use cgmath::{InnerSpace, Matrix3, Matrix4, Quaternion, SquareMatrix, Vector3, Zero};
 
+/// A 3D transform: translation, rotation quaternion, and scale.
+///
+/// Transforms are composed in scale, rotation, translation order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform {
+    /// World/local translation.
     pub position: Vector3<f32>,
+    /// Rotation quaternion.
     pub rotation: Quaternion<f32>,
+    /// Per-axis scale.
     pub scale: Vector3<f32>,
 }
 
 impl Transform {
+    /// Creates a transform from translation, rotation, and scale components.
     pub fn new(position: Vector3<f32>, rotation: Quaternion<f32>, scale: Vector3<f32>) -> Self {
         Self {
             position,
@@ -25,6 +32,7 @@ impl Transform {
         }
     }
 
+    /// Creates a transform containing a translation and zero rotation/scale.
     pub fn only_position(position: Vector3<f32>) -> Self {
         Self {
             position,
@@ -33,6 +41,7 @@ impl Transform {
         }
     }
 
+    /// Creates a transform containing a rotation and zero translation/scale.
     pub fn only_rotation(rotation: Quaternion<f32>) -> Self {
         Self {
             position: Vector3::zero(),
@@ -41,6 +50,7 @@ impl Transform {
         }
     }
 
+    /// Creates a transform containing a scale and zero translation/rotation.
     pub fn only_scale(scale: Vector3<f32>) -> Self {
         Self {
             position: Vector3::zero(),
@@ -49,6 +59,7 @@ impl Transform {
         }
     }
 
+    /// Creates a transform with zero translation, rotation, and scale.
     pub fn zero() -> Self {
         Self {
             position: Vector3::zero(),
@@ -57,44 +68,54 @@ impl Transform {
         }
     }
 
+    /// Adds another transform's position, rotation, and scale component-wise.
     pub fn apply_transform(&mut self, transform: Transform) {
         self.apply_position(transform.position);
         self.apply_rotation(transform.rotation);
         self.apply_scale(transform.scale);
     }
 
+    /// Returns the translation component.
     pub fn position(&self) -> Vector3<f32> {
         self.position
     }
 
+    /// Replaces the translation component.
     pub fn set_position(&mut self, new_position: Vector3<f32>) {
         self.position = new_position;
     }
 
+    /// Adds `other_position` to the translation component.
     pub fn apply_position(&mut self, other_position: Vector3<f32>) {
         self.position += other_position;
     }
 
+    /// Returns the rotation component.
     pub fn rotation(&self) -> Quaternion<f32> {
         self.rotation
     }
 
+    /// Replaces the rotation component.
     pub fn set_rotation(&mut self, new_rotation: Quaternion<f32>) {
         self.rotation = new_rotation;
     }
 
+    /// Adds `other_rotation` to the rotation component.
     pub fn apply_rotation(&mut self, other_rotation: Quaternion<f32>) {
         self.rotation += other_rotation;
     }
 
+    /// Returns the scale component.
     pub fn scale(&self) -> Vector3<f32> {
         self.scale
     }
 
+    /// Replaces the scale component.
     pub fn set_scale(&mut self, new_scale: Vector3<f32>) {
         self.scale = new_scale;
     }
 
+    /// Adds `other_scale` to the scale component.
     pub fn apply_scale(&mut self, other_scale: Vector3<f32>) {
         self.scale += other_scale;
     }

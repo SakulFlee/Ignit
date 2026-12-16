@@ -13,23 +13,28 @@ pub struct Parent(pub Entity);
 pub struct Children(pub Vec<Entity>);
 
 impl Children {
+    /// Creates an empty children list.
     pub fn new() -> Self {
         Self(Vec::new())
     }
 
+    /// Appends `child` to the list and returns the updated component.
     pub fn with_child(mut self, child: Entity) -> Self {
         self.0.push(child);
         self
     }
 
+    /// Number of children in the list.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    /// Whether the list contains no children.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Iterates over the child entities in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = &Entity> {
         self.0.iter()
     }

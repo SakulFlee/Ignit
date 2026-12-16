@@ -4,10 +4,15 @@ use crate::World;
 use crate::system::commands::Commands;
 use crate::system::system::System;
 
+/// Runs a batch of non-conflicting systems against a shared world.
 pub trait Executor: Send {
+    /// Executes every system in `batch` and appends their command buffers to
+    /// `commands`.
     fn execute(&self, batch: &mut [&mut dyn System], world: &World, commands: &mut Commands);
 }
 
+/// Default executor that runs multi-system batches in parallel with rayon and
+/// merges their command buffers in batch order.
 pub struct SnapshotExecutor;
 
 impl Executor for SnapshotExecutor {
