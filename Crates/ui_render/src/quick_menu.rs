@@ -25,8 +25,10 @@ const SEARCH_ID: &str = "__quick_menu_search";
 const SCROLL_ID: &str = "__quick_menu_scroll";
 const EMPTY_ID: &str = "__quick_menu_empty";
 const FOOTER_ID: &str = "__quick_menu_footer";
-const FOOTER_KEYBOARD_ID: &str = "__quick_menu_footer_keyboard";
-const FOOTER_CONTROLLER_ID: &str = "__quick_menu_footer_controller";
+const KEYBOARD_HINT: &str =
+    "Type to search  ·  Up/Down select  ·  Enter toggle  ·  Left/Right change  ·  Esc close";
+const CONTROLLER_HINT: &str =
+    "D-pad select  ·  A toggle  ·  Left/Right change  ·  L1+R1 or B/Start close";
 const ROW_HEIGHT: f32 = 30.0;
 const HEADER_HEIGHT: f32 = 24.0;
 const ROW_GAP: f32 = 2.0;
@@ -51,6 +53,7 @@ struct BuiltQuickMenu {
     root: UiHandle,
     panel: UiHandle,
     search: UiHandle,
+    footer: UiHandle,
     scroll: UiHandle,
     empty: Option<UiHandle>,
     rows: Vec<RowUi>,
@@ -100,6 +103,7 @@ pub(crate) struct QuickMenuUi {
     root: Option<UiHandle>,
     panel: Option<UiHandle>,
     search: Option<UiHandle>,
+    footer: Option<UiHandle>,
     scroll: Option<UiHandle>,
     empty: Option<UiHandle>,
     rows: Vec<RowUi>,
@@ -116,6 +120,7 @@ pub(crate) struct QuickMenuUi {
     last_selected: usize,
     last_query: String,
     saved_cursor_grab: Option<bool>,
+    gamepad_hint: bool,
 }
 
 /// Creates the quick-menu state resource if needed.
@@ -308,33 +313,12 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         });
 
     let footer = UiDocumentNode::new(FOOTER_ID)
-        .layout(
-            UiLayout::column()
-                .width_full()
-                .height(34.0)
-                .gap(2.0)
-                .shrink(0.0),
-        )
-        .child(
-            UiDocumentNode::new(FOOTER_KEYBOARD_ID)
-                .layout(UiLayout::row().width_full().height(15.0).shrink(0.0))
-                .text(
-                    "Type to search  ·  Up/Down select  ·  Enter toggle  ·  Left/Right change  ·  Esc close",
-                )
-                .style(UiStyle {
-                    text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
-                    ..Default::default()
-                }),
-        )
-        .child(
-            UiDocumentNode::new(FOOTER_CONTROLLER_ID)
-                .layout(UiLayout::row().width_full().height(15.0).shrink(0.0))
-                .text("L1+R1 toggle  ·  D-pad select  ·  A toggle  ·  B/Start close")
-                .style(UiStyle {
-                    text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
-                    ..Default::default()
-                }),
-        );
+        .layout(UiLayout::row().width_full().height(18.0).shrink(0.0))
+        .text(KEYBOARD_HINT)
+        .style(UiStyle {
+            text: Some(text_style(11.0, UiColor::token("text_muted"), 400)),
+            ..Default::default()
+        });
 
     let mut scroll_layout = UiLayout::column()
         .width_full()
@@ -424,6 +408,7 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         .next()?;
     let panel = UiHandle::find(world, &UiId::from(PANEL_ID))?;
     let search = UiHandle::find(world, &UiId::from(SEARCH_ID))?;
+    let footer = UiHandle::find(world, &UiId::from(FOOTER_ID))?;
     let scroll = UiHandle::find(world, &UiId::from(SCROLL_ID))?;
     let empty = UiHandle::find(world, &UiId::from(EMPTY_ID));
 
@@ -445,6 +430,7 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
         root,
         panel,
         search,
+        footer,
         scroll,
         empty,
         rows,
@@ -473,6 +459,7 @@ fn ensure_built(world: &mut World, ui: &mut QuickMenuUi) -> bool {
     ui.built = false;
     ui.panel = None;
     ui.search = None;
+    ui.footer = None;
     ui.scroll = None;
     ui.empty = None;
     ui.rows.clear();
@@ -488,6 +475,7 @@ fn ensure_built(world: &mut World, ui: &mut QuickMenuUi) -> bool {
     ui.root = Some(built.root);
     ui.panel = Some(built.panel);
     ui.search = Some(built.search);
+    ui.footer = Some(built.footer);
     ui.scroll = Some(built.scroll);
     ui.empty = built.empty;
     ui.rows = built.rows;
@@ -796,8 +784,31 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
     ui.previous_east = gamepad.east;
     ui.previous_start = gamepad.start;
 
+    let gamepad_active = chord
+        || gamepad.dpad_up
+        || gamepad.dpad_down
+        || gamepad.dpad_left
+        || gamepad.dpad_right
+        || gamepad.south
+        || gamepad.east
+        || gamepad.north
+        || gamepad.west
+        || gamepad.start
+        || gamepad.left_stick[0].abs() > STICK_THRESHOLD
+        || gamepad.left_stick[1].abs() > STICK_THRESHOLD;
+    if gamepad_active {
+        ui.gamepad_hint = true;
+    } else if !input.keys_pressed.is_empty()
+        || !input.text.is_empty()
+        || input.wheel != UiPoint::ZERO
+        || input.pointer_delta != UiPoint::ZERO
+        || input.primary_pressed
+    {
+        ui.gamepad_hint = false;
+    }
+
     let mut wheel_y = 0.0_f32;
-    if state.open && !just_opened {
+    if state.open {
         let modifiers = input.modifiers;
         let mut query_changed = false;
         for key in input.keys_pressed.clone() {
@@ -839,25 +850,29 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
             .clamp(0.0, 0.1);
 
         let up = input.key_pressed(UiKey::ArrowUp)
-            || ui.up.pulse(
-                gamepad.dpad_up || gamepad.left_stick[1] > STICK_THRESHOLD,
-                dt,
-            );
+            || (!just_opened
+                && ui.up.pulse(
+                    gamepad.dpad_up || gamepad.left_stick[1] > STICK_THRESHOLD,
+                    dt,
+                ));
         let down = input.key_pressed(UiKey::ArrowDown)
-            || ui.down.pulse(
-                gamepad.dpad_down || gamepad.left_stick[1] < -STICK_THRESHOLD,
-                dt,
-            );
+            || (!just_opened
+                && ui.down.pulse(
+                    gamepad.dpad_down || gamepad.left_stick[1] < -STICK_THRESHOLD,
+                    dt,
+                ));
         let left = input.key_pressed(UiKey::ArrowLeft)
-            || ui.left.pulse(
-                gamepad.dpad_left || gamepad.left_stick[0] < -STICK_THRESHOLD,
-                dt,
-            );
+            || (!just_opened
+                && ui.left.pulse(
+                    gamepad.dpad_left || gamepad.left_stick[0] < -STICK_THRESHOLD,
+                    dt,
+                ));
         let right = input.key_pressed(UiKey::ArrowRight)
-            || ui.right.pulse(
-                gamepad.dpad_right || gamepad.left_stick[0] > STICK_THRESHOLD,
-                dt,
-            );
+            || (!just_opened
+                && ui.right.pulse(
+                    gamepad.dpad_right || gamepad.left_stick[0] > STICK_THRESHOLD,
+                    dt,
+                ));
         if up && !indices.is_empty() {
             state.selected = state.selected.saturating_sub(1);
         }
@@ -878,7 +893,7 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
             indices = current_indices(world, &state.query);
         }
 
-        let activate = input.key_pressed(UiKey::Enter) || south_edge;
+        let activate = input.key_pressed(UiKey::Enter) || (!just_opened && south_edge);
         if activate && !indices.is_empty() {
             apply_setting(
                 world,
@@ -889,7 +904,7 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
             indices = current_indices(world, &state.query);
         }
 
-        if input.key_pressed(UiKey::Escape) || east_edge || start_edge {
+        if input.key_pressed(UiKey::Escape) || (!just_opened && (east_edge || start_edge)) {
             state.close();
             restore_cursor_from_menu(world, &mut ui);
         }
@@ -897,28 +912,32 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
         if state.open {
             // Mouse hover/click rows. Outside clicks are intentionally ignored;
             // the menu stays open until its toggle key, Escape, or a pad close
-            // button is pressed.
-            let moved = input.pointer_delta.x != 0.0 || input.pointer_delta.y != 0.0;
-            if moved || input.primary_pressed {
-                for (visible_pos, &setting_index) in indices.iter().enumerate() {
-                    let Some(row) = ui
-                        .rows
-                        .iter()
-                        .find(|row| row.setting_index == setting_index)
-                    else {
-                        continue;
-                    };
-                    if row_rect(world, &row.handle).is_some_and(|rect| rect.contains(input.pointer))
-                    {
-                        if moved {
-                            state.selected = visible_pos;
+            // button is pressed. Skip pointer edges on the opening frame so a
+            // click used to open the menu cannot also activate a row.
+            if !just_opened {
+                let moved = input.pointer_delta.x != 0.0 || input.pointer_delta.y != 0.0;
+                if moved || input.primary_pressed {
+                    for (visible_pos, &setting_index) in indices.iter().enumerate() {
+                        let Some(row) = ui
+                            .rows
+                            .iter()
+                            .find(|row| row.setting_index == setting_index)
+                        else {
+                            continue;
+                        };
+                        if row_rect(world, &row.handle)
+                            .is_some_and(|rect| rect.contains(input.pointer))
+                        {
+                            if moved {
+                                state.selected = visible_pos;
+                            }
+                            if input.primary_pressed {
+                                state.selected = visible_pos;
+                                let change = row_click_change(world, row, input.pointer);
+                                apply_setting(world, &indices, state.selected, change);
+                            }
+                            break;
                         }
-                        if input.primary_pressed {
-                            state.selected = visible_pos;
-                            let change = row_click_change(world, row, input.pointer);
-                            apply_setting(world, &indices, state.selected, change);
-                        }
-                        break;
                     }
                 }
             }
@@ -1008,34 +1027,39 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
         };
         set_text(search, world, &text);
     }
+    if let Some(footer) = ui.footer.as_ref() {
+        set_text(
+            footer,
+            world,
+            if ui.gamepad_hint {
+                CONTROLLER_HINT
+            } else {
+                KEYBOARD_HINT
+            },
+        );
+    }
 
-    // Keep the selected row visible; mouse wheel scrolls the same list.
+    // Keep the selected row visible without recentering every hover; mouse
+    // wheel scrolling moves the same list independently.
     let selection_changed = ui.last_selected != state.selected
         || ui.last_query != state.query
         || ui.last_open != state.open;
     if state.open {
-        let viewport_height = ui
-            .scroll
-            .as_ref()
-            .and_then(|handle| handle.scroll(world))
+        let current_scroll = ui.scroll.as_ref().and_then(|handle| handle.scroll(world));
+        let viewport_height = current_scroll
             .map(|scroll| scroll.viewport_size.height)
             .filter(|height| *height > 1.0)
             .unwrap_or((PANEL_MAX_HEIGHT - 160.0).max(1.0));
+        let offset = current_scroll.map(|scroll| scroll.offset.y).unwrap_or(0.0);
         let max_offset = (content_y - viewport_height).max(0.0);
-        let target = if selection_changed {
-            (selected_y - viewport_height * 0.5 + ROW_HEIGHT * 0.5).clamp(0.0, max_offset)
-        } else if wheel_y != 0.0 {
-            ui.scroll
-                .as_ref()
-                .and_then(|handle| handle.scroll(world))
-                .map(|scroll| (scroll.offset.y + wheel_y).clamp(0.0, max_offset))
-                .unwrap_or(0.0)
+        let target = if wheel_y != 0.0 {
+            (offset + wheel_y).clamp(0.0, max_offset)
+        } else if selection_changed && selected_y < offset {
+            selected_y.clamp(0.0, max_offset)
+        } else if selection_changed && selected_y + ROW_HEIGHT > offset + viewport_height {
+            (selected_y + ROW_HEIGHT - viewport_height).clamp(0.0, max_offset)
         } else {
-            ui.scroll
-                .as_ref()
-                .and_then(|handle| handle.scroll(world))
-                .map(|scroll| scroll.offset.y.clamp(0.0, max_offset))
-                .unwrap_or(0.0)
+            offset.clamp(0.0, max_offset)
         };
         if let Some(scroll_handle) = ui.scroll.as_ref()
             && let Some(mut scroll) = scroll_handle.scroll(world)
@@ -1242,6 +1266,31 @@ mod tests {
                     .map(|widget| widget.spec.clone())
             })
             .unwrap_or_else(|| panic!("{id} is a widget"))
+    }
+
+    fn text_of(world: &World, id: &str) -> String {
+        let handle =
+            UiHandle::find(world, &UiId::from(id)).unwrap_or_else(|| panic!("{id} exists"));
+        world
+            .get_component_store::<UiText>()
+            .and_then(|store| {
+                store
+                    .get_component(handle.entity.index)
+                    .map(|text| text.value.clone())
+            })
+            .unwrap_or_else(|| panic!("{id} has text"))
+    }
+
+    #[test]
+    fn first_typed_key_on_the_opening_frame_is_not_swallowed() {
+        let mut world = world();
+        let mut input = UiInputState::default();
+        press(&mut input, UiKey::Backquote);
+        press(&mut input, UiKey::Character('m'));
+        assert!(update(&mut world, &mut input));
+        let state = world.get_resource::<QuickMenuState>().unwrap();
+        assert!(state.open);
+        assert_eq!(state.query, "m");
     }
 
     #[test]
@@ -1547,7 +1596,7 @@ mod tests {
         assert!((panel.y + panel.height * 0.5 - 540.0).abs() < 0.5);
         assert_eq!((panel.width, panel.height), (620.0, 520.0));
 
-        let footer = rect(&world, FOOTER_KEYBOARD_ID);
+        let footer = rect(&world, FOOTER_ID);
         assert!(footer.x >= panel.x && footer.x + footer.width <= panel.x + panel.width);
         assert!(footer.y >= panel.y && footer.y + footer.height <= panel.y + panel.height);
 
@@ -1578,8 +1627,48 @@ mod tests {
         assert!(panel.width <= 640.0 && panel.height <= 480.0);
         assert!((panel.x + panel.width * 0.5 - 320.0).abs() < 0.5);
         assert!((panel.y + panel.height * 0.5 - 240.0).abs() < 0.5);
-        let footer = rect(&world, FOOTER_KEYBOARD_ID);
+        let footer = rect(&world, FOOTER_ID);
         assert!(footer.y + footer.height <= panel.y + panel.height);
+    }
+
+    #[test]
+    fn hovering_visible_rows_does_not_scroll_but_gamepad_hint_updates() {
+        let mut world = world();
+        add_extra_settings(&mut world, 28);
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1280, 720)));
+        world.insert_resource(WindowScaleFactor(1.0));
+        let mut input = UiInputState::default();
+        open_menu(&mut world, &mut input);
+        layout(&mut world);
+        assert_eq!(text_of(&world, FOOTER_ID), KEYBOARD_HINT);
+
+        let row = rect(&world, "__quick_menu_row_8");
+        input.pointer = UiPoint::new(row.x + 20.0, row.y + row.height * 0.5);
+        input.pointer_delta = UiPoint::new(1.0, 0.0);
+        update(&mut world, &mut input);
+        input.end_frame();
+        let scroll = UiHandle::find(&world, &UiId::from(SCROLL_ID))
+            .unwrap()
+            .scroll(&world)
+            .unwrap();
+        assert_eq!(scroll.offset.y, 0.0);
+        assert_eq!(world.get_resource::<QuickMenuState>().unwrap().selected, 8);
+
+        let mut gamepad = UiGamepadInput {
+            dpad_down: true,
+            ..Default::default()
+        };
+        world.insert_resource(gamepad);
+        update(&mut world, &mut input);
+        assert_eq!(text_of(&world, FOOTER_ID), CONTROLLER_HINT);
+        input.end_frame();
+        update(&mut world, &mut input);
+        gamepad.dpad_down = false;
+        world.insert_resource(gamepad);
+
+        press(&mut input, UiKey::Character('m'));
+        update(&mut world, &mut input);
+        assert_eq!(text_of(&world, FOOTER_ID), KEYBOARD_HINT);
     }
 
     #[test]

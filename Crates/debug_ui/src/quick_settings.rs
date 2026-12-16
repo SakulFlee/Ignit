@@ -167,6 +167,9 @@ pub(crate) fn register(world: &mut World) {
                         2 => BoundsMode::Boxes,
                         _ => BoundsMode::Both,
                     };
+                    if selected != 0 {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -181,6 +184,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.frustum = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -195,6 +201,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.lights = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -209,6 +218,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.wireframe = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -223,6 +235,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.grid_axes = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -237,6 +252,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.shadow_frusta = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -251,6 +269,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.selection = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -265,6 +286,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.bones = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -279,6 +303,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut state) = world.get_resource_mut::<DebugToggleState>() {
                     state.settings.weights = on;
+                    if on {
+                        state.settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -316,6 +343,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings3D>() {
                     settings.colliders = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -330,6 +360,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings3D>() {
                     settings.axes = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -344,6 +377,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings3D>() {
                     settings.contacts = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -358,6 +394,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings3D>() {
                     settings.sensors = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -395,6 +434,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings2D>() {
                     settings.colliders = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -409,6 +451,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings2D>() {
                     settings.axes = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -423,6 +468,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings2D>() {
                     settings.contacts = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -437,6 +485,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<PhysicsDebugSettings2D>() {
                     settings.sensors = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -468,6 +519,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<AudioDebugSettings>() {
                     settings.listener = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -482,6 +536,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<AudioDebugSettings>() {
                     settings.emitters = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -496,6 +553,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<AudioDebugSettings>() {
                     settings.distances = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -510,6 +570,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<AudioDebugSettings>() {
                     settings.zones = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -539,6 +602,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>() {
                     settings.batches = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -553,6 +619,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>() {
                     settings.clips = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -567,6 +636,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>() {
                     settings.focus = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -581,6 +653,9 @@ pub(crate) fn register(world: &mut World) {
             |world, on| {
                 if let Some(mut settings) = world.get_resource_mut::<UiDebugSettings>() {
                     settings.text_quads = on;
+                    if on {
+                        settings.enabled = true;
+                    }
                 }
             }
         ),
@@ -768,6 +843,71 @@ mod tests {
         );
         apply(&mut world, "ui_debug.batches", QuickSettingChange::Activate);
         assert!(world.get_resource::<UiDebugSettings>().unwrap().batches);
+    }
+
+    #[test]
+    fn enabling_a_category_also_enables_its_master_overlay() {
+        let mut world = test_world();
+        apply(
+            &mut world,
+            "debug_render.bounds",
+            QuickSettingChange::Set(1),
+        );
+        {
+            let debug = world.get_resource::<DebugToggleState>().unwrap();
+            assert_eq!(debug.settings.bounds, BoundsMode::Spheres);
+            assert!(debug.settings.enabled);
+        }
+        apply(
+            &mut world,
+            "debug_render.enabled",
+            QuickSettingChange::Activate,
+        );
+        assert!(
+            !world
+                .get_resource::<DebugToggleState>()
+                .unwrap()
+                .settings
+                .enabled
+        );
+        apply(
+            &mut world,
+            "debug_render.wireframe",
+            QuickSettingChange::Activate,
+        );
+        assert!(
+            world
+                .get_resource::<DebugToggleState>()
+                .unwrap()
+                .settings
+                .enabled
+        );
+
+        apply(&mut world, "physics3d.axes", QuickSettingChange::Activate);
+        {
+            let physics = world.get_resource::<PhysicsDebugSettings3D>().unwrap();
+            assert!(physics.axes && physics.enabled);
+        }
+        apply(&mut world, "physics2d.axes", QuickSettingChange::Activate);
+        {
+            let physics = world.get_resource::<PhysicsDebugSettings2D>().unwrap();
+            assert!(physics.axes && physics.enabled);
+        }
+
+        if let Some(mut audio) = world.get_resource_mut::<AudioDebugSettings>() {
+            audio.listener = false;
+        }
+        apply(&mut world, "audio.listener", QuickSettingChange::Activate);
+        {
+            let audio = world.get_resource::<AudioDebugSettings>().unwrap();
+            assert!(audio.listener && audio.enabled);
+        }
+
+        apply(&mut world, "ui_debug.batches", QuickSettingChange::Activate);
+        {
+            let ui = world.get_resource::<UiDebugSettings>().unwrap();
+            assert!(ui.batches && ui.enabled);
+        }
     }
 
     #[test]

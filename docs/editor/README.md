@@ -135,8 +135,12 @@ gamepad input so gameplay and editor shortcuts do not fire through it.
   boolean or advances a choice; `Left`/`Right` changes a choice.
 - Mouse hover selects a row, clicking a row toggles it or selects the clicked
   radio option, and the wheel scrolls the list. Clicking outside the panel does
-  not close the menu.
-- `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it.
+  not close the menu. Selection follows the visible edge with minimal scrolling
+  instead of recentering on every hover.
+- `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it. The footer
+  shows a short keyboard or controller hint based on the last input used.
+- Enabling a category setting (for example model bounds or physics colliders)
+  automatically enables that overlay's master switch.
 
 The panel centres in the current window and shrinks to fit smaller windows.
 Boolean rows use the normal toggle switch; choice rows use a horizontal radio
