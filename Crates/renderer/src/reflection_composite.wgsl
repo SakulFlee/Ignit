@@ -25,6 +25,7 @@ struct ReflectionParams {
 @group(0) @binding(0) var raw_reflection: texture_2d<f32>;
 @group(0) @binding(1) var scene_color_texture: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> params: ReflectionParams;
+@group(0) @binding(3) var deferred_scene_color_texture: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -48,8 +49,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let max_pixel = size - vec2<i32>(1);
     let pixel = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), max_pixel);
     let color = textureLoad(scene_color_texture, pixel, 0);
+    let deferred_color = textureLoad(deferred_scene_color_texture, pixel, 0);
     let reflection = textureLoad(raw_reflection, pixel, 0);
 
+    // Forward opaque, transparent, and billboard draws happen after deferred
+    // lighting and overwrite scene color without updating the G-buffer. If the
+    // final pixel differs from the deferred snapshot, it is not a deferred
+    // reflector and must keep its own lighting without the reflection delta.
+    let unchanged = all(abs(color.rgb - deferred_color.rgb) <= vec3<f32>(1.0e-6));
+    let delta = select(vec3<f32>(0.0), reflection.rgb, unchanged);
+
     // The trace stores premultiplied delta in RGB and coverage in alpha.
-    return vec4<f32>(max(color.rgb + reflection.rgb, vec3<f32>(0.0)), 1.0);
+    return vec4<f32>(max(color.rgb + delta, vec3<f32>(0.0)), 1.0);
 }

@@ -57,6 +57,11 @@ While SSR is active it adds these targets:
   reflection delta. Forward opaque and transparent draw into the base scene
   color before the trace reads it; bloom, TAA, the tonemap, and the scene-color
   debug view read the composite target instead.
+- `DeferredSceneColor`: full-resolution snapshot of scene color taken
+  immediately after deferred lighting. The composite compares the final scene
+  color against this snapshot and skips the reflection delta on pixels changed
+  by forward opaque, transparent, or billboard draws, so those surfaces never
+  receive a deferred reflector's reflection even when they do not write depth.
 - `ReflectionProbe`: a persistent 512² six-face scene cube map rendered from the
   active camera position, plus a seven-level box-filtered mip chain. It captures
   sky, opaque models, and transparent geometry; the trace samples it whenever a
@@ -95,13 +100,21 @@ or scene color.
 
 The reflection probe is captured from the active camera position before the
 trace. Its six faces are rendered with proper (non-mirrored) 90° cameras into
-a layered `texture_2d_array` target, then downsampled into mip levels. The trace
-maps a world reflection direction into the same face orientation and derives
-its mip level from the screen-space derivative of that direction rather than
-from the piecewise face UVs, so face seams and highly curved mirrors stay
-smooth instead of aliasing or blurring into spikes. Because the probe renders
-forward sky and model passes, it also includes blended transparency and rooms
-that are off-screen behind the viewer.
+a layered `texture_2d_array` target, then downsampled into mip levels. Each
+face is frustum-culled and compacted independently so a face only draws models
+inside its 90° cone. The trace maps a world reflection direction into the same
+face orientation and derives its mip level from the screen-space derivative of
+that direction rather than from the piecewise face UVs, so face seams and
+highly curved mirrors stay smooth instead of aliasing or blurring into spikes.
+Because the probe renders forward sky and model passes, it also includes
+blended transparency and rooms that are off-screen behind the viewer.
+
+Probe captures are adaptive. A camera position or projection change recaptures
+every frame; a stationary camera recaptures every other frame when scene
+instance data, lights, or environment state change, and every fourth frame for
+an otherwise static scene to pick up skinned animation and dynamic sky updates.
+Camera rotation alone reuses the capture because the six cube faces depend only
+on the capture position.
 
 When a trace ray hits on-screen geometry, the full-resolution screen-space
 sample wins. When it leaves the view or points behind the camera, the probe
@@ -202,7 +215,10 @@ When reflections are enabled, the renderer:
 2. Renders the sky and every opaque model from each mirrored camera into that
    plane's layer of `PlanarReflection`. The CPU instance cull set belongs to the
    main camera, so these passes draw all instances; otherwise off-screen
-   reflected geometry would still be missing.
+   reflected geometry would still be missing. Built-in PBR and billboard
+   materials discard fragments behind the reflector plane through a per-plane
+   world clip plane, so geometry behind the mirror cannot occlude the reflection
+   even when the mirrored camera moves behind it.
 3. The trace checks each active plane. Pixels whose world position is within
    that plane's `plane_tolerance` and whose normal faces the same way as the
    plane sample that plane's mirrored layer instead of marching.
@@ -225,8 +241,9 @@ roughness, metallic, Fresnel, and occlusion behave exactly like the SSR path.
 Deferred lighting removes `planar_weight` of the IBL specular and the trace adds
 the same weight of the planar radiance, giving `(1 - w) · IBL + w · planar`.
 Matte surfaces stay on their environment reflection because the roughness fade
-weight is zero. Positional-light planar glare is rendered for the primary plane
-(layer 0) only.
+weight is zero. Positional-light planar glare is rendered into a matching
+half-resolution layer for every active plane while that plane's depth buffer is
+current.
 
 ## Algorithm
 
@@ -242,7 +259,7 @@ weight is zero. Positional-light planar glare is rendered for the primary plane
    with a matching normal, sample that plane's mirrored layer and emit the same
    `(delta, coverage)` result. Otherwise continue with the screen-space path.
 4. March one mirror ray in world space. Step length starts at roughly 2 % of
-   the starting view depth and grows by 1.12 per step, up to 48 steps.
+   the starting view depth and grows by 1.06 per step, up to 64 steps.
 5. Sample the depth buffer at each projected point and linearize it. A ray
    counts as a hit when it enters the surface thickness shell; a front-to-back
    crossing is bisected so a coarse step cannot miss it. Depth discontinuities
@@ -298,17 +315,20 @@ scene color and adds the reflection delta 1:1.
 - **Four planar planes**: `PlanarReflectionSettings` supports up to four
   reflector planes (the primary plane plus `extra_planes`). Use the
   screen-space trace for any other reflective surfaces.
-- **No plane clipping**: the mirror passes do not clip geometry behind a
-  reflector plane, so the scene should stay in front of each reflector. The
-  reflector itself must be single-sided with its visible side facing the
+- **Plane clipping**: built-in PBR and billboard materials discard fragments
+  behind each reflector plane via the world clip plane. Custom forward shaders
+  that do not read the `clip_plane` world binding may still render behind a
+  plane; keep such geometry in front of the reflector or add the clip check.
+  The reflector itself must be single-sided with its visible side facing the
   reflective side; otherwise the mirrored camera sees it and it occludes the
   reflection.
 - **Planar and probe cost**: each planar plane renders every model a second time
-  at full render resolution into its own HDR layer and the primary plane adds a
-  half-resolution planar glare target when light glare is on. The probe
-  additionally renders six 512² faces plus its mip chain every frame while
-  reflections are enabled. Reflections remain opt-in for that reason and are
-  disabled at startup on mobile in the example.
+  at full render resolution into its own HDR layer and adds a half-resolution
+  planar glare layer when light glare is on. The probe additionally renders six
+  frustum-culled 512² faces plus its mip chain; a moving camera recaptures every
+  frame, while a stationary camera refreshes at half or quarter rate depending
+  on scene changes. Reflections remain opt-in for that reason and are disabled
+  at startup on mobile in the example.
 - **Deferred only**: disabling deferred rendering disables reflections.
 - **Deferred reflectors only**: forward-only materials and blended transparency
   are sampled by reflection rays, but do not receive SSR themselves. The

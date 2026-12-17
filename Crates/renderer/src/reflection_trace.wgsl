@@ -51,7 +51,7 @@ struct ReflectionParams {
 @group(1) @binding(6) var planar_texture: texture_2d_array<f32>;
 @group(1) @binding(7) var environment_specular_texture: texture_2d<f32>;
 @group(1) @binding(8) var glare_texture: texture_2d<f32>;
-@group(1) @binding(9) var planar_glare_texture: texture_2d<f32>;
+@group(1) @binding(9) var planar_glare_texture: texture_2d_array<f32>;
 @group(1) @binding(10) var reflection_probe_texture: texture_2d_array<f32>;
 @group(1) @binding(11) var reflection_probe_sampler: sampler;
 
@@ -148,14 +148,14 @@ fn sample_glare(uv: vec2<f32>) -> vec3<f32> {
     );
 }
 
-/// Samples the glare target rendered from the mirrored planar camera. The
+/// Samples the glare target rendered from one mirrored planar camera. The
 /// planar view uses the same horizontal flip as `planar_texture`.
-fn sample_planar_glare(pixel: vec2<i32>) -> vec3<f32> {
+fn sample_planar_glare(pixel: vec2<i32>, layer: u32) -> vec3<f32> {
     let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) / params.full_size;
-    return sample_glare_texture(vec2<f32>(1.0 - uv.x, uv.y));
+    return sample_planar_glare_texture(vec2<f32>(1.0 - uv.x, uv.y), layer);
 }
 
-fn sample_glare_texture(uv: vec2<f32>) -> vec3<f32> {
+fn sample_planar_glare_texture(uv: vec2<f32>, layer: u32) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(planar_glare_texture));
     let coordinate = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(size)
         - vec2<f32>(0.5);
@@ -165,21 +165,25 @@ fn sample_glare_texture(uv: vec2<f32>) -> vec3<f32> {
     let c00 = textureLoad(
         planar_glare_texture,
         clamp(base, vec2<i32>(0), max_pixel),
+        i32(layer),
         0,
     ).rgb;
     let c10 = textureLoad(
         planar_glare_texture,
         clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_pixel),
+        i32(layer),
         0,
     ).rgb;
     let c01 = textureLoad(
         planar_glare_texture,
         clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_pixel),
+        i32(layer),
         0,
     ).rgb;
     let c11 = textureLoad(
         planar_glare_texture,
         clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_pixel),
+        i32(layer),
         0,
     ).rgb;
     return mix(
@@ -423,8 +427,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             );
             if (planar_weight > 0.0) {
                 pbr.ibl_specular = load_planar(pixel, plane_index);
-                if (params.planar_glare_enabled > 0u && plane_index == 0u) {
-                    pbr.ibl_specular = pbr.ibl_specular + sample_planar_glare(pixel);
+                if (params.planar_glare_enabled > 0u) {
+                    pbr.ibl_specular = pbr.ibl_specular + sample_planar_glare(pixel, plane_index);
                 }
                 let reflected_specular = calculate_specular_ibl(pbr);
                 // Deferred lighting already removed `planar_weight` of the IBL
@@ -481,7 +485,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             // but a later geometry hit always wins.
             last_sky_uv = ray.uv;
             has_sky = true;
-            step_length = step_length * 1.12;
+            step_length = step_length * 1.06;
             continue;
         }
         if (ray.hit && (previous_in_front || approaching_viewer)) {
@@ -525,7 +529,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             // surface as an occluder.
         }
 
-        step_length = step_length * 1.12;
+        step_length = step_length * 1.06;
     }
 
     if (!hit.hit && has_sky) {

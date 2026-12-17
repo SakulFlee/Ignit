@@ -15,6 +15,7 @@
 @group(0) @binding(11) var point_shadow_maps: texture_depth_cube_array;
 @group(0) @binding(12) var point_shadow_sampler: sampler_comparison;
 @group(0) @binding(13) var<uniform> light_count: u32;
+@group(0) @binding(18) var<uniform> clip_plane: vec4<f32>;
 
 @group(1) @binding(0) var normal_texture: texture_2d<f32>;
 @group(1) @binding(1) var normal_sampler: sampler;

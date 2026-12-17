@@ -9,12 +9,16 @@ struct TextParams {
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
+@group(0) @binding(18) var<uniform> clip_plane: vec4<f32>;
 @group(1) @binding(0) var font_atlas: texture_2d<f32>;
 @group(1) @binding(1) var font_sampler: sampler;
 @group(1) @binding(2) var<uniform> text_params: TextParams;
 
 @fragment
 fn entrypoint_fragment(in: FragmentData) -> @location(0) vec4<f32> {
+    if (dot(clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0) {
+        discard;
+    }
     // Background vertices use UVs above 1.5.
     if (in.uv.x > 1.5) {
         return text_params.background_color;
