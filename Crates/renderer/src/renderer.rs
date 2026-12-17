@@ -2123,9 +2123,9 @@ impl Renderer {
             .map(|face| self.probe_world_bind_group(scene, face, &probe, device))
             .collect();
         if let Some(culls) = self.probe_cull.as_mut() {
-            for face in 0..6 {
+            for (face, cull) in culls.iter_mut().enumerate() {
                 let frustum = probe.frustum(face);
-                cull_probe_face(&mut culls[face], models, &frustum, position, queue);
+                cull_probe_face(cull, models, &frustum, position, queue);
             }
         }
         for face in 0..6 {
