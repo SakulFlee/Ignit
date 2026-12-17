@@ -19,6 +19,7 @@ use crate::style::{UiResolvedStyle, UiStyle, UiText, UiTextStyle, UiThemes};
 /// `ignit_ui_text` implements this. The core ships a deterministic fallback so
 /// headless construction and tests do not need a font stack.
 pub trait UiTextMeasure {
+    /// Measures shaped text and returns its logical size.
     fn measure(&mut self, text: &str, style: &UiTextStyle, max_width: Option<f32>) -> UiSize;
 
     /// Maps a point inside a text run to a byte cursor index.
@@ -114,6 +115,7 @@ pub trait UiTextMeasure {
 }
 
 #[derive(Default)]
+/// Deterministic character-width fallback used when no text engine is installed.
 pub struct UiFallbackTextMeasure;
 
 impl UiTextMeasure for UiFallbackTextMeasure {
@@ -166,6 +168,7 @@ fn clip_to_parent(bounds: UiRect, parent: Option<UiRect>) -> UiRect {
     }
 }
 
+/// Thread-affine Taffy layout bridge that writes `UiComputed` components.
 pub struct UiLayoutEngine {
     taffy: TaffyTree<LayoutNode>,
     node_ids: HashMap<Entity, NodeId>,
@@ -200,10 +203,12 @@ impl Default for UiLayoutEngine {
 }
 
 impl UiLayoutEngine {
+    /// Periodic full-reconcile interval in frames.
     pub fn periodic_interval(&self) -> u64 {
         self.periodic_interval
     }
 
+    /// Sets the periodic full-reconcile interval, clamped to at least one frame.
     pub fn set_periodic_interval(&mut self, frames: u64) {
         self.periodic_interval = frames.max(1);
     }
@@ -752,22 +757,28 @@ impl Default for UiLayoutState {
 }
 
 impl UiLayoutState {
+    /// Locks the layout engine mutex and runs `f` with exclusive access.
     pub fn with<R>(&self, f: impl FnOnce(&mut UiLayoutEngine) -> R) -> R {
         let mut engine = self.engine.lock().expect("ui layout mutex poisoned");
         f(&mut engine)
     }
 
+    /// Computes layout for `world` if dirty, using `measure` for text sizes.
     pub fn compute(&self, world: &mut World, measure: &mut dyn UiTextMeasure) -> bool {
         self.with(|engine| engine.compute(world, measure))
     }
 
+    /// Whether the next layout pass has work to do.
     pub fn needs_layout(&self, world: &World) -> bool {
         self.with(|engine| engine.needs_layout(world))
     }
 }
 
+/// Reconciliation bookkeeping resource for incremental and periodic full updates.
 pub struct UiReconcileState {
+    /// Frames elapsed since the last full reconcile.
     pub frames_since_full: u64,
+    /// Interval in frames between periodic full reconciles.
     pub periodic_full_interval: u64,
 }
 

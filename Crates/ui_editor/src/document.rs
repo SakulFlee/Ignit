@@ -36,6 +36,23 @@ pub struct UiEditorDocument {
 }
 
 impl UiEditorDocument {
+    /// Wraps an existing [`UiDocument`] in an editor document.
+    ///
+    /// The initial selection is empty, the document is clean, and validation
+    /// diagnostics are recorded immediately.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_ui::{UI_DOCUMENT_VERSION, UiDocument, UiDocumentNode};
+    /// use ignit_ui_editor::UiEditorDocument;
+    ///
+    /// let document = UiEditorDocument::new(UiDocument {
+    ///     version: UI_DOCUMENT_VERSION,
+    ///     roots: vec![UiDocumentNode::new("screen")],
+    /// });
+    /// assert_eq!(document.document().roots[0].id.as_str(), "screen");
+    /// ```
     pub fn new(document: UiDocument) -> Self {
         let mut diagnostics = Vec::new();
         if let Err(error) = document.validate() {
@@ -52,15 +69,38 @@ impl UiEditorDocument {
         }
     }
 
+    /// Parses a document source string in the given serialization `format`.
+    ///
+    /// Returns a formatted error message when the source cannot be parsed.
     pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
         let document = UiDocument::from_source(source, format)?;
         Ok(Self::new(document))
     }
 
+    /// Parses a canonical RON document source string.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_ui::{UI_DOCUMENT_VERSION, UiDocument, UiDocumentNode};
+    /// use ignit_ui_editor::UiEditorDocument;
+    ///
+    /// let original = UiEditorDocument::new(UiDocument {
+    ///     version: UI_DOCUMENT_VERSION,
+    ///     roots: vec![UiDocumentNode::new("screen")],
+    /// });
+    /// let source = original.to_ron().unwrap();
+    /// let document = UiEditorDocument::from_ron(&source).unwrap();
+    /// assert_eq!(document.document().roots[0].id.as_str(), "screen");
+    /// ```
     pub fn from_ron(source: &str) -> Result<Self, String> {
         Self::from_source(source, DocumentFormat::Ron)
     }
 
+    /// Loads a UI document from a filesystem path or the asset file manager.
+    ///
+    /// The serialization format is selected from the path extension. The
+    /// loaded path becomes the document's path and title.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         let source = fs::read_to_string(path).or_else(|_| {
@@ -74,18 +114,26 @@ impl UiEditorDocument {
         Ok(document)
     }
 
+    /// Borrows the underlying [`UiDocument`].
     pub fn document(&self) -> &UiDocument {
         &self.document
     }
 
+    /// Mutably borrows the underlying [`UiDocument`].
+    ///
+    /// Callers that modify the tree directly should use
+    /// [`ignit_editor::EditorDocument`] commands or snapshot restoration when
+    /// dirty tracking and diagnostics are required.
     pub fn document_mut(&mut self) -> &mut UiDocument {
         &mut self.document
     }
 
+    /// Filesystem or asset path the document was loaded from or saved to.
     pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
     }
 
+    /// Sets the document path and derives its title from the file name.
     pub fn set_path(&mut self, path: impl Into<String>) {
         let path = path.into();
         let title = Path::new(&path)
@@ -96,19 +144,55 @@ impl UiEditorDocument {
         self.title = title;
     }
 
+    /// Serializes the document to a string in the given `format`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_serialization::DocumentFormat;
+    /// use ignit_ui::{UI_DOCUMENT_VERSION, UiDocument, UiDocumentNode};
+    /// use ignit_ui_editor::UiEditorDocument;
+    ///
+    /// let document = UiEditorDocument::new(UiDocument {
+    ///     version: UI_DOCUMENT_VERSION,
+    ///     roots: vec![UiDocumentNode::new("screen")],
+    /// });
+    /// let json = document.to_source(DocumentFormat::Json).unwrap();
+    /// assert!(json.contains("\"screen\""));
+    /// ```
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
         self.document.to_source(format)
     }
 
+    /// Serializes the document to its canonical RON representation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_editor::EditorDocument;
+    /// use ignit_ui::{UI_DOCUMENT_VERSION, UiDocument, UiDocumentNode};
+    /// use ignit_ui_editor::UiEditorDocument;
+    ///
+    /// let document = UiEditorDocument::new(UiDocument {
+    ///     version: UI_DOCUMENT_VERSION,
+    ///     roots: vec![UiDocumentNode::new("screen")],
+    /// });
+    /// let ron = document.to_ron().unwrap();
+    /// let round_trip = UiEditorDocument::from_ron(&ron).unwrap();
+    /// assert_eq!(round_trip.outliner().len(), 1);
+    /// ```
     pub fn to_ron(&self) -> Result<String, String> {
         self.to_source(DocumentFormat::Ron)
     }
 
+    /// Finds the currently selected document node, if the selection is valid.
     pub fn selected_node(&self) -> Option<&UiDocumentNode> {
         let id = self.selection.primary()?;
         find_node(&self.document.roots, id)
     }
 
+    /// Mutably finds the currently selected document node, if the selection is
+    /// valid.
     pub fn selected_node_mut(&mut self) -> Option<&mut UiDocumentNode> {
         let id = self.selection.primary()?.to_string();
         find_node_mut(&mut self.document.roots, &id)

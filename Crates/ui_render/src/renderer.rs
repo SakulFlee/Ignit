@@ -27,36 +27,98 @@ use wgpu::{
     VertexState, VertexStepMode,
 };
 
+/// A single vertex of a rasterized UI quad.
+///
+/// Six vertices form one quad. The GPU layout matches the `VertexIn` structure
+/// of the UI shader and is described by the render pipeline's vertex buffer
+/// layout.
+///
+/// ```
+/// use ignit_ui_render::UiVertex;
+///
+/// let vertex = UiVertex {
+///     position: [32.0, 16.0],
+///     color: [0.9, 0.9, 0.9, 1.0],
+///     uv: [0.0, 0.0],
+///     params: [4.0, 0.0, 64.0, 32.0],
+///     aux: [0.0, 0.0],
+/// };
+/// assert_eq!(std::mem::size_of_val(&vertex), 56);
+/// ```
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct UiVertex {
+    /// Screen-space position in physical pixels; the vertex shader converts it
+    /// to normalized device coordinates using the target size.
     pub position: [f32; 2],
+    /// Straight-alpha RGBA color used as the base tint for the fragment.
     pub color: [f32; 4],
+    /// Normalized texture coordinates for the quad corners.
     pub uv: [f32; 2],
+    /// Shape parameters: `[radius, mode, width, height]`.
+    ///
+    /// `radius` is the corner radius in pixels, `width` and `height` are the
+    /// quad size used to evaluate the rounded-rectangle distance field, and
+    /// `mode` selects the fragment path: `0` filled rounded rectangle, `1`
+    /// glyph atlas coverage, `2` textured image, `3` rounded border, and `4`
+    /// blurred shadow.
     pub params: [f32; 4],
+    /// Mode-specific extras: `aux[0]` is the border width for mode `3` or the
+    /// blur radius for mode `4`.
     pub aux: [f32; 2],
 }
 
+/// Identifies the texture bound for a [`UiBatch`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UiTextureRef {
+    /// The internal 1x1 white texture used by procedural shape modes and as the
+    /// fallback for unresolved image names.
     White,
+    /// A page of the glyph coverage atlas, indexed by page number.
     Atlas(usize),
+    /// A registered image texture, referenced by the id returned from
+    /// [`UiRenderer::register_texture`].
     Image(u64),
 }
 
+/// A contiguous range of vertices drawn with one texture, shader mode, and
+/// scissor rectangle.
+///
+/// Consecutive quads are merged into the same batch while their mode, texture,
+/// and clip rectangle match.
 #[derive(Clone, Copy, Debug)]
 pub struct UiBatch {
+    /// Index of the first vertex in the frame's vertex buffer.
     pub start: u32,
+    /// Number of vertices in the batch (a multiple of six).
     pub count: u32,
+    /// Scissor rectangle in physical pixels, clamped to the target bounds when
+    /// the batch is recorded.
     pub clip: UiRect,
+    /// Fragment shader shape mode: `0` rounded rectangle, `1` glyph atlas
+    /// coverage, `2` textured image, `3` rounded border, or `4` blurred shadow.
     pub mode: u32,
+    /// Texture binding used for the batch.
     pub texture: UiTextureRef,
 }
 
+/// Counters describing the most recent UI render.
+///
+/// ```
+/// use ignit_ui_render::UiRenderStats;
+///
+/// let stats = UiRenderStats::default();
+/// assert_eq!(stats.vertices, 0);
+/// assert_eq!(stats.batches, 0);
+/// assert_eq!(stats.atlas_pages, 0);
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct UiRenderStats {
+    /// Total number of vertices generated for the frame.
     pub vertices: usize,
+    /// Total number of batches generated for the frame.
     pub batches: usize,
+    /// Number of glyph atlas pages reported by the last atlas upload.
     pub atlas_pages: usize,
 }
 
@@ -145,6 +207,22 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Batched wgpu renderer for a single UI draw list.
+///
+/// The renderer owns the UI shader pipeline, a growable vertex buffer, the
+/// screen-size uniform, the white texture, registered image bind groups, and
+/// the glyph atlas page textures. Pair it with [`UiLayerRenderer`] to plug it
+/// into the application's overlay layers, or call [`UiRenderer::render`]
+/// directly when recording into a custom target.
+///
+/// ```no_run
+/// use ignit_ui_render::UiRenderer;
+/// use wgpu::TextureFormat;
+///
+/// fn create_renderer(device: &wgpu::Device, queue: &wgpu::Queue) -> UiRenderer {
+///     UiRenderer::new(device, queue, TextureFormat::Bgra8UnormSrgb)
+/// }
+/// ```
 pub struct UiRenderer {
     pipeline: RenderPipeline,
     screen_buffer: Buffer,
@@ -160,15 +238,28 @@ pub struct UiRenderer {
     next_image: u64,
     vertex_buffer: Buffer,
     vertex_capacity: u64,
+    /// Statistics from the most recent render and atlas upload.
     pub stats: UiRenderStats,
+    /// Per-root screen-space offsets applied on top of the root view scale.
+    ///
+    /// Keys are the root UI entities found by walking [`UiNode`] parents. Use
+    /// [`UiRenderer::set_root_offset`] to populate this map.
     pub root_offsets: HashMap<Entity, UiPoint>,
 }
 
 impl UiRenderer {
+    /// Creates a renderer with the default 1024-by-1024 glyph atlas page size.
+    ///
+    /// `format` must match the color target that [`UiRenderer::render`] draws
+    /// into. The queue is used to initialize the internal white texture.
     pub fn new(device: &Device, queue: &Queue, format: TextureFormat) -> Self {
         Self::new_with_atlas_size(device, queue, format, 1024)
     }
 
+    /// Creates a renderer with an explicit glyph atlas page size.
+    ///
+    /// Pass the page size reported by the glyph atlas source (typically
+    /// [`TextEngine`]'s atlas) so uploaded pages fit the allocated textures.
     pub fn new_with_atlas_size(
         device: &Device,
         queue: &Queue,
@@ -400,6 +491,24 @@ impl UiRenderer {
         }
     }
 
+    /// Registers a named texture view for use by image draw commands.
+    ///
+    /// Returns a numeric id that is unique within this renderer. Draw commands
+    /// refer to the texture by `name`; if the name is not registered (or has
+    /// been unregistered) the image quad falls back to the white texture. The
+    /// view is sampled linearly by the shader.
+    ///
+    /// ```no_run
+    /// use ignit_ui_render::UiRenderer;
+    ///
+    /// fn register(
+    ///     renderer: &mut UiRenderer,
+    ///     device: &wgpu::Device,
+    ///     view: wgpu::TextureView,
+    /// ) -> u64 {
+    ///     renderer.register_texture(device, "panel-texture", view)
+    /// }
+    /// ```
     pub fn register_texture(
         &mut self,
         device: &Device,
@@ -420,15 +529,44 @@ impl UiRenderer {
         id
     }
 
+    /// Removes a previously registered image texture.
+    ///
+    /// The name mapping and bind group for `id` are dropped. Any later image
+    /// draw command that used the removed name falls back to the white texture.
     pub fn unregister_texture(&mut self, id: u64) {
         self.image_bind_groups.remove(&id);
         self.image_names.retain(|_, candidate| *candidate != id);
     }
 
+    /// Sets a screen-space offset for every draw command belonging to a UI
+    /// root entity.
+    ///
+    /// The offset is applied after the root [`UiView`] scale, matching the
+    /// transform used for the tree's geometry.
     pub fn set_root_offset(&mut self, root: Entity, offset: UiPoint) {
         self.root_offsets.insert(root, offset);
     }
 
+    /// Uploads dirty glyph atlas pages to the renderer's page textures.
+    ///
+    /// Only pages reported by [`GlyphAtlas::take_dirty_pages`] are copied to
+    /// the GPU. New pages allocate an R8 texture and bind group on demand, and
+    /// [`UiRenderStats::atlas_pages`] is refreshed from the atlas. Call this
+    /// before [`UiRenderer::render`] so text quads reference up-to-date pages.
+    ///
+    /// ```no_run
+    /// use ignit_ui_render::UiRenderer;
+    /// use ignit_ui_text::GlyphAtlas;
+    ///
+    /// fn upload(
+    ///     renderer: &mut UiRenderer,
+    ///     device: &wgpu::Device,
+    ///     queue: &wgpu::Queue,
+    ///     atlas: &mut GlyphAtlas,
+    /// ) {
+    ///     renderer.upload_atlas(device, queue, atlas);
+    /// }
+    /// ```
     pub fn upload_atlas(&mut self, device: &Device, queue: &Queue, atlas: &mut GlyphAtlas) {
         let pages = atlas.take_dirty_pages();
         for page_index in pages {
@@ -475,6 +613,17 @@ impl UiRenderer {
         self.stats.atlas_pages = atlas.page_count();
     }
 
+    /// Records the batched UI pass into `encoder` for `target`.
+    ///
+    /// The method gathers vertices and batches from `draw`, shaping text with
+    /// `text` and reading UI root transforms and debug settings from `world`.
+    /// It writes the screen-size uniform and vertex data, then records a single
+    /// render pass that loads the existing target contents, binds textures, and
+    /// applies a scissor rectangle per batch. `screen` is the target size in
+    /// physical pixels and must match the positions' coordinate space.
+    ///
+    /// Nothing is recorded when no vertices are produced. The renderer submits
+    /// no commands itself; the caller owns the encoder and its submission.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -955,8 +1104,35 @@ impl UiRenderer {
     }
 }
 
+/// A [`LayerRenderer`] that draws the retained UI as an overlay at
+/// `RenderLayer::UI`.
+///
+/// The layer shares an [`Arc`]-wrapped [`TextEngine`] between the UI update
+/// system and the renderer. On each frame it begins text shaping, uploads any
+/// dirty glyph atlas pages, and records the UI pass into a command buffer that
+/// is returned through `OverlaySubmission::MainSubmit`. It also tracks the
+/// reserved scene-viewport and render-stage debug atlas ECS resources, keeping
+/// their textures registered with the inner [`UiRenderer`] whenever the
+/// published view or revision changes.
+///
+/// ```no_run
+/// use std::sync::{Arc, Mutex};
+/// use ignit_ui_render::UiLayerRenderer;
+/// use ignit_ui_text::TextEngine;
+/// use wgpu::TextureFormat;
+///
+/// fn create_layer(
+///     device: &wgpu::Device,
+///     queue: &wgpu::Queue,
+///     text: Arc<Mutex<TextEngine>>,
+/// ) -> UiLayerRenderer {
+///     UiLayerRenderer::new(device, queue, TextureFormat::Bgra8UnormSrgb, text)
+/// }
+/// ```
 pub struct UiLayerRenderer {
+    /// The inner batched quad renderer.
     pub renderer: UiRenderer,
+    /// Shared text engine used for shaping, glyph layout, and the glyph atlas.
     pub text: Arc<Mutex<TextEngine>>,
     scene_texture: Option<u64>,
     scene_revision: u64,
@@ -965,6 +1141,10 @@ pub struct UiLayerRenderer {
 }
 
 impl UiLayerRenderer {
+    /// Creates a UI layer renderer targeting `format` with a shared text engine.
+    ///
+    /// The glyph atlas page size is read from `text` and passed to the inner
+    /// [`UiRenderer`] so atlas uploads match the renderer's page textures.
     pub fn new(
         device: &Device,
         queue: &Queue,

@@ -15,6 +15,16 @@ pub struct SystemClipboard {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl SystemClipboard {
+    /// Opens the desktop system clipboard.
+    ///
+    /// Opening may fail on headless systems; in that case the clipboard keeps
+    /// working as a no-op.
+    ///
+    /// ```no_run
+    /// use ignit_ui_text::SystemClipboard;
+    ///
+    /// let clipboard = SystemClipboard::new();
+    /// ```
     pub fn new() -> Self {
         Self {
             inner: arboard::Clipboard::new().ok(),
@@ -53,6 +63,7 @@ pub struct SystemClipboard {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl SystemClipboard {
+    /// Creates the process-local mobile clipboard fallback.
     pub fn new() -> Self {
         Self::default()
     }
@@ -69,17 +80,47 @@ impl UiClipboard for SystemClipboard {
     }
 }
 
+/// Display-independent state for editing a single- or multi-line text buffer.
+///
+/// `cursor` and `anchor` are UTF-8 byte offsets into [`text`](Self::text). A
+/// selection exists whenever the two differ, with `anchor` marking the fixed
+/// end and `cursor` the moving end. All movement and deletion operations
+/// preserve character boundaries.
+///
+/// ```
+/// use ignit_ui_text::TextEditState;
+///
+/// let mut edit = TextEditState::new("hello");
+/// edit.backspace();
+/// edit.insert_text("!");
+/// assert_eq!(edit.text, "hell!");
+///
+/// edit.home(false);
+/// edit.move_right(true);
+/// edit.move_right(true);
+/// assert_eq!(edit.selected_text(), "he");
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct TextEditState {
+    /// Current text buffer.
     pub text: String,
+    /// Cursor position as a byte offset into [`text`](Self::text).
     pub cursor: usize,
+    /// Selection anchor as a byte offset into [`text`](Self::text). Equal to
+    /// `cursor` when nothing is selected.
     pub anchor: usize,
+    /// Horizontal scroll offset in shaped-text units, reset when the text is
+    /// replaced.
     pub scroll_x: f32,
+    /// Whether the field accepts multi-line content and uses a wider caret.
     pub multiline: bool,
+    /// Maximum content width in logical pixels, or `0.0` when unconstrained.
     pub max_width: f32,
 }
 
 impl TextEditState {
+    /// Creates edit state for `text` with the cursor and anchor at the end and
+    /// any horizontal scroll cleared.
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();
         let cursor = text.len();
@@ -93,6 +134,8 @@ impl TextEditState {
         }
     }
 
+    /// Replaces the buffer, moves the cursor and anchor to the end, and resets
+    /// horizontal scrolling.
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
         self.cursor = self.text.len();
@@ -100,17 +143,23 @@ impl TextEditState {
         self.scroll_x = 0.0;
     }
 
+    /// Returns the selected byte range as `(start, end)` with `start <= end`,
+    /// or `None` when the selection is empty.
     pub fn selection_range(&self) -> Option<(usize, usize)> {
         (self.cursor != self.anchor)
             .then_some((self.cursor.min(self.anchor), self.cursor.max(self.anchor)))
     }
 
+    /// Returns the currently selected text, or an empty string without a
+    /// selection.
     pub fn selected_text(&self) -> &str {
         self.selection_range()
             .map(|(start, end)| &self.text[start..end])
             .unwrap_or("")
     }
 
+    /// Replaces any selection with `value` at the cursor and leaves the cursor
+    /// and anchor after the inserted text.
     pub fn insert_text(&mut self, value: &str) {
         self.delete_selection();
         self.text.insert_str(self.cursor, value);
@@ -118,12 +167,16 @@ impl TextEditState {
         self.anchor = self.cursor;
     }
 
+    /// Inserts typed text through [`insert_text`](Self::insert_text), ignoring
+    /// empty input.
     pub fn apply_text_input(&mut self, value: &str) {
         if !value.is_empty() {
             self.insert_text(value);
         }
     }
 
+    /// Deletes the selection if there is one, otherwise removes the character
+    /// immediately before the cursor.
     pub fn backspace(&mut self) {
         if self.selection_range().is_some() {
             self.delete_selection();
@@ -138,6 +191,8 @@ impl TextEditState {
         self.anchor = start;
     }
 
+    /// Deletes the selection if there is one, otherwise removes the character
+    /// immediately after the cursor.
     pub fn delete(&mut self) {
         if self.selection_range().is_some() {
             self.delete_selection();
@@ -151,6 +206,8 @@ impl TextEditState {
         self.anchor = self.cursor;
     }
 
+    /// Removes the selected range and collapses the cursor and anchor at its
+    /// start. Does nothing when there is no selection.
     pub fn delete_selection(&mut self) {
         if let Some((start, end)) = self.selection_range() {
             self.text.replace_range(start..end, "");
@@ -159,16 +216,24 @@ impl TextEditState {
         }
     }
 
+    /// Moves the cursor one character to the left. When `select` is `true` the
+    /// anchor stays fixed so the selection grows or shrinks; otherwise the
+    /// selection collapses.
     pub fn move_left(&mut self, select: bool) {
         let next = self.prev_boundary(self.cursor);
         self.move_to(next, select);
     }
 
+    /// Moves the cursor one character to the right. When `select` is `true` the
+    /// anchor stays fixed so the selection grows or shrinks; otherwise the
+    /// selection collapses.
     pub fn move_right(&mut self, select: bool) {
         let next = self.next_boundary(self.cursor);
         self.move_to(next, select);
     }
 
+    /// Moves the cursor to the start of the previous word, skipping whitespace
+    /// first. Selection behavior matches [`move_left`](Self::move_left).
     pub fn move_word_left(&mut self, select: bool) {
         let mut index = self.cursor;
         while index > 0 {
@@ -189,6 +254,8 @@ impl TextEditState {
         self.move_to(index, select);
     }
 
+    /// Moves the cursor past the next word, skipping whitespace first.
+    /// Selection behavior matches [`move_right`](Self::move_right).
     pub fn move_word_right(&mut self, select: bool) {
         let mut index = self.cursor;
         while index < self.text.len() {
@@ -209,6 +276,8 @@ impl TextEditState {
         self.move_to(index, select);
     }
 
+    /// Moves the cursor to the start of the current line. When `select` is
+    /// `true` the selection extends to that position.
     pub fn home(&mut self, select: bool) {
         let start = self.text[..self.cursor]
             .rfind('\n')
@@ -216,6 +285,8 @@ impl TextEditState {
         self.move_to(start, select);
     }
 
+    /// Moves the cursor to the end of the current line. When `select` is `true`
+    /// the selection extends to that position.
     pub fn end(&mut self, select: bool) {
         let end = self.text[self.cursor..]
             .find('\n')
@@ -223,17 +294,34 @@ impl TextEditState {
         self.move_to(end, select);
     }
 
+    /// Selects the entire buffer, placing the anchor at the start and the
+    /// cursor at the end.
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.cursor = self.text.len();
     }
 
+    /// Writes the selected text to `clipboard`. Does nothing when there is no
+    /// selection.
+    ///
+    /// ```
+    /// use ignit_ui::UiMemoryClipboard;
+    /// use ignit_ui_text::{TextEditState, UiClipboard};
+    ///
+    /// let mut clipboard = UiMemoryClipboard::default();
+    /// let mut edit = TextEditState::new("copy me");
+    /// edit.select_all();
+    /// edit.copy(&mut clipboard);
+    /// assert_eq!(clipboard.get_text().as_deref(), Some("copy me"));
+    /// ```
     pub fn copy(&mut self, clipboard: &mut dyn UiClipboard) {
         if let Some((start, end)) = self.selection_range() {
             clipboard.set_text(self.text[start..end].to_string());
         }
     }
 
+    /// Writes the selected text to `clipboard` and deletes the selection.
+    /// Does nothing when there is no selection.
     pub fn cut(&mut self, clipboard: &mut dyn UiClipboard) {
         if let Some((start, end)) = self.selection_range() {
             clipboard.set_text(self.text[start..end].to_string());
@@ -241,13 +329,29 @@ impl TextEditState {
         }
     }
 
+    /// Replaces any selection with the clipboard's current text. Does nothing
+    /// when the clipboard has no text.
     pub fn paste(&mut self, clipboard: &mut dyn UiClipboard) {
         if let Some(text) = clipboard.get_text() {
             self.insert_text(&text);
         }
     }
 
-    /// Returns `true` when Enter should submit the field.
+    /// Applies a keyboard event to the edit state.
+    ///
+    /// Returns `true` when Enter should submit the field; the caller decides
+    /// what submission means. Unhandled keys are ignored.
+    ///
+    /// ```
+    /// use ignit_ui::{UiKey, UiModifiers};
+    /// use ignit_ui_text::TextEditState;
+    ///
+    /// let mut edit = TextEditState::new("");
+    /// let modifiers = UiModifiers::default();
+    /// assert!(!edit.handle_key(UiKey::Character('a'), modifiers));
+    /// assert_eq!(edit.text, "a");
+    /// assert!(edit.handle_key(UiKey::Enter, modifiers));
+    /// ```
     pub fn handle_key(&mut self, key: UiKey, modifiers: UiModifiers) -> bool {
         let select = modifiers.shift;
         match key {
@@ -274,6 +378,8 @@ impl TextEditState {
         false
     }
 
+    /// Hit-tests the point `(x, y)` against `shaped` and moves the cursor
+    /// there, collapsing the selection.
     pub fn set_cursor_from_hit(
         &mut self,
         shaped: &ShapedText,
@@ -285,6 +391,10 @@ impl TextEditState {
         self.anchor = self.cursor;
     }
 
+    /// Returns the caret rectangle `[x, y, width, height]` in shaped-text
+    /// coordinates for this state's cursor, taking the line height and
+    /// [`multiline`](Self::multiline) width into account. Returns `None` only
+    /// when the cursor cannot be positioned.
     pub fn cursor_rect(
         &self,
         shaped: &ShapedText,

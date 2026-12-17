@@ -14,14 +14,17 @@ use serde::{Deserialize, Serialize};
 pub struct UiId(String);
 
 impl UiId {
+    /// Creates a stable UI identifier from a string.
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
     }
 
+    /// Borrows the identifier as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
+    /// Whether the identifier is empty.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

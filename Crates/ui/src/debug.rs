@@ -18,10 +18,16 @@ pub struct UiDebugSettings {
 /// Text-atlas and shaping statistics sampled after the last UI update.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UiTextStats {
+    /// Number of shaped-text cache hits.
     pub cache_hits: u64,
+    /// Number of shaped-text cache misses.
     pub cache_misses: u64,
+    /// Number of glyphs rasterized this update.
     pub rasterizations: u64,
+    /// Number of glyph atlas cache hits.
     pub atlas_hits: u64,
+    /// Number of allocated glyph atlas pages.
     pub atlas_pages: usize,
+    /// Number of glyphs evicted from the atlas.
     pub evictions: u64,
 }

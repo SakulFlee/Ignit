@@ -6,25 +6,45 @@ use ignit_ui::{
     UiWidgetSpec,
 };
 
+/// ID of the editor chrome root node.
 pub const ROOT: &str = "editor_root";
+/// ID of the editor toolbar/status strip.
 pub const TOPBAR: &str = "editor_topbar";
+/// ID of the dockable outliner panel window.
 pub const OUTLINER: &str = "editor_outliner";
+/// ID of the dockable themes panel window.
 pub const THEMES: &str = "editor_themes";
+/// ID of the dockable inspector panel window.
 pub const INSPECTOR: &str = "editor_inspector";
+/// ID of the dockable diagnostics panel window.
 pub const DIAGNOSTICS: &str = "editor_diagnostics";
+/// ID of the outliner panel body.
 pub const OUTLINER_BODY: &str = "editor_outliner_body";
+/// ID of the inspector panel body.
 pub const INSPECTOR_BODY: &str = "editor_inspector_body";
+/// ID of the themes panel body.
 pub const THEMES_BODY: &str = "editor_themes_body";
+/// ID of the diagnostics panel body.
 pub const DIAGNOSTICS_BODY: &str = "editor_diagnostics_body";
+/// ID of the list container rebuilt with outliner rows.
 pub const OUTLINER_LIST: &str = "editor_outliner_list";
+/// ID of the list container rebuilt with inspector property rows.
 pub const INSPECTOR_LIST: &str = "editor_inspector_list";
+/// ID of the list container rebuilt with theme controls.
 pub const THEMES_LIST: &str = "editor_themes_list";
+/// ID of the list container rebuilt with diagnostics entries.
 pub const DIAGNOSTICS_LIST: &str = "editor_diagnostics_list";
+/// ID of the overlay rectangle drawn around the selected preview node.
 pub const SELECTION_OUTLINE: &str = "editor_selection_outline";
+/// ID of the status label in the toolbar.
 pub const STATUS: &str = "editor_status";
+/// ID of the modal open-document dialog.
 pub const OPEN_DIALOG: &str = "editor_open_dialog";
+/// ID of the path text box in the open-document dialog.
 pub const OPEN_PATH_INPUT: &str = "editor_open_path";
+/// ID of the candidate list in the open-document dialog.
 pub const OPEN_LIST: &str = "editor_open_list";
+/// ID of the theme file path text box.
 pub const THEME_PATH_INPUT: &str = "editor_theme_path";
 
 /// Label + value row used by the inspector and theme editor.
@@ -75,6 +95,7 @@ fn label_to_id(id: &ignit_ui::UiId) -> String {
         .collect()
 }
 
+/// Builds a short uppercase-style section heading row for editor panels.
 pub fn section(title: impl Into<String>, id: impl Into<String>) -> UiDocumentNode {
     let id: String = id.into();
     UiDocumentNode::new(id)
@@ -99,6 +120,19 @@ pub fn section(title: impl Into<String>, id: impl Into<String>) -> UiDocumentNod
         }))
 }
 
+/// Builds a single-line focusable text box node.
+///
+/// `numeric` marks the box as numeric for on-screen keyboards, and `width` is
+/// the logical width before layout shrinking.
+///
+/// # Examples
+///
+/// ```
+/// use ignit_ui_editor::chrome::text_field;
+///
+/// let field = text_field("inspector_width", "320", true, 120.0);
+/// assert_eq!(field.id.as_str(), "inspector_width");
+/// ```
 pub fn text_field(
     id: impl Into<String>,
     value: impl Into<String>,
@@ -135,6 +169,7 @@ pub fn text_field(
         }))
 }
 
+/// Builds a focusable checkbox node with the given initial state and width.
 pub fn checkbox(id: impl Into<String>, value: bool, width: f32) -> UiDocumentNode {
     let id: String = id.into();
     UiDocumentNode::new(id)
@@ -144,6 +179,7 @@ pub fn checkbox(id: impl Into<String>, value: bool, width: f32) -> UiDocumentNod
         .style(UiStyle::default().class("panel"))
 }
 
+/// Builds a focusable closed dropdown node selecting `selected` by index.
 pub fn dropdown(
     id: impl Into<String>,
     options: Vec<String>,
@@ -167,6 +203,17 @@ pub fn dropdown(
         }))
 }
 
+/// Builds a focusable button node with a child label.
+///
+/// # Examples
+///
+/// ```
+/// use ignit_ui_editor::chrome::button;
+///
+/// let button = button("toolbar_save", "Save");
+/// assert_eq!(button.id.as_str(), "toolbar_save");
+/// assert_eq!(button.children.len(), 1);
+/// ```
 pub fn button(id: impl Into<String>, label: impl Into<String>) -> UiDocumentNode {
     let id = id.into();
     let label = label.into();
@@ -199,6 +246,11 @@ pub fn button(id: impl Into<String>, label: impl Into<String>) -> UiDocumentNode
         )
 }
 
+/// Builds an absolutely positioned floating window panel wrapping `body`.
+///
+/// `body_id` is used to derive the frame child ID (`{body_id}_frame`). The
+/// frame reserves space for the floating-window title bar and scrolls
+/// vertically around `body`.
 pub fn panel(
     id: &str,
     title: &str,
@@ -671,6 +723,19 @@ fn guide(id: impl Into<String>, x: f32, y: f32, width: f32, height: f32) -> UiDo
 /// Editor panels advertised to the shell.
 pub struct UiEditorPanels;
 impl UiEditorPanels {
+    /// Returns the panel descriptors registered with the shared editor shell.
+    ///
+    /// The outliner and themes occupy the left region, the inspector the right
+    /// region, and diagnostics the bottom region.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_ui_editor::UiEditorPanels;
+    ///
+    /// let panels = UiEditorPanels::descriptors();
+    /// assert_eq!(panels.len(), 4);
+    /// ```
     pub fn descriptors() -> Vec<ignit_editor::PanelDescriptor> {
         use ignit_editor::{PanelDescriptor, PanelRegion};
         vec![

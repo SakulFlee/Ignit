@@ -7,27 +7,38 @@ use crate::geometry::UiRect;
 use crate::node::{UiComputed, UiFocusable, UiInteraction, UiNode};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Direction used for spatial focus navigation.
 pub enum UiDirection {
     #[default]
+    /// Move focus left.
     Left,
+    /// Move focus right.
     Right,
+    /// Move focus up.
     Up,
+    /// Move focus down.
     Down,
 }
 
 #[derive(Clone, Debug, Default)]
+/// Resource holding current keyboard focus and modal scope.
 pub struct UiFocusState {
+    /// Currently focused entity, if any.
     pub focused: Option<Entity>,
+    /// Whether the focus ring should be drawn (keyboard navigation vs pointer).
     pub focus_visible: bool,
+    /// Modal root entity that restricts focus and input, if any.
     pub modal: Option<Entity>,
 }
 
 impl UiFocusState {
+    /// Whether `entity` is the currently focused entity.
     pub fn is_focused(&self, entity: Entity) -> bool {
         self.focused == Some(entity)
     }
 }
 
+/// Moves focus to `entity`, emits blur/focus events, and respects the modal scope.
 pub fn focus_entity(world: &mut World, entity: Entity) {
     if let Some(modal) = world
         .get_resource::<UiFocusState>()
@@ -67,6 +78,7 @@ pub fn focus_entity(world: &mut World, entity: Entity) {
     }
 }
 
+/// Clears focus and emits a blur event for the previously focused node.
 pub fn blur(world: &mut World) {
     let previous = world
         .get_resource::<UiFocusState>()
@@ -89,6 +101,7 @@ pub fn blur(world: &mut World) {
     }
 }
 
+/// Returns focusable entities in tab order: tab index, visual row, then column.
 pub fn tab_order(world: &World) -> Vec<Entity> {
     let Some(focusable) = world.get_component_store::<UiFocusable>() else {
         return Vec::new();
@@ -139,6 +152,7 @@ pub fn tab_order(world: &World) -> Vec<Entity> {
         .collect()
 }
 
+/// Moves focus to the next or previous focusable node in tab order.
 pub fn focus_next(world: &mut World, backwards: bool) {
     let order = tab_order(world);
     if order.is_empty() {
@@ -158,6 +172,7 @@ pub fn focus_next(world: &mut World, backwards: bool) {
     focus_entity(world, next);
 }
 
+/// Moves focus to the nearest focusable node in `direction`.
 pub fn focus_direction(world: &mut World, direction: UiDirection) {
     let current = world
         .get_resource::<UiFocusState>()
@@ -205,12 +220,14 @@ pub fn focus_direction(world: &mut World, direction: UiDirection) {
     }
 }
 
+/// Sets the active modal root that restricts focus and input.
 pub fn set_modal(world: &mut World, root: Option<Entity>) {
     if let Some(mut state) = world.get_resource_mut::<UiFocusState>() {
         state.modal = root;
     }
 }
 
+/// Returns the active modal root, if any.
 pub fn modal_root(world: &World) -> Option<Entity> {
     world
         .get_resource::<UiFocusState>()
