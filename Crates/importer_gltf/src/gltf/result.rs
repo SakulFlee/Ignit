@@ -23,22 +23,40 @@ pub struct ImportedCollider3D {
     pub rotation: [f32; 4],
 }
 
+/// Everything produced by a glTF import, including partial failures.
+///
+/// The importer keeps going when individual targets fail, collecting
+/// [`Self::errors`] alongside whatever succeeded in the descriptor vectors. A
+/// caller can therefore spawn the valid results and report the errors, or
+/// reject the whole import when `errors` is non-empty.
 #[derive(Debug, Default)]
 pub struct GltfImportResult {
+    /// Imported model descriptors, including mesh data, materials, skins,
+    /// skeletons, and instance transforms.
     pub models: Vec<ModelDescriptor>,
+    /// Imported camera descriptors.
     pub cameras: Vec<CameraDescriptor>,
+    /// Imported punctual light descriptors.
     pub lights: Vec<LightDescriptor>,
+    /// Imported animation clips shared by reference.
     pub animations: Vec<Arc<AnimationClip>>,
     /// Opt-in colliders, filled by [`GltfImportResult::generate_colliders`].
     pub colliders: Vec<ImportedCollider3D>,
+    /// Non-fatal errors collected while importing individual objects.
+    ///
+    /// An empty vector means the import fully succeeded.
     pub errors: Vec<Box<dyn Error>>,
 }
 
 impl GltfImportResult {
+    /// Creates an empty result with no descriptors, colliders, or errors.
     pub fn empty() -> Self {
         Self::default()
     }
 
+    /// Moves every descriptor, collider, and error from `other` into `self`.
+    ///
+    /// Used to merge the results of multiple targeted imports into one result.
     pub fn extend(&mut self, other: Self) {
         self.models.extend(other.models);
         self.cameras.extend(other.cameras);

@@ -1,8 +1,21 @@
 //! # Resources Module (Re-export Shim)
 //!
 //! This crate re-exports all resource types from their new fine-grained
-//! crates. It exists purely for backward compatibility — new code should
-//! import directly from the specific crate.
+//! crates — animation, cameras, meshes, models, textures, shaders, lights,
+//! and world environments. It exists purely for backward compatibility with
+//! older code that imported resource types from `ignit_resources`.
+//!
+//! New code should import directly from the specific crate (for example
+//! `ignit_animation` or `ignit_world_environment`) rather than depending on
+//! this shim. The flat re-exports remain available while migrating:
+//!
+//! ```
+//! use ignit_resources::WorldEnvironmentDescriptor;
+//!
+//! let disabled = WorldEnvironmentDescriptor::None;
+//! assert_eq!(disabled, WorldEnvironmentDescriptor::None);
+//! ```
+#![warn(missing_docs)]
 
 // Flat re-exports for backward compatibility
 pub use ignit_animation::*;

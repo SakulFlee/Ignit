@@ -132,45 +132,90 @@ fn gltf_image_format(image: &image::DynamicImage) -> Option<gltf::image::Format>
     })
 }
 
-/// Used to load/import "things" from a glTF file.
-/// This should support most variants of glTF files but not necessarily everything.
+/// Synchronously imports glTF 2.0 documents into Ignit descriptors.
 ///
-/// Since most imports require labels to be used, make sure that your glTF file does include support
-/// for labels! Labels is an _optional feature_ in glTF files. Most applications export glTF files
-/// directly with the label without any modification being necessary, other apps might have a toggle.
+/// Supports most common glTF features: meshes and materials, cameras, lights
+/// via `KHR_lights_punctual`, skins and skeletons, animations, and glTF
+/// transforms. Since most targeted imports select objects by label, make sure
+/// your glTF file includes node labels; labels are an optional glTF feature, so
+/// some exporters require enabling them.
 ///
-/// # Known unsupported behaviors:
-/// - URL references to websites, e.g. to download an image, are not supported.
-///   Any resources are required to be local and accessible.
+/// External buffers and images are read through `ignit_file_manager` relative
+/// to the glTF file's directory; inline `data:` URIs and self-contained `.glb`
+/// blobs are decoded in memory.
+///
+/// For background imports that do not block the frame loop, use the queue in
+/// [`crate::Importer`] instead.
+///
+/// # Known unsupported behaviors
+///
+/// - URL references to websites (for example, downloading an image over HTTP)
+///   are not supported. All resources must be local and accessible through the
+///   file manager.
 #[derive(Debug)]
 pub struct GltfImporter;
 
 impl GltfImporter {
-    /// Starts the import of a glTF file given settings defined in [`GltfImportTask`].
-    ///
-    /// This function will return a [`GltfImportResult`] which is different from the classical
-    /// [`Result`] type Rust commonly uses.
-    /// The reason for this is that a glTF file can contain many different types of targets to import
-    /// such as Cameras, Meshes/Models, Materials, Lights, etc.
-    /// The normally used [`Result`] type would result in an import ending as soon as the first issue
-    /// is found. Using the [`GltfImportResult`] struct allows us to still try importing everything
-    /// else before failing. The user then can decide if the result is acceptable or not.
-    ///
-    /// Note that this **automatically handles instancing**.
-    /// If a given model/mesh (_glTF primitive mesh_) appears multiple times in the scene with the same
-    /// materials, it will be automatically instanced by the World system.
-    /// Each instance gets a unique transform that preserves the original positioning.
     /// Like [`Self::import`], but also derives AABB colliders for every
     /// imported model instance.
     ///
     /// This is the opt-in path for physics-enabled imports. The normal
     /// [`Self::import`] leaves [`GltfImportResult::colliders`] empty.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
+    ///
+    /// let result = GltfImporter::import_with_physics(GltfImportTask {
+    ///     file: "Models/Crate.glb".into(),
+    ///     import: GltfImport::WholeFile,
+    /// });
+    /// for collider in &result.colliders {
+    ///     println!("{} at {:?}", collider.label, collider.position);
+    /// }
+    /// ```
     pub fn import_with_physics(import_task: GltfImportTask) -> GltfImportResult {
         let mut result = Self::import(import_task);
         result.generate_colliders();
         result
     }
 
+    /// Starts the import of a glTF file given settings defined in [`GltfImportTask`].
+    ///
+    /// This function returns a [`GltfImportResult`] rather than Rust's usual
+    /// [`Result`] type. A glTF file can contain many kinds of targets — cameras,
+    /// meshes/models, materials, lights, animations, and so on — and stopping at
+    /// the first failure would discard everything else. Instead the importer
+    /// collects non-fatal failures in [`GltfImportResult::errors`] while still
+    /// importing the rest. The caller decides whether the result is acceptable.
+    ///
+    /// Note that this **automatically handles instancing**. If a given
+    /// model/mesh (glTF primitive mesh) appears multiple times in the scene
+    /// with the same materials, it is automatically instanced by the World
+    /// system. Each instance gets a unique transform that preserves the
+    /// original positioning.
+    ///
+    /// Assets are resolved through the process-wide
+    /// `ignit_file_manager::FileManager`; use [`Self::import_with_file_manager`]
+    /// to supply a custom asset root.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
+    ///
+    /// let result = GltfImporter::import(GltfImportTask {
+    ///     file: "Models/Scene.glb".into(),
+    ///     import: GltfImport::WholeFile,
+    /// });
+    /// println!(
+    ///     "{} models, {} cameras, {} errors",
+    ///     result.models.len(),
+    ///     result.cameras.len(),
+    ///     result.errors.len(),
+    /// );
+    /// ```
     pub fn import(import_task: GltfImportTask) -> GltfImportResult {
         let file_manager = match FileManager::global() {
             Ok(fm) => fm,

@@ -2,21 +2,28 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Stable identifier of a registered editable panel.
 pub type PanelId = String;
 
 /// Where a panel is docked by default. The shell only records intent; the
 /// editor application turns these regions into a dock layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PanelRegion {
+    /// Left-hand dock column.
     #[default]
     Left,
+    /// Right-hand dock column.
     Right,
+    /// Bottom dock row.
     Bottom,
+    /// Central work area.
     Center,
+    /// Free-floating window outside the dock layout.
     Floating,
 }
 
 impl PanelRegion {
+    /// Returns the human-readable region name.
     pub fn label(self) -> &'static str {
         match self {
             Self::Left => "Left",
@@ -29,18 +36,27 @@ impl PanelRegion {
 }
 
 /// Describes a panel. Rendering is implemented by the editor application.
+///
+/// Descriptors carry only metadata: identity, title, default region, ordering,
+/// visibility, and an optional owning plugin or document kind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PanelDescriptor {
+    /// Unique panel identifier.
     pub id: PanelId,
+    /// Human-readable panel title.
     pub title: String,
+    /// Default dock region for the panel.
     pub region: PanelRegion,
+    /// Sort order within a region; lower values appear first.
     pub order: i32,
+    /// Whether the panel is currently visible.
     pub visible: bool,
     /// Optional plugin/document kind this panel belongs to. `None` is global.
     pub owner: Option<String>,
 }
 
 impl PanelDescriptor {
+    /// Creates a visible, globally owned panel with order `0`.
     pub fn new(id: impl Into<PanelId>, title: impl Into<String>, region: PanelRegion) -> Self {
         Self {
             id: id.into(),
@@ -52,16 +68,20 @@ impl PanelDescriptor {
         }
     }
 
+    /// Sets the panel's sort order, returning the updated descriptor.
     pub fn order(mut self, order: i32) -> Self {
         self.order = order;
         self
     }
 
+    /// Sets the panel's owning plugin or document kind, returning the updated
+    /// descriptor.
     pub fn owner(mut self, owner: impl Into<String>) -> Self {
         self.owner = Some(owner.into());
         self
     }
 
+    /// Sets the panel's visibility, returning the updated descriptor.
     pub fn visible(mut self, visible: bool) -> Self {
         self.visible = visible;
         self
@@ -69,12 +89,37 @@ impl PanelDescriptor {
 }
 
 /// Ordered collection of panel descriptors.
+///
+/// Registration is keyed by panel ID; registering an ID that already exists
+/// replaces the stored descriptor. The collection stays sorted by `order` and
+/// then by `title`.
+///
+/// # Example
+///
+/// ```
+/// use ignit_editor::{PanelDescriptor, PanelRegion, PanelRegistry};
+///
+/// let mut registry = PanelRegistry::new();
+/// registry.register(PanelDescriptor::new(
+///     "outliner",
+///     "Outliner",
+///     PanelRegion::Left,
+/// ));
+/// registry.register(
+///     PanelDescriptor::new("inspector", "Inspector", PanelRegion::Right).order(10),
+/// );
+/// assert_eq!(registry.len(), 2);
+/// assert!(registry.contains("outliner"));
+/// assert!(!registry.toggle("outliner"));
+/// assert_eq!(registry.visible().count(), 1);
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PanelRegistry {
     panels: Vec<PanelDescriptor>,
 }
 
 impl PanelRegistry {
+    /// Creates an empty panel registry.
     pub fn new() -> Self {
         Self::default()
     }
@@ -90,37 +135,47 @@ impl PanelRegistry {
             .sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
     }
 
+    /// Removes and returns the panel with the given ID, if registered.
     pub fn remove(&mut self, id: &str) -> Option<PanelDescriptor> {
         let index = self.panels.iter().position(|panel| panel.id == id)?;
         Some(self.panels.remove(index))
     }
 
+    /// Returns the descriptor with the given ID, if registered.
     pub fn get(&self, id: &str) -> Option<&PanelDescriptor> {
         self.panels.iter().find(|panel| panel.id == id)
     }
 
+    /// Returns a mutable descriptor for the given ID, if registered.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut PanelDescriptor> {
         self.panels.iter_mut().find(|panel| panel.id == id)
     }
 
+    /// Returns `true` when a panel with the given ID is registered.
     pub fn contains(&self, id: &str) -> bool {
         self.get(id).is_some()
     }
 
+    /// Returns all registered panels in sorted order.
     pub fn panels(&self) -> &[PanelDescriptor] {
         &self.panels
     }
 
+    /// Iterates over registered panels assigned to `region`.
     pub fn panels_in(&self, region: PanelRegion) -> impl Iterator<Item = &PanelDescriptor> {
         self.panels
             .iter()
             .filter(move |panel| panel.region == region)
     }
 
+    /// Iterates over panels whose `visible` flag is set.
     pub fn visible(&self) -> impl Iterator<Item = &PanelDescriptor> {
         self.panels.iter().filter(|panel| panel.visible)
     }
 
+    /// Toggles a panel's visibility and returns its new visibility state.
+    ///
+    /// Returns `false` when no panel with the given ID is registered.
     pub fn toggle(&mut self, id: &str) -> bool {
         let Some(panel) = self.get_mut(id) else {
             return false;
@@ -129,10 +184,12 @@ impl PanelRegistry {
         panel.visible
     }
 
+    /// Returns the number of registered panels.
     pub fn len(&self) -> usize {
         self.panels.len()
     }
 
+    /// Returns `true` when no panels are registered.
     pub fn is_empty(&self) -> bool {
         self.panels.is_empty()
     }

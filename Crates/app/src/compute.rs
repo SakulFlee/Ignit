@@ -10,8 +10,11 @@ use wgpu::{CommandEncoder, Device, Queue};
 
 /// Recording context handed to a [`ComputeWorkload`].
 pub struct ComputeWorkloadContext<'a> {
+    /// Command encoder the workload records compute passes into.
     pub encoder: &'a mut CommandEncoder,
+    /// WGPU device used to create or bind resources.
     pub device: &'a Device,
+    /// WGPU queue used for immediate uploads when required.
     pub queue: &'a Queue,
     /// Read-only ECS access for resources such as animation state.
     pub ecs: &'a ignit_ecs::World,
@@ -40,6 +43,17 @@ pub trait ComputeWorkload: Send + Sync {
 pub struct ComputeWorkloads(Mutex<Vec<Arc<dyn ComputeWorkload>>>);
 
 impl ComputeWorkloads {
+    /// Creates an empty workload registry.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::ComputeWorkloads;
+    ///
+    /// let workloads = ComputeWorkloads::new();
+    /// assert!(workloads.is_empty());
+    /// assert_eq!(workloads.len(), 0);
+    /// ```
     pub fn new() -> Self {
         Self::default()
     }
@@ -63,6 +77,7 @@ impl ComputeWorkloads {
             .clone()
     }
 
+    /// Returns the number of registered workloads.
     pub fn len(&self) -> usize {
         self.0
             .lock()
@@ -70,6 +85,7 @@ impl ComputeWorkloads {
             .len()
     }
 
+    /// Returns `true` when no workloads are registered.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

@@ -1,3 +1,5 @@
+//! CPU view-frustum culling and instance compaction.
+
 use std::sync::Arc;
 
 use cgmath::Point3;

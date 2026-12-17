@@ -14,14 +14,17 @@ pub struct SkinData {
 }
 
 impl SkinData {
+    /// Creates per-vertex skinning data from joint indices and weights.
     pub fn new(joints: Vec<[u16; 4]>, weights: Vec<[f32; 4]>) -> Self {
         Self { joints, weights }
     }
 
+    /// Returns `true` when there are no per-vertex joint entries.
     pub fn is_empty(&self) -> bool {
         self.joints.is_empty()
     }
 
+    /// Returns the number of vertices that have both joint indices and weights.
     pub fn len(&self) -> usize {
         self.joints.len().min(self.weights.len())
     }

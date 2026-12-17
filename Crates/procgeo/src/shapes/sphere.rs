@@ -1,6 +1,12 @@
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ignit_mesh::{MeshDescriptor, Vertex};
 
+/// Generates a UV sphere centred at the origin.
+///
+/// `radius` is the sphere radius, `segments` is the longitude division count
+/// (minimum 3), and `rings` is the latitude division count (minimum 2). The
+/// poles are repeated per column so UV coordinates interpolate cleanly around
+/// the seam.
 pub fn uv_sphere(radius: f32, segments: u32, rings: u32) -> MeshDescriptor {
     let segs = segments.max(3);
     let rngs = rings.max(2);

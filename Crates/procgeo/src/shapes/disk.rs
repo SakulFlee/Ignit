@@ -1,6 +1,10 @@
 use cgmath::{Vector2, Vector3};
 use ignit_mesh::{MeshDescriptor, Vertex};
 
+/// Generates a flat disk lying in the XZ plane and centred at the origin.
+///
+/// The disk faces +Y, `radius` is its radius, and `segments` is the number of
+/// radial divisions (minimum 3). It is built as a triangle fan around the centre.
 pub fn disk(radius: f32, segments: u32) -> MeshDescriptor {
     let segs = segments.max(3);
 

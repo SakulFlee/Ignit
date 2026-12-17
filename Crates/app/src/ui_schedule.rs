@@ -7,8 +7,11 @@
 
 use ignit_ecs::World;
 
+/// A system that runs in the pre-game UI phase with full `&mut World` access.
 pub trait UiSystem: Send {
+    /// Human-readable system name used for diagnostics.
     fn name(&self) -> &str;
+    /// Runs one UI-phase step against the world.
     fn run(&mut self, world: &mut World);
 }
 
@@ -22,24 +25,45 @@ impl UiSystem for Box<dyn UiSystem> {
     }
 }
 
+/// Ordered collection of [`UiSystem`]s executed before the game schedule.
+///
+/// Unlike the parallel-batched game [`Schedule`](ignit_ecs::Schedule), UI
+/// systems run sequentially in registration order because each step observes
+/// mutations made by the previous one.
+///
+/// # Example
+///
+/// ```
+/// use ignit_app::{FunctionUiSystem, UiSchedule};
+/// use ignit_ecs::World;
+///
+/// let mut schedule = UiSchedule::new();
+/// schedule.add_system(Box::new(FunctionUiSystem::new("count", |_world| {})));
+/// schedule.run(&mut World::new());
+/// assert_eq!(schedule.system_count(), 1);
+/// ```
 #[derive(Default)]
 pub struct UiSchedule {
     systems: Vec<Box<dyn UiSystem>>,
 }
 
 impl UiSchedule {
+    /// Creates an empty UI schedule.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Appends a UI system to the end of the phase.
     pub fn add_system(&mut self, system: Box<dyn UiSystem>) {
         self.systems.push(system);
     }
 
+    /// Returns the number of registered UI systems.
     pub fn system_count(&self) -> usize {
         self.systems.len()
     }
 
+    /// Runs every registered UI system once, in registration order.
     pub fn run(&mut self, world: &mut World) {
         for system in &mut self.systems {
             system.run(world);
@@ -54,6 +78,21 @@ pub struct FunctionUiSystem {
 }
 
 impl FunctionUiSystem {
+    /// Creates a UI system from a name and closure.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::{FunctionUiSystem, UiSchedule, UiSystem};
+    /// use ignit_ecs::World;
+    ///
+    /// let mut schedule = UiSchedule::new();
+    /// schedule.add_system(Box::new(FunctionUiSystem::new("noop", |_world| {})));
+    /// let mut world = World::new();
+    /// schedule.run(&mut world);
+    /// let system: Box<dyn UiSystem> = Box::new(FunctionUiSystem::new("named", |_| {}));
+    /// assert_eq!(system.name(), "named");
+    /// ```
     pub fn new(name: &'static str, run: impl FnMut(&mut World) + Send + 'static) -> Self {
         Self {
             name,

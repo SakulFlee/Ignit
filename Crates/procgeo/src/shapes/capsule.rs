@@ -1,6 +1,12 @@
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ignit_mesh::{MeshDescriptor, Vertex};
 
+/// Generates a capsule aligned with the Y axis and centred at the origin.
+///
+/// `radius` is the hemisphere radius, `height` is the cylindrical section
+/// between the two hemisphere equators, `segments` is the radial resolution
+/// (minimum 3), and `rings` is the total vertical resolution split between the
+/// hemispheres and body (minimum 4).
 pub fn capsule(radius: f32, height: f32, segments: u32, rings: u32) -> MeshDescriptor {
     let segs = segments.max(3);
     let rngs = rings.max(4);

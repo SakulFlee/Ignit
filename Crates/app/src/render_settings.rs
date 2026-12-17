@@ -9,6 +9,17 @@ use crate::render_scale::MAX_RENDER_SCALE;
 /// [`ModuleRuntime`](crate::ModuleRuntime) applies this resource before every
 /// redraw. Insert it during module setup to override the startup
 /// [`AppSettings`](crate::AppSettings), or mutate it from a system or panel.
+///
+/// # Example
+///
+/// ```
+/// use ignit_app::RenderSettings;
+///
+/// let mut settings = RenderSettings::default();
+/// settings.render_scale = 0.75;
+/// settings.exposure = 1.2;
+/// assert_eq!(settings.render_scale, 0.75);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSettings {
     /// Scale factor for the internal 3D render resolution.

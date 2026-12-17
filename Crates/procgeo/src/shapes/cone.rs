@@ -1,6 +1,11 @@
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ignit_mesh::{MeshDescriptor, Vertex};
 
+/// Generates a cone centred at the origin with its apex along +Y.
+///
+/// `radius` is the base radius, `height` is the full apex-to-base height, and
+/// `segments` is the radial resolution (minimum 3). The mesh includes the side
+/// surface and a closed bottom cap.
 pub fn cone(radius: f32, height: f32, segments: u32) -> MeshDescriptor {
     let segs = segments.max(3);
 

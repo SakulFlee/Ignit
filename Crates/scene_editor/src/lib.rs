@@ -1,4 +1,50 @@
 //! Scene editor for Ignit procedural scene documents.
+//!
+//! The crate contains three layers that can be used together or independently:
+//!
+//! - [`SceneEditorDocument`] implements `ignit_editor::EditorDocument` for a
+//!   `SceneBuilder`, exposing the scene's entities, lights, camera, and
+//!   environment as an outliner, an inspector property list, diagnostics, and
+//!   snapshot-based undo/redo.
+//! - [`SceneEditorModule`] is a standalone editor [`Module`](ignit_app::Module)
+//!   that opens a scene document in a docked UI with an outliner, inspector,
+//!   diagnostics panel, and a central 3D viewport.
+//! - [`SceneViewport`] is the reusable 3D preview and camera controller shared
+//!   with the unified editor application. It spawns preview entities for the
+//!   active scene, provides orbit and free-flight cameras, and picks entities
+//!   under the pointer.
+//!
+//! # Standalone editor
+//!
+//! Add [`SceneEditorModule`] with [`SceneEditorSettings`] to an application.
+//! The module installs the dock layout, top toolbar (save, viewport toggle,
+//! undo/redo, entity commands, and Fly/Orbit toggle), and hot reload for the
+//! active document path. The centre viewport is a reserved dock item, so it can
+//! be tabbed, moved, closed, and reopened like any other panel.
+//!
+//! ```no_run
+//! use ignit_app::App;
+//! use ignit_scene_editor::{SceneEditorModule, SceneEditorSettings};
+//!
+//! let app = App::new().add_module(SceneEditorModule::new(
+//!     SceneEditorSettings::with_document("Assets/Scenes/my_scene.ron"),
+//! ));
+//! # drop(app);
+//! ```
+//!
+//! # Documents without a window
+//!
+//! [`SceneEditorDocument`] works headlessly, which makes it suitable for tests,
+//! tools, and hosts that provide their own chrome:
+//!
+//! ```
+//! use ignit_procgeo::scene::SceneBuilder;
+//! use ignit_scene_editor::SceneEditorDocument;
+//!
+//! let document = SceneEditorDocument::new(SceneBuilder::new());
+//! assert!(document.scene().entities.is_empty());
+//! ```
+#![warn(missing_docs)]
 
 pub mod document;
 pub mod module;

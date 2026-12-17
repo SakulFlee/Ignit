@@ -1,3 +1,62 @@
+//! Asynchronous glTF 2.0 importer for Ignit.
+//!
+//! This crate turns `.gltf` and `.glb` files into engine descriptors for
+//! models, cameras, lights, animations, materials, textures, skins, and
+//! optional collision shapes. It has two entry points:
+//!
+//! - [`GltfImporter`] performs a single synchronous import. Use
+//!   [`GltfImporter::import`] when the caller can afford to block, or
+//!   [`GltfImporter::import_with_placements`] and
+//!   [`GltfImporter::import_with_physics`] for instanced scenes and colliders.
+//! - [`Importer`] owns a rayon thread pool and queues [`ImportTask`]s for
+//!   background execution. Register work with [`Importer::register_task`] and
+//!   poll [`Importer::update`] from the frame loop to collect [`ImportResult`]s
+//!   without stalling rendering.
+//!
+//! The [`gltf`] module contains the lower-level request and result types:
+//! [`GltfImportTask`] names a file and import mode, [`GltfImport`] selects the
+//! whole document or [`gltf::SpecificGltfImport`] targets by label and
+//! [`gltf::GltfImportType`], [`GltfImportResult`] collects every imported descriptor
+//! plus non-fatal [`GltfImportResult::errors`], and [`gltf::GltfError`] reports
+//! failures for targeted imports. Targeted imports can produce
+//! [`ImportedCollider3D`] entries when [`GltfImportResult::generate_colliders`]
+//! is called.
+//!
+//! Assets are read through `ignit_file_manager`, so embedded Android and iOS
+//! asset bundles work the same as desktop paths. External buffers and images
+//! are resolved relative to the glTF file's directory.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter, ImportTask, Importer};
+//!
+//! let result = GltfImporter::import(GltfImportTask {
+//!     file: "Models/DamagedHelmet.glb".into(),
+//!     import: GltfImport::WholeFile,
+//! });
+//! for model in &result.models {
+//!     println!("imported {}", model.label);
+//! }
+//! for error in &result.errors {
+//!     eprintln!("import error: {error}");
+//! }
+//!
+//! let mut importer = Importer::new(2);
+//! importer.register_task(ImportTask::Gltf {
+//!     file_path: "Models/Fox.glb".into(),
+//!     task: GltfImport::WholeFile,
+//! });
+//! // Call `update` once per frame; queued tasks start and ready results return.
+//! let results = importer.update();
+//! for result in results {
+//!     println!("{} models ready", result.models.len());
+//! }
+//! ```
+
+#![warn(missing_docs)]
+
+/// glTF loading, targeted import requests, results, errors, and placement helpers.
 pub mod gltf;
 
 use std::collections::VecDeque;
@@ -10,26 +69,45 @@ use ignit_model::ModelDescriptor;
 
 pub use gltf::{GltfImport, GltfImportResult, GltfImportTask, GltfImporter, ImportedCollider3D};
 
+/// Work item queued on an [`Importer`] background thread pool.
 #[derive(Debug)]
 pub enum ImportTask {
+    /// Import a glTF file into models, cameras, lights, and animations.
     Gltf {
+        /// Asset path of the `.gltf` or `.glb` file, relative to the
+        /// file-manager root.
         file_path: String,
+        /// Which portion of the document to import.
         task: GltfImport,
     },
     /// Like [`Self::Gltf`], but composes scene-space placements under every
     /// imported model instance. Multiple placements create multiple instances.
     GltfPlaced {
+        /// Asset path of the `.gltf` or `.glb` file, relative to the
+        /// file-manager root.
         file_path: String,
+        /// Which portion of the document to import.
         task: GltfImport,
+        /// Root transforms composed under each imported model's instances.
         placements: Vec<Transform>,
     },
 }
 
+/// Descriptors produced by one queued [`ImportTask`].
+///
+/// This is the engine-facing subset of [`GltfImportResult`] delivered by
+/// [`Importer::update`]; per-target errors and colliders stay on the rich
+/// result returned by [`GltfImporter`].
 #[derive(Debug, Default)]
 pub struct ImportResult {
+    /// Imported model descriptors, including their mesh, materials, skin, and
+    /// transforms.
     pub models: Vec<ModelDescriptor>,
+    /// Imported camera descriptors.
     pub cameras: Vec<CameraDescriptor>,
+    /// Imported punctual light descriptors.
     pub lights: Vec<LightDescriptor>,
+    /// Imported animation clips shared by reference.
     pub animations: Vec<Arc<ignit_animation::AnimationClip>>,
 }
 
@@ -85,6 +163,25 @@ impl Drop for InFlightGuard {
     }
 }
 
+/// Asynchronous glTF import queue backed by a dedicated rayon thread pool.
+///
+/// Queue tasks with [`Self::register_task`] and call [`Self::update`] from the
+/// frame loop. `update` drains finished [`ImportResult`]s and spawns queued
+/// tasks on the pool. Dropping an `Importer` blocks until every spawned task
+/// has finished so results are not lost during teardown.
+///
+/// # Example
+///
+/// ```no_run
+/// use ignit_importer_gltf::{GltfImport, ImportTask, Importer};
+///
+/// let mut importer = Importer::new(2);
+/// importer.register_task(ImportTask::Gltf {
+///     file_path: "Models/Scene.glb".into(),
+///     task: GltfImport::WholeFile,
+/// });
+/// let ready = importer.update();
+/// ```
 pub struct Importer {
     /// Declared first so it is dropped first: Rust drops fields in declaration
     /// order, and tearing down the pool before the channel gives every spawned
@@ -111,6 +208,10 @@ impl Drop for Importer {
 }
 
 impl Importer {
+    /// Creates an importer with a rayon pool sized to `allowed_parallel_tasks`.
+    ///
+    /// A value of `0` is clamped to one worker thread. The pool is owned by the
+    /// returned importer and shut down when it is dropped.
     pub fn new(allowed_parallel_tasks: u8) -> Self {
         let num_threads = (allowed_parallel_tasks as usize).max(1);
         let pool = rayon::ThreadPoolBuilder::new()
@@ -128,10 +229,19 @@ impl Importer {
         }
     }
 
+    /// Queues an import task for the next [`Self::update`] call.
+    ///
+    /// Tasks are stored in FIFO order and only counted as in flight once
+    /// `update` spawns them.
     pub fn register_task(&mut self, task: ImportTask) {
         self.queued_tasks.push_back(task);
     }
 
+    /// Drains completed imports and starts every queued task.
+    ///
+    /// Returns all [`ImportResult`]s that finished since the previous call. Any
+    /// tasks registered before this call are handed to the rayon pool; they run
+    /// in the background and are collected by later `update` calls.
     pub fn update(&mut self) -> Vec<ImportResult> {
         let mut results = Vec::new();
 

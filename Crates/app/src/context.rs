@@ -19,8 +19,15 @@ use winit::{
 
 use crate::AppSettings;
 
+/// Alias for [`AppContext`].
 pub type AppCtx = AppContext;
 
+/// Owned window and WGPU context for a running application.
+///
+/// Creates the winit window, WGPU instance, surface, adapter, device, and
+/// queue, and configures the surface from [`AppSettings`]. Uncaptured WGPU
+/// errors are routed through the crate's error journal, as installed by
+/// [`AppContext::new`].
 #[derive(Debug)]
 pub struct AppContext {
     /// Shared with the surface, which keeps the native window alive for as
@@ -36,6 +43,22 @@ pub struct AppContext {
 }
 
 impl AppContext {
+    /// Creates the window and initializes the WGPU context for it.
+    ///
+    /// Requests the high-performance adapter, enables supported optional
+    /// device features, configures the surface for VSync and the requested
+    /// present mode, and installs the uncaptured-error logger.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ignit_app::{AppContext, AppSettings};
+    /// use winit::event_loop::ActiveEventLoop;
+    ///
+    /// fn create(event_loop: &ActiveEventLoop) -> Result<AppContext, Box<dyn std::error::Error>> {
+    ///     AppContext::new(event_loop, &AppSettings::default())
+    /// }
+    /// ```
     pub fn new(
         event_loop: &ActiveEventLoop,
         settings: &AppSettings,
@@ -271,10 +294,15 @@ impl AppContext {
         (srgb_format, view_formats)
     }
 
+    /// Returns the optional features supported by the selected adapter.
     pub fn adapter_features(&self) -> wgpu::Features {
         self.adapter.features()
     }
 
+    /// Returns the configured format of the surface.
+    ///
+    /// Panics when the app is suspended and the surface has been dropped, or
+    /// when the surface has not been configured yet.
     pub fn get_first_view_format(&self) -> TextureFormat {
         self.surface
             .as_ref()
@@ -284,6 +312,12 @@ impl AppContext {
             .format
     }
 
+    /// Builds a surface configuration for the current window size.
+    ///
+    /// Uses `requested_present_mode` when the surface advertises it, otherwise
+    /// falls back to `AutoVsync` or `AutoNoVsync` according to `vsync`.
+    /// Configures an sRGB format, render-attachment usage, and view formats
+    /// when the adapter supports surface view formats.
     pub fn make_surface_configuration(
         &self,
         vsync: bool,
@@ -368,10 +402,12 @@ impl AppContext {
         default_config
     }
 
+    /// Acquires the next swapchain texture from the surface.
     pub fn current_surface_texture(&self) -> CurrentSurfaceTexture {
         self.surface().get_current_texture()
     }
 
+    /// Applies a surface configuration to the swapchain.
     pub fn reconfigure_surface(&self, configuration: &SurfaceConfiguration) {
         let surface = self
             .surface
@@ -402,50 +438,65 @@ impl AppContext {
         config
     }
 
+    /// Returns the WGPU instance.
     pub fn instance(&self) -> &Instance {
         &self.instance
     }
 
+    /// Returns the WGPU instance mutably.
     pub fn instance_mut(&mut self) -> &mut Instance {
         &mut self.instance
     }
 
+    /// Returns the selected GPU adapter.
     pub fn adapter(&self) -> &Adapter {
         &self.adapter
     }
 
+    /// Returns the selected GPU adapter mutably.
     pub fn adapter_mut(&mut self) -> &mut Adapter {
         &mut self.adapter
     }
 
+    /// Returns the WGPU device.
     pub fn device(&self) -> &Device {
         &self.device
     }
 
+    /// Returns the WGPU device mutably.
     pub fn device_mut(&mut self) -> &mut Device {
         &mut self.device
     }
 
+    /// Returns the WGPU queue.
     pub fn queue(&self) -> &Queue {
         &self.queue
     }
 
+    /// Returns the WGPU queue mutably.
     pub fn queue_mut(&mut self) -> &mut Queue {
         &mut self.queue
     }
 
+    /// Returns the GPU surface.
+    ///
+    /// Panics when the app is suspended and the surface has been dropped.
     pub fn surface(&self) -> &Surface<'static> {
         self.surface
             .as_ref()
             .expect("Surface must be present (app not suspended)!")
     }
 
+    /// Returns the GPU surface mutably.
+    ///
+    /// Panics when the app is suspended and the surface has been dropped.
     pub fn surface_mut(&mut self) -> &mut Surface<'static> {
         self.surface
             .as_mut()
             .expect("Surface must be present (app not suspended)!")
     }
 
+    /// Returns the native window backing the surface.
     pub fn window(&self) -> &Window {
         &self.window
     }

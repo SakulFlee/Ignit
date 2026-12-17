@@ -1,3 +1,11 @@
+//! Engine ECS components.
+//!
+//! These types are attached to entities in the `ignit_ecs::World` to describe
+//! transforms, cameras, models, animation, lights, and 2D shapes. Descriptors
+//! and dirty flags are consumed by the runtime's realization systems, which
+//! translate them into GPU resources and attach the corresponding realization
+//! markers.
+
 use ignit_macros::EditableFields;
 
 use cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation as _, Rotation3, Vector2, Vector3};
@@ -7,10 +15,20 @@ use ignit_ecs::Entity;
 pub use ignit_math::Transform2D;
 
 /// World-space position of an entity.
+///
+/// ```
+/// use cgmath::Vector3;
+/// use ignit_ecs_bridge::Position;
+///
+/// let mut position = Position::new(1.0, 2.0, 3.0);
+/// position.offset(Vector3::new(0.0, 1.0, 0.0));
+/// assert_eq!(position.0.y, 3.0);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position(pub Point3<f32>);
 
 impl Position {
+    /// Creates a position at the given world-space coordinates.
     pub fn new(x: f32, y: f32, z: f32) -> Self {
         Self(Point3::new(x, y, z))
     }
@@ -45,6 +63,17 @@ impl Default for Position {
 }
 
 /// World-space orientation of an entity, stored as a quaternion.
+///
+/// ```
+/// use cgmath::Rad;
+/// use ignit_ecs_bridge::Rotation;
+///
+/// let mut rotation = Rotation::identity();
+/// rotation.rotate_yaw(Rad(std::f32::consts::FRAC_PI_2));
+/// let (forward, _, up) = rotation.forward_right_up();
+/// assert!(forward.z.abs() > 0.9);
+/// assert!(up.y > 0.9);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rotation(pub Quaternion<f32>);
 
@@ -123,15 +152,32 @@ impl Default for Rotation {
 
 /// Camera-only properties (FOV, aspect ratio, clip planes, gamma).
 /// Position and rotation come from separate `Position`/`Rotation` components.
+///
+/// ```
+/// use ignit_ecs_bridge::CameraDescriptor;
+///
+/// let camera = CameraDescriptor::default();
+/// assert_eq!(camera.label, "Default");
+/// assert_eq!(camera.aspect, 16.0 / 9.0);
+/// assert_eq!(camera.near, 0.1);
+/// ```
 #[derive(Debug, Clone, EditableFields)]
 pub struct CameraDescriptor {
+    /// Human-readable camera name shown in debug views.
     pub label: String,
+    /// Viewport aspect ratio (width divided by height).
     pub aspect: f32,
+    /// Vertical field of view for perspective projection.
     pub fovy: Rad<f32>,
+    /// Perspective or orthographic projection selection.
     pub projection_mode: ignit_camera::ProjectionMode,
+    /// Visible world-space height for orthographic projection.
     pub ortho_height: f32,
+    /// Near clipping plane distance.
     pub near: f32,
+    /// Far clipping plane distance.
     pub far: f32,
+    /// Gamma correction applied during projection/tonemapping.
     pub global_gamma: f32,
 }
 
@@ -174,14 +220,17 @@ pub struct EditorCamera;
 pub struct CameraDirty(pub bool);
 
 impl CameraDirty {
+    /// Returns whether the camera needs realization.
     pub fn is_dirty(&self) -> bool {
         self.0
     }
 
+    /// Marks the camera as needing realization.
     pub fn mark_dirty(&mut self) {
         self.0 = true;
     }
 
+    /// Clears the dirty flag after realization.
     pub fn clear(&mut self) {
         self.0 = false;
     }
@@ -196,9 +245,12 @@ use ulid::Ulid;
 /// Model-only properties (mesh, materials). Instances are in a separate component.
 #[derive(Debug, Clone, EditableFields)]
 pub struct ModelDescriptor {
+    /// Human-readable model name shown in debug views.
     pub label: String,
+    /// Shared mesh geometry descriptor.
     #[editable(skip)]
     pub mesh: std::sync::Arc<ignit_mesh::MeshDescriptor>,
+    /// Material descriptors applied to the mesh's material slots.
     #[editable(skip)]
     pub materials: Vec<std::sync::Arc<ignit_material_shader::MaterialShaderDescriptor>>,
 }
@@ -244,16 +296,19 @@ impl ModelDescriptor {
 pub struct ModelInstances(pub hashbrown::HashMap<Ulid, ignit_math::Transform>);
 
 impl ModelInstances {
+    /// Creates an empty instance map.
     pub fn new() -> Self {
         Self(hashbrown::HashMap::new())
     }
 
+    /// Adds an instance with the given transform and returns its generated ULID.
     pub fn add_instance(&mut self, transform: ignit_math::Transform) -> Ulid {
         let ulid = Ulid::generate();
         self.0.insert(ulid, transform);
         ulid
     }
 
+    /// Removes the instance identified by `ulid`, returning its transform if present.
     pub fn remove_instance(&mut self, ulid: &Ulid) -> Option<ignit_math::Transform> {
         self.0.remove(ulid)
     }
@@ -290,14 +345,17 @@ pub struct ModelRealization(pub std::sync::Arc<ignit_model::Model>);
 pub struct ModelDirty(pub bool);
 
 impl ModelDirty {
+    /// Returns whether the model needs realization.
     pub fn is_dirty(&self) -> bool {
         self.0
     }
 
+    /// Marks the model as needing realization.
     pub fn mark_dirty(&mut self) {
         self.0 = true;
     }
 
+    /// Clears the dirty flag after realization.
     pub fn clear(&mut self) {
         self.0 = false;
     }
@@ -310,10 +368,15 @@ impl ModelDirty {
 /// Plays one animation clip on a skinned model entity.
 #[derive(Debug, Clone)]
 pub struct AnimationPlayer {
+    /// Currently playing animation clip.
     pub clip: std::sync::Arc<ignit_animation::AnimationClip>,
+    /// Current playback time within the clip, in seconds.
     pub time: f32,
+    /// Playback speed multiplier.
     pub speed: f32,
+    /// Whether the clip wraps around when it reaches its end.
     pub looping: bool,
+    /// Whether playback is advancing each frame.
     pub playing: bool,
     /// Clip fading out after a [`Self::crossfade`].
     pub blend: Option<AnimationBlend>,
@@ -324,7 +387,9 @@ pub struct AnimationPlayer {
 /// Fading-out layer of an [`AnimationPlayer`].
 #[derive(Debug, Clone)]
 pub struct AnimationBlend {
+    /// Outgoing clip that is fading out.
     pub clip: std::sync::Arc<ignit_animation::AnimationClip>,
+    /// Playback time of the outgoing clip, in seconds.
     pub time: f32,
     /// Fade progress in `0..=1`; the layer is dropped at `1`.
     pub progress: f32,
@@ -333,6 +398,7 @@ pub struct AnimationBlend {
 }
 
 impl AnimationPlayer {
+    /// Creates a looping, playing player for `clip` at time zero.
     pub fn new(clip: std::sync::Arc<ignit_animation::AnimationClip>) -> Self {
         Self {
             clip,
@@ -461,11 +527,23 @@ pub struct SkinComponent(pub std::sync::Arc<ignit_animation::SkinData>);
 
 /// Light-only properties (type, color, direction).
 /// Position comes from the Position component on the entity.
+///
+/// ```
+/// use cgmath::Vector3;
+/// use ignit_ecs_bridge::LightDescriptor;
+///
+/// let light = LightDescriptor::new_point(Vector3::new(1.0, 0.9, 0.8), 2.0).with_range(12.0);
+/// assert_eq!(light.kind_label(), "Point");
+/// assert_eq!(light.range, 12.0);
+/// ```
 #[derive(Debug, Clone, EditableFields)]
 pub struct LightDescriptor {
+    /// Light subtype and subtype-specific parameters.
     #[editable(skip)]
     pub light_type: ignit_light::LightType,
+    /// Linear RGB light color.
     pub color: cgmath::Vector3<f32>,
+    /// Normalized direction the light points toward (spot/directional).
     pub direction: cgmath::Vector3<f32>,
     /// Point/spot influence radius in world units. Ignored for directional lights.
     pub range: f32,
@@ -481,6 +559,7 @@ impl LightDescriptor {
         }
     }
 
+    /// Creates a point light with the default range.
     pub fn new_point(color: cgmath::Vector3<f32>, intensity: f32) -> Self {
         Self {
             light_type: ignit_light::LightType::Point { intensity },
@@ -490,6 +569,7 @@ impl LightDescriptor {
         }
     }
 
+    /// Creates a directional light pointing along `direction`.
     pub fn new_directional(
         direction: cgmath::Vector3<f32>,
         color: cgmath::Vector3<f32>,
@@ -503,6 +583,7 @@ impl LightDescriptor {
         }
     }
 
+    /// Creates a spot light with inner and outer cone angles in radians.
     pub fn new_spot(
         color: cgmath::Vector3<f32>,
         intensity: f32,
@@ -534,14 +615,17 @@ impl LightDescriptor {
 pub struct LightDirty(pub bool);
 
 impl LightDirty {
+    /// Returns whether the light needs realization.
     pub fn is_dirty(&self) -> bool {
         self.0
     }
 
+    /// Marks the light as needing realization.
     pub fn mark_dirty(&mut self) {
         self.0 = true;
     }
 
+    /// Clears the dirty flag after realization.
     pub fn clear(&mut self) {
         self.0 = false;
     }
@@ -559,14 +643,17 @@ pub struct LightSlotIndex(pub u32);
 pub struct ShadowDirtyFlag(pub bool);
 
 impl ShadowDirtyFlag {
+    /// Returns whether the shadow map must be re-rendered.
     pub fn is_dirty(&self) -> bool {
         self.0
     }
 
+    /// Marks the shadow map as needing re-rendering.
     pub fn mark_dirty(&mut self) {
         self.0 = true;
     }
 
+    /// Clears the dirty flag after rendering shadows.
     pub fn clear(&mut self) {
         self.0 = false;
     }
@@ -594,19 +681,36 @@ impl Default for PrevPosition {
 /// **+Y up**, so `pivot` is relative to the shape's bounds with `(0.0, 0.0)`
 /// at the bottom-left corner, `(0.5, 0.5)` at the centre, and `(1.0, 1.0)` at
 /// the top-right corner.
+///
+/// ```
+/// use cgmath::Vector2;
+/// use ignit_ecs_bridge::Shape2D;
+///
+/// let shape = Shape2D::quad(Vector2::new(2.0, 4.0), [1.0, 0.0, 0.0, 1.0])
+///     .with_pivot(Vector2::new(0.0, 0.0))
+///     .with_z(1.0);
+/// assert_eq!(shape.pivot_offset(), Vector2::new(1.0, 2.0));
+/// assert_eq!(shape.z, 1.0);
+/// assert!(shape.visible);
+/// ```
 #[derive(Debug, Clone)]
 pub struct Shape2D {
+    /// Shape kind and colour.
     pub descriptor: ShapeDescriptor,
+    /// Local-space extent of the shape in world units.
     pub size: Vector2<f32>,
+    /// Normalized pivot within the bounds; `(0.5, 0.5)` is the centre.
     pub pivot: Vector2<f32>,
     /// Draw order; lower values render first.
     pub z: f32,
+    /// Whether the shape is drawn by the 2D renderer.
     pub visible: bool,
     /// Optional world-space clip rectangle.
     pub clip: Option<ClipRect>,
 }
 
 impl Shape2D {
+    /// Creates a visible shape with a centered pivot and zero draw order.
     pub fn new(descriptor: ShapeDescriptor, size: Vector2<f32>) -> Self {
         Self {
             descriptor,
@@ -618,14 +722,17 @@ impl Shape2D {
         }
     }
 
+    /// Creates a solid colored quad of the given size.
     pub fn quad(size: Vector2<f32>, color: [f32; 4]) -> Self {
         Self::new(ShapeDescriptor::solid_quad(color), size)
     }
 
+    /// Creates a solid colored triangle of the given size.
     pub fn triangle(size: Vector2<f32>, color: [f32; 4]) -> Self {
         Self::new(ShapeDescriptor::solid_triangle(color), size)
     }
 
+    /// Creates a solid colored circle with the given radius.
     pub fn circle(radius: f32, color: [f32; 4]) -> Self {
         Self::new(
             ShapeDescriptor::solid_circle(color),
@@ -633,20 +740,24 @@ impl Shape2D {
         )
     }
 
+    /// Creates a solid colored regular polygon with `edges` sides.
     pub fn polygon(edges: u32, size: Vector2<f32>, color: [f32; 4]) -> Self {
         Self::new(ShapeDescriptor::solid_polygon(edges, color), size)
     }
 
+    /// Sets the normalized pivot within the shape bounds.
     pub fn with_pivot(mut self, pivot: Vector2<f32>) -> Self {
         self.pivot = pivot;
         self
     }
 
+    /// Sets the draw order; lower values render first.
     pub fn with_z(mut self, z: f32) -> Self {
         self.z = z;
         self
     }
 
+    /// Marks the shape hidden by default.
     pub fn hidden(mut self) -> Self {
         self.visible = false;
         self
@@ -658,6 +769,7 @@ impl Shape2D {
         self
     }
 
+    /// Removes any clip rectangle from the shape.
     pub fn without_clip(mut self) -> Self {
         self.clip = None;
         self

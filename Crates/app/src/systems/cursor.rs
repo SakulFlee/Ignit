@@ -1,3 +1,5 @@
+//! Alt-key cursor grab toggle system.
+
 use ignit_ecs_bridge::{CursorGrabState, EngineEvent, EngineEvents, InputSnapshot};
 use ignit_input::{InputButton, InputState};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -18,6 +20,17 @@ pub struct CursorToggle {
 }
 
 impl CursorToggle {
+    /// Creates a cursor toggle initialized with `initially_grabbed`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::CursorToggle;
+    /// use ignit_ecs::System;
+    ///
+    /// let toggle = CursorToggle::new(false);
+    /// assert_eq!(toggle.name(), "cursor_toggle");
+    /// ```
     pub fn new(initially_grabbed: bool) -> Self {
         Self {
             grabbed: initially_grabbed,
