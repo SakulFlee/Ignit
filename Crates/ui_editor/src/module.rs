@@ -34,6 +34,7 @@ use crate::ui as chrome;
 /// Configuration for the standalone UI editor.
 #[derive(Clone, Debug)]
 pub struct UiEditorSettings {
+    /// Project title reported to the editor shell.
     pub title: String,
     /// UI document to open. `None` starts from a built-in screen.
     pub document_path: Option<String>,
@@ -46,7 +47,9 @@ pub struct UiEditorSettings {
     /// Built-in starter document RON, used when `document_path` is absent or
     /// cannot be read.
     pub starter: Option<String>,
+    /// Logical width used to build the editor chrome root.
     pub view_width: f32,
+    /// Logical height used to build the editor chrome root.
     pub view_height: f32,
 }
 
@@ -66,6 +69,20 @@ impl Default for UiEditorSettings {
 }
 
 impl UiEditorSettings {
+    /// Returns default settings that open the document at `path`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_ui_editor::UiEditorSettings;
+    ///
+    /// let settings = UiEditorSettings::with_document("Assets/Scenes/screen.ui.ron");
+    /// assert_eq!(
+    ///     settings.document_path.as_deref(),
+    ///     Some("Assets/Scenes/screen.ui.ron"),
+    /// );
+    /// assert_eq!(settings.title, "Ignit UI Editor");
+    /// ```
     pub fn with_document(path: impl Into<String>) -> Self {
         Self {
             document_path: Some(path.into()),
@@ -77,28 +94,52 @@ impl UiEditorSettings {
 /// Per-frame editor UI state, stored as an ECS resource.
 #[derive(Clone, Debug)]
 pub struct EditorUiState {
+    /// ID of the active document in the [`EditorShell`], if one is open.
     pub document: Option<DocumentId>,
+    /// Entities spawned for the current preview document roots.
     pub preview_roots: Vec<Entity>,
+    /// Document state revision last materialized as the preview.
     pub preview_revision: u64,
+    /// Forces the preview to be despawned and respawned on the next frame.
     pub force_preview: bool,
+    /// Last selected node ID observed by the editor.
     pub last_selection: Option<String>,
+    /// Signature of the property set currently shown in the inspector, used
+    /// to avoid rebuilding the panel every frame.
     pub inspector_signature: String,
+    /// Property kinds keyed by property ID for parsing inspector input.
     pub inspector_kinds: HashMap<String, PropertyKind>,
+    /// Document state revision last shown in the outliner.
     pub outliner_revision: u64,
+    /// Selection last shown in the outliner.
     pub outliner_selection: Option<String>,
+    /// Node IDs in the current outliner row order, indexed by row clicks.
     pub outliner_map: Vec<String>,
+    /// Signature of the diagnostics currently displayed.
     pub diagnostics_signature: String,
+    /// Signature of the theme controls currently displayed.
     pub theme_signature: String,
+    /// Names of the available named themes.
     pub theme_names: Vec<String>,
+    /// File path used when loading and saving the active theme.
     pub theme_path: Option<String>,
+    /// File path used when loading and saving the project layout.
     pub project_path: Option<String>,
+    /// Whether the open-document dialog is visible.
     pub open_dialog: bool,
+    /// Current path typed into or selected in the open-document dialog.
     pub open_path: String,
+    /// Candidate UI document paths shown in the open-document dialog.
     pub open_candidates: Vec<String>,
+    /// Active move or resize drag on the canvas, if any.
     pub canvas_drag: Option<CanvasDrag>,
+    /// Last pointer position of an active canvas pan drag, if any.
     pub pan_drag: Option<UiPoint>,
+    /// Whether the preview is running in play mode with the chrome hidden.
     pub play_mode: bool,
+    /// Human-readable status message shown in the toolbar.
     pub status: String,
+    /// Modification time of the open document last checked for hot reload.
     pub last_modified: Option<SystemTime>,
 }
 
@@ -138,6 +179,30 @@ pub struct UiEditorModule {
 }
 
 impl UiEditorModule {
+    /// Creates an editor module with the given settings.
+    ///
+    /// The settings are applied when [`Module::setup`] runs.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_ui_editor::{UiEditorModule, UiEditorSettings};
+    ///
+    /// let module = UiEditorModule::new(UiEditorSettings::default());
+    /// let _ = module;
+    /// ```
+    ///
+    /// The following shows the intended application setup; it needs an event
+    /// loop, GPU device, and filesystem access, so it is not run in doctests:
+    ///
+    /// ```no_run
+    /// # use ignit_ui_editor::{UiEditorModule, UiEditorSettings};
+    /// # fn install(app: ignit_app::App) -> ignit_app::App {
+    /// app.add_module(UiEditorModule::new(
+    ///     UiEditorSettings::with_document("Assets/Scenes/editor_demo.ui.ron"),
+    /// ))
+    /// # }
+    /// ```
     pub fn new(settings: UiEditorSettings) -> Self {
         Self { settings }
     }

@@ -20,8 +20,17 @@ use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
 use crate::UiLayerRenderer;
 
+/// Shared text engine resource inserted into the ECS by [`UiRenderModule`].
+///
+/// The UI update system and the [`UiLayerRenderer`] both use this same engine,
+/// so shaped text and uploaded glyph atlas pages stay in sync. Other modules,
+/// such as debug panels, can read this resource to measure or shape text with
+/// the same fonts and cache.
 #[derive(Clone)]
-pub struct UiTextResource(pub Arc<Mutex<TextEngine>>);
+pub struct UiTextResource(
+    /// The shared text engine behind a mutex.
+    pub Arc<Mutex<TextEngine>>,
+);
 
 /// Tracks whether a dead-key accent is armed by the quick-menu toggle key.
 ///
@@ -39,10 +48,39 @@ pub struct UiRenderModule {
 }
 
 impl UiRenderModule {
+    /// Creates the module with a shared text engine.
+    ///
+    /// The same engine is inserted as [`UiTextResource`] during module setup,
+    /// handed to the UI update system, and used by the layer renderer for text
+    /// shaping and glyph atlas uploads.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    /// use ignit_ui_render::UiRenderModule;
+    /// use ignit_ui_text::TextEngine;
+    ///
+    /// let text = Arc::new(Mutex::new(TextEngine::new()));
+    /// let module = UiRenderModule::new(text);
+    /// ```
     pub fn new(text: Arc<Mutex<TextEngine>>) -> Self {
         Self { text, format: None }
     }
 
+    /// Overrides the color target format used by the UI layer renderer.
+    ///
+    /// When unset, overlay registration uses the `SurfaceFormatResource`
+    /// inserted by the engine, falling back to
+    /// [`TextureFormat::Bgra8UnormSrgb`].
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    /// use ignit_ui_render::UiRenderModule;
+    /// use ignit_ui_text::TextEngine;
+    /// use wgpu::TextureFormat;
+    ///
+    /// let text = Arc::new(Mutex::new(TextEngine::new()));
+    /// let module = UiRenderModule::new(text).with_format(TextureFormat::Rgba8UnormSrgb);
+    /// ```
     pub fn with_format(mut self, format: TextureFormat) -> Self {
         self.format = Some(format);
         self

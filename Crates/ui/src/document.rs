@@ -19,12 +19,16 @@ use crate::node::{
 };
 use crate::style::{UiImage, UiStyle, UiText};
 
+/// Current serialized UI document format version.
 pub const UI_DOCUMENT_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
+/// A versioned tree of UI root nodes.
 pub struct UiDocument {
+    /// Document format version.
     pub version: u32,
+    /// Root node trees.
     pub roots: Vec<UiDocumentNode>,
 }
 
@@ -39,23 +43,36 @@ impl Default for UiDocument {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
+/// One serialized UI node and its authored components.
 pub struct UiDocumentNode {
+    /// Stable node identifier.
     pub id: UiId,
+    /// Layout description.
     pub layout: UiLayout,
+    /// Inline style description.
     pub style: UiStyle,
+    /// Optional text content.
     pub text: Option<UiText>,
+    /// Optional image source.
     pub image: Option<UiImage>,
+    /// Optional widget specification.
     pub widget: Option<crate::widgets::UiWidgetSpec>,
+    /// Child nodes in tree order.
     pub children: Vec<UiDocumentNode>,
+    /// Optional keyboard focusability.
     pub focusable: Option<UiFocusable>,
+    /// Optional semantic action.
     pub action: Option<UiAction>,
+    /// Whether the node is a scroll container.
     pub scroll: bool,
+    /// Optional theme scope override.
     pub theme_scope: Option<UiThemeScope>,
     /// Optional root viewport; ignored for non-root nodes.
     pub view: Option<UiView>,
 }
 
 impl UiDocumentNode {
+    /// Creates an empty node with the given stable ID.
     pub fn new(id: impl Into<UiId>) -> Self {
         Self {
             id: id.into(),
@@ -63,46 +80,55 @@ impl UiDocumentNode {
         }
     }
 
+    /// Sets the node layout.
     pub fn layout(mut self, layout: UiLayout) -> Self {
         self.layout = layout;
         self
     }
 
+    /// Sets the node style.
     pub fn style(mut self, style: UiStyle) -> Self {
         self.style = style;
         self
     }
 
+    /// Sets the node text content.
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.text = Some(UiText::new(text));
         self
     }
 
+    /// Sets the node image source.
     pub fn image(mut self, image: UiImage) -> Self {
         self.image = Some(image);
         self
     }
 
+    /// Appends a child node.
     pub fn child(mut self, child: UiDocumentNode) -> Self {
         self.children.push(child);
         self
     }
 
+    /// Marks the node as keyboard-focusable.
     pub fn focusable(mut self) -> Self {
         self.focusable = Some(UiFocusable::default());
         self
     }
 
+    /// Attaches a semantic action.
     pub fn action(mut self, action: UiAction) -> Self {
         self.action = Some(action);
         self
     }
 
+    /// Marks the node as a scroll container.
     pub fn scroll(mut self) -> Self {
         self.scroll = true;
         self
     }
 
+    /// Attaches a widget specification.
     pub fn widget(mut self, widget: crate::widgets::UiWidgetSpec) -> Self {
         self.widget = Some(widget);
         self
@@ -110,6 +136,7 @@ impl UiDocumentNode {
 }
 
 impl UiDocument {
+    /// Parses a document and rejects versions newer than supported.
     pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
         let document: Self = format.parse(source)?;
         if document.version > UI_DOCUMENT_VERSION {
@@ -121,14 +148,17 @@ impl UiDocument {
         Ok(document)
     }
 
+    /// Serializes the document in `format`.
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
         format.serialize(self)
     }
 
+    /// Parses a RON document.
     pub fn from_ron(source: &str) -> Result<Self, String> {
         Self::from_source(source, DocumentFormat::Ron)
     }
 
+    /// Serializes the document as canonical RON.
     pub fn to_ron(&self) -> Result<String, String> {
         self.to_source(DocumentFormat::Ron)
     }
@@ -157,27 +187,37 @@ fn validate_node(node: &UiDocumentNode, ids: &mut HashMap<UiId, ()>) -> Result<(
 }
 
 #[derive(Clone, Debug)]
+/// Registry entry for one loaded UI document.
 pub struct UiDocumentEntry {
+    /// Asset path used to load the document.
     pub path: String,
+    /// Last parsed document contents.
     pub document: UiDocument,
+    /// Last observed asset modification time, when available.
     pub modified: Option<SystemTime>,
+    /// Spawned root entities.
     pub roots: Vec<Entity>,
 }
 
 #[derive(Default)]
+/// Resource tracking loaded UI documents by name.
 pub struct UiDocumentRegistry {
+    /// Loaded documents keyed by caller-assigned name.
     pub entries: HashMap<String, UiDocumentEntry>,
 }
 
 impl UiDocumentRegistry {
+    /// Returns the entry for `name`.
     pub fn get(&self, name: &str) -> Option<&UiDocumentEntry> {
         self.entries.get(name)
     }
 
+    /// Whether a document with `name` is loaded.
     pub fn contains(&self, name: &str) -> bool {
         self.entries.contains_key(name)
     }
 
+    /// Removes and returns the entry for `name`.
     pub fn remove(&mut self, name: &str) -> Option<UiDocumentEntry> {
         self.entries.remove(name)
     }

@@ -29,10 +29,15 @@ const FADE_SECONDS: f32 = 0.18;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiNotificationSeverity {
     #[default]
+    /// Informational message.
     Info,
+    /// Success message.
     Success,
+    /// Warning message.
     Warning,
+    /// Critical/error message.
     Critical,
+    /// Debug message.
     Debug,
 }
 
@@ -74,14 +79,22 @@ impl UiNotificationSeverity {
 /// four intercardinals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiNotificationPlacement {
+    /// Top-left corner of the viewport.
     TopLeft,
+    /// Top center of the viewport.
     Top,
     #[default]
+    /// Top-right corner of the viewport.
     TopRight,
+    /// Right edge, vertically centered.
     Right,
+    /// Bottom-right corner of the viewport.
     BottomRight,
+    /// Bottom center of the viewport.
     Bottom,
+    /// Bottom-left corner of the viewport.
     BottomLeft,
+    /// Left edge, vertically centered.
     Left,
 }
 
@@ -135,8 +148,11 @@ impl UiNotificationPlacement {
 pub struct UiNotification {
     /// Optional coalescing key. Entries with the same key collapse into one.
     pub key: Option<String>,
+    /// Visual severity and header colour token.
     pub severity: UiNotificationSeverity,
+    /// Card title.
     pub title: String,
+    /// Card body message.
     pub message: String,
     /// Seconds the card stays visible. Values at or below zero are sticky.
     pub duration: f32,
@@ -148,6 +164,7 @@ pub struct UiNotification {
 }
 
 impl UiNotification {
+    /// Creates a notification with default key, duration, and repeat count.
     pub fn new(
         severity: UiNotificationSeverity,
         title: impl Into<String>,
@@ -164,22 +181,27 @@ impl UiNotification {
         }
     }
 
+    /// Creates an info notification.
     pub fn info(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(UiNotificationSeverity::Info, title, message)
     }
 
+    /// Creates a success notification.
     pub fn success(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(UiNotificationSeverity::Success, title, message)
     }
 
+    /// Creates a warning notification.
     pub fn warning(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(UiNotificationSeverity::Warning, title, message)
     }
 
+    /// Creates a critical notification.
     pub fn critical(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(UiNotificationSeverity::Critical, title, message)
     }
 
+    /// Creates a debug notification.
     pub fn debug(title: impl Into<String>, message: impl Into<String>) -> Self {
         Self::new(UiNotificationSeverity::Debug, title, message)
     }
@@ -190,6 +212,7 @@ impl UiNotification {
         self
     }
 
+    /// Sets how long the card stays visible in seconds.
     pub fn duration(mut self, seconds: f32) -> Self {
         self.duration = seconds;
         self
@@ -224,6 +247,7 @@ pub struct UiNotifications {
     pub gap: f32,
     /// Duration used by [`UiNotifications::notify`].
     pub default_duration: f32,
+    /// Viewport anchor for the notification stack.
     pub placement: UiNotificationPlacement,
 }
 
@@ -344,10 +368,12 @@ impl UiNotifications {
             .saturating_sub(self.max_visible)
     }
 
+    /// Whether no notifications are queued.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// Number of queued notifications.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -360,6 +386,7 @@ impl UiNotifications {
         self.entries.len() != before
     }
 
+    /// Removes every queued notification.
     pub fn clear(&mut self) {
         self.entries.clear();
     }

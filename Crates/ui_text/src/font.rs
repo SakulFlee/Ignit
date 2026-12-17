@@ -1,4 +1,8 @@
-//! Font stack and font-system setup.
+//! Font stack configuration and cosmic-text font-system setup.
+//!
+//! [`FontStack`] is the public configuration type; the remaining helpers build
+//! the embedded default font database, optionally load host system fonts, and
+//! resolve a style's family request against the stack.
 
 use cosmic_text::{Family, FontSystem};
 use ignit_text::DefaultFont;
@@ -8,6 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FontStack {
+    /// Family names in priority order; the first entry is the primary family.
     pub families: Vec<String>,
 }
 
@@ -20,12 +25,30 @@ impl Default for FontStack {
 }
 
 impl FontStack {
+    /// Builds a font stack from an ordered list of family names.
+    ///
+    /// ```
+    /// use ignit_ui_text::FontStack;
+    ///
+    /// let stack = FontStack::new(["Inter", "Noto Sans"]);
+    /// assert_eq!(stack.families, ["Inter", "Noto Sans"]);
+    /// ```
     pub fn new(families: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self {
             families: families.into_iter().map(Into::into).collect(),
         }
     }
 
+    /// Returns the primary (first) family name, or `None` when the stack is
+    /// empty.
+    ///
+    /// ```
+    /// use ignit_ui_text::FontStack;
+    ///
+    /// let stack = FontStack::new(["Inter", "Noto Sans"]);
+    /// assert_eq!(stack.primary(), Some("Inter"));
+    /// assert_eq!(FontStack::new(Vec::<String>::new()).primary(), None);
+    /// ```
     pub fn primary(&self) -> Option<&str> {
         self.families.first().map(String::as_str)
     }

@@ -4,10 +4,17 @@ use std::collections::HashMap;
 
 use cosmic_text::{CacheKey, SwashContent, SwashImage};
 
+/// Resolved location of a rasterized glyph inside a [`GlyphPage`].
 #[derive(Clone, Copy, Debug)]
 pub struct AtlasGlyph {
+    /// Index of the [`GlyphPage`] holding the glyph's pixels.
     pub page: usize,
+    /// Page-local texture coordinates `[u0, v0, u1, v1]`, normalized by the
+    /// page size and inset by half a texel to avoid sampling neighboring
+    /// glyphs.
     pub uv: [f32; 4],
+    /// Glyph placement `[left, top, width, height]` in pixels, carried from the
+    /// swash image placement.
     pub placement: [i32; 4],
 }
 
@@ -17,11 +24,18 @@ struct Shelf {
     row_h: u32,
 }
 
+/// One square R8 alpha page of the glyph atlas.
 pub struct GlyphPage {
+    /// Edge length of the page in pixels. The pixel buffer holds
+    /// `size * size` bytes.
     pub size: u32,
+    /// Row-major 8-bit coverage values, one byte per pixel.
     pub pixels: Vec<u8>,
+    /// Whether the pixels changed since the last
+    /// [`GlyphAtlas::take_dirty_pages`] call.
     pub dirty: bool,
     shelf: Shelf,
+    /// Frame number of the most recent access, used for LRU eviction.
     pub last_used: u64,
 }
 
@@ -51,18 +65,35 @@ impl GlyphPage {
     }
 }
 
+/// Shelf-packed, multi-page R8 alpha atlas with LRU page eviction.
 pub struct GlyphAtlas {
+    /// Allocated pages. Index `0` always exists; additional pages are appended
+    /// on demand up to the configured maximum.
     pub pages: Vec<GlyphPage>,
     location: HashMap<CacheKey, AtlasGlyph>,
     page_size: u32,
     max_pages: usize,
     frame: u64,
+    /// Number of glyphs newly copied into atlas pages.
     pub rasterizations: u64,
+    /// Number of glyph lookups served from a resident page.
     pub cache_hits: u64,
+    /// Number of pages cleared to make room for new glyphs.
     pub evictions: u64,
 }
 
 impl GlyphAtlas {
+    /// Creates an atlas with a single `page_size` × `page_size` page and room
+    /// for at most `max_pages` pages (clamped to at least one).
+    ///
+    /// ```
+    /// use ignit_ui_text::GlyphAtlas;
+    ///
+    /// let mut atlas = GlyphAtlas::new(64, 2);
+    /// assert_eq!(atlas.page_size(), 64);
+    /// assert_eq!(atlas.page_count(), 1);
+    /// assert_eq!(atlas.take_dirty_pages(), vec![0]);
+    /// ```
     pub fn new(page_size: u32, max_pages: usize) -> Self {
         Self {
             pages: vec![GlyphPage::new(page_size)],
@@ -76,18 +107,27 @@ impl GlyphAtlas {
         }
     }
 
+    /// Returns the edge length of each page in pixels.
     pub fn page_size(&self) -> u32 {
         self.page_size
     }
 
+    /// Returns the number of pages currently allocated.
     pub fn page_count(&self) -> usize {
         self.pages.len()
     }
 
+    /// Advances the atlas frame counter.
+    ///
+    /// Call once per frame so LRU page replacement tracks which pages have
+    /// been used recently.
     pub fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
     }
 
+    /// Looks up a resident glyph and marks its page as recently used.
+    ///
+    /// Returns `None` when the key is not present in the atlas.
     pub fn get(&mut self, key: CacheKey) -> Option<AtlasGlyph> {
         let glyph = *self.location.get(&key)?;
         if let Some(page) = self.pages.get_mut(glyph.page) {
@@ -98,6 +138,9 @@ impl GlyphAtlas {
     }
 
     /// Ensures a glyph is resident and returns its atlas coordinates.
+    ///
+    /// Glyphs already present are returned from the lookup cache. Images that
+    /// are not alpha masks or have zero width or height are rejected.
     pub fn insert(&mut self, key: CacheKey, image: &SwashImage) -> Option<AtlasGlyph> {
         if let Some(glyph) = self.get(key) {
             return Some(glyph);
@@ -190,6 +233,9 @@ impl GlyphAtlas {
     }
 
     /// Returns page indices whose pixels changed since the last call.
+    ///
+    /// Marks each reported page clean, so a following call only returns pages
+    /// modified afterwards.
     pub fn take_dirty_pages(&mut self) -> Vec<usize> {
         let mut dirty = Vec::new();
         for (index, page) in self.pages.iter_mut().enumerate() {

@@ -10,10 +10,15 @@ use crate::node::{UiAction, UiComputed, UiDirty, UiInteraction, UiNode, UiScroll
 use crate::style::{UiCursorIcon, UiResolvedStyle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Keyboard modifier state for the current UI frame.
 pub struct UiModifiers {
+    /// Shift key held.
     pub shift: bool,
+    /// Control key held.
     pub ctrl: bool,
+    /// Alt/Option key held.
     pub alt: bool,
+    /// Super/Command/Windows key held.
     pub super_key: bool,
 }
 
@@ -25,25 +30,41 @@ impl UiModifiers {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Semantic key code routed by the UI.
 pub enum UiKey {
+    /// Tab key.
     Tab,
+    /// Enter/Return key.
     Enter,
+    /// Escape key.
     Escape,
+    /// Backspace key.
     Backspace,
+    /// Delete key.
     Delete,
+    /// Left arrow key.
     ArrowLeft,
+    /// Right arrow key.
     ArrowRight,
+    /// Up arrow key.
     ArrowUp,
+    /// Down arrow key.
     ArrowDown,
+    /// Home key.
     Home,
+    /// End key.
     End,
+    /// Page Up key.
     PageUp,
+    /// Page Down key.
     PageDown,
+    /// Spacebar.
     Space,
     /// Function key `F1`–`F12`, stored as its number (`1`–`12`).
     Function(u8),
     /// Physical Backquote key, independent of the keyboard layout label.
     Backquote,
+    /// Text character typed this frame.
     Character(char),
 }
 
@@ -63,26 +84,42 @@ impl UiKey {
 /// Aggregated pointer/keyboard state for one frame.
 #[derive(Clone, Debug)]
 pub struct UiInputState {
+    /// Current pointer position in logical pixels.
     pub pointer: UiPoint,
+    /// Pointer movement since the previous frame.
     pub pointer_delta: UiPoint,
+    /// Primary button is currently held.
     pub primary_down: bool,
+    /// Primary button was pressed this frame.
     pub primary_pressed: bool,
+    /// Primary button was released this frame.
     pub primary_released: bool,
+    /// Secondary button is currently held.
     pub secondary_down: bool,
+    /// Secondary button was pressed this frame.
     pub secondary_pressed: bool,
+    /// Secondary button was released this frame.
     pub secondary_released: bool,
+    /// Middle button is currently held.
     pub middle_down: bool,
+    /// Middle button was pressed this frame.
     pub middle_pressed: bool,
+    /// Middle button was released this frame.
     pub middle_released: bool,
+    /// Wheel scroll delta for this frame.
     pub wheel: UiPoint,
+    /// Keys pressed this frame.
     pub keys_pressed: Vec<UiKey>,
     /// Keys currently held down. Unlike [`keys_pressed`](Self::keys_pressed) this
     /// survives across frames, so UIs can implement continuous input such as
     /// camera movement. Character keys are stored lowercased so a modifier
     /// change between press and release cannot strand a held key.
     pub keys_down: Vec<UiKey>,
+    /// Typed text input for this frame.
     pub text: String,
+    /// Active keyboard modifiers.
     pub modifiers: UiModifiers,
+    /// Entity that received the most recent pointer press.
     pub pressed_entity: Option<Entity>,
 }
 
@@ -135,6 +172,7 @@ impl UiInputState {
         self.text.clear();
     }
 
+    /// Whether `key` was pressed this frame.
     pub fn key_pressed(&self, key: UiKey) -> bool {
         self.keys_pressed.contains(&key)
     }
@@ -165,26 +203,37 @@ impl UiInputState {
 /// What the UI consumed this frame. The game input snapshot is masked from it.
 #[derive(Clone, Debug, Default)]
 pub struct UiInputCapture {
+    /// Whether the UI captured pointer input this frame.
     pub pointer: bool,
+    /// Whether the UI captured wheel input this frame.
     pub wheel: bool,
+    /// Whether the UI captured keyboard input this frame.
     pub keyboard: bool,
+    /// Whether the UI captured text input this frame.
     pub text: bool,
+    /// Whether the UI captured gamepad input this frame.
     pub gamepad: bool,
     /// A modal overlay owns all gameplay input while it is open.
     pub modal: bool,
+    /// Cursor icon requested by the UI, if any.
     pub cursor: Option<UiCursorIcon>,
 }
 
 impl UiInputCapture {
+    /// Resets all capture flags and the requested cursor.
     pub fn clear(&mut self) {
         *self = Self::default();
     }
 }
 
 #[derive(Clone, Debug)]
+/// Result of hit testing a pointer position against laid-out UI nodes.
 pub struct UiHit {
+    /// Topmost hit entity.
     pub entity: Entity,
+    /// Stable ID of the hit node.
     pub id: UiId,
+    /// Computed rectangle of the hit node.
     pub rect: crate::geometry::UiRect,
 }
 

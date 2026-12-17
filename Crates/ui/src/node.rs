@@ -11,12 +11,16 @@ use crate::style::UiStyle;
 /// Hierarchy data for one UI node.
 #[derive(Clone, Debug)]
 pub struct UiNode {
+    /// Stable identifier of the node.
     pub id: UiId,
+    /// Parent entity, or `None` for roots.
     pub parent: Option<Entity>,
+    /// Child entities in tree order.
     pub children: Vec<Entity>,
 }
 
 impl UiNode {
+    /// Creates a node component with the given stable ID and no relations.
     pub fn new(id: impl Into<UiId>) -> Self {
         Self {
             id: id.into(),
@@ -29,12 +33,18 @@ impl UiNode {
 /// Root viewport and ordering for a UI tree.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct UiView {
+    /// Logical viewport size.
     pub size: UiSize,
     #[serde(default)]
+    /// Logical viewport offset.
     pub offset: UiPoint,
+    /// Logical-to-physical scale factor.
     pub scale: f32,
+    /// Root paint/sort order.
     pub order: i32,
+    /// Whether the root is visible.
     pub visible: bool,
+    /// Whether the root is modal.
     pub modal: bool,
 }
 
@@ -52,6 +62,7 @@ impl Default for UiView {
 }
 
 impl UiView {
+    /// Creates a view with the given logical size and default settings.
     pub fn new(width: f32, height: f32) -> Self {
         Self {
             size: UiSize::new(width, height),
@@ -63,11 +74,14 @@ impl UiView {
 /// Theme selection and inherited classes for a subtree.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiThemeScope {
+    /// Named theme selected for this subtree.
     pub theme: Option<String>,
+    /// Style classes inherited by this subtree.
     pub classes: Vec<String>,
 }
 
 impl UiThemeScope {
+    /// Creates a theme scope selecting `theme`.
     pub fn theme(theme: impl Into<String>) -> Self {
         Self {
             theme: Some(theme.into()),
@@ -75,6 +89,7 @@ impl UiThemeScope {
         }
     }
 
+    /// Appends an inherited style class.
     pub fn class(mut self, class: impl Into<String>) -> Self {
         self.classes.push(class.into());
         self
@@ -84,15 +99,22 @@ impl UiThemeScope {
 /// Runtime interaction state.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct UiInteraction {
+    /// Whether the pointer is over the node.
     pub hovered: bool,
+    /// Whether the node is currently pressed.
     pub pressed: bool,
+    /// Whether the node has keyboard focus.
     pub focused: bool,
+    /// Whether the node is disabled.
     pub disabled: bool,
+    /// Whether the pointer is inside the node.
     pub pointer_inside: bool,
+    /// Whether the node captured the pointer during a drag.
     pub captured: bool,
 }
 
 impl UiInteraction {
+    /// Maps interaction flags to the highest-priority visual style state.
     pub fn state(&self) -> crate::style::UiState {
         if self.disabled {
             crate::style::UiState::Disabled
@@ -111,8 +133,11 @@ impl UiInteraction {
 /// Keyboard focus order and ring behavior.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct UiFocusable {
+    /// Tab order index; lower values focus first.
     pub tab_index: i32,
+    /// Whether keyboard focus draws a focus ring.
     pub focus_ring: bool,
+    /// Whether the node is disabled for focus.
     pub disabled: bool,
 }
 
@@ -127,23 +152,32 @@ impl Default for UiFocusable {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Semantic action category.
 pub enum UiActionKind {
     #[default]
+    /// Default click action.
     Click,
+    /// Submit action for text fields.
     Submit,
+    /// Value changed action for inputs.
     ValueChanged,
+    /// Custom action.
     Custom,
 }
 
 /// Semantic action emitted when a widget is activated.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiAction {
+    /// Action kind.
     pub kind: UiActionKind,
+    /// Action name emitted to game systems.
     pub name: String,
+    /// Optional action payload.
     pub payload: Option<String>,
 }
 
 impl UiAction {
+    /// Creates a click action with the given name.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             kind: UiActionKind::Click,
@@ -152,11 +186,13 @@ impl UiAction {
         }
     }
 
+    /// Sets the action kind.
     pub fn kind(mut self, kind: UiActionKind) -> Self {
         self.kind = kind;
         self
     }
 
+    /// Sets an optional action payload.
     pub fn payload(mut self, payload: impl Into<String>) -> Self {
         self.payload = Some(payload.into());
         self
@@ -165,12 +201,19 @@ impl UiAction {
 
 bitflags! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    /// Dirty-state bit flags for retained UI nodes.
     pub struct UiDirty: u8 {
+        /// Geometry layout must be recomputed.
         const LAYOUT = 0b0000_0001;
+        /// Paint output must be rebuilt.
         const PAINT = 0b0000_0010;
+        /// Text shaping or content changed.
         const TEXT = 0b0000_0100;
+        /// Parent/child hierarchy changed.
         const HIERARCHY = 0b0000_1000;
+        /// Focus state changed.
         const FOCUS = 0b0001_0000;
+        /// Every dirty flag.
         const ALL = Self::LAYOUT.bits()
             | Self::PAINT.bits()
             | Self::TEXT.bits()
@@ -180,13 +223,18 @@ bitflags! {
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+/// Scroll position and content/viewport measurements for a scroll container.
 pub struct UiScroll {
+    /// Current scroll offset.
     pub offset: UiPoint,
+    /// Full content size.
     pub content_size: UiSize,
+    /// Visible viewport size.
     pub viewport_size: UiSize,
 }
 
 impl UiScroll {
+    /// Maximum valid scroll offset.
     pub fn max_offset(&self) -> UiPoint {
         UiPoint::new(
             (self.content_size.width - self.viewport_size.width).max(0.0),
@@ -194,6 +242,7 @@ impl UiScroll {
         )
     }
 
+    /// Clamps the scroll offset to the valid range.
     pub fn clamp(&mut self) {
         let max = self.max_offset();
         self.offset.x = self.offset.x.clamp(0.0, max.x);
@@ -204,14 +253,20 @@ impl UiScroll {
 /// Output of the layout pass.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct UiComputed {
+    /// Computed layout rectangle.
     pub rect: UiRect,
+    /// Content rectangle inside padding.
     pub content: UiRect,
+    /// Effective clip rectangle, if clipped.
     pub clip: Option<UiRect>,
+    /// Paint and hit-test z order.
     pub z_index: i32,
+    /// Whether the node is visible.
     pub visible: bool,
 }
 
 impl UiComputed {
+    /// Whether `point` hits this node, respecting visibility and clipping.
     pub fn is_hit(&self, point: UiPoint) -> bool {
         self.visible
             && self.rect.contains(point)

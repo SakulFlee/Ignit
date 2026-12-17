@@ -12,44 +12,74 @@ use ignit_ui::{UiColor, UiSize, UiTextMeasure, UiTextStyle, UiTextWrap};
 use crate::atlas::GlyphAtlas;
 use crate::font::{FontStack, build_font_system, family_for};
 
+/// One positioned glyph produced by shaping.
+///
+/// Whitespace and other non-rasterized glyphs appear as zero-size rectangles
+/// that still carry their advance and byte range, so carets can be placed
+/// after them.
 #[derive(Clone, Debug)]
 pub struct ShapedGlyph {
+    /// cosmic-text cache key identifying the rasterized glyph bitmap.
     pub cache_key: CacheKey,
+    /// Glyph rectangle `[x, y, width, height]` in logical shaped coordinates,
+    /// relative to the text origin.
     pub rect: [f32; 4],
+    /// Resolved RGBA fill color for the glyph.
     pub color: [f32; 4],
+    /// Start byte offset of the glyph's source range in the full text.
     pub start: usize,
+    /// End byte offset of the glyph's source range in the full text.
     pub end: usize,
+    /// Horizontal advance of the glyph in logical units.
     pub advance: f32,
 }
 
+/// One visual line of shaped text.
 #[derive(Clone, Debug)]
 pub struct ShapedLine {
+    /// Top edge of the line in logical shaped coordinates.
     pub y: f32,
+    /// Height of the line in logical units.
     pub height: f32,
+    /// Measured width of the line in logical units.
     pub width: f32,
+    /// Start byte offset of the line in the full text.
     pub start: usize,
+    /// End byte offset of the line in the full text.
     pub end: usize,
 }
 
+/// Result of shaping a string with a style and maximum width.
 #[derive(Clone, Debug, Default)]
 pub struct ShapedText {
+    /// Positioned glyphs in visual order.
     pub glyphs: Vec<ShapedGlyph>,
+    /// Visual lines with their metrics and byte ranges.
     pub lines: Vec<ShapedLine>,
+    /// Widest horizontal extent of the shaped text in logical units.
     pub width: f32,
+    /// Total height of all visual lines in logical units.
     pub height: f32,
 }
 
 impl ShapedText {
+    /// Returns `true` when shaping produced no glyphs.
     pub fn is_empty(&self) -> bool {
         self.glyphs.is_empty()
     }
 }
 
+/// Atlas-backed quad ready to be recorded by the UI renderer.
 #[derive(Clone, Copy, Debug)]
 pub struct TextQuad {
+    /// Destination rectangle `[x, y, width, height]` in logical shaped
+    /// coordinates, relative to the text origin.
     pub rect: [f32; 4],
+    /// Page-local texture coordinates `[u0, v0, u1, v1]`.
     pub uv: [f32; 4],
+    /// RGBA tint color for the quad.
     pub color: [f32; 4],
+    /// Index of the [`GlyphPage`](crate::GlyphPage) that holds this glyph.
     pub page: usize,
 }
 
@@ -67,9 +97,12 @@ struct TextKey {
     color_bits: [u32; 4],
 }
 
+/// Shaping engine that owns the font system, rasterization cache, layout
+/// cache, and multi-page R8 glyph atlas.
 pub struct TextEngine {
     font_system: FontSystem,
     swash_cache: SwashCache,
+    /// Multi-page glyph atlas populated by [`quads`](Self::quads).
     pub atlas: GlyphAtlas,
     stack: FontStack,
     default_family: String,
@@ -77,19 +110,41 @@ pub struct TextEngine {
     cache: HashMap<TextKey, Arc<ShapedText>>,
     order: VecDeque<TextKey>,
     max_cached: usize,
+    /// Number of [`shape`](Self::shape) calls served from the layout cache.
     pub cache_hits: u64,
+    /// Number of [`shape`](Self::shape) calls that required shaping.
     pub cache_misses: u64,
 }
 
 impl TextEngine {
+    /// Creates an engine using the default [`FontStack`] and only the embedded
+    /// default font (no host system fonts).
+    ///
+    /// ```
+    /// use ignit_ui::UiTextStyle;
+    /// use ignit_ui_text::TextEngine;
+    ///
+    /// let mut engine = TextEngine::new();
+    /// let style = UiTextStyle {
+    ///     size: 16.0,
+    ///     ..Default::default()
+    /// };
+    /// let shaped = engine.shape("Hello", &style, 200.0);
+    /// assert_eq!(shaped.lines.len(), 1);
+    /// ```
     pub fn new() -> Self {
         Self::with_font_stack(FontStack::default(), false)
     }
 
+    /// Creates an engine using the default [`FontStack`] with host system
+    /// fonts also loaded for fallback coverage.
     pub fn with_system_fonts() -> Self {
         Self::with_font_stack(FontStack::default(), true)
     }
 
+    /// Creates an engine with an explicit font stack, optionally loading host
+    /// system fonts. The embedded default font is always available, and the
+    /// resolved primary family becomes the default sans-serif family.
     pub fn with_font_stack(stack: FontStack, system_fonts: bool) -> Self {
         let setup = build_font_system(&stack, system_fonts);
         Self {
@@ -107,6 +162,8 @@ impl TextEngine {
         }
     }
 
+    /// Creates an engine with an explicit font stack and custom glyph atlas
+    /// geometry. Host system fonts are not loaded.
     pub fn with_atlas(stack: FontStack, page_size: u32, max_pages: usize) -> Self {
         let setup = build_font_system(&stack, false);
         Self {
@@ -124,14 +181,20 @@ impl TextEngine {
         }
     }
 
+    /// Returns the resolved primary family used as the default sans-serif face.
     pub fn default_family(&self) -> &str {
         &self.default_family
     }
 
+    /// Returns the configured [`FontStack`].
     pub fn font_stack(&self) -> &FontStack {
         &self.stack
     }
 
+    /// Sets the shaping and rasterization scale, clamped to `0.5..=4.0`.
+    ///
+    /// Changing the scale clears the shaped-text cache so layouts are
+    /// recomputed at the new scale.
     pub fn set_scale(&mut self, scale: f32) {
         let scale = scale.clamp(0.5, 4.0);
         if (self.scale - scale).abs() > f32::EPSILON {
@@ -141,14 +204,24 @@ impl TextEngine {
         }
     }
 
+    /// Returns the current shaping and rasterization scale.
     pub fn scale(&self) -> f32 {
         self.scale
     }
 
+    /// Advances the atlas frame counter.
+    ///
+    /// Call once per frame before shaping and building quads so LRU page
+    /// tracking reflects recent glyph use.
     pub fn begin_frame(&mut self) {
         self.atlas.begin_frame();
     }
 
+    /// Shapes `text` with `style` within `max_width` and returns the cached
+    /// layout.
+    ///
+    /// Widths are clamped to at least `1.0`. Results are kept in a bounded LRU
+    /// cache keyed by the text, resolved style, width, scale, and color.
     pub fn shape(&mut self, text: &str, style: &UiTextStyle, max_width: f32) -> Arc<ShapedText> {
         let width = max_width.max(1.0);
         let color = resolve_color(&style.color);
@@ -268,7 +341,10 @@ impl TextEngine {
         shaped
     }
 
-    /// Resolves atlas UVs for a shaped run. Call once per frame before recording.
+    /// Resolves atlas UVs for a shaped run and rasterizes any missing glyphs.
+    ///
+    /// Call once per frame before recording draw commands. Glyphs that cannot
+    /// be rasterized or inserted into the atlas are skipped.
     pub fn quads(&mut self, shaped: &ShapedText) -> Vec<TextQuad> {
         let mut quads = Vec::with_capacity(shaped.glyphs.len());
         for glyph in &shaped.glyphs {
@@ -291,6 +367,11 @@ impl TextEngine {
         quads
     }
 
+    /// Maps a point `(x, y)` relative to the text origin to the nearest byte
+    /// cursor index.
+    ///
+    /// Coordinates outside the lines snap to the last line, and points inside a
+    /// glyph map to its start or end depending on which half was hit.
     pub fn hit_to_cursor(&mut self, shaped: &ShapedText, x: f32, y: f32) -> usize {
         let line = shaped
             .lines
@@ -323,6 +404,8 @@ impl TextEngine {
         best
     }
 
+    /// Returns the caret top-left position `(x, y)` in shaped coordinates for
+    /// byte offset `cursor`, or `None` when no line contains the cursor.
     pub fn cursor_position(&mut self, shaped: &ShapedText, cursor: usize) -> Option<(f32, f32)> {
         let line = shaped
             .lines
@@ -340,6 +423,12 @@ impl TextEngine {
         Some((x, line.y))
     }
 
+    /// Returns the caret rectangle `[x, y, width, height]` in shaped
+    /// coordinates for byte offset `cursor`.
+    ///
+    /// The caret width is `1.5` logical units. Unpositionable cursors fall
+    /// back to the origin with a height of `16.0`, so this always returns
+    /// `Some`.
     pub fn cursor_rect(&mut self, shaped: &ShapedText, cursor: usize) -> Option<[f32; 4]> {
         let (x, y) = self.cursor_position(shaped, cursor).unwrap_or((0.0, 0.0));
         let height = shaped
@@ -351,6 +440,9 @@ impl TextEngine {
     }
 
     /// Highlight rectangles for a selection, one per visual line.
+    ///
+    /// `start` and `end` are byte offsets and may be given in either order.
+    /// Returns an empty vector when the selection is empty.
     pub fn selection_rects(
         &mut self,
         shaped: &ShapedText,
@@ -390,6 +482,9 @@ impl TextEngine {
     }
 
     /// First highlight rectangle for a selection, in shaped coordinates.
+    ///
+    /// See [`selection_rects`](Self::selection_rects) for multi-line
+    /// selections and offset ordering.
     pub fn selection_rect(
         &mut self,
         shaped: &ShapedText,
@@ -399,6 +494,7 @@ impl TextEngine {
         self.selection_rects(shaped, start, end).into_iter().next()
     }
 
+    /// Returns a snapshot of layout-cache and glyph-atlas counters.
     pub fn stats(&self) -> TextStats {
         TextStats {
             cache_hits: self.cache_hits,
@@ -493,13 +589,20 @@ impl UiTextMeasure for TextEngine {
     }
 }
 
+/// Snapshot of shaping-cache and glyph-atlas counters for diagnostics.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TextStats {
+    /// Number of [`TextEngine::shape`] calls served from the layout cache.
     pub cache_hits: u64,
+    /// Number of [`TextEngine::shape`] calls that required shaping.
     pub cache_misses: u64,
+    /// Number of glyphs newly copied into atlas pages.
     pub rasterizations: u64,
+    /// Number of glyph lookups served from a resident atlas page.
     pub atlas_hits: u64,
+    /// Number of atlas pages currently allocated.
     pub atlas_pages: usize,
+    /// Number of atlas pages evicted to make room for new glyphs.
     pub evictions: u64,
 }
 

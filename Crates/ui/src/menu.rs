@@ -28,21 +28,29 @@ const POPUP_GAP: f32 = 1.0;
 /// One menu-bar entry.
 #[derive(Clone, Debug, Default)]
 pub struct UiMenu {
+    /// Menu title shown in the menu bar.
     pub title: String,
+    /// Top-level items shown in this menu.
     pub items: Vec<UiMenuItem>,
 }
 
 /// One selectable menu row. Items with `children` open a submenu.
 #[derive(Clone, Debug, Default)]
 pub struct UiMenuItem {
+    /// Item label.
     pub label: String,
+    /// Optional shortcut hint displayed right-aligned.
     pub shortcut: Option<String>,
+    /// Optional action name emitted when selected.
     pub action: Option<String>,
+    /// Whether the item can be selected.
     pub enabled: bool,
+    /// Nested submenu items; non-empty items open a submenu.
     pub children: Vec<UiMenuItem>,
 }
 
 impl UiMenuItem {
+    /// Creates a selectable leaf item with `label` and action name.
     pub fn action(label: impl Into<String>, action: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -52,6 +60,7 @@ impl UiMenuItem {
         }
     }
 
+    /// Creates a submenu row containing `children`.
     pub fn submenu(label: impl Into<String>, children: Vec<UiMenuItem>) -> Self {
         Self {
             label: label.into(),
@@ -61,11 +70,13 @@ impl UiMenuItem {
         }
     }
 
+    /// Sets a shortcut hint.
     pub fn shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
         self
     }
 
+    /// Disables the item.
     pub fn disabled(mut self) -> Self {
         self.enabled = false;
         self
@@ -81,6 +92,7 @@ impl UiMenuItem {
 pub struct UiMenuBar {
     /// Node that owns the horizontal menu buttons.
     pub host: UiId,
+    /// Menu-bar menus in display order.
     pub menus: Vec<UiMenu>,
     /// Bump when `menus` changes so the bar is rebuilt.
     pub revision: u64,
@@ -92,6 +104,7 @@ pub struct UiMenuBar {
 }
 
 impl UiMenuBar {
+    /// Creates a menu bar hosted by `host`.
     pub fn new(host: impl Into<UiId>, menus: Vec<UiMenu>) -> Self {
         Self {
             host: host.into(),
@@ -105,15 +118,18 @@ impl UiMenuBar {
         }
     }
 
+    /// Replaces the menus and bumps the rebuild revision.
     pub fn set_menus(&mut self, menus: Vec<UiMenu>) {
         self.menus = menus;
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Whether a menu or submenu is currently open.
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
+    /// Closes the open menu.
     pub fn close(&mut self) {
         self.open = None;
     }
