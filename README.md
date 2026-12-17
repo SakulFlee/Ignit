@@ -168,6 +168,100 @@ cargo install ignit-cli
 ignit init my-game --template all-in-one
 ```
 
+### CLI reference
+
+`ignit --help` lists these commands:
+
+| Command | Purpose |
+|---------|---------|
+| `ignit init [OPTIONS] [NAME]` | Initialize a new Ignit project |
+| `ignit convert [OPTIONS] [PATHS]...` | Convert authoring assets in `Assets/Sources` into runtime glTF files |
+| `ignit init-android` | Initialize an Android project for an existing Ignit project |
+| `ignit init-ios [OPTIONS]` | Initialize an Xcode project for an existing Ignit project |
+| `ignit build [OPTIONS] [PLATFORM]` | Build for a platform (defaults to desktop) |
+| `ignit run [OPTIONS] [PLATFORM]` | Build, install, and run on a connected device or emulator (defaults to desktop) |
+
+Top-level options are `-h, --help` and `-V, --version`.
+
+`ignit init` accepts:
+
+- `[NAME]` — project name; prompts when omitted.
+- `--parent-path <PARENT_PATH>` — parent directory that gets a subdirectory named after the project.
+- `--project-path <PROJECT_PATH>` — exact project directory; mutually exclusive with `--parent-path`.
+- `-p, --package <PACKAGE>` — package/bundle name such as `com.mycompany.mygame`.
+- `-t, --template <TEMPLATE>` — `minimal-3d`, `all-in-one`, or `minimal-2d`.
+- `--android` / `--ios` — generate those native projects during init (`--ios` is macOS only).
+- `--engine-repo <ENGINE_REPO>` — custom engine git repository (overrides the source menu); conflicts with `--engine-path`.
+- `--engine-branch <ENGINE_BRANCH>` — engine git branch used with `--engine-repo`.
+- `--engine-path <ENGINE_PATH>` — local engine checkout (overrides the source menu); conflicts with `--engine-repo`.
+- `--yes` — skip interactive prompts and default to the crates.io engine.
+- `--no-git` — do not initialize a Git repository for the generated project.
+
+`ignit convert` accepts `[PATHS]...` source files or directories (defaulting to
+`Assets/Sources`) plus `--all` (re-convert even up-to-date outputs), `--check`
+(report stale outputs and exit non-zero without converting), `--dry-run` (print
+planned conversions without running Blender), `--ignore-unsupported` (skip
+unsupported files instead of failing), `--blender <BLENDER>` (Blender
+executable), and `--blender-version <BLENDER_VERSION>` (version to use, for
+example `4.5`).
+
+`ignit build` accepts an optional `[PLATFORM]` of `desktop`, `android`, or `ios`
+(default `desktop`), `-p, --package <PACKAGE>`, `--release`,
+`--skip-assets`, `--features <FEATURES>` (space- or comma-separated Cargo
+features), `--no-default-features`, and `--all-features`.
+
+`ignit run` accepts the same `[PLATFORM]`, `-p, --package`, `--release`,
+`--skip-assets`, and Cargo feature flags, plus `-d, --device <DEVICE>` (device
+serial, AVD name, or iOS simulator UDID), `--skip-build` (install the existing
+APK without rebuilding), and `--no-logcat` (do not stream logcat after launch).
+
+`ignit init-android` takes no options. `ignit init-ios` accepts
+`-p, --package <PACKAGE>` (workspace projects only) and `--force` (regenerate
+the Xcode project, overwriting the current one).
+
+### `Ignit.toml`
+
+The CLI finds the project root by searching upward from the current directory
+for `Ignit.toml`. `ignit init` writes the file; later `build`/`run` commands read
+it and fill missing platform values back in (prompting interactively or using
+defaults in non-interactive runs). Supported sections:
+
+```toml
+[ignit]
+engine_repo = "https://gitlab.com/ignit-gfx/Ignit.git" # optional init defaults
+engine_branch = "main"
+engine_path = "/path/to/Ignit"
+
+[assets]
+blender_version = "4.5"       # omit to use the CLI default
+blender_path = "/path/blender"
+sources_dir = "Assets/Sources" # default
+models_dir = "Assets/Models"   # default
+
+[android]
+package = "com.example.my_game"
+min_sdk = 26                   # cpal AAudio output requires 26
+target_sdk = 34
+targets = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
+apk_mode = "multiarch"
+ndk_version = "26.2.11394342"
+screen_orientation = "sensorLandscape"
+keystore_path = "release.jks"  # optional release signing
+keystore_password = "android"
+key_alias = "androiddebugkey"
+key_password = "android"
+
+[ios]
+bundle_id = "com.example.my_game"
+deployment_target = "16.0"
+app_name = "Ignit"
+```
+
+The `[ignit]` fields are defaults for `init`; the engine source is recorded in
+the generated `Cargo.toml`. `--blender` and `BLENDER` take precedence over
+`[assets] blender_path`, and asset conversion defaults to `Assets/Sources` and
+`Assets/Models`.
+
 ### Asset conversion
 
 Authoring assets live in `Assets/Sources/`; `ignit convert` exports them to

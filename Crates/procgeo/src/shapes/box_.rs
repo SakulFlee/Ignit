@@ -33,6 +33,10 @@ fn face_indices_right(base: u32) -> [u32; 6] {
     [base, base + 2, base + 1, base, base + 3, base + 2]
 }
 
+/// Generates an axis-aligned box centred at the origin.
+///
+/// `size` gives the full extent along each axis in metres. Each of the six
+/// flat-shaded faces is a separate quad with its own normal, tangent, and UVs.
 pub fn box_(size: Vector3<f32>) -> MeshDescriptor {
     let w = size.x / 2.0;
     let h = size.y / 2.0;

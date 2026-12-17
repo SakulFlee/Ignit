@@ -10,10 +10,16 @@ pub enum SunPosition {
     /// Sun elevation driven by a 24-hour clock. `hours = 0.0` is midnight,
     /// `12.0` is noon. The sun rises at ~6 h, is overhead at ~12 h, sets at
     /// ~18 h and is below the horizon at night.
-    TimeOfDay { hours: f32 },
+    TimeOfDay {
+        /// Time of day in hours, from `0.0` (midnight) to `24.0`.
+        hours: f32,
+    },
     /// Sun elevation in degrees above the horizon: `0.0` = on the horizon,
     /// `90.0` = directly overhead, `-90.0` = directly below.
-    Elevation { elevation_deg: f32 },
+    Elevation {
+        /// Elevation above the horizon in degrees.
+        elevation_deg: f32,
+    },
 }
 
 impl PartialEq for SunPosition {
@@ -241,6 +247,11 @@ impl Hash for CloudLayerParameters {
     }
 }
 
+/// Parameters controlling an analytically generated time-of-day sky.
+///
+/// These values drive the skybox, the generated specular cubemap, and the
+/// analytic diffuse irradiance pass, so lighting and reflections stay
+/// consistent. All colors are HDR linear RGB.
 #[derive(Debug, Clone)]
 pub struct GeneratedSkyParameters {
     /// How the sun's elevation is controlled. Default: 14.0 (2 PM).
@@ -389,6 +400,7 @@ impl Hash for GeneratedSkyParameters {
     }
 }
 
+/// Description of the environment map and lighting used by a [`crate::WorldEnvironment`].
 #[derive(Debug, Clone, Eq)]
 pub enum WorldEnvironmentDescriptor {
     /// Loading an HDRI from file.  
@@ -397,8 +409,11 @@ pub enum WorldEnvironmentDescriptor {
     /// Secondly, will transform the _cube texture_ into a diffuse
     /// (irradiance) and specular (radiance) _cube texture_.
     FromFile {
+        /// Edge length in texels of each cubemap face.
         cube_face_size: u32,
+        /// Asset-relative path to the equirectangular HDR image.
         path: String,
+        /// Sampling strategy used to filter the specular cubemap mip levels.
         sampling_type: SamplingType,
         /// Defines how many mip levels the specular texture will have.
         /// The first (index: 0) will be the base level, which is also used as the skybox.
@@ -429,9 +444,13 @@ pub enum WorldEnvironmentDescriptor {
     /// ⚠️ Make sure the data you supply is correct and contains an
     /// alpha channel!
     FromData {
+        /// Edge length in texels of each cubemap face.
         cube_face_size: u32,
+        /// Raw RGBA32F little-endian pixel data for the equirectangular image.
         data: Vec<u8>,
+        /// Width and height in pixels of the source equirectangular image.
         size: Vector2<u32>,
+        /// Sampling strategy used to filter the specular cubemap mip levels.
         sampling_type: SamplingType,
         /// Defines how many mip levels the specular texture will have.
         /// The first (index: 0) will be the base level, which is also used as the skybox.
@@ -470,8 +489,12 @@ pub enum WorldEnvironmentDescriptor {
     ///
     /// This is the **default** when no descriptor is set.
     Generated {
+        /// Edge length in texels of each static cubemap face; dynamic skies
+        /// use this to derive their star-map and diffuse sizes.
         cube_face_size: u32,
+        /// Sampling strategy used to filter the specular cubemap mip levels.
         sampling_type: SamplingType,
+        /// Optional override for the specular cubemap mip level count.
         custom_specular_mip_level_count: Option<u32>,
         /// Sky parameters. If `None`, uses [`GeneratedSkyParameters::default()`].
         parameters: Option<GeneratedSkyParameters>,
@@ -493,7 +516,9 @@ pub enum WorldEnvironmentDescriptor {
 }
 
 impl WorldEnvironmentDescriptor {
+    /// Default cubemap face edge length in texels.
     pub const DEFAULT_SIZE: u32 = 2048;
+    /// Default specular sampling strategy.
     pub const DEFAULT_SAMPLING_TYPE: SamplingType = SamplingType::ImportanceSampling;
 }
 

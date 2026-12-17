@@ -1,8 +1,44 @@
-//! World environment handling IBL (Image-Based Lighting) textures.
+//! HDR environments and image-based lighting for Ignit.
 //!
-//! `WorldEnvironment` is a GPU-heavy singleton that can be stored as an ECS
-//! resource (`world.insert_resource(...)`) rather than as a per-entity
-//! component, since there is typically only one active environment.
+//! [`WorldEnvironment`] turns a [`WorldEnvironmentDescriptor`] — an HDR file,
+//! raw equirectangular bytes, an analytic generated sky, or
+//! [`WorldEnvironmentDescriptor::None`] — into GPU textures for diffuse
+//! irradiance and specular reflections, together with the skybox material
+//! shader.
+//!
+//! Construct the environment once with [`WorldEnvironment::from_descriptor`]
+//! and store it as an ECS resource (`world.insert_resource(...)`); there is
+//! typically only one active environment. Generated dynamic skies can be
+//! animated cheaply in place with [`WorldEnvironment::update_sky_parameters`]
+//! after checking [`WorldEnvironment::can_update_dynamic_sky`].
+//!
+//! Pure description and sky-math types work without a GPU:
+//!
+//! ```
+//! use ignit_world_environment::{
+//!     GeneratedSkyParameters, SunPosition, WorldEnvironmentDescriptor,
+//! };
+//!
+//! let params = GeneratedSkyParameters {
+//!     sun_position: SunPosition::TimeOfDay { hours: 12.0 },
+//!     ..GeneratedSkyParameters::default()
+//! };
+//! let sun = params.sun_direction();
+//! assert!(sun[1] > 0.99);
+//!
+//! let descriptor = WorldEnvironmentDescriptor::Generated {
+//!     cube_face_size: WorldEnvironmentDescriptor::DEFAULT_SIZE,
+//!     sampling_type: WorldEnvironmentDescriptor::DEFAULT_SAMPLING_TYPE,
+//!     custom_specular_mip_level_count: None,
+//!     parameters: Some(params),
+//!     dynamic: false,
+//! };
+//! assert!(matches!(descriptor, WorldEnvironmentDescriptor::Generated { .. }));
+//! ```
+//!
+//! GPU generation requires a `wgpu` device and queue; examples that create
+//! environments or textures are marked `no_run`.
+#![warn(missing_docs)]
 
 use cgmath::Vector2;
 use ignit_file_manager::FileManager;
@@ -129,6 +165,13 @@ struct DynamicSkyState {
     star_density: f32,
 }
 
+/// GPU resources for an active skybox and image-based lighting environment.
+///
+/// Owns the diffuse irradiance texture, the specular reflection cubemap with
+/// roughness mip levels, and the material shader used to draw the skybox.
+/// Create it with [`WorldEnvironment::from_descriptor`] and read its textures
+/// through [`Self::ibl_diffuse`], [`Self::ibl_specular`], and
+/// [`Self::material_shader`].
 #[derive(Debug)]
 pub struct WorldEnvironment {
     /// IBL (= Image Based Lighting) diffuse Texture.
@@ -158,6 +201,11 @@ pub struct WorldEnvironment {
 }
 
 impl WorldEnvironment {
+    /// Describes the bind group layout for equirectangular-to-cubemap IBL generation.
+    ///
+    /// Binding 0 is the source equirectangular texture, binding 1 is the
+    /// write-only `Rgba16Float` `D2Array` cubemap output, and binding 2 is a
+    /// uniform tile-offset buffer.
     pub fn bind_group_layout_descriptor() -> BindGroupLayoutDescriptor<'static> {
         BindGroupLayoutDescriptor {
             label: Some("Equirectangular to PBR IBL Environment Maps"),
@@ -200,6 +248,10 @@ impl WorldEnvironment {
         }
     }
 
+    /// Describes the bind group layout for specular cubemap mip generation.
+    ///
+    /// Bindings are the source cube view, a filtering sampler, and the
+    /// write-only `Rgba16Float` `D2Array` mip output.
     pub fn bind_group_layout_descriptor_mip_mapping() -> BindGroupLayoutDescriptor<'static> {
         BindGroupLayoutDescriptor {
             label: Some("PBR IBL Specular Environment Mip Mapping"),
@@ -237,6 +289,7 @@ impl WorldEnvironment {
         }
     }
 
+    /// Describes the single uniform-buffer layout used by mip-map parameters.
     pub fn bind_group_layout_descriptor_buffer() -> BindGroupLayoutDescriptor<'static> {
         BindGroupLayoutDescriptor {
             label: Some("Mip Buffer Bind Group Layout"),
@@ -253,6 +306,10 @@ impl WorldEnvironment {
         }
     }
 
+    /// Describes the bind group layout for direct-to-cubemap sky generation.
+    ///
+    /// Binding 0 is the `SkyParams` uniform buffer and binding 1 is the
+    /// write-only `Rgba16Float` `D2Array` cubemap output.
     pub fn bind_group_layout_descriptor_sky_cube() -> BindGroupLayoutDescriptor<'static> {
         BindGroupLayoutDescriptor {
             label: Some("Sky Generation (direct-to-cube)"),
@@ -287,6 +344,10 @@ impl WorldEnvironment {
     /// internal cache storage.
     pub const IBL_CACHE_DIR: &'static str = "Ignit/IBLs";
 
+    /// Returns the cache-relative path used to store IBL data for `descriptor`.
+    ///
+    /// The filename is derived from a stable hash of the descriptor so equal
+    /// descriptors share the same cache entry.
     pub fn find_cache_file(descriptor: &WorldEnvironmentDescriptor) -> String {
         // Hash the descriptor to use as filename
         let mut hasher = DefaultHasher::new();
@@ -296,6 +357,28 @@ impl WorldEnvironment {
         format!("{}/{}", Self::IBL_CACHE_DIR, hash)
     }
 
+    /// Creates a world environment from `descriptor`, using the disk IBL cache when possible.
+    ///
+    /// Dynamic generated skies bypass the cache and build reusable GPU state
+    /// for in-place updates. Errors are returned for file, image, or texture
+    /// processing failures.
+    ///
+    /// ```no_run
+    /// # fn setup(device: &wgpu::Device, queue: &wgpu::Queue) {
+    /// use ignit_world_environment::{WorldEnvironment, WorldEnvironmentDescriptor};
+    ///
+    /// let descriptor = WorldEnvironmentDescriptor::Generated {
+    ///     cube_face_size: 512,
+    ///     sampling_type: WorldEnvironmentDescriptor::DEFAULT_SAMPLING_TYPE,
+    ///     custom_specular_mip_level_count: None,
+    ///     parameters: None,
+    ///     dynamic: false,
+    /// };
+    /// let environment =
+    ///     WorldEnvironment::from_descriptor(&descriptor, None, device, queue).unwrap();
+    /// let _diffuse = environment.ibl_diffuse();
+    /// # }
+    /// ```
     pub fn from_descriptor(
         descriptor: &WorldEnvironmentDescriptor,
         surface_texture_format: Option<TextureFormat>,
@@ -461,6 +544,11 @@ impl WorldEnvironment {
         clamped_mip_levels
     }
 
+    /// Generates diffuse and specular IBL cube textures for `descriptor`.
+    ///
+    /// Returns an error for [`WorldEnvironmentDescriptor::None`], which has no
+    /// GPU environment to generate, and propagates failures from file, image,
+    /// and texture processing.
     pub fn make_from_descriptor(
         descriptor: &WorldEnvironmentDescriptor,
         device: &Device,
@@ -552,6 +640,10 @@ impl WorldEnvironment {
         }
     }
 
+    /// Loads an equirectangular HDR image from asset storage and builds IBL cubemaps.
+    ///
+    /// `dst_size` is the cube face edge length in texels and `sampling_type`
+    /// selects how specular mip levels are filtered.
     pub fn radiance_hdr_file(
         file_path: &str,
         dst_size: u32,
@@ -594,6 +686,10 @@ impl WorldEnvironment {
         )
     }
 
+    /// Builds IBL cubemaps from raw RGBA32F equirectangular pixel data.
+    ///
+    /// `data` must contain `src_size.x * src_size.y * 4` little-endian `f32`
+    /// channels. The return value is `(diffuse, specular)`.
     pub fn radiance_hdr_vec(
         data: &[u8],
         src_size: Vector2<u32>,
@@ -1691,6 +1787,7 @@ impl WorldEnvironment {
         data
     }
 
+    /// Serializes `params` into the 256-byte `SkyParams` uniform buffer for static skies.
     pub fn make_sky_parameters_buffer(
         params: &GeneratedSkyParameters,
         device: &Device,
@@ -1736,6 +1833,10 @@ impl WorldEnvironment {
         })
     }
 
+    /// Reads the diffuse and specular IBL textures back into serializable descriptors.
+    ///
+    /// Both returned descriptors are cube textures carrying the source
+    /// dimensions, mip metrics, and pixel data.
     pub fn textures_to_texture_descriptors(
         pbr_ibl_diffuse: &Texture,
         pbr_ibl_specular: &Texture,
@@ -1782,6 +1883,11 @@ impl WorldEnvironment {
         Ok((ibl_diffuse_descriptor, ibl_specular_descriptor))
     }
 
+    /// Returns the material shader descriptor for the skybox.
+    ///
+    /// `generated` selects the analytic `sky_color` shader used by generated
+    /// skies; `false` selects the cube-texture-sampling skybox shader used by
+    /// file- and data-backed environments.
     pub fn make_material_shader_descriptor(generated: bool) -> MaterialShaderDescriptor {
         if generated {
             MaterialShaderDescriptor {
@@ -1823,6 +1929,10 @@ impl WorldEnvironment {
         MaterialShader::from_descriptor(&descriptor, surface_texture_format, device, queue)
     }
 
+    /// Writes the environment's diffuse and specular textures to the IBL cache.
+    ///
+    /// The specular mip level count is stored alongside the pixel data so the
+    /// cached textures are reconstructed with the same layout on load.
     pub fn write_to_cache(
         &self,
         cache_path: &str,
@@ -1848,10 +1958,12 @@ impl WorldEnvironment {
         cache_file.to_path(cache_path)
     }
 
+    /// Returns the diffuse irradiance cubemap used for ambient lighting.
     pub fn ibl_diffuse(&self) -> &Texture {
         &self.ibl_diffuse
     }
 
+    /// Returns the specular reflection cubemap with per-roughness mip levels.
     pub fn ibl_specular(&self) -> &Texture {
         &self.ibl_specular
     }
@@ -1861,6 +1973,7 @@ impl WorldEnvironment {
         self.star_map.as_ref()
     }
 
+    /// Returns the material shader used to render this environment's skybox.
     pub fn material_shader(&self) -> &MaterialShader {
         &self.material_shader
     }

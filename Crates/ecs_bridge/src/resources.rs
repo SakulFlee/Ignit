@@ -170,54 +170,99 @@ pub const TIMING_STAGES: [&str; 46] = [
 
 /// Stage indices, named so the runtime cannot silently drift from
 /// [`TIMING_STAGES`].
+/// Index of the surface acquisition stage.
 pub const STAGE_SURFACE_ACQ: usize = 0;
+/// Index of the per-frame update stage.
 pub const STAGE_UPDATE: usize = 1;
+/// Index of the UI event processing stage.
 pub const STAGE_UI_EVENTS: usize = 2;
+/// Index of the input snapshot stage.
 pub const STAGE_INPUT: usize = 3;
+/// Index of the core ECS schedule stage.
 pub const STAGE_CORE_SCHEDULE: usize = 4;
+/// Index of the importer polling stage.
 pub const STAGE_IMPORTER_POLL: usize = 5;
+/// Index of the game schedule stage.
 pub const STAGE_GAME_SCHEDULE: usize = 6;
+/// Index of the engine event processing stage.
 pub const STAGE_ENGINE_EVENTS: usize = 7;
+/// Index of the combined realization stage.
 pub const STAGE_REALIZE: usize = 8;
+/// Index of the camera realization stage.
 pub const STAGE_REALIZE_CAMERAS: usize = 9;
+/// Index of the light realization stage.
 pub const STAGE_REALIZE_LIGHTS: usize = 10;
+/// Index of the model realization stage.
 pub const STAGE_REALIZE_MODELS: usize = 11;
+/// Index of the environment realization stage.
 pub const STAGE_REALIZE_ENV: usize = 12;
+/// Index of the light/shadow stagger stage.
 pub const STAGE_STAGGER: usize = 13;
+/// Index of the culling and scene extraction stage.
 pub const STAGE_CULL_EXTRACT: usize = 14;
+/// Index of the bind-group and model buffer preparation stage.
 pub const STAGE_BIND_MODELS: usize = 15;
+/// Index of the volumetric pass stage.
 pub const STAGE_VOLUMETRICS: usize = 16;
+/// Index of the scene command encoding stage.
 pub const STAGE_SCENE_ENCODE: usize = 17;
+/// Index of the scene command submission stage.
 pub const STAGE_SCENE_SUBMIT: usize = 18;
+/// Index of the GPU timestamp readback stage.
 pub const STAGE_TIMESTAMP_READBACK: usize = 19;
+/// Index of the main overlay render stage.
 pub const STAGE_OVERLAY_MAIN: usize = 20;
+/// Index of the layer overlay render stage.
 pub const STAGE_OVERLAY_LAYERS: usize = 21;
+/// Index of the presentation stage.
 pub const STAGE_PRESENT: usize = 22;
 /// The renderer-only span from the end of update/surface acquisition to the
 /// end of present. This is not the wall-clock frame period; see
 /// [`RENDER_TOTAL_STAGE_INDEX`] and the `cdt_ms` timing window field.
 pub const STAGE_RENDER_TOTAL: usize = 23;
+/// Index of the frame limiter wait stage.
 pub const STAGE_FRAME_LIMITER: usize = 24;
+/// Index of the frame gap stage.
 pub const STAGE_FRAME_GAP: usize = 25;
+/// Index of the surface lock stage.
 pub const STAGE_SURFACE_LOCK: usize = 26;
+/// Index of the surface acquire stage.
 pub const STAGE_SURFACE_ACQUIRE: usize = 27;
+/// Index of the surface texture view stage.
 pub const STAGE_SURFACE_VIEW: usize = 28;
+/// Index of the GPU completion wait stage.
 pub const STAGE_GPU_COMPLETE: usize = 29;
+/// Index of the GPU shadow pass stage.
 pub const STAGE_GPU_SHADOW: usize = 30;
+/// Index of the GPU skybox pass stage.
 pub const STAGE_GPU_SKYBOX: usize = 31;
+/// Index of the GPU G-buffer pass stage.
 pub const STAGE_GPU_GBUFFER: usize = 32;
+/// Index of the GPU light culling stage.
 pub const STAGE_GPU_LIGHT_CULLING: usize = 33;
+/// Index of the GPU deferred lighting stage.
 pub const STAGE_GPU_DEFERRED: usize = 34;
+/// Index of the GPU model pass stage.
 pub const STAGE_GPU_MODELS: usize = 35;
+/// Index of the GPU reflection pass stage.
 pub const STAGE_GPU_REFLECTIONS: usize = 36;
+/// Index of the GPU transparent pass stage.
 pub const STAGE_GPU_TRANSPARENT: usize = 37;
+/// Index of the GPU volumetric injection stage.
 pub const STAGE_GPU_VOLUMETRIC_INJECT: usize = 38;
+/// Index of the GPU volumetric accumulation stage.
 pub const STAGE_GPU_VOLUMETRIC_ACCUMULATE: usize = 39;
+/// Index of the GPU volumetric integration stage.
 pub const STAGE_GPU_VOLUMETRIC_INTEGRATE: usize = 40;
+/// Index of the GPU volumetric composite stage.
 pub const STAGE_GPU_VOLUMETRIC_COMPOSITE: usize = 41;
+/// Index of the total GPU scene stage.
 pub const STAGE_GPU_SCENE_TOTAL: usize = 42;
+/// Index of the total GPU volumetrics stage.
 pub const STAGE_GPU_VOLUMETRICS: usize = 43;
+/// Index of the GPU tonemap stage.
 pub const STAGE_GPU_TONEMAP: usize = 44;
+/// Index of the GPU anti-aliasing stage.
 pub const STAGE_GPU_AA: usize = 45;
 
 /// The index of the `render_total` stage, which is the renderer-only duration
@@ -807,12 +852,25 @@ pub struct CursorWorld2D(pub Option<Point2<f32>>);
 /// surface pixels relative to the top-left of the surface. When `valid` is
 /// false, or the rect covers the whole window, renderers take the fast path and
 /// draw the scene into the full surface.
+///
+/// ```
+/// use ignit_ecs_bridge::SceneViewport;
+///
+/// let viewport = SceneViewport::full(1920.0, 1080.0, [0.0, 0.0, 0.0, 1.0]);
+/// assert!(viewport.is_full(1920.0, 1080.0));
+/// assert!((viewport.aspect().unwrap() - 16.0 / 9.0).abs() < 1e-6);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneViewport {
+    /// Left edge of the viewport in physical surface pixels.
     pub x: f32,
+    /// Top edge of the viewport in physical surface pixels.
     pub y: f32,
+    /// Viewport width in physical surface pixels.
     pub width: f32,
+    /// Viewport height in physical surface pixels.
     pub height: f32,
+    /// Whether the viewport rect has been published and is usable.
     pub valid: bool,
     /// Whether the 3D scene should be drawn at all. `false` keeps the surface
     /// cleared to [`Self::background`] while UI and overlays still render.
@@ -836,6 +894,7 @@ impl Default for SceneViewport {
 }
 
 impl SceneViewport {
+    /// A visible viewport covering the full surface at the given size.
     pub fn full(width: f32, height: f32, background: [f32; 4]) -> Self {
         Self {
             x: 0.0,
@@ -861,6 +920,7 @@ impl SceneViewport {
         }
     }
 
+    /// Whether this valid viewport covers almost the entire surface.
     pub fn is_full(&self, width: f32, height: f32) -> bool {
         self.valid
             && self.x.abs() <= 0.5
@@ -869,12 +929,21 @@ impl SceneViewport {
             && (self.height - height).abs() <= 0.5
     }
 
+    /// Aspect ratio of the viewport, if it is valid and has non-zero height.
     pub fn aspect(&self) -> Option<f32> {
         (self.valid && self.height > 0.0).then_some(self.width / self.height)
     }
 }
 
 /// How the scene reaches the surface.
+///
+/// ```
+/// use ignit_ecs_bridge::{ScenePresentation, ScenePresentationMode};
+///
+/// let mode = ScenePresentationMode(ScenePresentation::Texture);
+/// assert!(mode.is_texture());
+/// assert!(!ScenePresentationMode::default().is_texture());
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScenePresentation {
     /// The scene renders directly into the swapchain surface.
@@ -889,6 +958,7 @@ pub enum ScenePresentation {
 pub struct ScenePresentationMode(pub ScenePresentation);
 
 impl ScenePresentationMode {
+    /// Whether the scene renders to an offscreen texture instead of the surface.
     pub fn is_texture(&self) -> bool {
         self.0 == ScenePresentation::Texture
     }
@@ -901,8 +971,11 @@ impl ScenePresentationMode {
 /// sub-rectangle of `view`.
 #[derive(Clone, Debug, Default)]
 pub struct SceneTargetSurface {
+    /// Texture view of the offscreen scene color target, if allocated.
     pub view: Option<wgpu::TextureView>,
+    /// Width of the offscreen target in physical pixels.
     pub width: u32,
+    /// Height of the offscreen target in physical pixels.
     pub height: u32,
     /// Physical `[x, y, width, height]` scene rectangle.
     pub source: [f32; 4],
@@ -917,6 +990,7 @@ pub struct SceneTargetSurface {
 /// rectangles rather than registering one texture per stage.
 #[derive(Clone, Debug, Default)]
 pub struct DebugViewAtlas {
+    /// Texture view of the render-stage atlas, if allocated.
     pub view: Option<wgpu::TextureView>,
     /// Bumped whenever `view` changes so the UI can re-register its bind group.
     pub revision: u64,
@@ -952,6 +1026,16 @@ pub struct InputSnapshot(pub ignit_input::InputState);
 /// Wrapped in `Arc` because `Device` implements neither `Clone` nor `Copy`,
 /// but systems only need shared access for resource creation / queries
 /// (all `Device` methods take `&self`).
+///
+/// ```no_run
+/// use ignit_ecs_bridge::DeviceResource;
+/// use std::sync::Arc;
+///
+/// # fn insert_device(device: Arc<wgpu::Device>) {
+/// let mut world = ignit_ecs::World::new();
+/// world.insert_resource(DeviceResource(device));
+/// # }
+/// ```
 #[derive(Debug, Clone)]
 pub struct DeviceResource(pub Arc<wgpu::Device>);
 
@@ -972,37 +1056,57 @@ pub struct AdapterResource(pub Arc<wgpu::Adapter>);
 ///
 /// This is the event queue consumed by the engine UI update phase.
 /// Each event is converted to the generic UI input model.
-
 #[derive(Debug, Clone)]
 pub enum WindowEvent {
+    /// The cursor moved to a new window position.
     CursorMoved {
+        /// New cursor position in physical window coordinates.
         position: winit::dpi::PhysicalPosition<f64>,
     },
+    /// A mouse button changed state.
     MouseInput {
+        /// Whether the button was pressed or released.
         state: winit::event::ElementState,
+        /// Which mouse button changed.
         button: winit::event::MouseButton,
     },
+    /// The mouse wheel scrolled.
     MouseWheel {
+        /// Scroll distance for this event.
         delta: winit::event::MouseScrollDelta,
     },
+    /// A keyboard key changed state.
     KeyboardInput {
+        /// Windowing key event payload.
         event: winit::event::KeyEvent,
+        /// Whether the event was synthesized rather than from a real device.
         is_synthetic: bool,
     },
+    /// The active modifier keys changed.
     ModifiersChanged(winit::keyboard::ModifiersState),
+    /// The window was resized.
     Resized(winit::dpi::PhysicalSize<u32>),
+    /// The window scale factor changed.
     ScaleFactorChanged(f64),
+    /// The window gained or lost focus.
     Focused(bool),
+    /// A touch input event occurred.
     Touch(winit::event::Touch),
+    /// An input-method composition event occurred.
     Ime(winit::event::Ime),
 }
 
 /// Queue of generic window events consumed by the UI phase.
 pub struct WindowEventQueue {
+    /// Queued events waiting to be drained by the UI phase.
     pub events: Vec<WindowEvent>,
+    /// Latest known cursor position in physical window coordinates.
     pub cursor_position: Option<winit::dpi::PhysicalPosition<f64>>,
+    /// Latest active keyboard modifier state.
     pub modifiers: winit::keyboard::ModifiersState,
+    /// Latest window scale factor.
     pub scale_factor: f64,
+    /// Latest window size in physical pixels.
     pub size: winit::dpi::PhysicalSize<u32>,
 }
 
@@ -1019,6 +1123,7 @@ impl Default for WindowEventQueue {
 }
 
 impl WindowEventQueue {
+    /// Records an event and updates the cached cursor, modifier, or size state.
     pub fn push(&mut self, event: WindowEvent) {
         match &event {
             WindowEvent::CursorMoved { position } => {
@@ -1041,6 +1146,7 @@ impl WindowEventQueue {
         self.events.push(event);
     }
 
+    /// Removes and returns all queued events.
     pub fn drain(&mut self) -> Vec<WindowEvent> {
         std::mem::take(&mut self.events)
     }
@@ -1056,13 +1162,19 @@ impl Default for WindowScaleFactor {
     }
 }
 
+/// Cursor icon requested by the engine UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorIcon {
+    /// The platform default arrow cursor.
     #[default]
     Default,
+    /// A pointing hand cursor.
     Pointer,
+    /// An I-beam text-selection cursor.
     Text,
+    /// A horizontal resize cursor.
     ResizeHorizontal,
+    /// A vertical resize cursor.
     ResizeVertical,
     /// Resize the top edge of a floating window.
     ResizeNorth,
@@ -1076,7 +1188,9 @@ pub enum CursorIcon {
     ResizeNwSe,
     /// Resize the top-right or bottom-left corner of a floating window.
     ResizeNeSw,
+    /// An open-hand cursor indicating draggable content.
     Grab,
+    /// A closed-hand cursor used while dragging.
     Grabbing,
 }
 
@@ -1111,16 +1225,23 @@ pub struct UiGamepadInput {
     pub left_bumper: bool,
     /// Right shoulder/bumper (`R1`).
     pub right_bumper: bool,
+    /// Up direction on the D-pad.
     pub dpad_up: bool,
+    /// Down direction on the D-pad.
     pub dpad_down: bool,
+    /// Left direction on the D-pad.
     pub dpad_left: bool,
+    /// Right direction on the D-pad.
     pub dpad_right: bool,
     /// South face button (`A` / Cross).
     pub south: bool,
     /// East face button (`B` / Circle).
     pub east: bool,
+    /// North face button (`Y` / Triangle).
     pub north: bool,
+    /// West face button (`X` / Square).
     pub west: bool,
+    /// Start/menu button.
     pub start: bool,
     /// Left stick in UI coordinates: `[x_right, y_up]`.
     pub left_stick: [f32; 2],
@@ -1159,19 +1280,28 @@ impl InputModifiers {
 /// the engine UI is processing input.
 #[derive(Debug, Clone, Default)]
 pub struct InputCapture {
+    /// Whether UI owns pointer input this frame.
     pub pointer: bool,
+    /// Whether UI owns mouse wheel input this frame.
     pub wheel: bool,
+    /// Whether UI owns keyboard input this frame.
     pub keyboard: bool,
+    /// Whether UI owns text input this frame.
     pub text: bool,
+    /// Whether UI owns gamepad input this frame.
     pub gamepad: bool,
     /// A modal overlay suppresses all gameplay input while open.
     pub modal: bool,
+    /// Cursor icon requested by the UI for this frame.
     pub cursor: Option<CursorIcon>,
+    /// Touch identifiers currently captured by the UI.
     pub captured_touches: hashbrown::HashSet<u64>,
+    /// Whether a UI mouse drag is in progress.
     pub mouse_drag: bool,
 }
 
 impl InputCapture {
+    /// Resets every capture flag, cursor request, and touch capture.
     pub fn clear(&mut self) {
         self.pointer = false;
         self.wheel = false;
@@ -1184,6 +1314,7 @@ impl InputCapture {
         self.mouse_drag = false;
     }
 
+    /// Returns whether the touch identified by `id` is captured by the UI.
     pub fn captures_touch(&self, id: u64) -> bool {
         self.captured_touches.contains(&id)
     }
@@ -1206,7 +1337,10 @@ pub enum EngineEvent {
     /// Request application closure (graceful exit).
     RequestClose,
     /// Force application closure with an exit code.
-    ForceClose { exit_code: i32 },
+    ForceClose {
+        /// Process exit code to return after closing.
+        exit_code: i32,
+    },
     /// Request a window redraw.
     RequestRedraw,
 }
@@ -1215,18 +1349,31 @@ pub enum EngineEvent {
 ///
 /// Inserted as an ECS resource. Systems push events via `ResMut<EngineEvents>`.
 /// The runtime drains this after schedules finish and processes each event.
+///
+/// ```
+/// use ignit_ecs_bridge::{EngineEvent, EngineEvents};
+///
+/// let mut events = EngineEvents::default();
+/// events.push(EngineEvent::RequestClose);
+/// let drained = events.drain();
+/// assert_eq!(drained.len(), 1);
+/// assert!(events.is_empty());
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct EngineEvents(pub Vec<EngineEvent>);
 
 impl EngineEvents {
+    /// Queues an engine event for the runtime to process after schedules run.
     pub fn push(&mut self, event: EngineEvent) {
         self.0.push(event);
     }
 
+    /// Removes and returns all queued engine events.
     pub fn drain(&mut self) -> Vec<EngineEvent> {
         std::mem::take(&mut self.0)
     }
 
+    /// Returns whether no engine events are queued.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -1743,8 +1890,10 @@ pub enum SkinningMode {
 }
 
 impl SkinningMode {
+    /// Every skinning mode, in display order.
     pub const ALL: [Self; 3] = [Self::Auto, Self::Cpu, Self::Compute];
 
+    /// Human-readable label for this skinning mode.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
@@ -1775,8 +1924,10 @@ pub enum ShadowPcf {
 }
 
 impl ShadowPcf {
+    /// Every shadow PCF quality, in ascending tap order.
     pub const ALL: [Self; 3] = [Self::One, Self::Four, Self::Nine];
 
+    /// Number of comparison taps per sample.
     pub const fn taps(self) -> u32 {
         match self {
             Self::One => 1,
@@ -1785,6 +1936,7 @@ impl ShadowPcf {
         }
     }
 
+    /// Human-readable label for this PCF quality.
     pub const fn label(self) -> &'static str {
         match self {
             Self::One => "1 tap",
@@ -1797,6 +1949,7 @@ impl ShadowPcf {
 /// Shadow rendering quality settings.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShadowSettings {
+    /// Shadow comparison-tap quality.
     pub pcf: ShadowPcf,
 }
 
@@ -1923,12 +2076,14 @@ pub struct CameraStore {
 }
 
 impl CameraStore {
+    /// Creates an empty camera store.
     pub fn new() -> Self {
         Self {
             cameras: Vec::new(),
         }
     }
 
+    /// Stores `camera` at `entity_idx`, growing the store as needed, and returns the index.
     pub fn insert(
         &mut self,
         entity_idx: usize,
@@ -1941,10 +2096,12 @@ impl CameraStore {
         entity_idx
     }
 
+    /// Returns the camera stored at `entity_idx`, if any.
     pub fn get(&self, entity_idx: usize) -> Option<&Arc<std::sync::RwLock<ignit_camera::Camera>>> {
         self.cameras.get(entity_idx)?.as_ref()
     }
 
+    /// Removes the camera stored at `entity_idx`, if present.
     pub fn remove(&mut self, entity_idx: usize) {
         if let Some(slot) = self.cameras.get_mut(entity_idx) {
             *slot = None;
@@ -1999,6 +2156,7 @@ pub struct CullResource(pub Option<ignit_cull::CullResources>);
 pub struct ImportQueueResource(pub Vec<ignit_importer_gltf::ImportTask>);
 
 impl ImportQueueResource {
+    /// Appends an import task to the pending queue.
     pub fn push(&mut self, task: ignit_importer_gltf::ImportTask) {
         self.0.push(task);
     }
@@ -2013,6 +2171,7 @@ pub struct ImportResultsResource(pub Vec<ignit_importer_gltf::ImportResult>);
 pub struct ImporterResource(pub ignit_importer_gltf::Importer);
 
 impl ImporterResource {
+    /// Creates an importer with a background pool limited to `allowed_parallel_tasks`.
     pub fn new(allowed_parallel_tasks: u8) -> Self {
         Self(ignit_importer_gltf::Importer::new(allowed_parallel_tasks))
     }
@@ -2033,6 +2192,7 @@ impl std::fmt::Debug for ImporterResource {
 /// See [`FrozenFrustum`].
 #[derive(Debug, Clone)]
 pub struct FrozenFrustumData {
+    /// Frustum captured from the camera when freezing.
     pub frustum: ignit_camera::Frustum,
     /// Stored so the debug overlay can draw the frozen frustum wireframe
     /// without recomputing it from the planes.
@@ -2080,12 +2240,16 @@ pub const DEFAULT_MAX_UPDATES_PER_FRAME: u32 = 1;
 /// zeroed out (intensity=0) to disable it in the shader.
 #[derive(Debug, Clone)]
 pub struct LightSlotTracker {
+    /// Slot assigned to each entity index.
     pub entity_to_slot: Vec<Option<u32>>,
+    /// Slots released by removed entities and available for reuse.
     pub free_slots: Vec<u32>,
+    /// Total number of slots allocated so far.
     pub slot_count: u32,
 }
 
 impl LightSlotTracker {
+    /// Creates an empty slot tracker.
     pub fn new() -> Self {
         Self {
             entity_to_slot: Vec::new(),
@@ -2094,6 +2258,7 @@ impl LightSlotTracker {
         }
     }
 
+    /// Assigns a free or new light slot to `entity_id` and returns it.
     pub fn allocate(&mut self, entity_id: usize) -> u32 {
         if let Some(slot) = self.free_slots.pop() {
             self.ensure_entity_idx(entity_id);
@@ -2108,6 +2273,7 @@ impl LightSlotTracker {
         }
     }
 
+    /// Releases the slot assigned to `entity_id`, returning it to the free list.
     pub fn free(&mut self, entity_id: usize) {
         if entity_id < self.entity_to_slot.len()
             && let Some(slot) = self.entity_to_slot[entity_id].take()
@@ -2116,6 +2282,7 @@ impl LightSlotTracker {
         }
     }
 
+    /// Returns the slot assigned to `entity_id`, if any.
     pub fn get(&self, entity_id: usize) -> Option<u32> {
         self.entity_to_slot.get(entity_id).copied().flatten()
     }
@@ -2139,12 +2306,19 @@ impl Default for LightSlotTracker {
 /// against this cache. If nothing changed, the shadow map is reused.
 #[derive(Debug, Clone)]
 pub struct ShadowCachedLightState {
+    /// Cached world-space light position.
     pub position: cgmath::Vector3<f32>,
+    /// Cached light direction.
     pub direction: cgmath::Vector3<f32>,
+    /// Cached light type discriminant.
     pub light_type: u32,
+    /// Cached outer cone angle for spot lights.
     pub outer_cone_angle: f32,
+    /// Cached shadow depth bias.
     pub bias: f32,
+    /// Cached number of directional shadow cascades.
     pub cascade_count: u32,
+    /// Cached cascade split lambda.
     pub cascade_split_lambda: f32,
 }
 
@@ -2155,8 +2329,11 @@ pub struct ShadowCachedLightState {
 /// spot lights consume 1 slot.
 #[derive(Debug, Clone, Copy)]
 pub struct ShadowSlotRange {
+    /// First shadow slot occupied by this light.
     pub first_slot: u32,
+    /// Number of consecutive shadow slots used.
     pub slot_count: u32,
+    /// First cube-shadow layer used by a point light.
     pub first_cube: u32,
 }
 
@@ -2168,11 +2345,14 @@ pub struct ShadowSlotRange {
 /// re-rendering.
 #[derive(Debug, Clone)]
 pub struct ShadowMapCache {
+    /// Shadow slot ranges keyed by light slot index.
     pub light_to_slots: HashMap<u32, ShadowSlotRange>,
+    /// Last-known light state keyed by light slot index.
     pub last_state: HashMap<u32, ShadowCachedLightState>,
 }
 
 impl ShadowMapCache {
+    /// Creates an empty shadow map cache.
     pub fn new() -> Self {
         Self {
             light_to_slots: HashMap::new(),
@@ -2194,6 +2374,7 @@ impl Default for ShadowMapCache {
 /// lights are deferred to subsequent frames.
 #[derive(Debug, Clone)]
 pub struct StaggeredLightConfig {
+    /// Maximum number of shadow-casting lights updated per frame.
     pub max_updates_per_frame: u32,
 }
 
@@ -2209,7 +2390,9 @@ impl Default for StaggeredLightConfig {
 /// Managed internally by the stagger system.
 #[derive(Debug, Clone, Default)]
 pub struct StaggerState {
+    /// Round-robin cursor into the light list.
     pub round_robin_pos: usize,
+    /// Entity indices of lights waiting for a staggered update.
     pub dirty_queue: Vec<usize>,
 }
 
@@ -2239,11 +2422,22 @@ const MAX_GRID_Y: u32 = 108;
 const MAX_INTEGRATION_STEPS: u32 = 512;
 
 /// Froxel grid quality tier.
+///
+/// ```
+/// use ignit_ecs_bridge::VolumetricQuality;
+///
+/// let grid = VolumetricQuality::Medium.grid(1920, 1080);
+/// assert_eq!(grid, [240, 135, 64]);
+/// assert_eq!(VolumetricQuality::Medium.composite_steps(), 48);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VolumetricQuality {
+    /// Lowest-resolution desktop froxel grid.
     Low,
+    /// Balanced desktop froxel grid.
     #[default]
     Medium,
+    /// Highest-resolution desktop froxel grid.
     High,
     /// Reduced grid for mobile GPUs. The X/Y grid is deliberately coarser
     /// than Low, adaptive depth slicing is disabled at 48 slices, and the
@@ -2251,9 +2445,13 @@ pub enum VolumetricQuality {
     Mobile,
     /// Explicit grid dimensions and minimum composite integration steps.
     Custom {
+        /// Requested froxel grid width.
         grid_x: u32,
+        /// Requested froxel grid height.
         grid_y: u32,
+        /// Requested froxel grid depth.
         grid_z: u32,
+        /// Minimum composite integration steps.
         composite_steps: u32,
     },
 }
@@ -2350,8 +2548,10 @@ pub enum CloudMode {
 }
 
 impl CloudMode {
+    /// Every cloud mode, in display order.
     pub const ALL: [Self; 2] = [Self::Off, Self::Sky];
 
+    /// Human-readable label for this cloud mode.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
@@ -2367,6 +2567,17 @@ impl CloudMode {
 /// for the realized environment, including the specular IBL cube, so
 /// reflections and ambient light match the sky. Defaults to a light scattered
 /// deck in [`CloudMode::Sky`].
+///
+/// ```
+/// use ignit_ecs_bridge::{CloudMode, CloudSettings};
+///
+/// let mut settings = CloudSettings::default();
+/// assert_eq!(settings.mode, CloudMode::Sky);
+/// assert!(settings.resolved_layer().coverage > 0.0);
+///
+/// settings.mode = CloudMode::Off;
+/// assert_eq!(settings.resolved_layer().coverage, 0.0);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CloudSettings {
     /// Which deck mode applies.
@@ -2406,6 +2617,7 @@ impl CloudSettings {
 /// disabled unless present and `enabled` is true.
 #[derive(Debug, Clone, Copy)]
 pub struct VolumetricSettings {
+    /// Whether volumetric lighting and height fog are rendered.
     pub enabled: bool,
     /// Uniform base density.
     pub density: f32,
@@ -2430,6 +2642,7 @@ pub struct VolumetricSettings {
     pub temporal_history: bool,
     /// Stop integrating after this distance.
     pub max_distance: f32,
+    /// Froxel grid quality tier.
     pub quality: VolumetricQuality,
 }
 
@@ -2465,6 +2678,7 @@ impl Default for VolumetricSettings {
 /// is not clipped; keep the scene above it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanarReflectionSettings {
+    /// Whether the planar reflection pass is rendered.
     pub enabled: bool,
     /// A point on the reflector plane in world space.
     pub plane_point: [f32; 3],

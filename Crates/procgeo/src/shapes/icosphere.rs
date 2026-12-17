@@ -66,6 +66,12 @@ fn midpoint_index(
     idx
 }
 
+/// Generates a geodesic sphere centred at the origin by subdividing an icosahedron.
+///
+/// `radius` scales the unit sphere, and `subdivisions` is the number of
+/// recursive midpoint splits. Each split quadruples the triangle count, so keep
+/// the count modest for real-time scenes. Vertices share a single position and
+/// carry spherical UVs and outward-facing normals.
 pub fn icosphere(radius: f32, subdivisions: u32) -> MeshDescriptor {
     let mut verts: Vec<Vector3<f32>> = icosahedron_vertices()
         .iter()

@@ -1,3 +1,12 @@
+//! Command-line tool for creating, building, and running Ignit projects.
+//!
+//! The `ignit` binary exposes the `init`, `convert`, `init-android`, `init-ios`,
+//! `build`, and `run` subcommands documented by `ignit --help`. Project
+//! configuration lives in `Ignit.toml` at the project root and is discovered by
+//! searching upward from the current directory. See the repository README's
+//! CLI reference for option details and the `Ignit.toml` sections.
+#![warn(missing_docs)]
+
 mod android;
 mod assets;
 mod config;

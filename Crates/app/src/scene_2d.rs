@@ -18,6 +18,15 @@ use crate::render_overlay::{LayerRenderer, RenderOverlayContext};
 pub struct Scene2DModule;
 
 impl Scene2DModule {
+    /// Creates the 2D scene module.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::Scene2DModule;
+    ///
+    /// let _module = Scene2DModule::new();
+    /// ```
     pub fn new() -> Self {
         Self
     }
@@ -79,6 +88,17 @@ pub struct Extract2DSystem {
 }
 
 impl Extract2DSystem {
+    /// Creates the 2D scene extraction system.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::Extract2DSystem;
+    /// use ignit_ecs::System;
+    ///
+    /// let system = Extract2DSystem::new();
+    /// assert_eq!(system.name(), "sys_extract_2d");
+    /// ```
     pub fn new() -> Self {
         Self {
             access: ComponentAccess::new()
@@ -234,6 +254,7 @@ pub struct UpdateCursorWorld2DSystem {
 }
 
 impl UpdateCursorWorld2DSystem {
+    /// Creates the cursor-to-world-2D conversion system.
     pub fn new() -> Self {
         Self {
             access: ComponentAccess::new()

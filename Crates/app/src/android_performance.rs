@@ -224,31 +224,53 @@ pub fn adpf_target_duration_ns() -> Option<i64> {
     slot.as_ref().map(Adpf::target_duration_ns)
 }
 
+/// Whether Android sustained-performance mode was enabled at startup.
+///
+/// Returns `None` before [`init`] has run, if the JNI hint query failed, or on
+/// targets other than Android.
 #[cfg(target_os = "android")]
 pub fn sustained_performance() -> Option<bool> {
     ANDROID_STATE.get().map(|state| state.sustained_performance)
 }
 
+/// Whether Android sustained-performance mode was enabled at startup.
+///
+/// Always returns `None` on targets other than Android.
 #[cfg(not(target_os = "android"))]
 pub fn sustained_performance() -> Option<bool> {
     None
 }
 
+/// Whether Android power-save mode was active at startup.
+///
+/// Returns `None` before [`init`] has run, if the JNI hint query failed, or on
+/// targets other than Android.
 #[cfg(target_os = "android")]
 pub fn power_save() -> Option<bool> {
     ANDROID_STATE.get().map(|state| state.power_save)
 }
 
+/// Whether Android power-save mode was active at startup.
+///
+/// Always returns `None` on targets other than Android.
 #[cfg(not(target_os = "android"))]
 pub fn power_save() -> Option<bool> {
     None
 }
 
+/// Android Game Mode reported by `GameManager` at startup.
+///
+/// Android returns `-1` when the Game Manager service is unavailable. Returns
+/// `None` before [`init`] has run, if the JNI hint query failed, or on targets
+/// other than Android.
 #[cfg(target_os = "android")]
 pub fn game_mode() -> Option<i32> {
     ANDROID_STATE.get().map(|state| state.game_mode)
 }
 
+/// Android Game Mode reported by `GameManager` at startup.
+///
+/// Always returns `None` on targets other than Android.
 #[cfg(not(target_os = "android"))]
 pub fn game_mode() -> Option<i32> {
     None

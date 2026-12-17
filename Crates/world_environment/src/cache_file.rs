@@ -8,9 +8,12 @@ use wgpu::{Device, Queue, TextureFormat, TextureUsages};
 
 use crate::{Texture as IgnitTexture, WorldEnvironmentDescriptor, WorldEnvironmentError};
 
+/// On-disk cache of generated IBL diffuse and specular cubemap data.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CacheFile {
+    /// Raw texel data for the diffuse irradiance cubemap.
     pub ibl_diffuse_data: Vec<u8>,
+    /// Raw texel data for the specular reflection cubemap and its mip chain.
     pub ibl_specular_data: Vec<u8>,
     /// The actual number of mip levels generated for the specular IBL texture.
     /// This is stored in the cache to ensure correct texture creation on load,
@@ -19,6 +22,7 @@ pub struct CacheFile {
 }
 
 impl CacheFile {
+    /// Reads and decodes a cache file from the file manager's cache storage.
     pub fn from_path(path: &str) -> Result<Self, WorldEnvironmentError> {
         let file_manager = FileManager::global().map_err(WorldEnvironmentError::Fs)?;
         let bytes = file_manager
@@ -70,6 +74,7 @@ impl CacheFile {
         })
     }
 
+    /// Serializes this cache entry and writes it to the given cache path.
     pub fn to_path(&self, path: &str) -> Result<(), WorldEnvironmentError> {
         let file_manager = FileManager::global().map_err(WorldEnvironmentError::Fs)?;
         file_manager
@@ -96,6 +101,15 @@ impl CacheFile {
         bytes
     }
 
+    /// Reconstructs diffuse and specular GPU textures from cached binary data.
+    ///
+    /// The descriptor supplies the cubemap face size; the cached specular mip
+    /// level count is used for the specular texture layout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `world_environment_descriptor` is
+    /// [`WorldEnvironmentDescriptor::None`].
     pub fn make_textures(
         &self,
         world_environment_descriptor: &WorldEnvironmentDescriptor,
@@ -145,6 +159,7 @@ impl CacheFile {
         (ibl_diffuse_texture, ibl_specular_texture)
     }
 
+    /// Returns `true` when both diffuse and specular texel buffers are non-empty.
     pub fn validate(&self) -> bool {
         !self.ibl_diffuse_data.is_empty() &&
             // Check if IBL Specular's exist

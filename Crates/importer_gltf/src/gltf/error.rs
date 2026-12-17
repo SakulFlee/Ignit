@@ -2,9 +2,12 @@ use crate::gltf::SpecificGltfImport;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 
+/// Error returned when a targeted glTF import cannot be satisfied.
 #[derive(Debug)]
 pub enum GltfError {
+    /// The requested glTF feature or object kind is not supported.
     Unsupported,
+    /// No glTF object matched the targeted label and import type.
     NotFound(SpecificGltfImport),
 }
 

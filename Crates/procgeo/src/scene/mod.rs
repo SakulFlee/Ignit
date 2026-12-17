@@ -16,15 +16,28 @@ use ignit_serialization::DocumentFormat;
 
 use crate::shapes;
 
+/// One procedural entity in a scene document.
+///
+/// The entity combines a generated [`SceneShape`] with a named material from
+/// [`SceneBuilder::materials`], a local transform, and an optional
+/// [`ScenePhysics`] declaration. Applying [`SceneBuilder::build`] turns each
+/// entity into the mesh, material descriptor, and transform tuple the runtime
+/// spawns.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename = "Entity")]
 pub struct EntityDescriptor {
     /// Stable editor identity. Assigned on first editor save when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Optional display name shown in editor outliners and debug views.
     pub label: Option<String>,
+    /// Procedural mesh shape and its generator parameters.
     pub shape: SceneShape,
+    /// Key into [`SceneBuilder::materials`] selecting this entity's material.
+    ///
+    /// Missing keys fall back to a neutral grey colour material at build time.
     pub material: String,
+    /// Local transform relative to the scene origin.
     pub transform: TransformDef,
     /// Optional physics body/collider declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,25 +63,44 @@ pub enum SceneCollider {
     #[default]
     Auto,
     /// Explicit box half extents in metres.
-    Cuboid { half_extents: [f32; 3] },
+    Cuboid {
+        /// Half extents along the local X, Y, and Z axes in metres.
+        half_extents: [f32; 3],
+    },
     /// Sphere in metres.
-    Ball { radius: f32 },
+    Ball {
+        /// Sphere radius in metres.
+        radius: f32,
+    },
     /// Capsule aligned with +Y.
-    Capsule { half_height: f32, radius: f32 },
+    Capsule {
+        /// Half height of the cylindrical section in metres.
+        half_height: f32,
+        /// Capsule radius in metres.
+        radius: f32,
+    },
 }
 
 /// Physics settings attached to a procedural scene entity.
+///
+/// The declaration is backend-neutral: games map these fields onto the active
+/// physics backend when spawning an entity. Defaults produce fixed geometry
+/// with an automatic AABB collider and default friction.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScenePhysics {
+    /// Whether the body is static, dynamic, or kinematic.
     #[serde(default)]
     pub motion: SceneMotion,
+    /// Collider shape used for this entity.
     #[serde(default)]
     pub collider: SceneCollider,
     /// Sensors report overlaps but do not resolve contacts.
     #[serde(default)]
     pub sensor: bool,
+    /// Surface friction coefficient. Defaults to `0.5`.
     #[serde(default = "default_friction")]
     pub friction: f32,
+    /// Bounciness in `0..=1`. Defaults to `0.0` (no bounce).
     #[serde(default)]
     pub restitution: f32,
 }
@@ -92,25 +124,42 @@ impl Default for ScenePhysics {
 /// Light kinds supported by the procedural scene format.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SceneLightKind {
+    /// Omnidirectional point light at `position`.
     #[default]
     Point,
+    /// Parallel light shining along `direction` from infinitely far away.
     Directional,
+    /// Cone-shaped light at `position` aimed along `direction`.
     Spot,
 }
 
 /// First-class light stored next to scene geometry.
+///
+/// Fields are serialized with `#[serde(default)]`, so older documents that omit
+/// a field pick up the values from [`SceneLight::default`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SceneLight {
+    /// Stable editor identity, if assigned.
     pub id: Option<String>,
+    /// Optional display name used by editor outliners.
     pub label: Option<String>,
+    /// Point, directional, or spot light behavior.
     pub kind: SceneLightKind,
+    /// Linear RGB colour of the emitted light.
     pub color: [f32; 3],
+    /// Emitted intensity in arbitrary engine units.
     pub intensity: f32,
+    /// World-space position for point and spot lights.
     pub position: [f32; 3],
+    /// Normalized direction the light points along. Used by directional and
+    /// spot lights; defaults to straight down (`-Y`).
     pub direction: [f32; 3],
+    /// Maximum influence distance for point and spot lights.
     pub range: f32,
+    /// Inner cone half-angle in radians for spot lights.
     pub inner_cone_angle: f32,
+    /// Outer cone half-angle in radians for spot lights.
     pub outer_cone_angle: f32,
 }
 
@@ -132,15 +181,26 @@ impl Default for SceneLight {
 }
 
 /// First-class scene camera.
+///
+/// Position and rotation are stored as plain arrays so the camera can be
+/// serialized directly and copied into an `ignit_camera::CameraDescriptor`
+/// or entity transform when the scene is spawned.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SceneCamera {
+    /// Stable editor identity, if assigned.
     pub id: Option<String>,
+    /// Optional display name used by editor outliners.
     pub label: Option<String>,
+    /// World-space camera position.
     pub position: [f32; 3],
+    /// Orientation quaternion as `[w, x, y, z]`.
     pub rotation: [f32; 4],
+    /// Vertical field of view in degrees.
     pub fovy_degrees: f32,
+    /// Near clip distance in metres.
     pub near: f32,
+    /// Far clip distance in metres.
     pub far: f32,
 }
 
@@ -162,9 +222,13 @@ impl Default for SceneCamera {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SceneEnvironment {
+    /// Optional sky asset path; `None` means the runtime's default sky.
     pub sky: Option<String>,
+    /// Ambient light colour as linear RGB.
     pub ambient: [f32; 3],
+    /// Ambient light strength multiplier.
     pub intensity: f32,
+    /// Tonemapping exposure multiplier.
     pub exposure: f32,
 }
 
@@ -179,11 +243,18 @@ impl Default for SceneEnvironment {
     }
 }
 
+/// Serializable transform stored in scene documents.
+///
+/// This mirrors [`ignit_math::Transform`] using fixed-size arrays so it can be
+/// written to RON/JSON/TOML/YAML directly and converted with `From`/`Into`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename = "Transform")]
 pub struct TransformDef {
+    /// Translation in metres as `[x, y, z]`.
     pub position: [f32; 3],
+    /// Rotation quaternion as `[w, x, y, z]`; identity is `[1, 0, 0, 0]`.
     pub rotation: [f32; 4],
+    /// Non-uniform scale as `[x, y, z]`; identity is `[1, 1, 1]`.
     pub scale: [f32; 3],
 }
 
@@ -229,72 +300,130 @@ pub struct SceneModel {
     /// Stable editor identity. Assigned on first editor save when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Optional display name shown in editor outliners and debug views.
     pub label: Option<String>,
+    /// Asset path relative to the file-manager root, typically `Models/<name>.glb`.
     pub path: String,
+    /// Scene-space placement composed under the glTF file's node transforms.
     pub transform: TransformDef,
 }
 
 /// One glTF file and the placements it should be instanced at.
+///
+/// Produced by [`SceneBuilder::model_imports`] so references to the same asset
+/// are decoded once and then instanced at each placement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneModelImport {
+    /// Asset path shared by all placements.
     pub path: String,
+    /// Scene-space transforms for every referenced instance of the asset.
     pub placements: Vec<Transform>,
 }
 
+/// Procedural mesh shape stored on a scene entity.
+///
+/// The variant name matches the RON representation (for example `Cube` for
+/// [`SceneShape::Box`]). Use [`SceneShape::generate`] or
+/// [`SceneBuilder::build`] to turn the parameters into a mesh.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SceneShape {
+    /// Flat plane in the XZ plane facing +Y.
     Plane {
+        /// Full extent along X and Z in metres.
         size: [f32; 2],
+        /// Number of grid cells per axis (minimum 1).
         subdivisions: u32,
     },
+    /// Axis-aligned box centred at the entity origin.
     #[serde(rename = "Cube")]
     Box {
+        /// Full extent along X, Y, and Z in metres.
         size: [f32; 3],
     },
+    /// Latitude/longitude sphere.
     UvSphere {
+        /// Sphere radius in metres.
         radius: f32,
+        /// Longitude division count (minimum 3).
         segments: u32,
+        /// Latitude division count (minimum 2).
         rings: u32,
     },
+    /// Geodesic sphere built by subdividing an icosahedron.
     Icosphere {
+        /// Sphere radius in metres.
         radius: f32,
+        /// Number of recursive subdivision passes.
         subdivisions: u32,
     },
+    /// Capped cylinder aligned with the Y axis.
     Cylinder {
+        /// Side radius in metres.
         radius: f32,
+        /// Full height in metres.
         height: f32,
+        /// Radial division count (minimum 3).
         segments: u32,
     },
+    /// Cone with its apex along +Y and a closed bottom cap.
     Cone {
+        /// Base radius in metres.
         radius: f32,
+        /// Full apex-to-base height in metres.
         height: f32,
+        /// Radial division count (minimum 3).
         segments: u32,
     },
+    /// Torus centred at the origin around the Y axis.
     Torus {
+        /// Distance from the origin to the tube centreline in metres.
         major_radius: f32,
+        /// Tube radius in metres.
         minor_radius: f32,
+        /// Ring count around the major circle (minimum 3).
         major_segments: u32,
+        /// Ring count around the minor circle (minimum 3).
         minor_segments: u32,
     },
+    /// Capsule aligned with the Y axis with hemispherical ends.
     Capsule {
+        /// Hemisphere radius in metres.
         radius: f32,
+        /// Height of the cylindrical body between the hemispheres in metres.
         height: f32,
+        /// Radial division count (minimum 3).
         segments: u32,
+        /// Total vertical division count split across hemispheres and body
+        /// (minimum 4).
         rings: u32,
     },
+    /// Flat disk in the XZ plane facing +Y.
     Disk {
+        /// Disk radius in metres.
         radius: f32,
+        /// Number of radial divisions (minimum 3).
         segments: u32,
     },
+    /// Flat subdivided grid in the XZ plane facing +Y.
     Grid {
+        /// Full extent along X in metres.
         width: f32,
+        /// Full extent along Z in metres.
         depth: f32,
+        /// Requested column count; the generator uses `cols.max(rows)` cells
+        /// per axis.
         cols: u32,
+        /// Requested row count; the generator uses `cols.max(rows)` cells per
+        /// axis.
         rows: u32,
     },
 }
 
 impl SceneShape {
+    /// Generates the mesh for this shape's stored parameters.
+    ///
+    /// Delegates to the matching function in [`crate::shapes`] and returns a
+    /// new [`MeshDescriptor`] each call.
     pub fn generate(&self) -> MeshDescriptor {
         match *self {
             SceneShape::Plane { size, subdivisions } => {
@@ -345,22 +474,36 @@ impl SceneShape {
     }
 }
 
+/// Serializable procedural scene document.
+///
+/// A scene groups generated [`EntityDescriptor`] meshes, a name-keyed material
+/// table, external glTF [`SceneModel`] placements, first-class [`SceneLight`]s,
+/// an optional [`SceneCamera`], and optional [`SceneEnvironment`] settings.
+/// Documents can be built in code, round-tripped through
+/// `ignit_serialization::DocumentFormat`, or loaded from the asset root.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SceneBuilder {
+    /// Procedural entities generated from shapes and materials.
     pub entities: Vec<EntityDescriptor>,
+    /// Material table keyed by the `material` name referenced from entities.
     pub materials: HashMap<String, SceneMaterial>,
     /// External glTF assets placed in the scene.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<SceneModel>,
+    /// First-class lights stored alongside the geometry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<SceneLight>,
+    /// Optional scene camera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<SceneCamera>,
+    /// Optional environment settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<SceneEnvironment>,
 }
 
 impl SceneBuilder {
+    /// Creates an empty scene with no entities, materials, models, lights,
+    /// camera, or environment.
     pub fn new() -> Self {
         Self {
             entities: Vec::new(),
@@ -372,26 +515,31 @@ impl SceneBuilder {
         }
     }
 
+    /// Appends an external glTF model placement to the scene.
     pub fn add_model(&mut self, model: SceneModel) -> &mut Self {
         self.models.push(model);
         self
     }
 
+    /// Appends a first-class light to the scene.
     pub fn add_light(&mut self, light: SceneLight) -> &mut Self {
         self.lights.push(light);
         self
     }
 
+    /// Sets or clears the scene camera.
     pub fn set_camera(&mut self, camera: Option<SceneCamera>) -> &mut Self {
         self.camera = camera;
         self
     }
 
+    /// Sets or clears the environment settings.
     pub fn set_environment(&mut self, environment: Option<SceneEnvironment>) -> &mut Self {
         self.environment = environment;
         self
     }
 
+    /// Appends a procedural entity to the scene.
     pub fn add_entity(&mut self, entity: EntityDescriptor) -> &mut Self {
         self.entities.push(entity);
         self
@@ -419,11 +567,19 @@ impl SceneBuilder {
         imports
     }
 
+    /// Inserts or replaces a named material in the scene's material table.
     pub fn add_material(&mut self, name: &str, material: SceneMaterial) -> &mut Self {
         self.materials.insert(name.to_string(), material);
         self
     }
 
+    /// Generates meshes and material descriptors for every procedural entity.
+    ///
+    /// Returns one `(mesh, material descriptor, transform)` tuple per entity in
+    /// `entities` order. Entities referencing an unknown material name receive
+    /// a neutral grey colour material. External [`SceneModel`] entries, lights,
+    /// camera, and environment are not included; those are consumed separately
+    /// by the runtime.
     pub fn build(&self) -> Vec<(MeshDescriptor, Arc<MaterialShaderDescriptor>, Transform)> {
         let mut result = Vec::new();
 
@@ -449,22 +605,43 @@ impl SceneBuilder {
         result
     }
 
+    /// Serializes the scene into the given document format.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_procgeo::scene::SceneBuilder;
+    /// use ignit_serialization::DocumentFormat;
+    ///
+    /// let scene = SceneBuilder::new();
+    /// let source = scene.to_source(DocumentFormat::Json).unwrap();
+    /// let parsed = SceneBuilder::from_source(&source, DocumentFormat::Json).unwrap();
+    /// assert!(parsed.entities.is_empty());
+    /// ```
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
         format.serialize(self)
     }
 
+    /// Parses a scene document from the given format.
     pub fn from_source(input: &str, format: DocumentFormat) -> Result<Self, String> {
         format.parse(input)
     }
 
+    /// Serializes the scene as pretty-printed RON.
     pub fn to_ron(&self) -> Result<String, ron::Error> {
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
     }
 
+    /// Parses a RON scene document.
     pub fn from_ron(input: &str) -> Result<Self, ron::error::SpannedError> {
         ron::from_str(input)
     }
 
+    /// Serializes the scene and writes it to an asset path through the global
+    /// file manager.
+    ///
+    /// The document format is chosen from the path extension, falling back to
+    /// RON for unknown extensions.
     pub fn save(&self, path: &str) -> Result<(), Box<dyn std::error::Error>> {
         let s = self
             .to_source(DocumentFormat::from_path(path))
@@ -479,6 +656,11 @@ impl SceneBuilder {
         Ok(())
     }
 
+    /// Reads and parses a scene document from an asset path through the global
+    /// file manager.
+    ///
+    /// The document format is chosen from the path extension, falling back to
+    /// RON for unknown extensions.
     pub fn load(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let file_manager = ignit_file_manager::FileManager::global()
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;

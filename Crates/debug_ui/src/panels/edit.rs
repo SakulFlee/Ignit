@@ -16,12 +16,17 @@ use crate::editable::{apply_to, editable_fields_ops, editable_ops};
 /// components use the field id produced by `EditableFields`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldKey {
+    /// Entity whose component is being edited.
     pub entity: Entity,
+    /// Type of the component being edited.
     pub type_id: TypeId,
+    /// Field identifier within the component; empty selects the whole-component
+    /// editor.
     pub field: String,
 }
 
 impl FieldKey {
+    /// Creates a key for `field` on `entity`'s component of type `type_id`.
     pub fn new(entity: Entity, type_id: TypeId, field: impl Into<String>) -> Self {
         Self {
             entity,

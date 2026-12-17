@@ -1,3 +1,5 @@
+//! Budgeted shadow-map update staggering.
+
 use std::collections::HashSet;
 
 use ignit_ecs::World;

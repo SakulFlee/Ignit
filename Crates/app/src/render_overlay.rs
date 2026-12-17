@@ -26,7 +26,9 @@ pub struct RenderOverlayContext<'a> {
     pub target_view: &'a wgpu::TextureView,
     /// GPU camera uniform buffer (binding 0 of the world bind group).
     pub camera_buffer: &'a wgpu::Buffer,
+    /// WGPU device used to create transient overlay resources.
     pub device: &'a wgpu::Device,
+    /// WGPU queue used for uploads and submit-capable renderers.
     pub queue: &'a wgpu::Queue,
     /// Shared encoder for overlays that record into the main scene encoder.
     /// Layer renderers that record their own command buffer
@@ -178,6 +180,27 @@ pub struct RenderOverlayResource {
 }
 
 impl RenderOverlayResource {
+    /// Creates an overlay resource with no registered renderers.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::{LayerRenderer, RenderLayer, RenderOverlayContext, RenderOverlayResource};
+    ///
+    /// struct Noop;
+    ///
+    /// impl LayerRenderer for Noop {
+    ///     fn layer(&self) -> RenderLayer {
+    ///         RenderLayer::Debug
+    ///     }
+    ///
+    ///     fn render(&mut self, _ctx: RenderOverlayContext) {}
+    /// }
+    ///
+    /// let resource = RenderOverlayResource::new();
+    /// resource.add_layer_renderer(Box::new(Noop));
+    /// assert_eq!(resource.sorted_layer_renderers().len(), 1);
+    /// ```
     pub fn new() -> Self {
         Self {
             layer_renderers: std::sync::Mutex::new(Vec::new()),

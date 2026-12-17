@@ -21,12 +21,28 @@ use std::{
 /// Severity class of an uncaptured WGPU error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GpuErrorKind {
+    /// The GPU ran out of memory while allocating a resource.
     OutOfMemory,
+    /// WGPU validation rejected a resource, command, or pipeline.
     Validation,
+    /// The driver or backend reported an internal failure.
     Internal,
 }
 
 impl GpuErrorKind {
+    /// Classifies a WGPU error into its severity category.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::GpuErrorKind;
+    ///
+    /// let error = wgpu::Error::Validation {
+    ///     source: Box::new(std::io::Error::other("test")),
+    ///     description: "invalid binding".into(),
+    /// };
+    /// assert_eq!(GpuErrorKind::classify(&error), GpuErrorKind::Validation);
+    /// ```
     pub fn classify(error: &wgpu::Error) -> Self {
         match error {
             wgpu::Error::OutOfMemory { .. } => Self::OutOfMemory,
@@ -35,6 +51,16 @@ impl GpuErrorKind {
         }
     }
 
+    /// Returns a short human-readable label for logging.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::GpuErrorKind;
+    ///
+    /// assert_eq!(GpuErrorKind::OutOfMemory.label(), "out of memory");
+    /// assert_eq!(GpuErrorKind::Validation.label(), "validation");
+    /// ```
     pub fn label(self) -> &'static str {
         match self {
             Self::OutOfMemory => "out of memory",
@@ -48,11 +74,19 @@ impl GpuErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuErrorDecision {
     /// First occurrence of an error; log it with full details.
-    First { kind: GpuErrorKind, summary: String },
+    First {
+        /// Severity category of the error.
+        kind: GpuErrorKind,
+        /// Normalized summary of the innermost error cause.
+        summary: String,
+    },
     /// The window elapsed for a repeated error; log it with a count.
     Repeat {
+        /// Severity category of the error.
         kind: GpuErrorKind,
+        /// Normalized summary of the innermost error cause.
         summary: String,
+        /// Number of occurrences suppressed since the previous log line.
         suppressed: u64,
     },
     /// The same error was already logged inside the current window.
@@ -65,8 +99,11 @@ pub enum GpuErrorDecision {
 /// GPU health state and debug UI without touching the journal lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuErrorSnapshot {
+    /// Severity category of the error.
     pub kind: GpuErrorKind,
+    /// Stable hash of the kind and normalized summary.
     pub fingerprint: u64,
+    /// Normalized summary of the innermost error cause.
     pub summary: String,
     /// Occurrences suppressed since the last log line.
     pub suppressed: u64,
@@ -101,6 +138,24 @@ impl Default for GpuErrorJournal {
 }
 
 impl GpuErrorJournal {
+    /// Creates a journal that logs at most one counted repeat per `window`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_app::{GpuErrorDecision, GpuErrorJournal};
+    /// use std::time::{Duration, Instant};
+    ///
+    /// let mut journal = GpuErrorJournal::new(Duration::from_secs(5));
+    /// let error = wgpu::Error::Validation {
+    ///     source: Box::new(std::io::Error::other("test")),
+    ///     description: "invalid binding".into(),
+    /// };
+    /// assert!(matches!(
+    ///     journal.record(&error, Instant::now()),
+    ///     GpuErrorDecision::First { .. }
+    /// ));
+    /// ```
     pub fn new(window: Duration) -> Self {
         Self {
             window,

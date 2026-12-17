@@ -39,11 +39,19 @@ const STATUS: &str = "scene_status";
 /// Configuration for the standalone scene editor.
 #[derive(Clone, Debug)]
 pub struct SceneEditorSettings {
+    /// Project title shown in the editor shell.
     pub title: String,
+    /// Scene document to open at startup; `None` starts with a starter scene
+    /// that has no path.
     pub document_path: Option<String>,
+    /// Dock layout file to restore and persist; `None` disables persistence.
     pub layout_path: Option<String>,
+    /// Optional RON scene source used instead of the built-in starter scene
+    /// when the document cannot be opened or no path is configured.
     pub starter: Option<String>,
+    /// Initial UI view width in logical pixels.
     pub view_width: f32,
+    /// Initial UI view height in logical pixels.
     pub view_height: f32,
 }
 
@@ -61,6 +69,8 @@ impl Default for SceneEditorSettings {
 }
 
 impl SceneEditorSettings {
+    /// Settings that open the scene at `path` with every other option at its
+    /// default.
     pub fn with_document(path: impl Into<String>) -> Self {
         Self {
             document_path: Some(path.into()),
@@ -72,7 +82,10 @@ impl SceneEditorSettings {
 /// Per-frame scene editor state.
 #[derive(Clone, Debug)]
 pub struct SceneEditorState {
+    /// The open scene document in the editor shell, if one was opened.
     pub document: Option<DocumentId>,
+    /// The live 3D viewport state, including preview entities and camera
+    /// controls.
     pub viewport: SceneViewport,
     outliner_revision: u64,
     outliner_selection: Option<String>,
@@ -107,6 +120,17 @@ pub struct SceneEditorModule {
 }
 
 impl SceneEditorModule {
+    /// Creates the module with the given editor settings.
+    ///
+    /// ```no_run
+    /// use ignit_app::App;
+    /// use ignit_scene_editor::{SceneEditorModule, SceneEditorSettings};
+    ///
+    /// let app = App::new().add_module(SceneEditorModule::new(
+    ///     SceneEditorSettings::with_document("Assets/Scenes/scene_demo.ron"),
+    /// ));
+    /// # drop(app);
+    /// ```
     pub fn new(settings: SceneEditorSettings) -> Self {
         Self { settings }
     }

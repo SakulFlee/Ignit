@@ -18,6 +18,17 @@ pub struct ComputeSkinning {
 }
 
 impl ComputeSkinning {
+    /// Creates the GPU skinning compute pipeline and bind group layout.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ignit_app::systems::skinning::ComputeSkinning;
+    ///
+    /// fn create(device: &wgpu::Device) -> ComputeSkinning {
+    ///     ComputeSkinning::new(device)
+    /// }
+    /// ```
     pub fn new(device: &Device) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Ignit::SkinComputeShader"),
