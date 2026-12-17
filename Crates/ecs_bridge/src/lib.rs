@@ -121,8 +121,6 @@
 //! assert_eq!(rot.forward_right_up().0, Vector3::new(1.0, 0.0, 0.0));
 //! ```
 
-#![warn(missing_docs)]
-
 extern crate self as ignit_ecs_bridge;
 
 pub mod resources;

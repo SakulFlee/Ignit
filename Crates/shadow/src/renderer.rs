@@ -108,6 +108,12 @@ pub struct ShadowRenderer {
 }
 
 impl ShadowRenderer {
+    /// Creates a renderer with a 2D depth array and a six-face cube depth array.
+    ///
+    /// `max_slots` caps the number of shadow slots per frame and `resolution`
+    /// sets the 2D shadow map size; cube faces are clamped to
+    /// [`MAX_CUBE_SHADOW_RESOLUTION`]. Both arrays start at their minimum size
+    /// and grow on demand during [`Self::render`].
     pub fn new(device: &Device, queue: &Queue, max_slots: u32, resolution: u32) -> Self {
         let initial_layers = 1u32; // min 1 layer (wgpu req.), grows on demand
         let cube_resolution = resolution.clamp(1, MAX_CUBE_SHADOW_RESOLUTION);
@@ -886,6 +892,7 @@ impl ShadowRenderer {
 
     // --- Accessors ---
 
+    /// The 2D shadow map depth array texture (cascades and spot lights).
     pub fn depth_texture(&self) -> &Texture {
         &self.depth_texture
     }
@@ -905,6 +912,7 @@ impl ShadowRenderer {
         &self.cube_face_views
     }
 
+    /// Uniform buffer holding the [`ShadowGpuData`] payload uploaded each frame.
     pub fn slot_data_buffer(&self) -> &wgpu::Buffer {
         &self.slot_data_buffer
     }
@@ -914,18 +922,22 @@ impl ShadowRenderer {
         self.generation
     }
 
+    /// Comparison sampler for the 2D shadow map array.
     pub fn sampler(&self) -> &wgpu::Sampler {
         &self.sampler
     }
 
+    /// The point-light cube shadow map depth array texture.
     pub fn cube_depth_texture(&self) -> &Texture {
         &self.cube_depth_texture
     }
 
+    /// Comparison sampler for the point-light cube shadow array.
     pub fn cube_sampler(&self) -> &wgpu::Sampler {
         &self.cube_sampler
     }
 
+    /// Current per-slot shadow data and light lookup uploaded to the GPU.
     pub fn gpu_data(&self) -> &ShadowGpuData {
         &self.gpu_data
     }
@@ -935,6 +947,7 @@ impl ShadowRenderer {
         &self.depth_pipeline_2d
     }
 
+    /// Bind group layout for the per-slot matrix uniform used by depth pipelines.
     pub fn depth_bind_group_layout(&self) -> &BindGroupLayout {
         &self.depth_bind_group_layout
     }

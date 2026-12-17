@@ -1,4 +1,3 @@
-#![warn(missing_docs)]
 //! # Ignit editor shell
 //!
 //! `ignit_editor` is the shared, headless editor infrastructure behind Ignit's

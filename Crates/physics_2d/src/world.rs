@@ -164,10 +164,12 @@ impl PhysicsWorld2D {
         world
     }
 
+    /// Sets world gravity in metres per second².
     pub fn set_gravity(&mut self, gravity: Vector2<f32>) {
         self.world.gravity = Vector::new(gravity.x, gravity.y);
     }
 
+    /// Returns world gravity in metres per second².
     pub fn gravity(&self) -> Vector2<f32> {
         Vector2::new(self.world.gravity.x, self.world.gravity.y)
     }
@@ -177,6 +179,7 @@ impl PhysicsWorld2D {
         &self.clock
     }
 
+    /// Mutable access to the fixed-step clock, e.g. to change its rate.
     pub fn clock_mut(&mut self) -> &mut FixedStep {
         &mut self.clock
     }
@@ -222,6 +225,7 @@ impl PhysicsWorld2D {
         self.collider_owners.get(&collider).copied()
     }
 
+    /// Number of registered entities with a body.
     pub fn body_count(&self) -> usize {
         self.entities.len()
     }
@@ -1038,6 +1042,7 @@ impl PhysicsWorld2D {
         self.world.bodies.len()
     }
 
+    /// Whether the world contains no bodies.
     pub fn is_empty(&self) -> bool {
         self.world.bodies.is_empty()
     }

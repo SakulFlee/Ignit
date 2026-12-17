@@ -25,7 +25,6 @@
 //! builder.add_node("compute_shadow_for_light").unwrap();
 //! assert!(builder.build().contains("compute_shadow_for_light"));
 //! ```
-#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

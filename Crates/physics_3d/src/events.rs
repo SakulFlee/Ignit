@@ -34,6 +34,7 @@ pub struct CollisionEvent3D {
 }
 
 impl CollisionEvent3D {
+    /// Creates a collision event for the pair `(a, b)`.
     pub fn new(a: Entity, b: Entity, phase: CollisionPhase, sensor: bool) -> Self {
         Self {
             a,
@@ -75,6 +76,7 @@ pub struct ContactEvent3D {
 }
 
 impl ContactEvent3D {
+    /// Creates a contact event for the pair `(a, b)` with the given force.
     pub fn new(a: Entity, b: Entity, total_force_magnitude: f32) -> Self {
         Self {
             a,

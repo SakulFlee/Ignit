@@ -17,7 +17,6 @@
 //! state.surface_resize(PhysicalSize::new(800, 600));
 //! assert!(state.surface_size().is_some());
 //! ```
-#![warn(missing_docs)]
 
 mod event;
 pub use event::*;

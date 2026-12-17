@@ -31,7 +31,6 @@
 //! let descriptor = MeshDescriptor::new(vertices, vec![0, 1, 2]);
 //! assert_eq!(descriptor.indices.len(), 3);
 //! ```
-#![warn(missing_docs)]
 
 use wgpu::{
     Buffer, BufferUsages, Device, Queue,

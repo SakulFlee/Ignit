@@ -16,7 +16,6 @@
 //! # let _ = module;
 //! # }
 //! ```
-#![warn(missing_docs)]
 
 use std::sync::Arc;
 

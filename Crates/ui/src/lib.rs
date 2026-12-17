@@ -62,7 +62,6 @@
 //! let source = document.to_ron().unwrap();
 //! assert!(source.contains("hud"));
 //! ```
-#![warn(missing_docs)]
 
 pub mod builder;
 pub mod clipboard;

@@ -62,7 +62,6 @@
 //!     )
 //! }
 //! ```
-#![warn(missing_docs)]
 
 mod buffer;
 pub use buffer::*;

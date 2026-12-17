@@ -17,7 +17,6 @@
 //! assert_eq!(light.label(), "lamp");
 //! assert_eq!(light.to_buffer_data().len(), 64);
 //! ```
-#![warn(missing_docs)]
 
 mod descriptor;
 pub use descriptor::*;

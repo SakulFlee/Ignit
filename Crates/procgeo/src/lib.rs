@@ -53,8 +53,6 @@
 //! assert!(!mesh.vertices.is_empty());
 //! ```
 
-#![warn(missing_docs)]
-
 /// Scene documents, materials, lighting, cameras, and per-entity physics metadata.
 pub mod scene;
 /// The [`shape::Shape`] trait for named mesh generators.

@@ -26,7 +26,6 @@
 //! assert_eq!(storage.resolve("scene.ron"), PathBuf::from("saved/scene.ron"));
 //! # let _: &dyn Storage = &storage;
 //! ```
-#![warn(missing_docs)]
 
 #[cfg(target_os = "android")]
 mod android;

@@ -19,6 +19,67 @@
 //! 3. **Step** — the fixed-step clock decides how many substeps to run.
 //! 4. **Writeback** — confirmed poses go into [`PhysicsPose3DComponent`], and the
 //!    interpolated pose is written to `Position`/`Rotation` for rendering.
+//!    Entities with `ModelInstances` also get their selected instance updated
+//!    and `ModelDirty` set when the pose changed.
+//! 5. **Publish** — collision and contact events are drained once per frame into
+//!    [`Events<CollisionEvent3D>`](ignit_ecs::Events) and
+//!    [`Events<ContactEvent3D>`](ignit_ecs::Events), with collider handles
+//!    already resolved to entities.
+//!
+//! ## Key types
+//!
+//! - [`PhysicsWorld3D`] owns the Rapier world: bodies, colliders, the
+//!   fixed-step clock, queries, and debug snapshots. [`PhysicsModule3D`]
+//!   installs it as an ECS resource together with the diagnostics resource and
+//!   the [`PhysicsSystem3D`] frame system.
+//! - [`RigidBody3D`], [`Collider3D`], and [`ColliderShape3D`] register bodies and
+//!   shapes. Gameplay drives them through [`Velocity3D`],
+//!   [`TeleportRequest3D`], [`KinematicTarget3D`],
+//!   [`CharacterController3D`], [`JumpRequest3D`], and
+//!   [`PhysicsPose3DComponent`]; physics publishes [`CharacterState3D`].
+//! - Queries ([`Hit3D`], [`PointProjection3D`], [`Intersection3D`]) take
+//!   geometry plus a `QueryFilter` and return ECS entities.
+//! - Collision and contact events are published into ECS
+//!   [`Events<CollisionEvent3D>`](ignit_ecs::Events) and
+//!   [`Events<ContactEvent3D>`](ignit_ecs::Events).
+//! - [`PhysicsDebug3D`] and [`PhysicsDebugSettings3D`] provide the optional
+//!   debug overlay; it fills `DebugLineSegments` for the debug renderer.
+//!   [`PhysicsAudioOcclusion`] raycasts listener-to-source visibility and writes
+//!   an audio occlusion factor.
+//!
+//! ## Example
+//!
+//! ```
+//! use cgmath::{Point3, Vector3};
+//! use ignit_ecs::Entity;
+//! use ignit_physics::{PhysicsPose3D, QueryFilter};
+//! use ignit_physics_3d::{Collider3D, ColliderShape3D, PhysicsWorld3D, RigidBody3D};
+//!
+//! let mut world = PhysicsWorld3D::new();
+//! let entity = Entity::new(1, 0);
+//! world
+//!     .insert_body(
+//!         entity,
+//!         &RigidBody3D::fixed(),
+//!         PhysicsPose3D::from_position(Point3::new(0.0, 0.0, 0.0)),
+//!     )
+//!     .expect("new entity");
+//! world.attach_collider(
+//!     entity,
+//!     &Collider3D::new(ColliderShape3D::cuboid(Vector3::new(1.0, 1.0, 1.0))),
+//! );
+//! world.step();
+//!
+//! let hit = world
+//!     .cast_ray(
+//!         Point3::new(-5.0, 0.0, 0.0),
+//!         Vector3::new(1.0, 0.0, 0.0),
+//!         10.0,
+//!         &QueryFilter::new(),
+//!     )
+//!     .expect("ray hits the box");
+//! assert_eq!(hit.entity, entity);
+//! ```
 //!
 //! [`RigidBody3D`]: crate::components::RigidBody3D
 //! [`Collider3D`]: crate::components::Collider3D

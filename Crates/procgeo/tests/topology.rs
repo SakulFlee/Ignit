@@ -1,3 +1,5 @@
+//! Topology tests for procedural mesh generators (open boundaries and closed shells).
+
 use cgmath::{Vector2, Vector3};
 use ignit_mesh::{MeshDescriptor, has_boundary_edges};
 use ignit_procgeo::shapes::*;

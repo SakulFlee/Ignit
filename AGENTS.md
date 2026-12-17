@@ -299,11 +299,11 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 ### Documentation
 
 - Rustdoc is the API reference and is published to docs.rs for `ignit` and every `ignit_*` crate. The root `docs/` tree holds deep-dive design notes; user-facing guides live with the crate they document.
-- Every crate inherits `[lints] workspace = true`. The root `[workspace.lints.rustdoc]` denies broken intra-doc links, links to private items, bare URLs, invalid HTML tags, and redundant explicit link targets. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` is part of the pre-commit gate and the `lint:doc` CI job.
+- Every crate inherits `[lints] workspace = true`, including `Examples/`. The root `[workspace.lints.rustdoc]` denies broken intra-doc links, links to private items, bare URLs, invalid HTML tags, and redundant explicit link targets. The root `[workspace.lints.rust]` denies `missing_docs` workspace-wide. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` is part of the pre-commit gate and the `lint:doc` CI job.
 - Document public items in their own module. Use a short intra-doc link such as ``[`Type`]`` and add an explicit target only when the label does not resolve; never link to a private item from public documentation.
 - Doc examples must compile. Use a plain `rust` fence when the example runs without a GPU or window, `no_run` when it needs a device, event loop, or filesystem, and `text` for pseudo-code. Do not leave Rust examples as `ignore`.
 - Feature-gated items in crates with `[package.metadata.docs.rs] all-features = true` use `#[cfg_attr(docsrs, doc(cfg(feature = "…")))]` so docs.rs shows the required feature.
-- New public modules and items are expected to ship with doc comments; `missing_docs` is enabled crate by crate as parts of the documentation sweep (#1408) and becomes workspace-wide once every crate is covered.
+- New public modules and items must ship with doc comments. Do not add crate-level `#![warn(missing_docs)]`, `#[allow(missing_docs)]`, or `#[doc(hidden)]` to dodge the workspace lint; keep existing hidden items only when they are genuinely internal.
 
 ---
 
@@ -431,7 +431,7 @@ Keep the flake minimal. If the pinned git dependencies or toolchain drift, prefe
 - `.cargo/config.toml` defines linkers for x86_64/aarch64/arm Linux cross targets.
 - Release: LTO, `opt-level=3`, one codegen unit, no debug/incremental.
 - Dev: `opt-level=1`, thin LTO, 16 codegen units; `wgpu`, `winit`, `hashbrown`, and `cgmath` are bumped to `opt-level=3`.
-- There is no `[workspace.lints]` policy; the standard `clippy::all` set is enforced by CI's `cargo clippy -- -D warnings`.
+- Workspace lints live in the root `Cargo.toml` (`[workspace.lints.rust]` and `[workspace.lints.rustdoc]`) and are inherited by every crate through `[lints] workspace = true`; `missing_docs` is denied workspace-wide, and the standard `clippy::all` set is enforced by CI's `cargo clippy -- -D warnings`.
 
 ### CI
 

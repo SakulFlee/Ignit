@@ -1,3 +1,5 @@
+//! Integration tests for the UI core: documents, layout, focus, input, and draw lists.
+
 use ignit_ecs::{Events, World};
 use ignit_ui::{
     UiAction, UiBuilder, UiComputed, UiDocument, UiDocumentNode, UiEvent, UiFallbackTextMeasure,

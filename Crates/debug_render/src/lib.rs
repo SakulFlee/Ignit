@@ -16,7 +16,6 @@
 //! assert!(!settings.enabled);
 //! assert!(BoundsMode::Both.spheres() && BoundsMode::Both.boxes());
 //! ```
-#![warn(missing_docs)]
 
 use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix, Vector3, Vector4};
 use ignit_app::{LayerRenderer, Module, RenderLayer, RenderOverlayContext};

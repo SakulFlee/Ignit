@@ -54,8 +54,6 @@
 //! }
 //! ```
 
-#![warn(missing_docs)]
-
 /// glTF loading, targeted import requests, results, errors, and placement helpers.
 pub mod gltf;
 

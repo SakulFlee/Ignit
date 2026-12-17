@@ -38,7 +38,6 @@
 //!
 //! GPU generation requires a `wgpu` device and queue; examples that create
 //! environments or textures are marked `no_run`.
-#![warn(missing_docs)]
 
 use cgmath::Vector2;
 use ignit_file_manager::FileManager;

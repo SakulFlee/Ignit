@@ -21,7 +21,6 @@
 //! let billboard = Billboard::default().with_size(Vector2::new(2.0, 1.0));
 //! assert_eq!(billboard.size, Vector2::new(2.0, 1.0));
 //! ```
-#![warn(missing_docs)]
 
 mod component;
 pub use component::{Billboard, BillboardMode};

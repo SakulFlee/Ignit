@@ -24,7 +24,6 @@
 //! assert_eq!(descriptor.alpha_mode, AlphaMode::Opaque);
 //! assert_eq!(descriptor.render_queue, RenderQueue::Opaque);
 //! ```
-#![warn(missing_docs)]
 
 use std::error::Error;
 use std::sync::Arc;

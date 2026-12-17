@@ -1,3 +1,9 @@
+//! Minimal procedural 3D example.
+//!
+//! Builds a small scene from procedural geometry with a camera, spotlight, and
+//! the unified editor and debug overlays. Run with `cargo run -p
+//! template_minimal_3d` from the repository root or `cargo run` from this
+//! directory.
 use std::sync::{Arc, Mutex};
 
 use ignit::app::{App, AppSettings, Module, sys_camera_controller, sys_ortho_dolly};
@@ -17,8 +23,10 @@ use ignit::resources::{
     GeneratedSkyParameters, SamplingType, ShadowCaster, WorldEnvironmentDescriptor,
 };
 
+/// Cargo package name used as the window title.
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
+/// Starts the minimal 3D example on the current platform.
 #[ignit::main]
 pub fn entrypoint(
     event_loop_result: Result<

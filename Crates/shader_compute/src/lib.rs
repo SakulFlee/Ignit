@@ -21,7 +21,6 @@
 //! };
 //! assert_eq!(descriptor.bindings[0].binding(), 0);
 //! ```
-#![warn(missing_docs)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -1,14 +1,21 @@
 use cgmath::Vector3;
 
+/// Maximum number of shadow map slots available in one frame.
 pub const MAX_SHADOW_SLOTS: u32 = 16;
+/// [`ShadowSlotData::shadow_type`] value for a directional cascade slot.
 pub const SHADOW_TYPE_DIRECTIONAL_CASCADE: u32 = 0;
+/// [`ShadowSlotData::shadow_type`] value for a spot-light slot.
 pub const SHADOW_TYPE_SPOT: u32 = 1;
+/// [`ShadowSlotData::shadow_type`] value for a point-light cube slot.
 pub const SHADOW_TYPE_POINT: u32 = 2;
+/// Default shadow map resolution (in pixels) for 2D cascades and spot maps.
 pub const DEFAULT_SHADOW_RESOLUTION: u32 = 1024;
 /// Point-light cube faces stay at or below this size. Six faces per light make
 /// larger maps far more expensive than their visual benefit.
 pub const MAX_CUBE_SHADOW_RESOLUTION: u32 = 1024;
+/// Default number of cascades for a directional shadow caster.
 pub const DEFAULT_CASCADE_COUNT: u32 = 4;
+/// Default blend factor between uniform and logarithmic cascade splits.
 pub const DEFAULT_CASCADE_SPLIT_LAMBDA: f32 = 0.75;
 /// Default shadow bias — matches Blender's scale (~0.001). Scenes can
 /// override via ShadowCaster.bias. The bias is used both for the
@@ -21,13 +28,21 @@ pub const DEFAULT_SHADOW_BIAS: f32 = 0.0005;
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ShadowSlotData {
+    /// Light view-projection matrix (or light position for point lights).
     pub light_view_proj: [[f32; 4]; 4], // offset 0,   size 64
-    pub shadow_type: u32,               // offset 64,  size 4
-    pub layer_index: u32,               // offset 68,  size 4
-    pub cascade_split_depth: f32,       // offset 72,  size 4
-    pub bias: f32,                      // offset 76,  size 4
-    pub light_index: u32,               // offset 80,  size 4
-    pub near_plane: f32,                // offset 84,  size 4
+    /// Shadow map kind: one of [`SHADOW_TYPE_DIRECTIONAL_CASCADE`],
+    /// [`SHADOW_TYPE_SPOT`], or [`SHADOW_TYPE_POINT`].
+    pub shadow_type: u32, // offset 64,  size 4
+    /// Array-layer index (2D array layer or 6-face cube index).
+    pub layer_index: u32, // offset 68,  size 4
+    /// Cascade split depth for directional cascades, or far plane otherwise.
+    pub cascade_split_depth: f32, // offset 72,  size 4
+    /// Depth-compare bias for this caster.
+    pub bias: f32, // offset 76,  size 4
+    /// Index of the light in the GPU `light_store` array.
+    pub light_index: u32, // offset 80,  size 4
+    /// Near clip plane used when constructing [`Self::light_view_proj`].
+    pub near_plane: f32, // offset 84,  size 4
     /// Resolution this map was rasterized at inside its array layer.
     pub resolution: u32, // offset 88,  size 4
     /// UV scale from the full light frustum to the rendered viewport.
@@ -35,6 +50,7 @@ pub struct ShadowSlotData {
 } // total: 96 bytes
 
 impl ShadowSlotData {
+    /// View this slot's 96-byte GPU payload as a byte slice.
     pub fn as_bytes(&self) -> &[u8] {
         let size = std::mem::size_of::<Self>();
         unsafe { std::slice::from_raw_parts(self as *const Self as *const u8, size) }
@@ -50,12 +66,15 @@ pub const MAX_SHADOW_LIGHTS: u32 = 256;
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ShadowGpuData {
+    /// Per-slot shadow data for every active and inactive slot.
     pub slots: [ShadowSlotData; MAX_SHADOW_SLOTS as usize], // offset 0, size 1536
-    /// `header[0]` is the cascade count; the rest is 16-byte alignment padding.
+    /// `header[0]` is the active slot count, `header[1]` is the PCF tap count;
+    /// the rest is 16-byte alignment padding.
     pub header: [u32; 4], // offset 1536, size 16
-    /// Packed as vec4 so the uniform layout matches the shader.
+    /// First slot index per light, packed as vec4 to match the uniform layout.
     pub first_slot: [[u32; 4]; 64], // offset 1552
-    pub slot_count: [[u32; 4]; 64],                         // offset 2576
+    /// Number of consecutive slots per light, packed as vec4.
+    pub slot_count: [[u32; 4]; 64], // offset 2576
 } // total: 3600 bytes
 
 impl Default for ShadowGpuData {
@@ -65,6 +84,7 @@ impl Default for ShadowGpuData {
 }
 
 impl ShadowGpuData {
+    /// Creates zeroed shadow data with no active slots and the default PCF tap count.
     pub fn new() -> Self {
         Self {
             slots: [ShadowSlotData {
@@ -85,6 +105,7 @@ impl ShadowGpuData {
         }
     }
 
+    /// View this uniform payload as a byte slice for GPU upload.
     pub fn as_bytes(&self) -> &[u8] {
         let size = std::mem::size_of::<Self>();
         unsafe { std::slice::from_raw_parts(self as *const Self as *const u8, size) }
@@ -135,8 +156,11 @@ impl ShadowGpuData {
 /// ECS component: attached to a light entity to make it cast shadows.
 #[derive(Debug, Clone)]
 pub struct ShadowCaster {
+    /// Whether this light casts shadows.
     pub enabled: bool,
+    /// Requested shadow map resolution in pixels, clamped by the renderer.
     pub resolution: u32,
+    /// Depth-compare bias applied to this caster's shadow maps.
     pub bias: f32,
     /// Number of CSM cascades (directional lights only; ignored for
     /// point and spot lights, which always use one shadow slot each).
@@ -159,9 +183,13 @@ impl Default for ShadowCaster {
 
 /// Per-light shadow info extracted each frame for the render pass.
 pub struct ShadowLightInfo {
+    /// Light kind: `0` point, `1` directional, `2` spot (matches the light store).
     pub light_type: u32,
+    /// Normalized light direction (directional and spot lights).
     pub direction: Vector3<f32>,
+    /// World-space light position (point and spot lights).
     pub position: Vector3<f32>,
+    /// Shadow settings copied from the entity's [`ShadowCaster`].
     pub caster: ShadowCaster,
     /// Spot light outer cone angle (radians). 0 for non-spot lights.
     pub outer_cone_angle: f32,

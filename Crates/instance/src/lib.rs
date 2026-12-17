@@ -17,7 +17,6 @@
 //! let instance = Instance::from_descriptor(&descriptor);
 //! assert_eq!(instance.to_buffer_data_flattened().len(), 64);
 //! ```
-#![warn(missing_docs)]
 
 use std::mem;
 

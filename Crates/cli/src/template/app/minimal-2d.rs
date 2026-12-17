@@ -27,12 +27,14 @@ use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::twod::Camera2D;
 use ignit::winit::keyboard::{KeyCode, PhysicalKey};
 
+/// Cargo package name used as the window title.
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
 const FLOOR_Y: f32 = -3.3;
 const HALF_WIDTH: f32 = 7.0;
 const RESET_SECONDS: f32 = 6.0;
 
+/// Starts the 2D physics showcase on the current platform.
 #[ignit::main]
 pub fn entrypoint(
     event_loop_result: Result<

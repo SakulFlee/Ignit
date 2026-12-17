@@ -1,3 +1,8 @@
+//! Unified Ignit editor demo application.
+//!
+//! Opens the UI and scene document editors in one shared shell with document
+//! tabs and per-document undo/redo. Run with `cargo run -p ignit_editor_demo`
+//! from the repository root or `cargo run` from this directory.
 use std::sync::{Arc, Mutex};
 
 use ignit::app::{App, AppSettings};
@@ -6,8 +11,10 @@ use ignit::logging::{error, info};
 use ignit::ui_render::UiRenderModule;
 use ignit::ui_text::TextEngine;
 
+/// Window title of the editor demo application.
 pub const NAME: &str = "Ignit Editor";
 
+/// Starts the unified editor demo on the current platform.
 #[ignit::main]
 pub fn entrypoint(
     event_loop_result: Result<

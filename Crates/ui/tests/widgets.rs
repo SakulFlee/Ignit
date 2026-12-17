@@ -1,3 +1,5 @@
+//! Integration tests for UI widget state machines, docking, and interaction routing.
+
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
     UiBuilder, UiClipboardResource, UiColor, UiComputed, UiCursorIcon, UiDimension, UiDockLayout,

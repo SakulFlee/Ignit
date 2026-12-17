@@ -30,7 +30,6 @@
 //! # let _ = camera;
 //! assert!(!batch.is_empty());
 //! ```
-#![warn(missing_docs)]
 
 pub mod batch;
 pub mod camera;

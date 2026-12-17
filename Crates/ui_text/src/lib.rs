@@ -47,7 +47,6 @@
 //! edit.insert_text(", world");
 //! assert_eq!(edit.text, "Hello, world");
 //! ```
-#![warn(missing_docs)]
 
 pub mod atlas;
 pub mod edit;

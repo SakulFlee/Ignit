@@ -45,6 +45,62 @@
 //! It is opt-in and off by default; [`PhysicsDebugSettings2D::enabled`] or the
 //! toggle key turns it on.
 //!
+//! ## Key types
+//!
+//! - [`PhysicsWorld2D`] owns the Rapier world: bodies, colliders, the
+//!   fixed-step clock, queries, and debug snapshots. [`PhysicsModule2D`]
+//!   installs it as an ECS resource together with the diagnostics resource and
+//!   the [`PhysicsSystem2D`] frame system.
+//! - [`RigidBody2D`] and [`Collider2D`] register bodies and shapes. Gameplay
+//!   drives them through [`Velocity2D`], [`TeleportRequest2D`],
+//!   [`KinematicTarget2D`], [`CharacterController2D`], [`JumpRequest2D`], and
+//!   [`PhysicsPose2DComponent`]; physics publishes [`CharacterState2D`] and the
+//!   interpolated `Transform2D`.
+//! - Queries ([`Hit2D`], [`PointProjection2D`], [`Intersection2D`]) take
+//!   geometry plus a `QueryFilter` and return ECS entities.
+//! - Collision and contact events are published into ECS
+//!   [`Events<CollisionEvent2D>`](ignit_ecs::Events) and
+//!   [`Events<ContactEvent2D>`](ignit_ecs::Events).
+//! - [`PhysicsDebug2D`] and [`PhysicsDebugSettings2D`] provide the optional
+//!   debug overlay and its runtime settings.
+//!
+//! ## Example
+//!
+//! ```
+//! use cgmath::{Point2, Vector2};
+//! use ignit_2d::ColliderShape;
+//! use ignit_ecs::Entity;
+//! use ignit_physics::{PhysicsPose2D, QueryFilter};
+//! use ignit_physics_2d::{Collider2D, PhysicsWorld2D, RigidBody2D};
+//!
+//! let mut world = PhysicsWorld2D::new();
+//! let entity = Entity::new(1, 0);
+//! world
+//!     .insert_body(
+//!         entity,
+//!         &RigidBody2D::fixed(),
+//!         PhysicsPose2D::from_position(Point2::new(0.0, 0.0)),
+//!     )
+//!     .expect("new entity");
+//! world.attach_collider(
+//!     entity,
+//!     &Collider2D::new(ColliderShape::Cuboid {
+//!         half_extents: Vector2::new(1.0, 1.0),
+//!     }),
+//! );
+//! world.step();
+//!
+//! let hit = world
+//!     .cast_ray(
+//!         Point2::new(-5.0, 0.0),
+//!         Vector2::new(1.0, 0.0),
+//!         10.0,
+//!         &QueryFilter::new(),
+//!     )
+//!     .expect("ray hits the box");
+//! assert_eq!(hit.entity, entity);
+//! ```
+//!
 //! [`RigidBody2D`]: crate::components::RigidBody2D
 //! [`Collider2D`]: crate::components::Collider2D
 //! [`TeleportRequest2D`]: crate::components::TeleportRequest2D

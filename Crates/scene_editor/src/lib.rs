@@ -44,7 +44,6 @@
 //! let document = SceneEditorDocument::new(SceneBuilder::new());
 //! assert!(document.scene().entities.is_empty());
 //! ```
-#![warn(missing_docs)]
 
 pub mod document;
 pub mod module;

@@ -5,7 +5,6 @@
 //! configuration lives in `Ignit.toml` at the project root and is discovered by
 //! searching upward from the current directory. See the repository README's
 //! CLI reference for option details and the `Ignit.toml` sections.
-#![warn(missing_docs)]
 
 mod android;
 mod assets;

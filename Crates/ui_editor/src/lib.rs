@@ -61,8 +61,6 @@
 //! viewport through the dock state. [`viewport_for`] computes the same
 //! rectangle for hosts that do not run the UI phase.
 
-#![warn(missing_docs)]
-
 pub mod canvas;
 mod document;
 mod module;

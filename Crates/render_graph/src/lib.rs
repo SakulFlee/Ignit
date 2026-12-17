@@ -25,7 +25,6 @@
 //! graph.compile().unwrap();
 //! assert_eq!(graph.order(), &[0, 1]);
 //! ```
-#![warn(missing_docs)]
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;

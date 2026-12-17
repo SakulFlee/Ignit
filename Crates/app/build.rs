@@ -1,3 +1,9 @@
+//! Build script that records the engine checkout revision.
+//!
+//! Sets `IGNIT_GIT_REVISION` from the environment or the workspace's short git
+//! commit hash and emits rerun directives for the revision environment variable
+//! and `.git/HEAD`.
+
 use std::path::PathBuf;
 use std::process::Command;
 

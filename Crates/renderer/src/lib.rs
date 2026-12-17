@@ -69,7 +69,6 @@
 //! assert!(DebugChannels::default().contains(DebugChannel::Red));
 //! let _ = SmaaQuality::default();
 //! ```
-#![warn(missing_docs)]
 
 mod debug_view;
 mod deferred;

@@ -15,24 +15,41 @@ use ignit_physics::{BodyKind, CollisionLayers, PhysicsPose3D, PoseHistory};
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColliderShape3D {
     /// Axis-aligned box.
-    Cuboid { half_extents: Vector3<f32> },
+    Cuboid {
+        /// Half extents along the local X, Y, and Z axes.
+        half_extents: Vector3<f32>,
+    },
     /// Sphere.
-    Ball { radius: f32 },
+    Ball {
+        /// Sphere radius in metres.
+        radius: f32,
+    },
     /// Capsule aligned with +Y.
-    Capsule { half_height: f32, radius: f32 },
+    Capsule {
+        /// Half length of the central segment, excluding the spherical caps.
+        half_height: f32,
+        /// Radius of the cylindrical body and spherical caps.
+        radius: f32,
+    },
     /// Convex hull of world-local points.
-    ConvexPolygon { points: Vec<Point3<f32>> },
+    ConvexPolygon {
+        /// Hull vertices in the collider's local space.
+        points: Vec<Point3<f32>>,
+    },
 }
 
 impl ColliderShape3D {
+    /// Creates a box shape with the given half extents.
     pub fn cuboid(half_extents: Vector3<f32>) -> Self {
         Self::Cuboid { half_extents }
     }
 
+    /// Creates a sphere shape with the given radius.
     pub fn ball(radius: f32) -> Self {
         Self::Ball { radius }
     }
 
+    /// Creates a +Y-aligned capsule with the given half height and radius.
     pub fn capsule(half_height: f32, radius: f32) -> Self {
         Self::Capsule {
             half_height,
@@ -40,6 +57,7 @@ impl ColliderShape3D {
         }
     }
 
+    /// Creates a convex hull from local-space points.
     pub fn convex_hull(points: Vec<Point3<f32>>) -> Self {
         Self::ConvexPolygon { points }
     }
@@ -48,13 +66,18 @@ impl ColliderShape3D {
 /// A 3D rigid body.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RigidBody3D {
+    /// How the body responds to simulation.
     pub kind: BodyKind,
+    /// Multiplier for world gravity. `0.0` disables gravity for this body.
     pub gravity_scale: f32,
+    /// Linear velocity damping per second.
     pub linear_damping: f32,
+    /// Angular velocity damping per second.
     pub angular_damping: f32,
 }
 
 impl RigidBody3D {
+    /// A body moved by gravity, forces, and contacts.
     pub fn dynamic() -> Self {
         Self {
             kind: BodyKind::Dynamic,
@@ -64,6 +87,7 @@ impl RigidBody3D {
         }
     }
 
+    /// A body moved by gameplay targets that still pushes dynamic bodies.
     pub fn kinematic() -> Self {
         Self {
             kind: BodyKind::Kinematic,
@@ -71,6 +95,7 @@ impl RigidBody3D {
         }
     }
 
+    /// Immovable level geometry.
     pub fn fixed() -> Self {
         Self {
             kind: BodyKind::Static,
@@ -79,11 +104,13 @@ impl RigidBody3D {
         }
     }
 
+    /// Sets the multiplier for world gravity.
     pub fn with_gravity_scale(mut self, scale: f32) -> Self {
         self.gravity_scale = scale;
         self
     }
 
+    /// Sets the linear and angular velocity damping per second.
     pub fn with_damping(mut self, linear: f32, angular: f32) -> Self {
         self.linear_damping = linear;
         self.angular_damping = angular;
@@ -103,21 +130,29 @@ impl Default for RigidBody3D {
 /// can be mapped without losing information.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CombineRule3D {
+    /// Average the two values.
     #[default]
     Average,
+    /// Use the smaller of the two values.
     Min,
+    /// Multiply the two values.
     Multiply,
+    /// Use the larger of the two values.
     Max,
 }
 
 /// Physical surface properties for a 3D collider.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicsMaterial3D {
+    /// Coulomb friction coefficient.
     pub friction: f32,
+    /// Restitution coefficient, where `1.0` is perfectly elastic.
     pub restitution: f32,
     /// Mass density in kilograms per cubic metre.
     pub density: f32,
+    /// How friction combines with another collider's friction.
     pub friction_combine: CombineRule3D,
+    /// How restitution combines with another collider's restitution.
     pub restitution_combine: CombineRule3D,
 }
 
@@ -134,6 +169,7 @@ impl Default for PhysicsMaterial3D {
 }
 
 impl PhysicsMaterial3D {
+    /// Creates a material with the given friction and restitution.
     pub fn new(friction: f32, restitution: f32) -> Self {
         Self {
             friction,
@@ -142,11 +178,13 @@ impl PhysicsMaterial3D {
         }
     }
 
+    /// Sets the mass density, clamping negatives to zero.
     pub fn with_density(mut self, density: f32) -> Self {
         self.density = density.max(0.0);
         self
     }
 
+    /// Sets the friction and restitution combine rules.
     pub fn with_combine_rules(
         mut self,
         friction: CombineRule3D,
@@ -161,18 +199,27 @@ impl PhysicsMaterial3D {
 /// A 3D collider attached to the entity's rigid body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Collider3D {
+    /// Local-space shape of the collider.
     pub shape: ColliderShape3D,
     /// Local-space translation from the body origin to the collider centre.
     pub offset: Vector3<f32>,
+    /// Collision membership and filters.
     pub layers: CollisionLayers,
+    /// Sensors report overlaps but do not push.
     pub sensor: bool,
+    /// Coulomb friction coefficient.
     pub friction: f32,
+    /// Restitution coefficient, where `1.0` is perfectly elastic.
     pub restitution: f32,
     /// Mass density in kilograms per cubic metre.
     pub density: f32,
+    /// How friction combines with another collider's friction.
     pub friction_combine: CombineRule3D,
+    /// How restitution combines with another collider's restitution.
     pub restitution_combine: CombineRule3D,
     /// Opts into contact-force events above this threshold, in newtons.
+    ///
+    /// `None` disables them. Collision start/stop events are always reported.
     pub contact_force_threshold: Option<f32>,
 }
 
@@ -194,6 +241,7 @@ impl Default for Collider3D {
 }
 
 impl Collider3D {
+    /// Creates a collider with `shape` and default material and layers.
     pub fn new(shape: ColliderShape3D) -> Self {
         Self {
             shape,
@@ -201,21 +249,25 @@ impl Collider3D {
         }
     }
 
+    /// Sets the collision membership and filter layers.
     pub fn with_layers(mut self, layers: CollisionLayers) -> Self {
         self.layers = layers;
         self
     }
 
+    /// Makes the collider a sensor that reports overlaps without pushing.
     pub fn as_sensor(mut self) -> Self {
         self.sensor = true;
         self
     }
 
+    /// Sets the Coulomb friction coefficient.
     pub fn with_friction(mut self, friction: f32) -> Self {
         self.friction = friction;
         self
     }
 
+    /// Sets the restitution coefficient.
     pub fn with_restitution(mut self, restitution: f32) -> Self {
         self.restitution = restitution;
         self
@@ -230,11 +282,13 @@ impl Collider3D {
         self
     }
 
+    /// Sets the mass density, clamping negatives to zero.
     pub fn with_density(mut self, density: f32) -> Self {
         self.density = density.max(0.0);
         self
     }
 
+    /// Sets the friction and restitution combine rules.
     pub fn with_combine_rules(
         mut self,
         friction: CombineRule3D,
@@ -259,11 +313,14 @@ impl Collider3D {
 /// Linear and angular velocity in metres per second and radians per second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Velocity3D {
+    /// Linear velocity in metres per second.
     pub linear: Vector3<f32>,
+    /// Angular velocity in radians per second, as an axis-angle vector.
     pub angular: Vector3<f32>,
 }
 
 impl Velocity3D {
+    /// Creates a velocity from linear and angular components.
     pub fn new(linear: Vector3<f32>, angular: Vector3<f32>) -> Self {
         Self { linear, angular }
     }
@@ -283,14 +340,17 @@ impl Default for Velocity3D {
 /// Consumed on use, so a teleport cannot be re-applied later.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TeleportRequest3D {
+    /// The target pose to apply on the next prepare pass.
     pub pose: PhysicsPose3D,
 }
 
 impl TeleportRequest3D {
+    /// Creates a teleport request for `pose`.
     pub fn new(pose: PhysicsPose3D) -> Self {
         Self { pose }
     }
 
+    /// Creates a teleport request with no rotation at `position`.
     pub fn from_position(position: Vector3<f32>) -> Self {
         Self::new(PhysicsPose3D::from_position(Point3::new(
             position.x, position.y, position.z,
@@ -301,10 +361,12 @@ impl TeleportRequest3D {
 /// Drives a kinematic body towards `pose`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KinematicTarget3D {
+    /// The pose the kinematic body should reach.
     pub pose: PhysicsPose3D,
 }
 
 impl KinematicTarget3D {
+    /// Creates a kinematic target for `pose`.
     pub fn new(pose: PhysicsPose3D) -> Self {
         Self { pose }
     }
@@ -384,36 +446,43 @@ impl Default for CharacterController3D {
 }
 
 impl CharacterController3D {
+    /// Creates a controller with the default character settings.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Sets the desired horizontal movement velocity.
     pub fn with_desired_velocity(mut self, velocity: Vector3<f32>) -> Self {
         self.desired_velocity = velocity;
         self
     }
 
+    /// Disables automatic step-over.
     pub fn without_autostep(mut self) -> Self {
         self.autostep = None;
         self
     }
 
+    /// Enables automatic step-over with the given tuning.
     pub fn with_autostep(mut self, autostep: AutoStep3D) -> Self {
         self.autostep = Some(autostep);
         self
     }
 
+    /// Sets the climbable and slide-down slope limits, in degrees.
     pub fn with_slopes(mut self, climb_angle: f32, slide_angle: f32) -> Self {
         self.max_slope_climb_angle = climb_angle;
         self.min_slope_slide_angle = slide_angle;
         self
     }
 
+    /// Sets the multiplier for world gravity.
     pub fn with_gravity_scale(mut self, scale: f32) -> Self {
         self.gravity_scale = scale;
         self
     }
 
+    /// Sets the take-off speed of a jump, clamping negatives to zero.
     pub fn with_jump_speed(mut self, speed: f32) -> Self {
         self.jump_speed = speed.max(0.0);
         self
@@ -436,6 +505,7 @@ pub struct CharacterState3D {
 }
 
 impl CharacterState3D {
+    /// Creates a character state from its published fields.
     pub fn new(grounded: bool, vertical_velocity: f32, is_sliding_down_slope: bool) -> Self {
         Self {
             grounded,
@@ -450,14 +520,17 @@ impl CharacterState3D {
 pub struct PhysicsPose3DComponent(pub PoseHistory<PhysicsPose3D>);
 
 impl PhysicsPose3DComponent {
+    /// Creates a pose history seeded with `pose`.
     pub fn new(pose: PhysicsPose3D) -> Self {
         Self(PoseHistory::new(pose))
     }
 
+    /// Returns the pose interpolated between the last two steps at `alpha`.
     pub fn interpolated(&self, alpha: f32) -> PhysicsPose3D {
         self.0.interpolated(alpha)
     }
 
+    /// Returns the most recent confirmed pose.
     pub fn current(&self) -> PhysicsPose3D {
         self.0.current()
     }

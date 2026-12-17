@@ -19,7 +19,6 @@
 //! let store = world.get_component_store::<Position>().unwrap();
 //! assert_eq!(store.get_component(entity.index), Some(&Position(1.0, 2.0)));
 //! ```
-#![warn(missing_docs)]
 
 mod entity;
 pub use entity::*;
