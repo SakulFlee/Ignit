@@ -19,6 +19,14 @@ type BoxedCommand = Box<
 /// Source of unique [`Commands`] buffer ids.
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(0);
 
+/// A buffer of deferred structural world operations.
+///
+/// Systems cannot mutate the world structurally while other systems are
+/// running, so they queue spawns, despawns, and component changes here. Call
+/// [`flush`](Self::flush) to apply the buffer to a [`World`].
+///
+/// Entities spawned from a buffer are placeholders that are resolved when the
+/// commands run, so later queued commands can refer to them.
 pub struct Commands {
     id: u64,
     commands: Vec<BoxedCommand>,
@@ -26,6 +34,7 @@ pub struct Commands {
 }
 
 impl Commands {
+    /// Creates an empty command buffer.
     pub fn new() -> Self {
         Self {
             id: NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed),
@@ -34,6 +43,7 @@ impl Commands {
         }
     }
 
+    /// Queues spawning an empty entity and returns its placeholder handle.
     pub fn spawn_entity(&mut self) -> Entity {
         let local_id = self.next_local_id;
         self.next_local_id += 1;
@@ -64,6 +74,7 @@ impl Commands {
         Entity::new(local_id, 0)
     }
 
+    /// Queues despawning `entity`. Stale handles are ignored when applied.
     pub fn despawn_entity(&mut self, entity: &Entity) {
         let entity = *entity;
         let key = (self.id, entity.index);
@@ -74,6 +85,7 @@ impl Commands {
         }));
     }
 
+    /// Queues attaching `component` to `entity`.
     pub fn attach_component<C: Component>(&mut self, entity: &Entity, component: C) {
         let entity = *entity;
         let key = (self.id, entity.index);
@@ -93,6 +105,7 @@ impl Commands {
         }));
     }
 
+    /// Queues detaching the component of type `C` from `entity`.
     pub fn detach_component<C: Component>(&mut self, entity: &Entity) {
         let entity = *entity;
         let key = (self.id, entity.index);
@@ -111,10 +124,13 @@ impl Commands {
         self.commands.append(&mut other.commands);
     }
 
+    /// Whether no commands are queued.
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
     }
 
+    /// Applies every queued command to `world` in order, stopping at the
+    /// first error.
     pub fn flush(mut self, world: &mut World) -> Result<(), ECSError> {
         let cmds = std::mem::take(&mut self.commands);
         let mut mapping = HashMap::new();

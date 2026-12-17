@@ -10,6 +10,31 @@ use log::debug;
 mod entry;
 pub use entry::*;
 
+/// A map of cached values that drops entries once their last external handle
+/// has been unused for longer than the configured timeout.
+///
+/// Values are stored as [`CacheEntry`] handles; clone an entry's inner `Arc`
+/// to keep it alive. [`cleanup`](Self::cleanup) marks currently unreferenced
+/// entries and evicts them after the timeout.
+///
+/// ```
+/// use std::time::Duration;
+/// use ignit_core::cache::{Cache, CacheEntry};
+///
+/// let mut cache = Cache::new(Duration::ZERO);
+/// cache.insert("answer", CacheEntry::new(42));
+///
+/// // A live external handle keeps the entry alive across cleanup.
+/// let held = cache.get("answer").unwrap().clone_inner();
+/// cache.cleanup();
+/// assert!(cache.contains_key("answer"));
+///
+/// // Once the last handle is dropped, the next cleanup evicts it.
+/// drop(held);
+/// std::thread::sleep(Duration::from_millis(1));
+/// cache.cleanup();
+/// assert!(!cache.contains_key("answer"));
+/// ```
 #[derive(Debug)]
 pub struct Cache<Key, Value>
 where
@@ -35,6 +60,7 @@ where
     Key: Sized + Hash + PartialEq + Eq + Clone,
     Value: Sized,
 {
+    /// Creates an empty cache with the given unused-entry timeout.
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
@@ -42,6 +68,8 @@ where
         }
     }
 
+    /// Refreshes unused-entry timestamps and evicts entries whose external
+    /// handles have been gone longer than the timeout.
     pub fn cleanup(&mut self) {
         self.map.values_mut().for_each(CacheEntry::cleanup_check);
 

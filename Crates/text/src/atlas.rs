@@ -1,3 +1,5 @@
+//! SDF glyph atlas packing and shelf allocation.
+
 use crate::font::{FontData, GlyphInfo};
 
 /// A texture atlas containing SDF glyphs.
@@ -159,6 +161,7 @@ pub struct ShelfPacker {
 }
 
 impl ShelfPacker {
+    /// Creates an empty shelf packer for an atlas of the given dimensions.
     pub fn new(atlas_width: u32, atlas_height: u32) -> Self {
         Self {
             current_x: 0,

@@ -71,6 +71,7 @@ impl<E: Copy + Eq + Hash> Default for HandleRegistry<E> {
 }
 
 impl<E: Copy + Eq + Hash> HandleRegistry<E> {
+    /// Creates an empty registry with no elements or handles.
     pub fn new() -> Self {
         Self {
             next: 0,
@@ -153,14 +154,17 @@ impl<E: Copy + Eq + Hash> HandleRegistry<E> {
             .collect()
     }
 
+    /// Whether `element` currently has a registered handle.
     pub fn contains(&self, element: &E) -> bool {
         self.to_handle.contains_key(element)
     }
 
+    /// Number of registered elements.
     pub fn len(&self) -> usize {
         self.to_handle.len()
     }
 
+    /// Whether the registry contains no elements.
     pub fn is_empty(&self) -> bool {
         self.to_handle.is_empty()
     }

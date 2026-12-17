@@ -1,14 +1,42 @@
+//! Vertex format and wgpu vertex-buffer layouts.
+//!
+//! [`Vertex`] stores position, normal, tangent, bitangent, and UV channels in
+//! the interleaved layout expected by engine shaders. Use
+//! [`Vertex::complex_vertex_buffer_layout_descriptor`] with full PBR meshes or
+//! [`Vertex::simple_vertex_buffer_layout_descriptor`] when only positions are
+//! uploaded.
+//!
+//! ```
+//! use cgmath::{Vector2, Vector3};
+//! use ignit_vertex::Vertex;
+//!
+//! let vertex = Vertex::new(
+//!     Vector3::new(0.0, 0.0, 0.0),
+//!     Vector3::new(0.0, 0.0, 1.0),
+//!     Vector3::new(1.0, 0.0, 0.0),
+//!     Vector2::new(0.0, 0.0),
+//! );
+//! assert_eq!(vertex.to_bytes().len(), Vertex::BYTE_SIZE);
+//! ```
+#![warn(missing_docs)]
+
 use std::{hash::Hash, mem::size_of};
 
 use cgmath::{Vector2, Vector3, num_traits::Float};
 use wgpu::{VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 
+/// One mesh vertex in the engine's interleaved PBR vertex format.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Vertex {
+    /// Local-space position.
     pub position: Vector3<f32>,
+    /// Surface normal, usually normalized.
     pub normal: Vector3<f32>,
+    /// Tangent along the U texture axis.
     pub tangent: Vector3<f32>,
+    /// Bitangent along the V texture axis.
     pub bitangent: Vector3<f32>,
+    /// Texture coordinates.
     pub uv: Vector2<f32>,
 }
 
@@ -16,6 +44,9 @@ impl Vertex {
     /// Size of one vertex in bytes, matching [`Vertex::to_bytes`].
     pub const BYTE_SIZE: usize = 14 * std::mem::size_of::<f32>();
 
+    /// Vertex-buffer layout for the full 14-float interleaved vertex,
+    /// exposing position, normal, tangent, bitangent, and UV at shader
+    /// locations 0 through 4.
     pub fn complex_vertex_buffer_layout_descriptor() -> VertexBufferLayout<'static> {
         VertexBufferLayout {
             array_stride: size_of::<[f32; 3 * 4 + 2]>() as u64,
@@ -55,6 +86,8 @@ impl Vertex {
         }
     }
 
+    /// Minimal vertex-buffer layout containing only a `Float32x3` position at
+    /// shader location 0.
     pub fn simple_vertex_buffer_layout_descriptor() -> VertexBufferLayout<'static> {
         VertexBufferLayout {
             array_stride: size_of::<[f32; 3]>() as u64,
@@ -70,6 +103,7 @@ impl Vertex {
         }
     }
 
+    /// Creates a vertex and derives its bitangent from `normal × tangent`.
     pub fn new(
         position: Vector3<f32>,
         normal: Vector3<f32>,
@@ -85,6 +119,7 @@ impl Vertex {
         }
     }
 
+    /// Creates a vertex with an explicit bitangent.
     pub fn new_with_bitangent(
         position: Vector3<f32>,
         normal: Vector3<f32>,
@@ -101,10 +136,13 @@ impl Vertex {
         }
     }
 
+    /// Computes the bitangent/binormal as `normal × tangent`.
     pub fn calculate_binormal(tangent: Vector3<f32>, normal: Vector3<f32>) -> Vector3<f32> {
         normal.cross(tangent)
     }
 
+    /// Serializes the vertex into 56 little-endian bytes matching
+    /// [`Vertex::BYTE_SIZE`] and the complex vertex layout.
     pub fn to_bytes(&self) -> Vec<u8> {
         [
             self.position.x.to_le_bytes(),

@@ -1,3 +1,8 @@
+//! Batched 2D geometry and clip-range draw calls.
+//!
+//! Shapes with the same clip state are merged into one [`DrawCall`]; changing
+//! the clip starts a new call.
+
 use crate::clip::ClipRect;
 use crate::vertex::Vertex2D;
 

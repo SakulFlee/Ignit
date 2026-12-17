@@ -1,3 +1,24 @@
+//! Instanced model transforms and their vertex-buffer encoding.
+//!
+//! [`InstanceDescriptor`] holds a translation, rotation quaternion, and scale.
+//! [`Instance`] converts that transform into a column-major 4×4 model matrix,
+//! encoded as 64 bytes for an instanced vertex buffer whose layout is described
+//! by [`Instance::vertex_buffer_layout_descriptor`].
+//!
+//! ```
+//! use cgmath::{Quaternion, Vector3};
+//! use ignit_instance::{Instance, InstanceDescriptor};
+//!
+//! let descriptor = InstanceDescriptor {
+//!     position: Vector3::new(1.0, 2.0, 3.0),
+//!     rotation: Quaternion::new(1.0, 0.0, 0.0, 0.0),
+//!     scale: Vector3::new(1.0, 1.0, 1.0),
+//! };
+//! let instance = Instance::from_descriptor(&descriptor);
+//! assert_eq!(instance.to_buffer_data_flattened().len(), 64);
+//! ```
+#![warn(missing_docs)]
+
 use std::mem;
 
 use cgmath::Matrix4;
@@ -8,18 +29,21 @@ use ignit_math::Transform;
 mod descriptor;
 pub use descriptor::*;
 
+/// A realized instance transform ready to be written into an instance buffer.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Instance {
     descriptor: InstanceDescriptor,
 }
 
 impl Instance {
+    /// Wraps an [`InstanceDescriptor`] into a realized instance.
     pub fn from_descriptor(instance_descriptor: &InstanceDescriptor) -> Self {
         Self {
             descriptor: *instance_descriptor,
         }
     }
 
+    /// Builds the model-space matrix as translation × rotation × scale.
     pub fn make_model_space_matrix(&self) -> Matrix4<f32> {
         let matrix_position = Matrix4::from_translation(self.descriptor.position);
 
@@ -34,6 +58,8 @@ impl Instance {
         matrix_position * matrix_rotation * matrix_scale
     }
 
+    /// Vertex-buffer layout for instance data: four `Float32x4` attributes at
+    /// shader locations 5 through 8, stepped once per instance.
     pub fn vertex_buffer_layout_descriptor() -> VertexBufferLayout<'static> {
         VertexBufferLayout {
             array_stride: mem::size_of::<[f32; 4 * 4]>() as u64,
@@ -65,6 +91,8 @@ impl Instance {
         }
     }
 
+    /// Encodes the model matrix as 16 little-endian 4-byte columns, matching
+    /// the GPU matrix layout.
     pub fn to_buffer_data(&self) -> Vec<[u8; 4]> {
         let matrix = self.make_model_space_matrix();
 
@@ -88,6 +116,8 @@ impl Instance {
         ]
     }
 
+    /// Flattens [`to_buffer_data`](Self::to_buffer_data) into 64 contiguous
+    /// bytes for an instance buffer upload.
     pub fn to_buffer_data_flattened(&self) -> Vec<u8> {
         self.to_buffer_data().into_flattened()
     }

@@ -1,7 +1,9 @@
 use winit::event::DeviceId;
 
+/// Identifies the device that produced an input state entry.
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum InputId {
+    /// A keyboard and mouse device pair.
     KeyboardOrMouse(DeviceId),
     /// Touch input (finger/pen on a touchscreen).
     Touch(DeviceId),

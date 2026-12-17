@@ -33,6 +33,7 @@ impl Default for Variables {
 }
 
 impl Variables {
+    /// Creates an empty variable map keyed by zero-based binding index.
     pub fn new() -> Self {
         Self {
             variables: HashMap::new(),

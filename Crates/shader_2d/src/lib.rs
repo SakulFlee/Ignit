@@ -1,3 +1,22 @@
+//! WGSL shader nodes for 2D rendering in the Ignit engine.
+//!
+//! [`shader_2d_library`] registers building blocks for 2D shapes, UI, and
+//! SDF text: vertex input/output structs, the 2D transform helper, and color,
+//! texture, and SDF-text fragment colors. Register the library in a
+//! [`ignit_shader_preprocessor::NodeRegistry`] and resolve nodes through a
+//! [`ignit_shader_preprocessor::ShaderBuilder`].
+//!
+//! ```
+//! use std::sync::Arc;
+//! use ignit_shader_2d::shader_2d_library;
+//! use ignit_shader_preprocessor::{NodeRegistry, ShaderBuilder};
+//!
+//! let mut registry = NodeRegistry::new();
+//! registry.register_library(&shader_2d_library()).unwrap();
+//! let mut builder = ShaderBuilder::new(Arc::new(registry));
+//! builder.add_node("vertex_2d_input").unwrap();
+//! assert!(!builder.build().is_empty());
+//! ```
 //! # Shader 2D Module
 //!
 //! WGSL shader nodes for 2D rendering in the Ignit engine.
@@ -6,6 +25,7 @@
 //! - 2D shape rendering (colored, textured)
 //! - UI rendering
 //! - Text rendering (SDF)
+#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

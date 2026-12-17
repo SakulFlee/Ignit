@@ -14,19 +14,29 @@ use crate::document::UiEditorDocument;
 /// An in-progress canvas drag of an absolutely positioned node.
 #[derive(Clone, Debug)]
 pub enum CanvasDrag {
+    /// Moves a node by updating its `layout.x` and `layout.y`.
     Move {
+        /// ID of the dragged document node.
         id: String,
+        /// Pointer position in canvas coordinates where the drag started.
         start: UiPoint,
+        /// Node position in parent-local logical coordinates at drag start.
         base: [f32; 2],
     },
+    /// Resizes a node from its bottom-right grip by updating `layout.width`
+    /// and `layout.height`.
     Resize {
+        /// ID of the resized document node.
         id: String,
+        /// Pointer position in canvas coordinates where the drag started.
         start: UiPoint,
+        /// Node size in logical coordinates at drag start.
         base: [f32; 2],
     },
 }
 
 impl CanvasDrag {
+    /// Pointer position in canvas coordinates where the drag started.
     pub fn start_point(&self) -> UiPoint {
         match self {
             Self::Move { start, .. } | Self::Resize { start, .. } => *start,
@@ -34,6 +44,26 @@ impl CanvasDrag {
     }
 
     /// Property updates for the current pointer position.
+    ///
+    /// The pointer delta is divided by `zoom` so drags track the pointer one to
+    /// one at any canvas zoom. Resize updates clamp the resulting width and
+    /// height to at least `8.0`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ignit_ui_editor::CanvasDrag;
+    /// use ignit_ui::UiPoint;
+    ///
+    /// let drag = CanvasDrag::Move {
+    ///     id: "node".into(),
+    ///     start: UiPoint::new(10.0, 10.0),
+    ///     base: [4.0, 8.0],
+    /// };
+    /// let updates = drag.updates(UiPoint::new(30.0, 20.0), 2.0);
+    /// assert_eq!(updates[0], ("layout.x", ignit_editor::PropertyValue::Number(14.0)));
+    /// assert_eq!(updates[1], ("layout.y", ignit_editor::PropertyValue::Number(13.0)));
+    /// ```
     pub fn updates(&self, pointer: UiPoint, zoom: f32) -> Vec<(&'static str, PropertyValue)> {
         let dx = (pointer.x - self.start_point().x) / zoom.max(0.01);
         let dy = (pointer.y - self.start_point().y) / zoom.max(0.01);

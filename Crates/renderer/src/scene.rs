@@ -75,6 +75,7 @@ pub struct RenderCamera {
 }
 
 impl RenderCamera {
+    /// Returns the GPU uniform buffer containing this camera's data.
     pub fn buffer(&self) -> &Buffer {
         &self.buffer
     }

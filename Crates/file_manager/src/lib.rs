@@ -17,6 +17,16 @@
 //! and iOS it must be initialized first from the platform entry point through
 //! the platform-specific `init_android_global` / `init_ios_global` helpers
 //! (wired up by the `#[ignit::main]` attribute).
+//!
+//! ```
+//! use std::path::PathBuf;
+//! use ignit_file_manager::{DirStorage, Storage};
+//!
+//! let storage = DirStorage::new(PathBuf::from("saved"));
+//! assert_eq!(storage.resolve("scene.ron"), PathBuf::from("saved/scene.ron"));
+//! # let _: &dyn Storage = &storage;
+//! ```
+#![warn(missing_docs)]
 
 #[cfg(target_os = "android")]
 mod android;

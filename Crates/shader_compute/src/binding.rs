@@ -9,11 +9,16 @@ pub enum ComputeBindingResource {
     Buffer(Buffer),
     /// A sub-range of a buffer.
     BufferRange {
+        /// Buffer containing the bound sub-range.
         buffer: Buffer,
+        /// Byte offset of the range start.
         offset: u64,
+        /// Non-zero size of the range in bytes.
         size: u64,
     },
+    /// A sampled or storage texture view.
     TextureView(TextureView),
+    /// A sampler binding.
     Sampler(Sampler),
 }
 
@@ -43,6 +48,7 @@ pub struct ComputeBindings {
 }
 
 impl ComputeBindings {
+    /// Creates an empty binding set.
     pub fn new() -> Self {
         Self::default()
     }
@@ -104,10 +110,12 @@ impl ComputeBindings {
         })
     }
 
+    /// Number of bound resources.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether no resources are bound.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

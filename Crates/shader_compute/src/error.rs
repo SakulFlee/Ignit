@@ -11,11 +11,17 @@ pub enum ComputeShaderError {
     /// The shader module could not be assembled.
     Shader(ShaderError),
     /// A binding declared in the layout has no matching resource.
-    MissingBinding { binding: u32 },
+    MissingBinding {
+        /// Binding index that was not supplied.
+        binding: u32,
+    },
     /// Resources were supplied for a shader that declares no bindings.
     BindingsWithoutLayout,
     /// Binding arrays are not supported by the compute binding builder yet.
-    UnsupportedBindingArray { binding: u32 },
+    UnsupportedBindingArray {
+        /// Binding index that declared an array count.
+        binding: u32,
+    },
 }
 
 impl From<ShaderError> for ComputeShaderError {

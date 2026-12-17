@@ -58,8 +58,11 @@ pub enum UiViewportMode {
     /// The viewport is a dock item in the tree.
     #[default]
     Docked,
-    /// The viewport is shown in a floating window at this logical rectangle.
-    Floating { rect: UiRect },
+    /// The viewport is shown in a floating window.
+    Floating {
+        /// Logical rectangle of the floating viewport window.
+        rect: UiRect,
+    },
     /// The viewport is closed.
     Closed,
 }
@@ -84,6 +87,7 @@ pub enum UiDockAxis {
 }
 
 impl UiDockAxis {
+    /// Whether this split axis lays children left/right.
     pub fn is_horizontal(self) -> bool {
         matches!(self, Self::Horizontal)
     }
@@ -92,15 +96,20 @@ impl UiDockAxis {
 /// Side used when docking a window next to a leaf.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UiDockSide {
+    /// Dock to the left of the leaf.
     Left,
+    /// Dock to the right of the leaf.
     Right,
+    /// Dock above the leaf.
     Top,
+    /// Dock below the leaf.
     Bottom,
     /// Add the window to the existing leaf as an inactive tab.
     Center,
 }
 
 impl UiDockSide {
+    /// Chooses the dominant docking side from a drag direction.
     pub fn from_direction(dx: f32, dy: f32) -> Self {
         if dx.abs() > dy.abs() {
             if dx < 0.0 { Self::Left } else { Self::Right }
@@ -115,18 +124,25 @@ impl UiDockSide {
 /// One node in the dock tree.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum UiDockNode {
+    /// Split two children along `axis`.
     Split {
+        /// Axis split by this node.
         axis: UiDockAxis,
         /// Share of the first child, clamped while laying out.
         ratio: f32,
+        /// First (left/top) child.
         first: Box<UiDockNode>,
+        /// Second (right/bottom) child.
         second: Box<UiDockNode>,
     },
+    /// Tab group of windows with one active tab.
     Tabs {
         /// Active tab index. Out-of-range values fall back to the first tab.
         active: usize,
+        /// Window IDs in tab order.
         tabs: Vec<UiId>,
     },
+    /// A leaf holding one window.
     Leaf {
         /// `None` is the legacy form of the scene/game viewport.
         window: Option<UiId>,
@@ -143,6 +159,7 @@ impl Default for UiDockNode {
 }
 
 impl UiDockNode {
+    /// Creates a split whose children are both viewport leaves.
     pub fn split(axis: UiDockAxis, ratio: f32) -> Self {
         Self::Split {
             axis,
@@ -152,6 +169,7 @@ impl UiDockNode {
         }
     }
 
+    /// Creates a split from two explicit child nodes.
     pub fn split_with(axis: UiDockAxis, ratio: f32, first: UiDockNode, second: UiDockNode) -> Self {
         Self::Split {
             axis,
@@ -161,22 +179,26 @@ impl UiDockNode {
         }
     }
 
+    /// Creates a leaf holding `window`.
     pub fn leaf(window: impl Into<UiId>) -> Self {
         Self::Leaf {
             window: Some(window.into()),
         }
     }
 
+    /// Creates a leaf containing the reserved scene viewport.
     pub fn viewport() -> Self {
         Self::Leaf {
             window: Some(viewport_id()),
         }
     }
 
+    /// Creates an empty dock node that still reserves area.
     pub fn empty() -> Self {
         Self::Empty
     }
 
+    /// Creates a tab group with the given windows and first tab active.
     pub fn tabs(tabs: impl IntoIterator<Item = impl Into<UiId>>) -> Self {
         Self::Tabs {
             active: 0,
@@ -778,9 +800,13 @@ pub fn dock_lock_rect(window: UiRect) -> UiRect {
 /// One laid-out dock leaf.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiDockRegion {
+    /// Tree path of branch indices to this leaf.
     pub path: Vec<usize>,
+    /// Laid-out rectangle in logical pixels.
     pub rect: UiRect,
+    /// Windows in this leaf in tab order.
     pub tabs: Vec<UiId>,
+    /// Active tab index.
     pub active: usize,
     /// The region shows only the scene/game viewport.
     pub is_viewport: bool,
@@ -789,6 +815,7 @@ pub struct UiDockRegion {
 }
 
 impl UiDockRegion {
+    /// Returns the active tab window, falling back to the first tab.
     pub fn active_window(&self) -> Option<&UiId> {
         self.tabs.get(self.active).or_else(|| self.tabs.first())
     }
@@ -797,21 +824,32 @@ impl UiDockRegion {
 /// A draggable divider between the two children of a split.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiDockSplitter {
+    /// Tree path of branch indices to this splitter.
     pub path: Vec<usize>,
+    /// Axis along which the splitter moves.
     pub axis: UiDockAxis,
+    /// Laid-out splitter rectangle.
     pub rect: UiRect,
+    /// Current split ratio.
     pub ratio: f32,
+    /// Total length along the split axis.
     pub total: f32,
+    /// Minimum allowed ratio for the first child.
     pub min_ratio: f32,
+    /// Maximum allowed ratio for the first child.
     pub max_ratio: f32,
 }
 
 /// Result of laying out a dock tree in a host rectangle.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UiDockRegions {
+    /// Laid-out leaves.
     pub leaves: Vec<UiDockRegion>,
+    /// Laid-out splitters.
     pub splitters: Vec<UiDockSplitter>,
+    /// Reserved viewport rectangle, if the viewport is actively docked.
     pub viewport: Option<UiRect>,
+    /// Tree path to the viewport leaf.
     pub viewport_path: Option<Vec<usize>>,
 }
 
@@ -819,6 +857,7 @@ pub struct UiDockRegions {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiDockLayout {
+    /// Root node of the dock tree.
     pub root: UiDockNode,
     /// Minimum logical size of a split child.
     pub minimum: f32,
@@ -843,6 +882,7 @@ impl Default for UiDockLayout {
 }
 
 impl UiDockLayout {
+    /// Creates a layout rooted at `root`.
     pub fn new(root: UiDockNode) -> Self {
         Self {
             root,
@@ -850,6 +890,7 @@ impl UiDockLayout {
         }
     }
 
+    /// Creates the default layout containing only the viewport.
     pub fn viewport() -> Self {
         Self::default()
     }
@@ -870,6 +911,7 @@ impl UiDockLayout {
         }
     }
 
+    /// Parses a dock layout, normalizes legacy nodes, and validates it.
     pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
         let mut layout: Self = format.parse(source)?;
         layout.normalize();
@@ -877,18 +919,22 @@ impl UiDockLayout {
         Ok(layout)
     }
 
+    /// Serializes the layout in `format`.
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
         format.serialize(self)
     }
 
+    /// Parses a RON dock layout.
     pub fn from_ron(source: &str) -> Result<Self, String> {
         Self::from_source(source, DocumentFormat::Ron)
     }
 
+    /// Serializes the layout as canonical RON.
     pub fn to_ron(&self) -> Result<String, String> {
         self.to_source(DocumentFormat::Ron)
     }
 
+    /// Checks unique non-empty window IDs, positive minimum, and locks.
     pub fn validate(&self) -> Result<(), String> {
         let mut windows = Vec::new();
         self.root.windows_into(&mut windows);
@@ -916,6 +962,7 @@ impl UiDockLayout {
         Ok(())
     }
 
+    /// Lays out leaves and splitters inside `bounds`.
     pub fn regions(&self, bounds: UiRect) -> UiDockRegions {
         let mut regions = UiDockRegions::default();
         let mut path = Vec::new();
@@ -924,18 +971,22 @@ impl UiDockLayout {
         regions
     }
 
+    /// Returns the viewport rectangle for `bounds`, if visible.
     pub fn viewport_rect(&self, bounds: UiRect) -> Option<UiRect> {
         self.regions(bounds).viewport
     }
 
+    /// Whether the tree contains only the viewport leaf.
     pub fn is_default_viewport(&self) -> bool {
         self.root.is_viewport()
     }
 
+    /// Whether `window` is present in the dock tree.
     pub fn contains(&self, window: &UiId) -> bool {
         self.root.contains_window(window)
     }
 
+    /// Lists non-viewport windows in tree order.
     pub fn windows(&self) -> Vec<UiId> {
         let mut windows = Vec::new();
         self.root.windows_into(&mut windows);
@@ -1048,6 +1099,7 @@ impl UiDockLayout {
         self.dock_window(window, path, UiDockSide::Center)
     }
 
+    /// Removes a window from the tree and collapses empty nodes; returns whether it existed.
     pub fn remove_window(&mut self, window: &UiId) -> bool {
         let removing_viewport = is_viewport_window(window);
         match self.root.remove_window(window) {
@@ -1064,22 +1116,27 @@ impl UiDockLayout {
         true
     }
 
+    /// Removes a window from its dock leaf.
     pub fn undock(&mut self, window: &UiId) -> bool {
         self.remove_window(window)
     }
 
+    /// Sets the split ratio at `path`.
     pub fn set_ratio(&mut self, path: &[usize], ratio: f32) -> bool {
         self.root.set_ratio(path, ratio)
     }
 
+    /// Selects the active tab at `path`.
     pub fn set_active(&mut self, path: &[usize], active: usize) -> bool {
         self.root.set_active(path, active)
     }
 
+    /// Moves a tab within its group at `path`.
     pub fn reorder_tab(&mut self, path: &[usize], from: usize, to: usize) -> bool {
         self.root.reorder_tab(path, from, to)
     }
 
+    /// Removes and returns the tab at `index` in `path`.
     pub fn close_tab(&mut self, path: &[usize], index: usize) -> Option<UiId> {
         let window = self.root.take_tab(path, index)?;
         // A tab node that lost its last tab must collapse into its sibling.
@@ -1269,6 +1326,7 @@ impl UiDockLayout {
         placement
     }
 
+    /// Current viewport placement mode.
     pub fn viewport_mode(&self) -> UiViewportMode {
         self.viewport_mode
     }
@@ -1367,9 +1425,13 @@ impl UiDockNode {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiViewportRect {
+    /// Left edge in logical pixels.
     pub x: f32,
+    /// Top edge in logical pixels.
     pub y: f32,
+    /// Width in logical pixels.
     pub width: f32,
+    /// Height in logical pixels.
     pub height: f32,
     /// False when the viewport tab is not active (closed, inactive, or absent).
     /// `ignit_ui_render` turns this into visible/hidden scene rendering.
@@ -1389,6 +1451,7 @@ impl Default for UiViewportRect {
 }
 
 impl UiViewportRect {
+    /// A valid viewport covering the full `width × height` surface.
     pub fn full(width: f32, height: f32) -> Self {
         Self {
             x: 0.0,
@@ -1399,6 +1462,7 @@ impl UiViewportRect {
         }
     }
 
+    /// A valid viewport covering `rect`.
     pub fn from_rect(rect: UiRect) -> Self {
         Self {
             x: rect.x,
@@ -1409,11 +1473,13 @@ impl UiViewportRect {
         }
     }
 
+    /// Returns the logical rectangle when valid.
     pub fn rect(self) -> Option<UiRect> {
         self.valid
             .then_some(UiRect::new(self.x, self.y, self.width, self.height))
     }
 
+    /// Whether this is a valid full-surface viewport.
     pub fn is_full(self, width: f32, height: f32) -> bool {
         self.valid
             && self.x.abs() <= 0.5
@@ -1422,6 +1488,7 @@ impl UiViewportRect {
             && (self.height - height).abs() <= 0.5
     }
 
+    /// Viewport aspect ratio when valid with positive height.
     pub fn aspect(self) -> Option<f32> {
         (self.valid && self.height > 0.0).then_some(self.width / self.height)
     }
@@ -1480,6 +1547,7 @@ pub struct UiDockState {
     /// applications that only use floating windows keep the full-window scene
     /// fast path and do not get implicit drop targets.
     pub enabled: bool,
+    /// Current dock layout tree and settings.
     pub layout: UiDockLayout,
     /// Root UI node whose view defines the dock bounds. Defaults to the largest
     /// root when unset.
@@ -1496,7 +1564,9 @@ pub struct UiDockState {
     /// are enabled by default; clear entries to reserve a modifier for the
     /// application.
     pub no_dock_modifiers: UiModifiers,
+    /// Published logical viewport rectangle for the scene.
     pub viewport: UiViewportRect,
+    /// Laid-out regions from the most recent dock pass.
     pub regions: UiDockRegions,
     saved_viewport: Option<UiDockViewportPlacement>,
     last_viewport_mode: Option<UiViewportMode>,
@@ -1544,6 +1614,7 @@ impl Default for UiDockState {
 }
 
 impl UiDockState {
+    /// Creates enabled dock state with the given layout.
     pub fn new(layout: UiDockLayout) -> Self {
         Self {
             enabled: true,
@@ -1584,6 +1655,7 @@ impl UiDockState {
         locked
     }
 
+    /// Replaces the layout, normalizes it, and marks it dirty for saving.
     pub fn set_layout(&mut self, layout: UiDockLayout) {
         self.layout = layout;
         self.layout.normalize();
@@ -1606,6 +1678,7 @@ impl UiDockState {
         }
     }
 
+    /// Whether the viewport is currently shown in the floating window.
     pub fn viewport_floating(&self) -> bool {
         matches!(self.layout.viewport_mode, UiViewportMode::Floating { .. })
     }
@@ -1685,6 +1758,7 @@ impl UiDockState {
         self.layout_dirty = true;
     }
 
+    /// Toggles the viewport between open and closed.
     pub fn toggle_viewport(&mut self) {
         let visible = match self.layout.viewport_mode {
             UiViewportMode::Docked => self.layout.has_viewport(),
@@ -1755,20 +1829,24 @@ impl UiDockState {
         }
     }
 
+    /// Loads layout state from serialized text in `format`.
     pub fn load_from_source(&mut self, source: &str, format: DocumentFormat) -> Result<(), String> {
         self.layout = UiDockLayout::from_source(source, format)?;
         self.layout_dirty = true;
         Ok(())
     }
 
+    /// Loads layout state from RON.
     pub fn load_from_ron(&mut self, source: &str) -> Result<(), String> {
         self.load_from_source(source, DocumentFormat::Ron)
     }
 
+    /// Serializes the current layout in `format`.
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
         self.layout.to_source(format)
     }
 
+    /// Serializes the current layout as canonical RON.
     pub fn to_ron(&self) -> Result<String, String> {
         self.to_source(DocumentFormat::Ron)
     }
@@ -1808,6 +1886,7 @@ impl UiDockState {
         }
     }
 
+    /// Docks `window` at `path` on `side`, routing the viewport through floating docking.
     pub fn dock(&mut self, window: UiId, path: &[usize], side: UiDockSide) {
         if is_viewport_window(&window) {
             self.dock_floating_viewport(path, side);
@@ -1818,6 +1897,7 @@ impl UiDockState {
         }
     }
 
+    /// Undocks `window`, closing the viewport when it is the viewport window.
     pub fn undock(&mut self, window: &UiId) {
         if is_viewport_window(window) {
             self.close_viewport();
@@ -2712,19 +2792,61 @@ fn path_key(path: &[usize]) -> String {
     }
 }
 
-/// Topmost floating or docked window under `point`.
+/// Topmost floating or docked window, popup, menu, or dock strip under `point`.
 ///
-/// Editors use this to keep canvas/scene input from acting through a window
-/// that happens to overlap the viewport.
+/// Editors use this to keep canvas/scene input from acting through UI that
+/// overlaps the viewport, including open dropdown lists and menu popups whose
+/// nodes are not floating windows.
 pub fn window_at(world: &World, point: UiPoint) -> Option<UiId> {
     let skip_floating = world.get_resource::<UiDockState>().and_then(|state| {
         state
             .viewport_floating()
             .then_some(UiId::from(FLOATING_VIEWPORT_WINDOW))
     });
-    top_floating_at(world, point, None)
-        .map(|(id, _)| id)
-        .filter(|id| skip_floating.as_ref() != Some(id))
+    let widgets = world.get_component_store::<UiWidget>()?;
+    let computed = world.get_component_store::<crate::node::UiComputed>()?;
+    let nodes = world.get_component_store::<UiNode>()?;
+    let mut best: Option<(i32, usize, UiId)> = None;
+    for entity in world.entities() {
+        let Some(widget) = widgets.get_component(entity.index) else {
+            continue;
+        };
+        let blocks_viewport = matches!(
+            &widget.spec,
+            UiWidgetSpec::FloatingWindow { .. }
+                | UiWidgetSpec::Menu { open: true }
+                | UiWidgetSpec::Popup { open: true }
+                | UiWidgetSpec::Modal { open: true }
+                | UiWidgetSpec::Dropdown { open: true, .. }
+                | UiWidgetSpec::Tabs { .. }
+        );
+        if !blocks_viewport {
+            continue;
+        }
+        let Some(rect) = computed.get_component(entity.index) else {
+            continue;
+        };
+        if !rect.is_hit(point) {
+            continue;
+        }
+        let Some(id) = nodes
+            .get_component(entity.index)
+            .map(|node| node.id.clone())
+        else {
+            continue;
+        };
+        if skip_floating.as_ref() == Some(&id) {
+            continue;
+        }
+        let key = (rect.z_index, entity.index);
+        if best
+            .as_ref()
+            .is_none_or(|(z, index, _)| key >= (*z, *index))
+        {
+            best = Some((key.0, key.1, id));
+        }
+    }
+    best.map(|(_, _, id)| id)
 }
 
 /// Topmost floating-window widget under `point`, ignoring `ignore`.
@@ -4551,6 +4673,69 @@ mod tests {
             .get_component_store::<UiStyle>()?
             .get_component(entity.index)?
             .visible
+    }
+
+    #[test]
+    fn window_at_blocks_open_popups_and_dock_strips() {
+        use crate::node::{UiComputed, UiNode};
+        use crate::widgets::{UiWidget, UiWidgetSpec};
+
+        let mut world = World::new();
+        let entity = world.spawn_entity();
+        world
+            .attach_component(&entity, UiNode::new("menu_popup"))
+            .unwrap();
+        world
+            .attach_component(&entity, UiWidget::new(UiWidgetSpec::Menu { open: true }))
+            .unwrap();
+        world
+            .attach_component(
+                &entity,
+                UiComputed {
+                    rect: UiRect::new(100.0, 100.0, 160.0, 120.0),
+                    content: UiRect::new(100.0, 100.0, 160.0, 120.0),
+                    clip: None,
+                    z_index: 1_000_000,
+                    visible: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            window_at(&world, UiPoint::new(140.0, 140.0)),
+            Some(UiId::from("menu_popup"))
+        );
+        assert_eq!(window_at(&world, UiPoint::new(10.0, 10.0)), None);
+
+        let dropdown = world.spawn_entity();
+        world
+            .attach_component(&dropdown, UiNode::new("open_dropdown"))
+            .unwrap();
+        world
+            .attach_component(
+                &dropdown,
+                UiWidget::new(UiWidgetSpec::Dropdown {
+                    options: vec!["Off".into(), "On".into()],
+                    selected: 0,
+                    open: true,
+                }),
+            )
+            .unwrap();
+        world
+            .attach_component(
+                &dropdown,
+                UiComputed {
+                    rect: UiRect::new(300.0, 200.0, 120.0, 72.0),
+                    content: UiRect::new(300.0, 200.0, 120.0, 72.0),
+                    clip: None,
+                    z_index: 2_000_000,
+                    visible: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            window_at(&world, UiPoint::new(340.0, 240.0)),
+            Some(UiId::from("open_dropdown"))
+        );
     }
 
     #[test]

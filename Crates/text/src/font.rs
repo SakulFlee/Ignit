@@ -1,3 +1,5 @@
+//! Font loading, glyph metrics, and SDF rasterization helpers.
+
 use std::collections::HashMap;
 
 /// Metadata for a single glyph in the font.

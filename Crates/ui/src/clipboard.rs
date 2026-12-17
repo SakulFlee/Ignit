@@ -8,7 +8,9 @@ use std::sync::Mutex;
 
 /// Text clipboard used by [`crate::widgets::UiWidgetSpec::TextBox`].
 pub trait UiClipboard: Send {
+    /// Reads the current clipboard text, if any.
     fn get_text(&mut self) -> Option<String>;
+    /// Replaces the clipboard text.
     fn set_text(&mut self, text: String);
 }
 
@@ -38,14 +40,17 @@ impl Default for UiClipboardResource {
 }
 
 impl UiClipboardResource {
+    /// Wraps a custom platform clipboard implementation.
     pub fn new(clipboard: impl UiClipboard + 'static) -> Self {
         Self(Mutex::new(Box::new(clipboard)))
     }
 
+    /// Reads the clipboard text, locking the shared clipboard.
     pub fn get_text(&self) -> Option<String> {
         self.0.lock().ok()?.get_text()
     }
 
+    /// Writes text to the clipboard, locking the shared clipboard.
     pub fn set_text(&self, text: String) {
         if let Ok(mut clipboard) = self.0.lock() {
             clipboard.set_text(text);

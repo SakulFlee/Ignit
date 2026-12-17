@@ -8,8 +8,9 @@ use ignit::app::{
     sys_camera_controller, sys_ortho_dolly, touch_controls,
 };
 use ignit::audio::{
-    AudioBusId, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape, AudioZoneTrigger,
-    AudioZoneTriggerMode, HrtfQuality, HrtfSettings, PlaybackSettings,
+    AudioBusId, AudioEvent, AudioPlayRequest, AudioSource, AudioZone, AudioZoneAcoustics,
+    AudioZoneShape, AudioZoneTrigger, AudioZoneTriggerMode, HrtfQuality, HrtfSettings,
+    PlaybackSettings,
 };
 use ignit::billboard::{
     Billboard, BillboardMode, BillboardModule, SharedTextAtlas, Text, text_billboard_with_atlas,
@@ -399,7 +400,8 @@ mod tests {
         world.insert_resource(ignit::physics_3d::PhysicsWorld3D::new());
         world.insert_resource(DeltaTime(1.0 / 60.0));
         spawn_scene_colliders(&mut world, &scene);
-        let gallery = spawn_physics_gallery(&mut world, &scene);
+        let player = spawn_player(&mut world, &scene);
+        let gallery = spawn_physics_gallery(&mut world, &scene, player);
         (world, gallery)
     }
 
@@ -520,6 +522,58 @@ mod tests {
             "the reset did not rebuild the tower: {}",
             top.y
         );
+    }
+
+    #[test]
+    fn player_movement_combines_wasd_and_arrow_keys() {
+        let movement = |keys: &[KeyCode]| player_keyboard_movement(|key| keys.contains(&key));
+        assert_eq!(movement(&[KeyCode::KeyW]), Vector2::new(1.0, 0.0));
+        assert_eq!(movement(&[KeyCode::ArrowUp]), Vector2::new(1.0, 0.0));
+        assert_eq!(
+            movement(&[KeyCode::KeyW, KeyCode::ArrowUp]),
+            Vector2::new(1.0, 0.0)
+        );
+        assert_eq!(
+            movement(&[KeyCode::KeyS, KeyCode::ArrowDown]),
+            Vector2::new(-1.0, 0.0)
+        );
+        assert_eq!(
+            movement(&[KeyCode::KeyA, KeyCode::ArrowLeft]),
+            Vector2::new(0.0, -1.0)
+        );
+        assert_eq!(
+            movement(&[KeyCode::KeyD, KeyCode::ArrowRight]),
+            Vector2::new(0.0, 1.0)
+        );
+        assert_eq!(
+            movement(&[KeyCode::ArrowRight, KeyCode::ArrowDown]),
+            Vector2::new(-1.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn physics_sensor_chimes_when_the_player_enters() {
+        let (mut world, gallery) = physics_gallery_world();
+        world.insert_resource(Events::<AudioEvent>::default());
+        world.insert_resource(Events::<CollisionEvent3D>::default());
+        if let Some(mut events) = world.get_resource_mut::<Events<CollisionEvent3D>>() {
+            events.send(CollisionEvent3D::new(
+                gallery.trigger,
+                gallery.player,
+                CollisionPhase::Started,
+                true,
+            ));
+        }
+        let mut driver = PhysicsGalleryDriver::new(gallery);
+        let mut commands = Commands::new();
+        driver.run(&world, &mut commands);
+
+        let audio_events = world.get_resource::<Events<AudioEvent>>().unwrap();
+        assert_eq!(audio_events.len(), 1);
+        assert!(matches!(
+            audio_events.read().next(),
+            Some(AudioEvent::Play(request)) if request.clip == ignit::audio::AudioClipHandle::new("Audio/room_enter.wav")
+        ));
     }
 
     #[test]
@@ -1278,6 +1332,22 @@ fn set_camera_pose(world: &World, camera: Entity, position: Point3<f32>, rotatio
     }
 }
 
+/// Keyboard movement vector shared by WASD and the arrow keys.
+///
+/// `x` is forward/backward and `y` is right/left, matching the engine's
+/// movement-vector convention. Holding a WASD key and its arrow equivalent
+/// together does not double the speed.
+fn player_keyboard_movement(pressed: impl Fn(KeyCode) -> bool) -> Vector2<f64> {
+    let forward = pressed(KeyCode::KeyW) || pressed(KeyCode::ArrowUp);
+    let backward = pressed(KeyCode::KeyS) || pressed(KeyCode::ArrowDown);
+    let left = pressed(KeyCode::KeyA) || pressed(KeyCode::ArrowLeft);
+    let right = pressed(KeyCode::KeyD) || pressed(KeyCode::ArrowRight);
+    Vector2::new(
+        (forward as i32 - backward as i32) as f64,
+        (right as i32 - left as i32) as f64,
+    )
+}
+
 /// Drives the walkable player body and the third/first/free camera.
 struct AioPlayerController {
     player: Entity,
@@ -1426,23 +1496,26 @@ impl System for AioPlayerController {
         }
 
         // Internal movement convention: x = forward, y = right. Touch uses
-        // its own joystick when a movement finger is down.
-        let (_, move_vec) = if let Some(gesture) = gesture
+        // its own joystick when a movement finger is down; the left stick
+        // takes priority over keyboard, which supports WASD and arrow keys.
+        let move_vec = if let Some(gesture) = gesture
             .as_ref()
             .filter(|gesture| gesture.joystick_origin.is_some())
         {
-            (
-                true,
-                Vector2::new(gesture.move_vector.y, gesture.move_vector.x),
-            )
+            Vector2::new(gesture.move_vector.y, gesture.move_vector.x)
         } else {
-            input.0.movement_vector(
+            let (gamepad_active, gamepad_move) = input.0.movement_vector(
                 Some(&InputAxis::GamepadLeftStick),
                 &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyW)),
                 &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyS)),
                 &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyA)),
                 &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyD)),
-            )
+            );
+            if gamepad_active {
+                gamepad_move
+            } else {
+                player_keyboard_movement(pressed)
+            }
         };
         let sprint = pressed(KeyCode::ShiftLeft) || pressed(KeyCode::ShiftRight);
         let speed = if sprint { 7.5 } else { 4.0 };
@@ -1517,20 +1590,22 @@ fn spawn_scene_model(
 const PHYSICS_ROOM_X: f32 = 30.0;
 const PHYSICS_ROOM_Z: f32 = 20.0;
 const PHYSICS_RESET_SECONDS: f32 = 7.0;
+const PHYSICS_TRIGGER_X: f32 = 32.0;
+const PHYSICS_TRIGGER_Y: f32 = 1.2;
+const PHYSICS_TRIGGER_Z: f32 = 17.0;
 
 /// Bodies the driver returns to their starting poses, plus the platform it
 /// sweeps back and forth.
 struct PhysicsGallery {
     reset_bodies: Vec<(Entity, PhysicsPose3D)>,
     platform: Entity,
-    character: Entity,
-    character_pose: PhysicsPose3D,
+    player: Entity,
     trigger: Entity,
 }
 
 /// Spawns the physics exhibit: a static floor, a leaning crate tower, three
 /// bouncy balls, and a sweeping kinematic platform with a rider.
-fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGallery {
+fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder, player: Entity) -> PhysicsGallery {
     let material = |name: &str| {
         scene
             .materials
@@ -1621,32 +1696,14 @@ fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGaller
     );
     reset_bodies.push((rider, rider_pose));
 
-    // A kinematic character lives in the room and follows the arrow keys.
-    // Arrow keys avoid the camera's WASD bindings, so both can be used at once.
-    let character_pose = PhysicsPose3D::from_position(Point3::new(27.5, 1.2, 17.0));
-    let character = spawn_physics_body(
-        ecs,
-        "Physics Character",
-        capsule(0.3, 0.8, 20, 12),
-        material("r3_yellow"),
-        transform_from_pose(character_pose),
-        RigidBody3D::kinematic(),
-        Collider3D::new(ColliderShape3D::capsule(0.4, 0.3)).with_friction(0.9),
-    );
-    ecs.attach_bundle(
-        &character,
-        (
-            CharacterController3D::new()
-                .with_jump_speed(5.0)
-                .with_slopes(50.0, 40.0),
-            CharacterState3D::default(),
-        ),
-    )
-    .unwrap();
-
-    // A translucent sensor near the room entrance. Walking the character
-    // through it changes the driver's inside flag and logs the transition.
-    let trigger_pose = PhysicsPose3D::from_position(Point3::new(32.0, 1.2, 17.0));
+    // A translucent sensor near the room entrance. Walking the main player
+    // through it changes the driver's inside flag, logs the transition, and
+    // plays the same one-shot chime as the audio room.
+    let trigger_pose = PhysicsPose3D::from_position(Point3::new(
+        PHYSICS_TRIGGER_X,
+        PHYSICS_TRIGGER_Y,
+        PHYSICS_TRIGGER_Z,
+    ));
     let trigger = spawn_physics_body(
         ecs,
         "Physics Trigger",
@@ -1660,8 +1717,7 @@ fn spawn_physics_gallery(ecs: &mut World, scene: &SceneBuilder) -> PhysicsGaller
     PhysicsGallery {
         reset_bodies,
         platform,
-        character,
-        character_pose,
+        player,
         trigger,
     }
 }
@@ -1744,7 +1800,6 @@ struct PhysicsGalleryDriver {
     sweep_phase: f32,
     next_reset: f32,
     inside_trigger: bool,
-    jump_was_pressed: bool,
     access: ComponentAccess,
 }
 
@@ -1756,12 +1811,9 @@ impl PhysicsGalleryDriver {
             sweep_phase: 0.0,
             next_reset: PHYSICS_RESET_SECONDS,
             inside_trigger: false,
-            jump_was_pressed: false,
             access: ComponentAccess::new()
-                .reads::<InputSnapshot>()
                 .reads::<Events<CollisionEvent3D>>()
-                .writes::<CharacterController3D>()
-                .writes::<JumpRequest3D>()
+                .writes::<Events<AudioEvent>>()
                 .writes::<KinematicTarget3D>()
                 .writes::<TeleportRequest3D>(),
         }
@@ -1800,79 +1852,48 @@ impl System for PhysicsGalleryDriver {
                 &self.gallery.platform,
                 KinematicTarget3D::new(platform_pose(PHYSICS_ROOM_X)),
             );
-            commands.attach_component(
-                &self.gallery.character,
-                TeleportRequest3D::new(self.gallery.character_pose),
-            );
-            self.inside_trigger = false;
             self.next_reset += PHYSICS_RESET_SECONDS;
         }
 
         self.sweep_phase += dt;
 
-        let mut velocity = Vector3::new(0.0, 0.0, 0.0);
-        let mut jump_pressed = false;
-        if let Some(input) = world.get_resource::<InputSnapshot>() {
-            let pressed = |key: KeyCode| {
-                input
-                    .0
-                    .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
-                    .map(|(_, pressed)| pressed)
-                    .unwrap_or(false)
-            };
-
-            if pressed(KeyCode::ArrowLeft) {
-                velocity.x -= 3.0;
-            }
-            if pressed(KeyCode::ArrowRight) {
-                velocity.x += 3.0;
-            }
-            if pressed(KeyCode::ArrowUp) {
-                velocity.z += 3.0;
-            }
-            if pressed(KeyCode::ArrowDown) {
-                velocity.z -= 3.0;
-            }
-            jump_pressed = pressed(KeyCode::Enter);
-        }
-
-        let controllers = world.get_component_store::<CharacterController3D>();
-        if let Some(controller) = controllers
-            .as_ref()
-            .and_then(|store| store.get_component(self.gallery.character.index))
-            .copied()
-        {
-            let mut updated = controller;
-            updated.desired_velocity = velocity;
-            commands.attach_component(&self.gallery.character, updated);
-        }
-
-        if jump_pressed && !self.jump_was_pressed {
-            commands.attach_component(&self.gallery.character, JumpRequest3D);
-        }
-        self.jump_was_pressed = jump_pressed;
-
         if let Some(events) = world.get_resource::<Events<CollisionEvent3D>>() {
             for event in events.read() {
                 if !event.sensor
                     || !event.involves(self.gallery.trigger)
-                    || event.other(self.gallery.trigger) != Some(self.gallery.character)
+                    || event.other(self.gallery.trigger) != Some(self.gallery.player)
                 {
                     continue;
                 }
                 match event.phase {
-                    CollisionPhase::Started => {
+                    CollisionPhase::Started if !self.inside_trigger => {
                         self.inside_trigger = true;
-                        info!("Physics character entered the sensor");
+                        info!("Player entered the physics sensor");
+                        play_physics_sensor_chime(world);
                     }
                     CollisionPhase::Stopped if self.inside_trigger => {
                         self.inside_trigger = false;
-                        info!("Physics character left the sensor");
+                        info!("Player left the physics sensor");
                     }
-                    CollisionPhase::Stopped => {}
+                    _ => {}
                 }
             }
         }
+    }
+}
+
+fn play_physics_sensor_chime(world: &World) {
+    if let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>() {
+        events.send(AudioEvent::Play(
+            AudioPlayRequest::new("Audio/room_enter.wav")
+                .on_bus(AudioBusId::Sfx)
+                .at(Point3::new(
+                    PHYSICS_TRIGGER_X,
+                    PHYSICS_TRIGGER_Y,
+                    PHYSICS_TRIGGER_Z,
+                ))
+                .with_settings(PlaybackSettings::new().with_volume(0.85)),
+        ));
     }
 }
 
@@ -1946,12 +1967,15 @@ pub fn entrypoint(
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
-        // F9 toggles collider, axis, and contact overlays for the physics room.
+        // PhysicsDebug3D draws collider, axis, contact, and sensor overlays for
+        // the physics room; toggle them in Quick Settings.
         .add_module(PhysicsDebug3D::new())
-        // Shift+F10 draws the audio listener axes, emitter spheres, distance rings, and zones.
+        // AudioDebug draws the listener axes, emitter spheres, distance rings,
+        // and zones; its categories are in Quick Settings too.
         .add_module(ignit::audio::AudioDebug::new())
-        // F1 toggles the editor overlay; F2-F7 toggle its panel windows;
-        // Shift+F1/F2 drive the debug renderer.
+        // F1 toggles the editor overlay; F2-F7 and F10 toggle its panel windows;
+        // ` (or controller L1+R1) opens Quick Settings for every debug overlay
+        // category.
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
         // The editor opens the AIO scene and owns the debug panels.
         // shares the debug panels.
@@ -2503,8 +2527,8 @@ impl Module for ProcgeoSceneModule {
         // The physics room is a new second-row room beyond R10. The bodies
         // render through `ModelInstances`, so the driver below keeps those in
         // sync with the simulated poses.
-        let physics_gallery = spawn_physics_gallery(ecs, &scene);
         let player = spawn_player(ecs, &scene);
+        let physics_gallery = spawn_physics_gallery(ecs, &scene, player);
 
         // Floating SDF labels for both room rows.
         //

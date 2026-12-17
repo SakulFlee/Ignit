@@ -1,6 +1,8 @@
 //! ECS-native debug overlay.
 //!
 //! Add [`DebugUiModule`] after `UiRenderModule`, then press its toggle key.
+//! Debug overlay categories are exposed in the searchable Quick Settings menu
+//! opened with the physical backquote key or controller `L1+R1`.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -122,9 +124,10 @@ impl DebugUiModule {
         self
     }
 
-    /// Disables the debug overlay's own toggle and F1-F8 shortcuts.
+    /// Disables the debug overlay's own toggle and plain panel shortcuts.
     ///
-    /// Use when a host (for example the editor) owns panel visibility.
+    /// Use when a host (for example the editor) owns panel visibility. Quick
+    /// Settings registrations are still installed.
     pub fn without_toggle(mut self) -> Self {
         self.toggle_enabled = false;
         self
@@ -163,6 +166,7 @@ impl Module for DebugUiModule {
         }
 
         crate::editable::register_builtin_editable_fields();
+        crate::quick_settings::register(ecs);
         let shared_state = if let Some(mut state) = ecs.get_resource_mut::<DebugUiState>() {
             // Reuse the state a host may already have inserted (for example
             // from a custom module) but keep this module's toggle key.
@@ -587,11 +591,13 @@ fn help_window() -> UiDocumentNode {
         ("F6", "Animation panel"),
         ("F7", "Pipeline panel"),
         ("F8", "This shortcut window"),
-        ("F9", "Physics debug overlay"),
         ("F10", "Audio panel"),
-        ("Shift+F10", "Audio debug overlay"),
-        ("Shift+F1", "Freeze the culling frustum"),
-        ("Shift+F2", "Debug render overlay"),
+        ("`", "Open/close Quick Settings"),
+        ("L1+R1", "Open/close Quick Settings (controller)"),
+        ("Up/Down", "Select a Quick Settings row"),
+        ("Enter / A", "Toggle or cycle the selected row"),
+        ("Left/Right", "Change the selected choice"),
+        ("Esc / B", "Close Quick Settings"),
     ]
     .into_iter()
     .enumerate()
@@ -610,13 +616,13 @@ fn help_window() -> UiDocumentNode {
     UiDocumentNode::new(HELP_WINDOW_ID)
         .layout(
             UiLayout::column()
-                .width(420.0)
-                .height(360.0)
+                .width(460.0)
+                .height(680.0)
                 .absolute()
                 .inset(ignit_ui::UiEdges {
                     left: UiDimension::Length(40.0),
                     right: UiDimension::Auto,
-                    top: UiDimension::Length(300.0),
+                    top: UiDimension::Length(24.0),
                     bottom: UiDimension::Auto,
                 }),
         )

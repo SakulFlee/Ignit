@@ -75,13 +75,13 @@ pub use touch_controls::{TouchControlsConfig, set_touch_controls, touch_controls
 #[cfg(all(feature = "gamepad_input_poll", target_os = "ios"))]
 mod ios_gamepad;
 
-/// Key used by the freeze-frustum toggle (default F4).
+/// Optional key used by the freeze-frustum toggle.
 ///
 /// Set by the debug render module during setup and read by the runtime's
 /// redraw path.
 #[derive(Debug, Clone)]
 pub struct FreezeKeyConfig {
-    pub key: winit::keyboard::KeyCode,
+    pub key: Option<winit::keyboard::KeyCode>,
     pub modifiers: winit::keyboard::ModifiersState,
 }
 

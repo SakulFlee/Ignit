@@ -11,6 +11,8 @@ use wgpu::{ComputePipeline, Device};
 
 use crate::ComputeShaderProgram;
 
+/// Caches compute pipelines keyed by program id and prunes entries for dropped
+/// programs.
 #[derive(Debug, Default)]
 pub struct ComputePipelineCache {
     programs: HashMap<u64, Weak<ComputeShaderProgram>>,
@@ -45,10 +47,12 @@ impl ComputePipelineCache {
         self.pipelines.retain(|program, _| alive.contains(program));
     }
 
+    /// Number of live programs tracked by the cache.
     pub fn program_count(&self) -> usize {
         self.programs.len()
     }
 
+    /// Number of cached compute pipelines.
     pub fn pipeline_count(&self) -> usize {
         self.pipelines.len()
     }

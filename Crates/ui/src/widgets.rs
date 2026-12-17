@@ -110,8 +110,10 @@ pub enum UiGraphStyle {
 /// back to the widget's palette, indexed by its position.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGraphSeries {
+    /// Sample values drawn oldest first.
     pub values: Vec<f32>,
     #[serde(default)]
+    /// Linear RGBA colour used when per-sample colours are absent.
     pub color: [f32; 4],
     /// Optional per-sample colours. Missing or transparent entries fall back
     /// to [`Self::color`].
@@ -147,71 +149,116 @@ impl UiGraphSeries {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Widget-specific state and configuration.
 pub enum UiWidgetSpec {
     #[default]
+    /// Plain node with no widget behavior.
     None,
+    /// Clickable button showing a label and emitting an action.
     Button {
+        /// Button label text.
         label: String,
     },
+    /// On/off toggle switch.
     Toggle {
+        /// Whether the toggle is on.
         on: bool,
     },
+    /// Checkbox with a checked state.
     Checkbox {
+        /// Whether the checkbox is checked.
         checked: bool,
     },
+    /// Numeric slider.
     Slider {
+        /// Current slider value.
         value: f32,
+        /// Minimum slider value.
         min: f32,
+        /// Maximum slider value.
         max: f32,
     },
+    /// Single- or multi-line text input backed by the clipboard and edit state.
     TextBox {
+        /// Current text value.
         value: String,
+        /// Placeholder shown while the value is empty.
         placeholder: String,
+        /// Whether the text box accepts multiple lines.
         multiline: bool,
         /// Rejects characters that cannot appear in a number.
         #[serde(default)]
         numeric: bool,
     },
+    /// Determinate progress bar.
     ProgressBar {
+        /// Progress fraction in `0.0..=1.0`.
         value: f32,
     },
+    /// Dropdown selector with an open/closed option list.
     Dropdown {
+        /// Option labels.
         options: Vec<String>,
+        /// Selected option index.
         selected: usize,
+        /// Whether the option list is open.
         open: bool,
     },
+    /// Selectable list box.
     ListBox {
+        /// Row labels.
         items: Vec<String>,
+        /// Selected row index.
         selected: usize,
     },
+    /// Mutually exclusive radio button group.
     RadioGroup {
+        /// Option labels.
         options: Vec<String>,
+        /// Selected option index.
         selected: usize,
+        /// Whether radio buttons are laid out horizontally.
         horizontal: bool,
     },
+    /// Tab strip.
     Tabs {
+        /// Tab labels.
         tabs: Vec<String>,
+        /// Active tab index.
         active: usize,
         #[serde(default)]
+        /// Optional content node IDs corresponding to each tab.
         contents: Vec<UiId>,
     },
+    /// Expandable/collapsible section.
     Collapsible {
+        /// Whether the section is open.
         open: bool,
+        /// Optional content node ID to show when open.
         content: Option<UiId>,
     },
+    /// Draggable floating window with a title bar and resize handles.
     FloatingWindow {
+        /// Window title.
         title: String,
+        /// Whether the window is open.
         open: bool,
     },
+    /// Single-series sparkline graph.
     Sparkline {
+        /// Sample values.
         values: Vec<f32>,
+        /// Maximum sample value for vertical scaling.
         max: f32,
     },
     /// Several overlaid series, drawn with the requested style.
     Graph {
+        /// Overlaid graph series.
         series: Vec<UiGraphSeries>,
+        /// Maximum sample value for vertical scaling.
         max: f32,
         #[serde(default)]
+        /// Graph paint style.
         style: UiGraphStyle,
         /// Bottom-to-top Y axis labels, e.g. `["0 ms", "10 ms", "20 ms"]`.
         #[serde(default)]
@@ -220,38 +267,60 @@ pub enum UiWidgetSpec {
         #[serde(default)]
         x_labels: Vec<String>,
     },
+    /// Tooltip text popup.
     Tooltip {
+        /// Tooltip message.
         text: String,
     },
+    /// Generic popup container.
     Popup {
+        /// Whether the popup is open.
         open: bool,
     },
+    /// Menu popup container.
     Menu {
+        /// Whether the menu is open.
         open: bool,
     },
+    /// Modal overlay container.
     Modal {
+        /// Whether the modal is open.
         open: bool,
     },
+    /// Horizontal divider rule.
     Divider,
 }
 
 #[derive(Clone, Debug)]
+/// Widget state machine component attached to a UI node.
 pub struct UiWidget {
+    /// Widget specification and current state.
     pub spec: UiWidgetSpec,
+    /// Whether a pointer drag is in progress.
     pub dragging: bool,
+    /// Pointer position where the drag started.
     pub drag_start: Option<(f32, f32)>,
+    /// Base value captured when the drag started.
     pub drag_base: (f32, f32),
+    /// Text cursor byte index.
     pub cursor: usize,
+    /// Text selection anchor byte index.
     pub anchor: usize,
+    /// Horizontal text scroll offset.
     pub scroll_x: f32,
+    /// Vertical text scroll offset.
     pub scroll_y: f32,
     /// Column target while moving between visual lines.
     pub goal_x: Option<f32>,
+    /// Option row currently under the pointer.
     pub hovered_option: Option<usize>,
+    /// Whether a text selection drag is in progress.
     pub text_drag: bool,
+    /// Whether a floating-window resize drag is in progress.
     pub resizing: bool,
     /// Edge or corner currently being dragged, when [`Self::resizing`].
     pub resize_handle: Option<UiResizeHandle>,
+    /// Pointer position where the resize started.
     pub resize_start: Option<(f32, f32)>,
     /// Window size captured when the resize started.
     pub resize_base: (f32, f32),
@@ -273,10 +342,12 @@ pub struct UiWidget {
 /// windows raised earlier.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UiWindowOrder {
+    /// Next raise offset to allocate for floating windows.
     pub next: i32,
 }
 
 impl UiWidget {
+    /// Creates widget state for `spec` with cursor at the end of text.
     pub fn new(spec: UiWidgetSpec) -> Self {
         let cursor = match &spec {
             UiWidgetSpec::TextBox { value, .. } => value.len(),

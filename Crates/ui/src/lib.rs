@@ -7,6 +7,62 @@
 //! The core does not know about wgpu or winit. `ignit_app` owns the UI phase
 //! and feeds [`UiInputState`]; `ignit_ui_render` records the draw list into the
 //! main scene encoder.
+//!
+//! ## Key types and model
+//!
+//! - [`UiNode`]/[`UiDocument`] describe and spawn the retained node hierarchy;
+//!   [`UiForest`] indexes roots and stable [`UiId`]s.
+//! - [`UiLayout`] is the serializable Taffy layout description, and
+//!   [`UiLayoutEngine`] reconciles dirty nodes into [`UiComputed`] rectangles.
+//! - [`UiTheme`], [`UiStyle`], and classes resolve tokens into
+//!   [`UiResolvedStyle`] paint and text values.
+//! - [`UiWidgetSpec`] configures built-in widgets; widget state machines emit
+//!   semantic [`UiEvent`]s and [`UiAction`]s instead of storing callbacks.
+//! - [`UiFocusState`], [`UiInputState`], [`process_pointer`], and
+//!   [`UiInputCapture`] route pointer, keyboard, text, and wheel input.
+//! - [`dock`] provides [`UiDockLayout`] and [`UiDockState`], and publishes
+//!   [`UiViewportRect`] for the 3D scene when docking is enabled.
+//! - [`quick_menu`], [`menu`], and [`notifications`] provide searchable
+//!   settings, menu bars, and transient overlay cards.
+//!
+//! ## Runtime phase order
+//!
+//! The application runs the core schedule, then the `UiSchedule` UI phase, then
+//! the game schedule. After window input is collected, the UI phase executes
+//! in this order: reconcile the forest and spawn/despawn nodes, resolve styles,
+//! run layout when dirty, hit-test and route pointer input, update focus and
+//! keyboard navigation, advance widget state, and finally build the sorted
+//! draw list. Same-frame pointer and keyboard edge state remains available in
+//! [`UiFrameInput`] to UI systems running later; [`UiInputState`] clears edges
+//! at the end of the pass. A focused text field masks game keyboard input
+//! through [`UiInputCapture`], so the game schedule sees same-frame UI events
+//! and capture masks.
+//!
+//! ## Docking and the scene viewport
+//!
+//! When [`UiDockState::enabled`] is true, the dock layout reserves a rectangle
+//! for the reserved `__ignit_viewport` window (or the floating viewport window)
+//! and publishes the logical result in [`UiViewportRect`]. `ignit_ui_render`
+//! forwards that resource to the runtime, which sets the renderer's
+//! `SceneViewportRect`, the camera aspect,
+//! and scene visibility. With docking disabled, the scene keeps the full-window
+//! fast path. The reserved IDs and helpers are exported from [`dock`].
+//!
+//! ## Example
+//!
+//! ```
+//! use ignit_ui::{UiDocument, UiDocumentNode, UiLayout};
+//!
+//! let mut document = UiDocument::default();
+//! document.roots.push(
+//!     UiDocumentNode::new("hud")
+//!         .layout(UiLayout::column())
+//!         .text("Hello"),
+//! );
+//! let source = document.to_ron().unwrap();
+//! assert!(source.contains("hud"));
+//! ```
+#![warn(missing_docs)]
 
 pub mod builder;
 pub mod clipboard;
@@ -26,6 +82,7 @@ pub mod layout_engine;
 pub mod menu;
 pub mod node;
 pub mod notifications;
+pub mod quick_menu;
 pub mod style;
 pub mod style_pass;
 pub mod widgets;
@@ -72,6 +129,10 @@ pub use node::{
 pub use notifications::{
     UiNotification, UiNotificationPlacement, UiNotificationSeverity, UiNotifications,
     append_notification_commands,
+};
+pub use quick_menu::{
+    QuickMenuRegistry, QuickMenuState, QuickSetting, QuickSettingChange, QuickSettingValue,
+    filtered_indices, fuzzy_match,
 };
 pub use style::{
     UiBorder, UiColor, UiCorners, UiCursorIcon, UiImage, UiImageStyle, UiResolvedBorder,
@@ -144,6 +205,12 @@ pub fn init(world: &mut World) {
     }
     if world.get_resource::<UiDocumentRegistry>().is_none() {
         world.insert_resource(UiDocumentRegistry::default());
+    }
+    if world.get_resource::<QuickMenuRegistry>().is_none() {
+        world.insert_resource(QuickMenuRegistry::default());
+    }
+    if world.get_resource::<QuickMenuState>().is_none() {
+        world.insert_resource(QuickMenuState::default());
     }
     dock::init(world);
 }

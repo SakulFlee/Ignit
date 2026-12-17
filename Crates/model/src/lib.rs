@@ -1,3 +1,14 @@
+//! Model descriptors and realized GPU model resources.
+//!
+//! [`ModelDescriptor`] names a mesh, its materials, one or more instance
+//! transforms, and optional skinning data. [`Model::from_descriptor`] resolves
+//! the mesh and materials through caches, uploads instance buffers, and keeps
+//! the per-instance bounds and skinning buffers needed by the renderer.
+//!
+//! Models are normally created by the engine's resource realization systems
+//! rather than directly by gameplay code.
+#![warn(missing_docs)]
+
 use std::{
     error::Error,
     sync::{
@@ -32,6 +43,8 @@ pub fn material_cache_stats() -> (u64, u64) {
     )
 }
 
+/// A realized model: GPU mesh, material shaders, instance buffers, and
+/// optional skinning resources.
 #[derive(Debug, Clone)]
 pub struct Model {
     mesh: Arc<Mesh>,
@@ -68,6 +81,13 @@ pub struct Model {
 }
 
 impl Model {
+    /// Realizes a [`ModelDescriptor`] using the provided mesh, material, and
+    /// pipeline caches.
+    ///
+    /// Mesh and material descriptors are looked up by content hash; a miss
+    /// uploads or compiles a new resource and stores it in the cache. The
+    /// model's initial instance buffer is populated from
+    /// `descriptor.transforms`.
     #[allow(clippy::too_many_arguments)]
     pub fn from_descriptor<'cache>(
         descriptor: &ModelDescriptor,
@@ -276,6 +296,7 @@ impl Model {
         self.instance_count = instance_count;
     }
 
+    /// Returns the model's GPU mesh.
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
     }
@@ -381,6 +402,8 @@ impl Model {
         }
     }
 
+    /// Returns the material shaders in descriptor order, one per mesh primitive
+    /// layer.
     pub fn materials(&self) -> &Vec<Arc<MaterialShader>> {
         &self.materials
     }
@@ -392,10 +415,12 @@ impl Model {
             .any(|material| material.cast_shadows())
     }
 
+    /// Number of transforms currently stored in the instance buffer.
     pub fn instance_count(&self) -> u32 {
         self.instance_count
     }
 
+    /// GPU vertex buffer containing the per-instance model matrices.
     pub fn instance_buffer(&self) -> &Buffer {
         &self.instance_buffer
     }

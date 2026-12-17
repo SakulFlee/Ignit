@@ -1101,9 +1101,56 @@ impl CursorIcon {
     }
 }
 
+/// Snapshot of gamepad controls for UI navigation.
+///
+/// Captured before the game snapshot is masked so the quick menu can still
+/// navigate while gameplay input is captured.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UiGamepadInput {
+    /// Left shoulder/bumper (`L1`).
+    pub left_bumper: bool,
+    /// Right shoulder/bumper (`R1`).
+    pub right_bumper: bool,
+    pub dpad_up: bool,
+    pub dpad_down: bool,
+    pub dpad_left: bool,
+    pub dpad_right: bool,
+    /// South face button (`A` / Cross).
+    pub south: bool,
+    /// East face button (`B` / Circle).
+    pub east: bool,
+    pub north: bool,
+    pub west: bool,
+    pub start: bool,
+    /// Left stick in UI coordinates: `[x_right, y_up]`.
+    pub left_stick: [f32; 2],
+}
+
 /// Current keyboard modifiers, mirrored for systems that need shortcuts.
+///
+/// Plain debug panel keys ignore held modifiers; the quick settings menu uses
+/// the physical Backquote key and its own capture state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputModifiers(pub winit::keyboard::ModifiersState);
+
+impl InputModifiers {
+    /// Whether the active modifiers are exactly `expected`.
+    ///
+    /// Custom shortcuts use this to avoid firing when another modifier is
+    /// also held.
+    pub fn matches_exactly(self, expected: winit::keyboard::ModifiersState) -> bool {
+        use winit::keyboard::ModifiersState;
+        self.0.contains(expected)
+            && [
+                ModifiersState::SHIFT,
+                ModifiersState::CONTROL,
+                ModifiersState::ALT,
+                ModifiersState::SUPER,
+            ]
+            .into_iter()
+            .all(|modifier| expected.contains(modifier) || !self.0.contains(modifier))
+    }
+}
 
 /// Generic UI input capture for the current frame.
 ///
@@ -1116,6 +1163,9 @@ pub struct InputCapture {
     pub wheel: bool,
     pub keyboard: bool,
     pub text: bool,
+    pub gamepad: bool,
+    /// A modal overlay suppresses all gameplay input while open.
+    pub modal: bool,
     pub cursor: Option<CursorIcon>,
     pub captured_touches: hashbrown::HashSet<u64>,
     pub mouse_drag: bool,
@@ -1127,6 +1177,8 @@ impl InputCapture {
         self.wheel = false;
         self.keyboard = false;
         self.text = false;
+        self.gamepad = false;
+        self.modal = false;
         self.cursor = None;
         self.captured_touches.clear();
         self.mouse_drag = false;
@@ -1185,6 +1237,26 @@ mod tests {
     use super::*;
 
     #[test]
+    #[test]
+    fn input_capture_clear_resets_gamepad_and_modal_flags() {
+        let mut capture = InputCapture {
+            pointer: true,
+            wheel: true,
+            keyboard: true,
+            text: true,
+            gamepad: true,
+            modal: true,
+            ..Default::default()
+        };
+        capture.clear();
+        assert!(!capture.pointer);
+        assert!(!capture.wheel);
+        assert!(!capture.keyboard);
+        assert!(!capture.text);
+        assert!(!capture.gamepad);
+        assert!(!capture.modal);
+    }
+
     fn cursor_icons_map_to_winit() {
         for (engine, window) in [
             (CursorIcon::Default, winit::window::CursorIcon::Default),

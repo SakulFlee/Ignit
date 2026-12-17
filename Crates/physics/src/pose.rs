@@ -126,6 +126,7 @@ impl<P: Interpolate> PoseHistory<P> {
 /// A 2D pose: position in metres and counter-clockwise rotation in radians.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicsPose2D {
+    /// Position in metres.
     pub position: Point2<f32>,
     /// Counter-clockwise rotation in radians.
     pub rotation: f32,
@@ -138,10 +139,12 @@ impl Default for PhysicsPose2D {
 }
 
 impl PhysicsPose2D {
+    /// Creates a 2D pose from position and rotation.
     pub fn new(position: Point2<f32>, rotation: f32) -> Self {
         Self { position, rotation }
     }
 
+    /// Creates a 2D pose at `position` with zero rotation.
     pub fn from_position(position: Point2<f32>) -> Self {
         Self::new(position, 0.0)
     }
@@ -150,15 +153,19 @@ impl PhysicsPose2D {
 /// A 3D pose: position in metres and a unit quaternion rotation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhysicsPose3D {
+    /// Position in metres.
     pub position: Point3<f32>,
+    /// Unit quaternion rotation.
     pub rotation: Quaternion<f32>,
 }
 
 impl PhysicsPose3D {
+    /// Creates a 3D pose from position and rotation.
     pub fn new(position: Point3<f32>, rotation: Quaternion<f32>) -> Self {
         Self { position, rotation }
     }
 
+    /// Creates a 3D pose at `position` with identity rotation.
     pub fn from_position(position: Point3<f32>) -> Self {
         Self::new(position, Quaternion::new(1.0, 0.0, 0.0, 0.0))
     }

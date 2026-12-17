@@ -54,56 +54,91 @@ const MOTION_AXIS_TRIGGER_LEFT: u32 = 4;
 const MOTION_AXIS_TRIGGER_RIGHT: u32 = 5;
 
 /// A mix of [winit::event::WindowEvent], [winit::event::DeviceEvent] and
-/// [gilrs::Event] (with the `gamepad_gilrs` feature) to be used by App
+/// `gilrs::Event` (with the `gamepad_gilrs` feature) to be used by App
 /// implementations. Gamepad variants carry the engine's semantic types —
 /// backends translate into this vocabulary at the event boundary.
 #[derive(Debug, PartialEq)]
 pub enum InputEvent {
+    /// A keyboard key was pressed or released.
     KeyboardButton {
+        /// Device that emitted the key event.
         device_id: DeviceId,
+        /// Winit key event including physical key and press state.
         event: KeyEvent,
+        /// Whether the event was synthesized by the platform.
         is_synthetic: bool,
     },
+    /// A mouse button was pressed or released.
     MouseButton {
+        /// Device that emitted the button event.
         device_id: DeviceId,
+        /// Pressed or released.
         state: ElementState,
+        /// Which mouse button changed.
         button: MouseButton,
     },
+    /// A mouse wheel scroll occurred.
     MouseWheel {
+        /// Device that emitted the wheel event.
         device_id: DeviceId,
+        /// Scroll amount in lines or physical pixels.
         delta: MouseScrollDelta,
+        /// Touch-style phase of the scroll gesture.
         phase: TouchPhase,
     },
+    /// The mouse cursor moved to an absolute window position.
     MouseMovedPosition {
+        /// Device that emitted the position event.
         device_id: DeviceId,
+        /// Absolute cursor position in physical window pixels.
         position: PhysicalPosition<f64>,
     },
+    /// Relative mouse movement was reported.
     MouseMovedDelta {
+        /// Device that emitted the motion event.
         device_id: DeviceId,
+        /// Raw relative `(x, y)` delta.
         delta: (f64, f64),
     },
+    /// A touch finger started, moved, or ended.
     Touch {
+        /// Device that emitted the touch event.
         device_id: DeviceId,
+        /// Touch lifecycle phase.
         phase: TouchPhase,
+        /// Absolute finger position in physical window pixels.
         location: PhysicalPosition<f64>,
+        /// Winit touch identifier unique among active fingers.
         id: u64,
+        /// Optional normalized or absolute pressure.
         force: Option<Force>,
     },
+    /// An input device was connected.
     DeviceConnected {
+        /// Device that was connected.
         device_id: DeviceId,
     },
+    /// An input device was disconnected.
     DeviceDisconnected {
+        /// Device that was disconnected.
         device_id: DeviceId,
     },
+    /// A gamepad button changed state.
     #[cfg(feature = "gamepad_input")]
     GamepadButton {
+        /// Backend-assigned gamepad id.
         gamepad_id: u32,
+        /// Semantic button that changed.
         button: GamepadButton,
+        /// Whether the button is now pressed.
         pressed: bool,
     },
+    /// A gamepad axis or trigger changed deflection.
     #[cfg(feature = "gamepad_input")]
     GamepadAxis {
+        /// Backend-assigned gamepad id.
         gamepad_id: u32,
+        /// Semantic axis that changed.
         axis: InputAxis,
         /// Absolute stick/trigger position, shaped as `(x, 0)` / `(0, y)`
         /// per reported component; `InputState` stores it as the current
@@ -118,22 +153,37 @@ pub enum InputEvent {
     /// only clears the reported component and preserves the other one.
     #[cfg(feature = "gamepad_input")]
     GamepadAxisValue {
+        /// Backend-assigned gamepad id.
         gamepad_id: u32,
+        /// Semantic axis that changed.
         axis: InputAxis,
+        /// Component of the two-axis control that changed.
         component: GamepadAxisComponent,
+        /// Absolute component value in `-1.0..=1.0`.
         value: f64,
     },
+    /// A gamepad was connected.
     #[cfg(feature = "gamepad_input")]
     GamepadConnected {
+        /// Backend-assigned gamepad id.
         gamepad_id: u32,
     },
+    /// A gamepad was disconnected.
     #[cfg(feature = "gamepad_input")]
     GamepadDisconnected {
+        /// Backend-assigned gamepad id.
         gamepad_id: u32,
     },
 }
 
 impl InputEvent {
+    /// Translates a winit [`DeviceEvent`] into an engine [`InputEvent`].
+    ///
+    /// Device add/remove and relative mouse motion are always mapped. On
+    /// mobile targets with `gamepad_input` enabled, the winit fork's
+    /// gamepad device-event ABI is translated into [`InputEvent::GamepadAxis`]
+    /// and [`InputEvent::GamepadButton`] events. Other device events return
+    /// `None`.
     pub fn convert_device_event(device_id: DeviceId, device_event: DeviceEvent) -> Option<Self> {
         match device_event {
             DeviceEvent::Added => Some(Self::DeviceConnected { device_id }),
@@ -195,6 +245,11 @@ impl InputEvent {
         }
     }
 
+    /// Translates a gilrs gamepad event into an engine [`InputEvent`].
+    ///
+    /// Buttons, sticks, triggers, and connection changes are mapped to the
+    /// semantic gamepad variants. Axes that are not modeled (such as the
+    /// D-pad, which gilrs reports as buttons) return `None`.
     #[cfg(feature = "gamepad_gilrs")]
     pub fn convert_gil_event(gil_event: gilrs::Event) -> Option<Self> {
         let gamepad_id = u32::try_from(usize::from(gil_event.id)).unwrap_or(u32::MAX);

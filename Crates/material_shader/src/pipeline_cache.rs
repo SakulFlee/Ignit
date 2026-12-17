@@ -12,9 +12,12 @@ use wgpu::{Device, RenderPipeline, TextureFormat};
 
 use crate::ShaderProgram;
 
+/// Render pass kind distinguishing pipeline cache entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PassKind {
+    /// Forward single-target pipeline.
     Forward,
+    /// Deferred G-buffer pipeline.
     Gbuffer,
 }
 
@@ -26,6 +29,8 @@ struct PipelineKey {
     depth_format: Option<TextureFormat>,
 }
 
+/// Caches forward and G-buffer render pipelines keyed by program, pass kind,
+/// and target formats, pruning entries for dropped programs.
 #[derive(Debug, Default)]
 pub struct PipelineCache {
     programs: HashMap<u64, Weak<ShaderProgram>>,
@@ -33,6 +38,8 @@ pub struct PipelineCache {
 }
 
 impl PipelineCache {
+    /// Returns the cached forward pipeline for `program` and `color_format`,
+    /// creating it if necessary.
     pub fn forward_pipeline(
         &mut self,
         program: &Arc<ShaderProgram>,
@@ -58,6 +65,8 @@ impl PipelineCache {
             .clone()
     }
 
+    /// Returns the cached G-buffer pipeline for `program` and `color_formats`,
+    /// or `None` when the program has no G-buffer entrypoint.
     pub fn gbuffer_pipeline(
         &mut self,
         program: &Arc<ShaderProgram>,
@@ -100,10 +109,12 @@ impl PipelineCache {
         self.pipelines.retain(|key, _| alive.contains(&key.program));
     }
 
+    /// Number of live programs tracked by the cache.
     pub fn program_count(&self) -> usize {
         self.programs.len()
     }
 
+    /// Number of cached pipelines across all pass kinds and formats.
     pub fn pipeline_count(&self) -> usize {
         self.pipelines.len()
     }

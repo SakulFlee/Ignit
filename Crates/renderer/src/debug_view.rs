@@ -39,43 +39,72 @@ pub const DEBUG_VIEW_TILE_COUNT: usize = (DEBUG_VIEW_COLUMNS * DEBUG_VIEW_ROWS) 
 /// Render-stage buffer to display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DebugView {
+    /// No debug stage; show the normal rendered frame.
     #[default]
     Off,
+    /// HDR scene color before post-processing.
     SceneColor,
+    /// Scene depth buffer.
     Depth,
+    /// Deferred G-buffer albedo and ambient occlusion.
     GbufferAlbedo,
+    /// Deferred G-buffer octahedral normal.
     GbufferNormal,
+    /// Deferred G-buffer roughness and metallic channels.
     GbufferMaterial,
+    /// Deferred G-buffer emissive target.
     GbufferEmissive,
+    /// Tiled light-culling count heat map.
     LightGrid,
+    /// Bloom mip selected by the renderer's debug bloom mip.
     Bloom,
+    /// Screen-space positional-light glare buffer.
     Glare,
+    /// Volumetric froxel slice.
     Volumetrics,
+    /// Screen-space reflection hit coverage.
     Reflections,
+    /// Stored specular IBL term subtracted by reflections.
     ReflectionDelta,
+    /// Analytic/generated environment specular radiance.
     EnvironmentSpecular,
+    /// Mirrored planar reflection target.
     PlanarReflection,
+    /// Directional/spot shadow map layer.
     ShadowMap,
+    /// Point-light shadow cube face.
     PointShadowMap,
+    /// Temporal anti-aliasing resolved HDR color.
     TaaColor,
+    /// Temporal anti-aliasing history color.
     TaaHistory,
+    /// SMAA edge-detection mask.
     SmaaEdges,
+    /// SMAA blending-weight target.
     SmaaBlend,
+    /// FXAA input color target.
     FxaaInput,
 }
 
 /// One displayable colour channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DebugChannel {
+    /// Red channel.
     Red,
+    /// Green channel.
     Green,
+    /// Blue channel.
     Blue,
+    /// Alpha channel, displayed as luminance.
     Alpha,
 }
 
 impl DebugChannel {
+    /// All four channels in RGBA order.
     pub const ALL: [Self; 4] = [Self::Red, Self::Green, Self::Blue, Self::Alpha];
 
+    /// Single-letter label for the channel.
+    /// Human-readable name of the stage used in the debug UI.
     pub fn label(self) -> &'static str {
         match self {
             Self::Red => "R",
@@ -85,6 +114,7 @@ impl DebugChannel {
         }
     }
 
+    /// Channel index in the `0..4` RGBA order.
     pub const fn index(self) -> usize {
         match self {
             Self::Red => 0,
@@ -108,17 +138,25 @@ impl DebugChannel {
 pub struct DebugChannels(u8);
 
 impl DebugChannels {
+    /// Red channel only.
     pub const RED: Self = Self(1 << 0);
+    /// Green channel only.
     pub const GREEN: Self = Self(1 << 1);
+    /// Blue channel only.
     pub const BLUE: Self = Self(1 << 2);
+    /// Alpha channel only.
     pub const ALPHA: Self = Self(1 << 3);
+    /// Red, green, and blue channels together.
     pub const RGB: Self = Self(0b0111);
+    /// All four channels.
     pub const ALL: Self = Self(0b1111);
 
+    /// Whether `channel` is included in this mask.
     pub const fn contains(self, channel: DebugChannel) -> bool {
         self.0 & channel.bit() != 0
     }
 
+    /// Returns a copy with `channel` set or cleared.
     pub const fn with(self, channel: DebugChannel, enabled: bool) -> Self {
         if enabled {
             Self(self.0 | channel.bit())
@@ -191,6 +229,7 @@ impl DebugView {
         Self::FxaaInput,
     ];
 
+    /// Human-readable name of the stage used in the debug UI.
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
@@ -236,6 +275,7 @@ impl DebugView {
         }
     }
 
+    /// Whether this stage stores depth rather than color.
     pub fn is_depth(self) -> bool {
         matches!(self, Self::Depth | Self::ShadowMap | Self::PointShadowMap)
     }

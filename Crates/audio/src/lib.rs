@@ -56,6 +56,7 @@
 mod bus;
 mod clip;
 mod components;
+mod debug_settings;
 mod diagnostics;
 mod error;
 mod events;
@@ -82,6 +83,7 @@ pub use clip::{AudioClipHandle, AudioClipState};
 pub use components::{
     AudioListener, AudioOcclusionFactor, AudioPlayback, AudioPlaybackState, AudioSource,
 };
+pub use debug_settings::AudioDebugSettings;
 pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use events::{AudioEvent, AudioPlayRequest};
@@ -96,7 +98,7 @@ pub use zones::{
 #[cfg(feature = "kira")]
 pub use assets::AudioAssets;
 #[cfg(feature = "kira")]
-pub use debug::{AudioDebug, AudioDebugSettings, AudioDebugToggle};
+pub use debug::{AudioDebug, AudioDebugToggle};
 #[cfg(feature = "kira")]
 pub use engine::AudioEngine;
 #[cfg(feature = "kira")]

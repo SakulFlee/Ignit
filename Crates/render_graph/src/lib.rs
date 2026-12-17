@@ -8,6 +8,24 @@
 //! expose Vulkan subpasses (wgpu does not expose them); its job is to make pass
 //! dependencies explicit and to give the renderer one place to schedule and
 //! inspect the frame.
+//!
+//! ```
+//! use ignit_render_graph::{RenderGraph, ResourceId};
+//!
+//! #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+//! enum Pass {
+//!     Shadow,
+//!     Main,
+//! }
+//!
+//! let shadow_map = ResourceId::new(1);
+//! let mut graph = RenderGraph::new();
+//! graph.add_pass(Pass::Shadow, "shadow", &[], &[shadow_map]);
+//! graph.add_pass(Pass::Main, "main", &[shadow_map], &[]);
+//! graph.compile().unwrap();
+//! assert_eq!(graph.order(), &[0, 1]);
+//! ```
+#![warn(missing_docs)]
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Debug;
@@ -24,6 +42,7 @@ pub use texture_pool::{PooledTexture, TexturePool};
 pub struct ResourceId(pub u64);
 
 impl ResourceId {
+    /// Creates a resource identifier from a numeric id.
     pub const fn new(id: u64) -> Self {
         Self(id)
     }
@@ -32,18 +51,26 @@ impl ResourceId {
 /// Per-pass CPU timing recorded by [`RenderGraph::execute`].
 #[derive(Clone, Copy, Debug)]
 pub struct PassTiming<P> {
+    /// Pass identifier that was executed.
     pub pass: P,
+    /// Debug name registered with the pass.
     pub name: &'static str,
+    /// CPU time spent recording the pass callback.
     pub cpu: Duration,
 }
 
 /// Recording context handed to a pass callback.
 pub struct PassContext<'a> {
+    /// Command encoder for recording the pass's commands.
     pub encoder: &'a mut CommandEncoder,
+    /// Device used for resource creation inside a pass.
     pub device: &'a Device,
+    /// Queue for writes and submits inside a pass.
     pub queue: &'a Queue,
 }
 
+/// Errors reported by [`RenderGraph::compile`] and
+/// [`RenderGraph::execute`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphError {
     /// The graph has not been compiled yet.
@@ -82,6 +109,7 @@ impl<P> Default for RenderGraph<P> {
 }
 
 impl<P: Copy + Debug + Eq + Hash> RenderGraph<P> {
+    /// Creates an empty, uncompiled graph.
     pub fn new() -> Self {
         Self::default()
     }
@@ -234,14 +262,17 @@ impl<P: Copy + Debug + Eq + Hash> RenderGraph<P> {
             .map(|&index| (self.passes[index].pass, self.passes[index].name))
     }
 
+    /// Per-pass CPU timings recorded by the most recent execution.
     pub fn timings(&self) -> &[PassTiming<P>] {
         &self.timings
     }
 
+    /// Whether the current pass list has been compiled into an execution order.
     pub fn is_compiled(&self) -> bool {
         self.compiled
     }
 
+    /// Human-readable dump of insertion order, compiled order, and timings.
     pub fn debug_dump(&self) -> String {
         let mut output = String::new();
         output.push_str("RenderGraph\n");
@@ -268,6 +299,7 @@ impl<P: Copy + Debug + Eq + Hash> RenderGraph<P> {
         output
     }
 
+    /// Graphviz DOT representation of the pass dependency graph.
     pub fn to_dot(&self) -> String {
         let mut output = String::from("digraph RenderGraph {\n");
         for (index, pass) in self.passes.iter().enumerate() {

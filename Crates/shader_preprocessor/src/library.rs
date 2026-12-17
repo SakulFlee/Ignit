@@ -17,6 +17,7 @@ pub struct NodeLibrary {
 }
 
 impl NodeLibrary {
+    /// Creates an empty library with the given display name.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

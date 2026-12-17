@@ -15,6 +15,7 @@ pub struct NodeRegistry {
 }
 
 impl NodeRegistry {
+    /// Creates an empty registry containing no nodes.
     pub fn new() -> Self {
         Self::default()
     }

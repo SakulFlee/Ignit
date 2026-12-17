@@ -20,6 +20,7 @@ use crate::{AlphaMode, MaterialShaderDescriptor, RenderQueue, make_world_bind_gr
 
 static NEXT_PROGRAM_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Compiled material shader shared by material instances.
 #[derive(Debug)]
 pub struct ShaderProgram {
     id: u64,
@@ -49,6 +50,8 @@ pub struct ShaderProgram {
 }
 
 impl ShaderProgram {
+    /// Compiles a descriptor into a shader module, pipeline layout, and
+    /// optional material bind-group layout.
     pub fn from_descriptor(
         descriptor: &MaterialShaderDescriptor,
         device: &Device,
@@ -120,38 +123,51 @@ impl ShaderProgram {
         })
     }
 
+    /// Unique program id used as a pipeline-cache key.
     pub fn id(&self) -> u64 {
         self.id
     }
 
+    /// Material bind-group layout (group 1), if the descriptor declares
+    /// bindings.
     pub fn material_bind_group_layout(&self) -> Option<&BindGroupLayout> {
         self.material_bind_group_layout.as_ref()
     }
 
+    /// Depth format used when [`MaterialShaderDescriptor::depth_stencil`] is
+    /// enabled.
     pub fn depth_format(&self) -> Option<TextureFormat> {
         self.depth_stencil.then_some(TextureFormat::Depth32Float)
     }
 
+    /// Alpha mode copied from the descriptor.
     pub fn alpha_mode(&self) -> AlphaMode {
         self.alpha_mode
     }
 
+    /// Render queue copied from the descriptor.
     pub fn render_queue(&self) -> RenderQueue {
         self.render_queue
     }
 
+    /// Whether the descriptor enables shadow casting.
     pub fn cast_shadows(&self) -> bool {
         self.cast_shadows
     }
 
+    /// Whether the descriptor enables shadow receiving.
     pub fn receive_shadows(&self) -> bool {
         self.receive_shadows
     }
 
+    /// G-buffer fragment entrypoint name, if the material supports deferred
+    /// rendering.
     pub fn entrypoint_fragment_gbuffer(&self) -> Option<&'static str> {
         self.entrypoint_fragment_gbuffer
     }
 
+    /// Whether a shadow module, entrypoints, and material layout are all
+    /// available for a depth-only shadow pipeline.
     pub fn has_shadow_variant(&self) -> bool {
         self.shadow_module.is_some()
             && self.entrypoint_vertex_shadow.is_some()
@@ -217,6 +233,9 @@ impl ShaderProgram {
         }))
     }
 
+    /// Builds a deferred G-buffer pipeline writing the given color targets.
+    ///
+    /// Returns `None` when the program has no G-buffer fragment entrypoint.
     pub fn create_gbuffer_pipeline(
         &self,
         color_formats: &[TextureFormat],
@@ -277,6 +296,7 @@ impl ShaderProgram {
         }))
     }
 
+    /// Builds the forward pipeline for the given surface color format.
     pub fn create_forward_pipeline(
         &self,
         color_format: TextureFormat,

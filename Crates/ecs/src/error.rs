@@ -2,9 +2,12 @@ use std::{any::TypeId, error::Error, fmt::Display};
 
 use crate::Entity;
 
+/// Errors returned by structural ECS operations.
 #[derive(Debug)]
 pub enum ECSError {
+    /// The entity handle is stale or otherwise not valid in the world.
     InvalidEntity(Entity),
+    /// No component store exists for the requested component type.
     ComponentStoreNotExisting,
     /// The entity does not currently hold the component, so it cannot be
     /// replaced. Use `World::insert_component_any` to attach it first.

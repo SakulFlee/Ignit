@@ -38,7 +38,9 @@ use crate::volumetric::VolumetricRenderer;
 /// Anti-aliasing mode for the 3D scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AntiAliasing {
+    /// No post-process anti-aliasing.
     Off,
+    /// Fast approximate anti-aliasing on the LDR output.
     #[default]
     Fxaa,
     /// LUT-based SMAA 1x.
@@ -730,13 +732,19 @@ struct TimestampReadback {
 /// the whole surface are treated as the fast path by the runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneViewportRect {
+    /// Left edge in surface pixels.
     pub x: u32,
+    /// Top edge in surface pixels.
     pub y: u32,
+    /// Width in surface pixels.
     pub width: u32,
+    /// Height in surface pixels.
     pub height: u32,
 }
 
 impl SceneViewportRect {
+    /// Creates a rectangle from its top-left position and size in surface
+    /// pixels.
     pub fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
             x,
@@ -746,6 +754,7 @@ impl SceneViewportRect {
         }
     }
 
+    /// Whether the rectangle has zero width or height.
     pub fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
@@ -809,6 +818,8 @@ impl SurfaceComposite {
     }
 }
 
+/// Main 3D renderer: owns the HDR targets, deferred/forward pipelines, post
+/// chain, shadows, reflections, volumetrics, timestamps, and debug views.
 pub struct Renderer {
     surface_texture_format: TextureFormat,
     /// HDR scene-color target format, chosen from the adapter features.
@@ -890,6 +901,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Color format of the swapchain/surface target.
     pub fn surface_texture_format(&self) -> &TextureFormat {
         &self.surface_texture_format
     }
@@ -901,6 +913,8 @@ impl Renderer {
         self.scene_color_format
     }
 
+    /// Most recent GPU timestamp deltas in nanoseconds, one per timestamp
+    /// slot.
     pub fn prev_gpu_ns(&self) -> [f64; TS_COUNT as usize] {
         self.gpu_timestamps.ns()
     }
@@ -973,10 +987,12 @@ impl Renderer {
             });
     }
 
+    /// CPU timings recorded during the previous frame.
     pub fn prev_cpu_timings(&self) -> RendererCpuTimings {
         self.prev_cpu_timings
     }
 
+    /// Selects the anti-aliasing mode, discarding stale temporal history.
     pub fn set_anti_aliasing(&mut self, anti_aliasing: AntiAliasing) {
         if self.anti_aliasing != anti_aliasing {
             // Any mode change invalidates accumulated history; the target is
@@ -989,6 +1005,7 @@ impl Renderer {
         }
     }
 
+    /// Current anti-aliasing mode.
     pub fn anti_aliasing(&self) -> AntiAliasing {
         self.anti_aliasing
     }
@@ -1000,6 +1017,8 @@ impl Renderer {
         }
     }
 
+    /// Selects the SMAA quality preset, recreating SMAA targets when it
+    /// changes.
     pub fn set_smaa_quality(&mut self, quality: SmaaQuality) {
         if self.smaa_quality != quality {
             self.smaa_quality = quality;
@@ -1007,30 +1026,38 @@ impl Renderer {
         }
     }
 
+    /// Current SMAA quality preset.
     pub fn smaa_quality(&self) -> SmaaQuality {
         self.smaa_quality
     }
 
+    /// Selects the shadow-map layer shown by [`DebugView::ShadowMap`].
     pub fn set_debug_shadow_layer(&mut self, layer: u32) {
         self.debug_shadow_layer = layer;
     }
 
+    /// Shadow-map layer shown by the debug view.
     pub fn debug_shadow_layer(&self) -> u32 {
         self.debug_shadow_layer
     }
 
+    /// Selects the cube face shown by [`DebugView::PointShadowMap`].
     pub fn set_debug_point_face(&mut self, face: u32) {
         self.debug_point_face = face;
     }
 
+    /// Point-shadow cube face shown by the debug view.
     pub fn debug_point_face(&self) -> u32 {
         self.debug_point_face
     }
 
+    /// Selects the fullscreen debug stage, or [`DebugView::Off`] for the normal
+    /// frame.
     pub fn set_debug_view(&mut self, debug_view: DebugView) {
         self.debug_view = debug_view;
     }
 
+    /// Current fullscreen debug stage.
     pub fn debug_view(&self) -> DebugView {
         self.debug_view
     }
@@ -1040,14 +1067,17 @@ impl Renderer {
         self.debug_overview = enabled;
     }
 
+    /// Whether the pipeline-overview tile atlas is being drawn.
     pub fn debug_overview(&self) -> bool {
         self.debug_overview
     }
 
+    /// Sets which color channels are blended into color debug stages.
     pub fn set_debug_channels(&mut self, channels: DebugChannels) {
         self.debug_channels = channels;
     }
 
+    /// Current debug channel selection.
     pub fn debug_channels(&self) -> DebugChannels {
         self.debug_channels
     }
@@ -1061,18 +1091,23 @@ impl Renderer {
         self.surface_resolution.x.max(1) as f32 / self.surface_resolution.y.max(1) as f32
     }
 
+    /// Sets the exposure curve applied to HDR debug stages.
     pub fn set_debug_exposure(&mut self, exposure: f32) {
         self.debug_exposure = exposure.max(0.0);
     }
 
+    /// Exposure curve applied to HDR debug stages.
     pub fn debug_exposure(&self) -> f32 {
         self.debug_exposure
     }
 
+    /// Selects the bloom mip shown by [`DebugView::Bloom`], clamped to the
+    /// available chain.
     pub fn set_debug_bloom_mip(&mut self, mip: u32) {
         self.debug_bloom_mip = mip.min((BLOOM_MIP_LEVELS - 1) as u32);
     }
 
+    /// Selects the volumetric froxel slice shown by [`DebugView::Volumetrics`].
     pub fn set_debug_volume_slice(&mut self, slice: u32) {
         self.debug_volume_slice = slice;
     }
@@ -1088,21 +1123,25 @@ impl Renderer {
     }
 
     /// Exposure multiplier applied before the tonemap curve.
+    /// Sets the tone-mapping exposure multiplier.
     pub fn set_exposure(&mut self, exposure: f32) {
         self.exposure = exposure.max(0.0);
     }
 
+    /// Current tone-mapping exposure multiplier.
     pub fn exposure(&self) -> f32 {
         self.exposure
     }
 
     /// Configure the HDR glare sampled during tonemapping.
+    /// Configures HDR bloom: enable flag, brightness threshold, and strength.
     pub fn set_bloom(&mut self, enabled: bool, threshold: f32, intensity: f32) {
         self.bloom_enabled = enabled;
         self.bloom_threshold = threshold.max(0.0);
         self.bloom_intensity = intensity.max(0.0);
     }
 
+    /// Current bloom settings as `(enabled, threshold, intensity)`.
     pub fn bloom(&self) -> (bool, f32, f32) {
         (
             self.bloom_enabled,
@@ -1112,33 +1151,41 @@ impl Renderer {
     }
 
     /// Enable or disable screen-space glare around positional lights.
+    /// Enables or disables screen-space glare around positional lights.
     pub fn set_light_glare(&mut self, enabled: bool) {
         self.light_glare = enabled;
     }
 
+    /// Whether positional-light glare is enabled.
     pub fn light_glare(&self) -> bool {
         self.light_glare
     }
 
     /// Set the post-tonemap contrast multiplier.
+    /// Sets the post-tonemap contrast multiplier.
     pub fn set_contrast(&mut self, contrast: f32) {
         self.contrast = contrast.max(0.0);
     }
 
+    /// Current post-tonemap contrast multiplier.
     pub fn contrast(&self) -> f32 {
         self.contrast
     }
 
     /// Enable or disable the sub-LSB output dither in the tonemap.
+    /// Enables or disables sub-LSB output dithering in the tonemap.
     pub fn set_dither(&mut self, dither: bool) {
         self.dither = dither;
     }
 
+    /// Whether output dithering is enabled.
     pub fn dither(&self) -> bool {
         self.dither
     }
 
     /// Configure the diffraction stars inside positional-light glare.
+    /// Configures diffraction stars inside positional-light glare: enable flag,
+    /// arm count, inner/outer radii, and length.
     pub fn set_glare_stars(
         &mut self,
         enabled: bool,
@@ -1154,6 +1201,8 @@ impl Renderer {
         self.glare_star_length = length.clamp(1.0, 12.0);
     }
 
+    /// Current glare star settings as
+    /// `(enabled, arms, inner, outer, length)`.
     pub fn glare_stars(&self) -> (bool, u32, f32, f32, f32) {
         (
             self.glare_stars,
@@ -1174,6 +1223,7 @@ impl Renderer {
         self.deferred_enabled = enabled;
     }
 
+    /// Whether deferred rendering is enabled for opaque PBR materials.
     pub fn deferred_enabled(&self) -> bool {
         self.deferred_enabled
     }
@@ -1192,6 +1242,7 @@ impl Renderer {
         }
     }
 
+    /// Current screen-space reflection settings as `(enabled, intensity)`.
     pub fn reflections(&self) -> (bool, f32) {
         (self.reflections_enabled, self.reflection_intensity)
     }
@@ -1222,6 +1273,8 @@ const TS_BUF_SIZE: u64 = TS_COUNT as u64 * 8;
 pub const GPU_TIMESTAMP_COUNT: usize = TS_COUNT as usize;
 
 impl Renderer {
+    /// Creates a renderer for the given surface format and resolution, choosing
+    /// the preferred scene-color format from the device features.
     pub fn new(
         surface_texture_format: TextureFormat,
         resolution: Vector2<u32>,
@@ -1385,6 +1438,8 @@ impl Renderer {
         }
     }
 
+    /// Initializes the shadow renderer with a maximum light-slot count and
+    /// shadow-map resolution.
     pub fn enable_shadows(
         &mut self,
         device: &Device,
@@ -1397,14 +1452,18 @@ impl Renderer {
         self.planar_world_bind_group_cache = None;
     }
 
+    /// Borrows the shadow renderer, if shadows were enabled.
     pub fn shadow_renderer(&self) -> Option<&ShadowRenderer> {
         self.shadow_renderer.as_ref()
     }
 
+    /// Mutably borrows the shadow renderer, if shadows were enabled.
     pub fn shadow_renderer_mut(&mut self) -> Option<&mut ShadowRenderer> {
         self.shadow_renderer.as_mut()
     }
 
+    /// Rebuilds surface-format-dependent pipelines for, for example, a
+    /// changed swapchain format.
     pub fn set_surface_texture_format(
         &mut self,
         surface_texture_format: TextureFormat,
@@ -1420,6 +1479,7 @@ impl Renderer {
         self.taa = None;
     }
 
+    /// Resizes the internal 3D scene targets and dependent effect resources.
     pub fn change_resolution(&mut self, resolution: Vector2<u32>, device: &Device, queue: &Queue) {
         self.resolution = resolution;
         self.fxaa.set_resolution(queue, resolution);
@@ -1460,6 +1520,7 @@ impl Renderer {
         self.scene_viewport = viewport;
     }
 
+    /// Returns the inset scene viewport, or `None` for the full surface.
     pub fn scene_viewport(&self) -> Option<SceneViewportRect> {
         self.scene_viewport
     }
@@ -1472,6 +1533,7 @@ impl Renderer {
         self.scene_visible = visible;
     }
 
+    /// Whether the 3D scene passes are enabled for the next frame.
     pub fn scene_visible(&self) -> bool {
         self.scene_visible
     }
@@ -1481,6 +1543,7 @@ impl Renderer {
         self.viewport_background = background;
     }
 
+    /// Linear RGBA background used outside an inset scene viewport.
     pub fn viewport_background(&self) -> [f32; 4] {
         self.viewport_background
     }
@@ -1826,6 +1889,12 @@ impl Renderer {
         })
     }
 
+    /// Renders the 3D scene into `target_view` and records overlays.
+    ///
+    /// Runs the frame graph described in the crate docs, then invokes the
+    /// optional overlay callback, merges any returned command buffers into the
+    /// scene submission, and submits the frame. `overlay` allows layer
+    /// renderers to record into the scene encoder or return owned submissions.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,

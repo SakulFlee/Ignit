@@ -16,33 +16,40 @@ pub struct UiForest {
 }
 
 impl UiForest {
+    /// Root entities in insertion order.
     pub fn roots(&self) -> &[Entity] {
         &self.roots
     }
 
+    /// Monotonically increasing structural revision.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
+    /// Increments the structural revision.
     pub fn bump(&mut self) {
         self.revision += 1;
     }
 
+    /// Looks up the entity registered for stable ID `id`.
     pub fn find(&self, id: &UiId) -> Option<Entity> {
         self.by_id.get(id).copied()
     }
 
+    /// Returns the stable ID registered for `entity`, if any.
     pub fn entity_id(&self, entity: Entity) -> Option<&UiId> {
         self.by_id
             .iter()
             .find_map(|(id, candidate)| (*candidate == entity).then_some(id))
     }
 
+    /// Registers a stable ID for `entity`.
     pub fn insert(&mut self, id: UiId, entity: Entity) {
         self.by_id.insert(id, entity);
         self.revision += 1;
     }
 
+    /// Removes a stable ID and returns the old entity.
     pub fn remove(&mut self, id: &UiId) -> Option<Entity> {
         let entity = self.by_id.remove(id);
         if entity.is_some() {
@@ -51,6 +58,7 @@ impl UiForest {
         entity
     }
 
+    /// Removes an entity from the ID index, roots, and document lists.
     pub fn remove_entity(&mut self, entity: Entity) {
         self.by_id.retain(|_, candidate| *candidate != entity);
         self.roots.retain(|candidate| *candidate != entity);
@@ -60,6 +68,7 @@ impl UiForest {
         self.revision += 1;
     }
 
+    /// Adds a root entity and optionally associates it with a document name.
     pub fn add_root(&mut self, entity: Entity, document: Option<&str>) {
         if !self.roots.contains(&entity) {
             self.roots.push(entity);
@@ -73,6 +82,7 @@ impl UiForest {
         self.revision += 1;
     }
 
+    /// Removes a root entity from the root and document lists.
     pub fn remove_root(&mut self, entity: Entity) {
         self.roots.retain(|candidate| *candidate != entity);
         for roots in self.documents.values_mut() {
@@ -81,6 +91,7 @@ impl UiForest {
         self.revision += 1;
     }
 
+    /// Returns the root entities owned by `document`.
     pub fn document_roots(&self, document: &str) -> &[Entity] {
         self.documents
             .get(document)
@@ -88,12 +99,14 @@ impl UiForest {
             .unwrap_or(&[])
     }
 
+    /// Iterates over document names and their root entities.
     pub fn documents(&self) -> impl Iterator<Item = (&str, &[Entity])> {
         self.documents
             .iter()
             .map(|(name, roots)| (name.as_str(), roots.as_slice()))
     }
 
+    /// Removes a document’s bindings and returns its former roots.
     pub fn clear_document(&mut self, document: &str) -> Vec<Entity> {
         let roots = self.documents.remove(document).unwrap_or_default();
         for root in &roots {
@@ -103,6 +116,7 @@ impl UiForest {
         roots
     }
 
+    /// Returns a read-only stable-ID lookup view.
     pub fn index(&self) -> UiIndex<'_> {
         UiIndex { forest: self }
     }
@@ -115,18 +129,22 @@ pub struct UiIndex<'a> {
 }
 
 impl UiIndex<'_> {
+    /// Looks up the entity for stable ID `id`.
     pub fn get(&self, id: &UiId) -> Option<Entity> {
         self.forest.find(id)
     }
 
+    /// Whether the index contains stable ID `id`.
     pub fn contains(&self, id: &UiId) -> bool {
         self.forest.find(id).is_some()
     }
 
+    /// Number of indexed stable IDs.
     pub fn len(&self) -> usize {
         self.forest.by_id.len()
     }
 
+    /// Whether the index contains no IDs.
     pub fn is_empty(&self) -> bool {
         self.forest.by_id.is_empty()
     }

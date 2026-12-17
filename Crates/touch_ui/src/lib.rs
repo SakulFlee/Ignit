@@ -196,6 +196,10 @@ impl LayerRenderer for JoystickOverlay {
         let width = size.x as f64;
         let height = size.y as f64;
 
+        if !input.0.last_input_was_touch() {
+            return;
+        }
+
         let cfg = touch_controls();
         let gesture = input
             .0
@@ -410,6 +414,38 @@ impl Module for TouchUiModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_ui_hides_after_controller_until_next_touch() {
+        use ignit_input::{GamepadButton, InputEvent, InputState};
+        use winit::event::{DeviceId, Force, TouchPhase};
+
+        let mut input = InputState::new();
+        input.surface_resize(winit::dpi::PhysicalSize::new(800, 600));
+        assert!(!input.last_input_was_touch());
+        input.handle_event(InputEvent::Touch {
+            device_id: DeviceId::dummy(),
+            phase: TouchPhase::Started,
+            location: winit::dpi::PhysicalPosition::new(100.0, 300.0),
+            id: 1,
+            force: Some(Force::Normalized(1.0)),
+        });
+        assert!(input.last_input_was_touch());
+        input.handle_event(InputEvent::GamepadButton {
+            gamepad_id: 0,
+            button: GamepadButton::South,
+            pressed: true,
+        });
+        assert!(!input.last_input_was_touch());
+        input.handle_event(InputEvent::Touch {
+            device_id: DeviceId::dummy(),
+            phase: TouchPhase::Started,
+            location: winit::dpi::PhysicalPosition::new(120.0, 310.0),
+            id: 1,
+            force: Some(Force::Normalized(1.0)),
+        });
+        assert!(input.last_input_was_touch());
+    }
 
     #[test]
     fn push_circle_emits_valid_triangle_list() {

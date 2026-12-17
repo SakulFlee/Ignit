@@ -9,65 +9,111 @@ use crate::style::{UiImage, UiResolvedStyle, UiResolvedTextStyle, UiText};
 use crate::widgets::{UiWidget, UiWidgetSpec};
 
 #[derive(Clone, Debug)]
+/// One renderer-agnostic paint command produced from resolved UI state.
 pub enum UiDrawCommand {
+    /// Soft drop shadow behind a rounded rectangle.
     Shadow {
+        /// Entity that owns the painted node.
         entity: Entity,
+        /// Shadow bounds before offset/blur.
         rect: UiRect,
+        /// Linear RGBA shadow color.
         color: [f32; 4],
+        /// Offset of the shadow from the rect.
         offset: UiPoint,
+        /// Blur radius in logical pixels.
         blur: f32,
+        /// Spread radius in logical pixels.
         spread: f32,
+        /// Corner radii `[top_left, top_right, bottom_right, bottom_left]`.
         radius: [f32; 4],
+        /// Optional clip rectangle.
         clip: Option<UiRect>,
     },
+    /// Solid rounded rectangle fill.
     Rect {
+        /// Entity that owns the painted node.
         entity: Entity,
+        /// Rectangle to fill.
         rect: UiRect,
+        /// Linear RGBA fill color.
         color: [f32; 4],
+        /// Corner radii `[top_left, top_right, bottom_right, bottom_left]`.
         radius: [f32; 4],
+        /// Optional clip rectangle.
         clip: Option<UiRect>,
     },
+    /// Stroked rounded rectangle border.
     Border {
+        /// Entity that owns the painted node.
         entity: Entity,
+        /// Rectangle to stroke.
         rect: UiRect,
+        /// Border width in logical pixels.
         width: f32,
+        /// Linear RGBA border color.
         color: [f32; 4],
+        /// Corner radii `[top_left, top_right, bottom_right, bottom_left]`.
         radius: [f32; 4],
+        /// Optional clip rectangle.
         clip: Option<UiRect>,
     },
+    /// Shaped text run.
     Text {
+        /// Entity that owns the text node.
         entity: Entity,
+        /// Layout rectangle for the text run.
         rect: UiRect,
+        /// Text content to shape and paint.
         text: String,
+        /// Resolved typography and text color.
         style: UiResolvedTextStyle,
+        /// Optional clip rectangle.
         clip: Option<UiRect>,
+        /// Optional byte cursor index for an editable caret.
         caret: Option<usize>,
         /// Byte range highlighted behind the text, used by editable fields.
         selection: Option<(usize, usize)>,
     },
+    /// Textured image quad.
     Image {
+        /// Entity that owns the image node.
         entity: Entity,
+        /// Rectangle to fill.
         rect: UiRect,
+        /// Texture asset key registered with the renderer.
         texture: String,
+        /// Linear RGBA tint multiplier.
         tint: [f32; 4],
+        /// UV rectangle `[u0, v0, u1, v1]`.
         uv: [f32; 4],
+        /// Optional nine-slice margins `[left, right, top, bottom]`.
         nine_slice: Option<[f32; 4]>,
+        /// Optional clip rectangle.
         clip: Option<UiRect>,
     },
+    /// Horizontal rule line.
     Line {
+        /// Entity that owns the painted node.
         entity: Entity,
+        /// Line rectangle (top edge is the baseline).
         rect: UiRect,
+        /// Linear RGBA line color.
         color: [f32; 4],
+        /// Optional clip rectangle.
         clip: Option<UiRect>,
     },
 }
 
 #[derive(Clone, Debug, Default)]
+/// Render-agnostic list of paint commands for one frame.
 pub struct UiDrawList {
+    /// Paint commands in z order.
     pub commands: Vec<UiDrawCommand>,
 }
 
 impl UiDrawList {
+    /// Number of commands in the list.
     pub fn command_count(&self) -> usize {
         self.commands.len()
     }
@@ -90,6 +136,7 @@ impl UiDrawList {
 }
 
 impl UiDrawCommand {
+    /// Entity that owns this paint command.
     pub fn entity(&self) -> Entity {
         match self {
             Self::Shadow { entity, .. }
@@ -273,10 +320,16 @@ fn corners(corners: crate::style::UiCorners) -> [f32; 4] {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+/// Statistics from the most recent UI update.
 pub struct UiStats {
+    /// Number of laid-out UI nodes.
     pub nodes: usize,
+    /// Number of UI roots.
     pub roots: usize,
+    /// Number of emitted draw commands.
     pub draw_commands: usize,
+    /// Time spent in layout, in milliseconds.
     pub layout_ms: f32,
+    /// Time spent resolving styles, in milliseconds.
     pub style_ms: f32,
 }

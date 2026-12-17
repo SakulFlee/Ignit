@@ -64,12 +64,15 @@ impl ShapeKind {
 /// derived from the same description that produces render vertices.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShapeGeometry {
+    /// Geometry family of the shape.
     pub kind: ShapeKind,
     /// Full local extent `(width, height)` in world units.
     pub size: Vector2<f32>,
 }
 
 impl ShapeGeometry {
+    /// Creates geometry, clamping polygon edges to at least 3 and negative
+    /// extents to zero.
     pub fn new(kind: ShapeKind, size: Vector2<f32>) -> Self {
         let kind = match kind {
             ShapeKind::Polygon(edges) => ShapeKind::Polygon(edges.max(3)),
@@ -82,10 +85,12 @@ impl ShapeGeometry {
         }
     }
 
+    /// Creates rectangle geometry with the given full extent.
     pub fn quad(size: Vector2<f32>) -> Self {
         Self::new(ShapeKind::Rect, size)
     }
 
+    /// Creates triangle geometry with the given full extent.
     pub fn triangle(size: Vector2<f32>) -> Self {
         Self::new(ShapeKind::Triangle, size)
     }
@@ -96,6 +101,7 @@ impl ShapeGeometry {
         Self::new(ShapeKind::Circle, Vector2::new(diameter, diameter))
     }
 
+    /// Creates regular polygon geometry with `edges` sides (minimum 3).
     pub fn polygon(edges: u32, size: Vector2<f32>) -> Self {
         Self::new(ShapeKind::Polygon(edges), size)
     }
@@ -184,22 +190,33 @@ impl ShapeGeometry {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColliderShape {
     /// Axis-aligned box.
-    Cuboid { half_extents: Vector2<f32> },
+    Cuboid {
+        /// Half-width and half-height of the box.
+        half_extents: Vector2<f32>,
+    },
     /// Circle.
-    Ball { radius: f32 },
+    Ball {
+        /// Circle radius in world units.
+        radius: f32,
+    },
     /// Convex polygon, counter-clockwise around its own centroid.
-    ConvexPolygon { points: Vec<Vector2<f32>> },
+    ConvexPolygon {
+        /// Outline vertices in local space, counter-clockwise.
+        points: Vec<Vector2<f32>>,
+    },
 }
 
 /// A collider with its local-space offset from the entity origin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShapeCollider {
+    /// Local-space collider primitive.
     pub shape: ColliderShape,
     /// Translation from the entity origin to the collider's centre.
     pub offset: Vector2<f32>,
 }
 
 impl ShapeCollider {
+    /// Creates a centred cuboid collider from half-extents.
     pub fn cuboid(half_extents: Vector2<f32>) -> Self {
         Self {
             shape: ColliderShape::Cuboid { half_extents },
@@ -207,6 +224,7 @@ impl ShapeCollider {
         }
     }
 
+    /// Creates a centred circular collider.
     pub fn ball(radius: f32) -> Self {
         Self {
             shape: ColliderShape::Ball { radius },
@@ -214,6 +232,7 @@ impl ShapeCollider {
         }
     }
 
+    /// Creates a centred convex polygon collider from local points.
     pub fn convex(points: Vec<Vector2<f32>>) -> Self {
         Self {
             shape: ColliderShape::ConvexPolygon { points },
@@ -260,6 +279,7 @@ impl Default for ShapeDescriptor {
 }
 
 impl ShapeDescriptor {
+    /// Creates a solid-filled descriptor for `kind` and `color`.
     pub fn solid(kind: ShapeKind, color: [f32; 4]) -> Self {
         Self {
             kind,
@@ -268,18 +288,22 @@ impl ShapeDescriptor {
         }
     }
 
+    /// Creates a solid rectangle descriptor.
     pub fn solid_quad(color: [f32; 4]) -> Self {
         Self::solid(ShapeKind::Rect, color)
     }
 
+    /// Creates a solid triangle descriptor.
     pub fn solid_triangle(color: [f32; 4]) -> Self {
         Self::solid(ShapeKind::Triangle, color)
     }
 
+    /// Creates a solid circle descriptor.
     pub fn solid_circle(color: [f32; 4]) -> Self {
         Self::solid(ShapeKind::Circle, color)
     }
 
+    /// Creates a solid regular polygon descriptor with at least three edges.
     pub fn solid_polygon(edges: u32, color: [f32; 4]) -> Self {
         Self::solid(ShapeKind::Polygon(edges.max(3)), color)
     }

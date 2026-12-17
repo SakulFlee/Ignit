@@ -72,10 +72,12 @@ impl FixedStep {
         1.0 / self.step
     }
 
+    /// Maximum number of fixed substeps simulated per frame.
     pub fn max_substeps(&self) -> u32 {
         self.max_substeps
     }
 
+    /// Maximum elapsed frame time accepted by [`advance`](Self::advance).
     pub fn max_frame_time(&self) -> f32 {
         self.max_frame_time
     }

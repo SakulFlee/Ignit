@@ -7,7 +7,9 @@ use wgpu::{
     TextureUsages, TextureViewDimension,
 };
 
+/// Convenience alias for [`PBRMaterialShaderDescriptor`].
 pub type PBRMaterial = PBRMaterialDescriptor;
+/// Convenience alias for [`PBRMaterialShaderDescriptor`].
 pub type PBRMaterialDescriptor = PBRMaterialShaderDescriptor;
 
 /// A real albedo texture is bound; otherwise use `albedo_factor`.
@@ -117,24 +119,37 @@ pub const PBR_NODES: &[&str] = &[
     "octahedral_normal",
 ];
 
+/// PBR material description that converts into a
+/// [`MaterialShaderDescriptor`] with the standard PBR node graph, forward and
+/// G-buffer entrypoints, and optional shadow variant.
 pub struct PBRMaterialShaderDescriptor {
     // --- General ---
+    /// Debug label for the compiled shader and pipelines.
     pub name: Option<String>,
     // --- PBR specific ---
+    /// Tangent-space normal map; neutral flat normal when unused.
     pub normal: TextureDescriptor,
+    /// Base-color/albedo texture, multiplied by [`albedo_factor`](Self::albedo_factor).
     pub albedo: TextureDescriptor,
+    /// Linear RGB base-color factor.
     pub albedo_factor: Vector3<f32>,
     /// Metallic texture. With [`MATERIAL_TEXTURE_METALLIC_ROUGHNESS`] this is
     /// the combined image (G = roughness, B = metallic, optionally R = AO).
     pub metallic: TextureDescriptor,
+    /// Metallic factor multiplied with the metallic channel.
     pub metallic_factor: f32,
     /// Separate roughness texture; ignored when the combined ORM bit is set.
     pub roughness: TextureDescriptor,
+    /// Roughness factor multiplied with the roughness channel.
     pub roughness_factor: f32,
     /// Separate occlusion texture; ignored when the ORM occlusion bit is set.
+    /// Occlusion texture; ignored when the ORM occlusion bit is set.
     pub occlusion: TextureDescriptor,
+    /// Emissive color texture.
     pub emissive: TextureDescriptor,
+    /// Opaque, alpha-mask, or blended alpha behavior.
     pub alpha_mode: AlphaMode,
+    /// Opacity multiplier for blended or masked materials.
     pub alpha_factor: f32,
     /// Bitmask of the textures that are actually present. See
     /// [`MATERIAL_TEXTURE_ALL`] and the individual `MATERIAL_TEXTURE_*` bits.

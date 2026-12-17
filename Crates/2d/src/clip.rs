@@ -13,7 +13,9 @@ use crate::camera::Camera2D;
 /// An axis-aligned rectangle in world space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipRect {
+    /// Lower-left corner in world space.
     pub min: Vector2<f32>,
+    /// Upper-right corner in world space.
     pub max: Vector2<f32>,
 }
 
@@ -32,10 +34,12 @@ impl ClipRect {
         Self::new(center - half, center + half)
     }
 
+    /// Rectangle width in world units, clamped to non-negative.
     pub fn width(&self) -> f32 {
         (self.max.x - self.min.x).max(0.0)
     }
 
+    /// Rectangle height in world units, clamped to non-negative.
     pub fn height(&self) -> f32 {
         (self.max.y - self.min.y).max(0.0)
     }

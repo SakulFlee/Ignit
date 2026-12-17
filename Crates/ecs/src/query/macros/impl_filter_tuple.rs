@@ -1,3 +1,5 @@
+/// Implements [`QueryFilter`](crate::QueryFilter) for a tuple of filters that
+/// must all match.
 #[macro_export]
 macro_rules! impl_filter_tuple {
     ($idx0:tt => $f0:ident < $t0:ident>) => {

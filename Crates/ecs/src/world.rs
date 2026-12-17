@@ -9,6 +9,12 @@ use std::{
 
 use crate::{Bundle, Component, ComponentStore, ECSError, Entity, WorldComponentStorage};
 
+/// The owner of entities, components, resources, and their generational state.
+///
+/// A `World` allocates [`Entity`] handles, stores components in per-type sparse
+/// sets, and holds singleton resources keyed by type. Structural component and
+/// entity operations require `&mut self`; resource and store accessors take
+/// `&self` and return lock-guarded handles.
 pub struct World {
     generations: Vec<usize>,
     free_indices: Vec<usize>,
@@ -18,6 +24,7 @@ pub struct World {
 }
 
 impl World {
+    /// Creates an empty world with no entities, components, or resources.
     pub fn new() -> Self {
         Self {
             component_ids: HashMap::new(),
@@ -28,12 +35,14 @@ impl World {
         }
     }
 
+    /// Inserts or replaces the singleton resource of type `T`.
     pub fn insert_resource<T: 'static + Send + Sync>(&mut self, resource: T) {
         let type_id = TypeId::of::<T>();
         self.resources
             .insert(type_id, RwLock::new(Box::new(resource)));
     }
 
+    /// Borrows the resource of type `T` with a read lock, if it exists.
     pub fn get_resource<T: 'static + Send + Sync>(&self) -> Option<ResourceHandle<'_, T>> {
         let lock = self.resources.get(&TypeId::of::<T>())?;
         let guard = lock.read().ok()?;
@@ -41,6 +50,7 @@ impl World {
         Some(ResourceHandle { _guard: guard, ptr })
     }
 
+    /// Mutably borrows the resource of type `T` with a write lock, if it exists.
     pub fn get_resource_mut<T: 'static + Send + Sync>(&self) -> Option<ResourceMutHandle<'_, T>> {
         let lock = self.resources.get(&TypeId::of::<T>())?;
         let mut guard = lock.write().ok()?;
@@ -48,6 +58,8 @@ impl World {
         Some(ResourceMutHandle { _guard: guard, ptr })
     }
 
+    /// Whether `entity` refers to a currently alive slot at the matching
+    /// generation.
     pub fn is_valid(&self, entity: &Entity) -> bool {
         let idx = entity.index;
         idx < self.generations.len() && self.generations[idx] == entity.generation
@@ -59,6 +71,7 @@ impl World {
         self.generations.get(index).copied().unwrap_or(0)
     }
 
+    /// Allocates a new entity, reusing a free slot when available.
     pub fn spawn_entity(&mut self) -> Entity {
         let index = if let Some(idx) = self.free_indices.pop() {
             idx
@@ -70,6 +83,9 @@ impl World {
         Entity::new(index, self.generations[index])
     }
 
+    /// Despawns a valid entity, removing all of its components and bumping the
+    /// slot's generation so stale handles become invalid. Invalid handles are
+    /// ignored.
     pub fn despawn_entity(&mut self, entity: &Entity) {
         if !self.is_valid(entity) {
             return;
@@ -83,6 +99,10 @@ impl World {
         self.free_indices.push(entity.index);
     }
 
+    /// Attaches `component` to `entity`, replacing any existing component of
+    /// the same type.
+    ///
+    /// Returns [`ECSError::InvalidEntity`] if the entity is stale.
     pub fn attach_component<C: Component>(
         &mut self,
         entity: &Entity,
@@ -137,6 +157,10 @@ impl World {
         entity
     }
 
+    /// Detaches the component of type `C` from `entity`, if present.
+    ///
+    /// Returns [`ECSError::InvalidEntity`] for a stale entity or
+    /// [`ECSError::ComponentStoreNotExisting`] if no store exists for `C`.
     pub fn detach_component<C: Component>(&mut self, entity: &Entity) -> Result<(), ECSError> {
         if !self.is_valid(entity) {
             return Err(ECSError::InvalidEntity(*entity));
@@ -156,10 +180,13 @@ impl World {
         Ok(())
     }
 
+    /// Returns the internal store index registered for component type `C`.
     pub fn component_id<C: Component>(&self) -> Option<usize> {
         self.component_ids.get(&TypeId::of::<C>()).copied()
     }
 
+    /// Returns a read-locked handle to the component store for type `C`, if it
+    /// has been registered.
     pub fn get_component_store<C: Component>(&self) -> Option<ReadStoreHandle<'_, C>> {
         let idx = *self.component_ids.get(&TypeId::of::<C>())?;
         let guard = self.component_stores[idx].read().expect("RwLock poisoned");
@@ -172,6 +199,8 @@ impl World {
         })
     }
 
+    /// Returns a write-locked handle to the component store for type `C`, if it
+    /// has been registered.
     pub fn get_component_store_mut<C: Component>(&self) -> Option<WriteStoreHandle<'_, C>> {
         let idx = *self.component_ids.get(&TypeId::of::<C>())?;
         let mut guard = self.component_stores[idx].write().expect("RwLock poisoned");
@@ -555,6 +584,8 @@ impl std::fmt::Debug for WriteComponentHandle<'_> {
     }
 }
 
+/// A read-locked handle to a [`ComponentStore`] obtained from
+/// [`World::get_component_store`].
 pub struct ReadStoreHandle<'a, C: Component> {
     _guard: RwLockReadGuard<'a, Box<dyn WorldComponentStorage>>,
     ptr: *const ComponentStore<C>,
@@ -575,6 +606,8 @@ impl<C: Component> std::fmt::Debug for ReadStoreHandle<'_, C> {
     }
 }
 
+/// A write-locked handle to a [`ComponentStore`] obtained from
+/// [`World::get_component_store_mut`].
 pub struct WriteStoreHandle<'a, C: Component> {
     _guard: RwLockWriteGuard<'a, Box<dyn WorldComponentStorage>>,
     ptr: *mut ComponentStore<C>,
@@ -611,6 +644,7 @@ impl<C: Component> std::fmt::Debug for WriteStoreHandle<'_, C> {
     }
 }
 
+/// A read-locked handle to a resource obtained from [`World::get_resource`].
 pub struct ResourceHandle<'a, T: 'static> {
     _guard: RwLockReadGuard<'a, Box<dyn Any + Send + Sync>>,
     ptr: *const T,
@@ -631,6 +665,8 @@ impl<T: 'static + std::fmt::Debug> std::fmt::Debug for ResourceHandle<'_, T> {
     }
 }
 
+/// A write-locked handle to a resource obtained from
+/// [`World::get_resource_mut`].
 pub struct ResourceMutHandle<'a, T: 'static> {
     _guard: RwLockWriteGuard<'a, Box<dyn Any + Send + Sync>>,
     ptr: *mut T,
