@@ -265,6 +265,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let view_depth = linearize_depth(depth);
     var position = surface_position + pbr.N * max(0.02, view_depth * 0.002);
     var previous = position;
+    var previous_sample = trace_point(position);
     var traveled = 0.0;
     var step_length = clamp(view_depth * 0.02, 0.05, 1.0);
     var hit: RaySample;
@@ -282,6 +283,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
 
         let ray = trace_point(position);
+        let previous_in_front = previous_sample.valid
+            && (previous_sample.sky
+                || previous_sample.ray_depth <= previous_sample.surface_depth + 1.0e-4);
+        previous_sample = ray;
         if (!ray.valid) {
             break;
         }
@@ -294,33 +299,40 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             step_length = step_length * 1.12;
             continue;
         }
-        if (ray.hit) {
+        if (ray.hit && previous_in_front) {
             hit = ray;
             break;
         }
-        if (ray.ray_depth > ray.surface_depth) {
+        if (ray.ray_depth > ray.surface_depth && previous_in_front) {
             // The ray crossed behind a surface between the previous and this
             // sample. Bisect the crossing so a coarse step cannot miss a hit.
+            // Only a sample that actually entered the surface shell counts;
+            // a jump across a depth discontinuity (such as the silhouette of
+            // a foreground object) must not be treated as a hit.
             var crossing_low = previous;
             var crossing_high = position;
             for (var refine: u32 = 0u; refine < params.refine_steps; refine = refine + 1u) {
                 let middle = (crossing_low + crossing_high) * 0.5;
                 let probe = trace_point(middle);
-                if (probe.valid && probe.ray_depth > probe.surface_depth) {
+                let probe_behind = probe.valid
+                    && !probe.sky
+                    && probe.ray_depth > probe.surface_depth;
+                if (probe_behind) {
                     crossing_high = middle;
                 } else {
                     crossing_low = middle;
                 }
             }
             let crossing = trace_point(crossing_high);
-            if (crossing.valid && crossing.surface_depth > 0.0) {
+            if (crossing.valid && !crossing.sky && crossing.hit) {
                 hit = crossing;
                 hit.hit = true;
                 crossing_hit = true;
                 break;
             }
-            // The crossing ended on the sky or behind the camera; keep
-            // marching instead of treating the surface as an occluder.
+            // The crossing ended on the sky, behind the camera, or past the
+            // surface thickness; keep marching instead of treating the
+            // surface as an occluder.
         }
 
         step_length = step_length * 1.12;
