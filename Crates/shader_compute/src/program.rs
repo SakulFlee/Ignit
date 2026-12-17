@@ -67,34 +67,43 @@ impl ComputeShaderProgram {
         })
     }
 
+    /// Unique program id used as a pipeline-cache key.
     pub fn id(&self) -> u64 {
         self.id
     }
 
+    /// Optional debug label of the program.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// Layout for the program's own resources, if it declares bindings.
     pub fn bind_group_layout(&self) -> Option<&BindGroupLayout> {
         self.bind_group_layout.as_ref()
     }
 
+    /// Bind-group index of the program's own resources: 0 normally, or 1 when
+    /// a world bind group occupies group 0.
     pub fn bind_group_index(&self) -> u32 {
         self.bind_group_index
     }
 
+    /// Pipeline layout covering both the world layout (if any) and own layout.
     pub fn pipeline_layout(&self) -> &PipelineLayout {
         &self.pipeline_layout
     }
 
+    /// Compute entrypoint name passed to wgpu.
     pub fn entrypoint(&self) -> &'static str {
         self.entrypoint
     }
 
+    /// Workgroup size declared by the descriptor as a dispatch convenience.
     pub fn workgroup_size(&self) -> Option<[u32; 3]> {
         self.workgroup_size
     }
 
+    /// Binding layouts declared by the descriptor.
     pub fn bindings(&self) -> &[ComputeBindingLayout] {
         &self.bindings
     }

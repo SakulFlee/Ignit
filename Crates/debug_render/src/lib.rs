@@ -1,3 +1,23 @@
+//! Debug overlay rendering for bounds, frusta, lights, grids, skeletons, and
+//! external debug lines.
+//!
+//! [`DebugRenderer`] draws wireframe spheres, frustum edges, and arbitrary
+//! `[x, y, z, r, g, b]` line segments in a [`RenderLayer::Debug`] overlay.
+//! [`DebugModule`] installs the ECS toggle system and registers the overlay,
+//! exposing per-category switches on [`DebugRenderSettings`]. Other modules can
+//! publish lines through [`DebugLineSegments`] or [`AudioDebugLineSegments`]
+//! without depending on this crate's renderer; those lines draw independently
+//! of this module's master switch.
+//!
+//! ```
+//! use ignit_debug_render::{BoundsMode, DebugRenderSettings};
+//!
+//! let settings = DebugRenderSettings::default();
+//! assert!(!settings.enabled);
+//! assert!(BoundsMode::Both.spheres() && BoundsMode::Both.boxes());
+//! ```
+#![warn(missing_docs)]
+
 use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix, Vector3, Vector4};
 use ignit_app::{LayerRenderer, Module, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{ComponentAccess, Entity, System, World};
@@ -178,8 +198,11 @@ fn fs_main() -> @location(0) vec4<f32> {
 
 /// A bounding sphere to render as a wireframe overlay.
 pub struct SphereInstance {
+    /// Sphere center in world space.
     pub center: Point3<f32>,
+    /// Sphere radius in world units.
     pub radius: f32,
+    /// Linear RGB wireframe color.
     pub color: [f32; 3],
 }
 
@@ -221,6 +244,8 @@ pub struct DebugRenderer {
 }
 
 impl DebugRenderer {
+    /// Creates the debug pipelines, vertex buffer, and camera bind-group layout
+    /// for the given color target format.
     pub fn new(device: &Device, format: TextureFormat) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Debug Shader"),
@@ -389,14 +414,17 @@ impl DebugRenderer {
         }
     }
 
+    /// Enables or disables all debug drawing.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
     }
 
+    /// Whether debug drawing is currently enabled.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }
 
+    /// Flips the enabled state.
     pub fn toggle(&mut self) {
         self.enabled = !self.enabled;
     }
@@ -569,18 +597,24 @@ pub fn frustum_corners_from_matrix(matrix: &Matrix4<f32>) -> [Point3<f32>; 8] {
 /// Which model bounds the debug overlay draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BoundsMode {
+    /// Draw no model bounds.
     Off,
+    /// Draw bounding spheres as wireframes.
     #[default]
     Spheres,
+    /// Draw bounding boxes as wireframes.
     Boxes,
+    /// Draw both spheres and boxes.
     Both,
 }
 
 impl BoundsMode {
+    /// Whether sphere wireframes are enabled.
     pub fn spheres(self) -> bool {
         matches!(self, Self::Spheres | Self::Both)
     }
 
+    /// Whether box wireframes are enabled.
     pub fn boxes(self) -> bool {
         matches!(self, Self::Boxes | Self::Both)
     }
@@ -591,10 +625,15 @@ impl BoundsMode {
 pub struct DebugRenderSettings {
     /// Master switch. Toggle it from the quick settings menu or the debug UI.
     pub enabled: bool,
+    /// Model bounds rendering mode.
     pub bounds: BoundsMode,
+    /// Draw the live (and frozen) camera viewing frustum.
     pub frustum: bool,
+    /// Draw point, spot, and directional light gizmos.
     pub lights: bool,
+    /// Draw realized meshes as wireframes.
     pub wireframe: bool,
+    /// Draw a camera-following ground grid and world axes.
     pub grid_axes: bool,
     /// Shadow-map frusta from the previous shadow pass.
     pub shadow_frusta: bool,
@@ -632,9 +671,13 @@ impl Default for DebugRenderSettings {
 
 /// Toggle state — stores optional configured key, edge-detection state, and settings.
 pub struct DebugToggleState {
+    /// Optional key that toggles the overlay.
     pub key: Option<winit::keyboard::KeyCode>,
+    /// Modifiers that must be held with the toggle key.
     pub modifiers: ModifiersState,
+    /// Edge-detection state from the previous frame.
     pub was_pressed: bool,
+    /// Per-category overlay switches.
     pub settings: DebugRenderSettings,
 }
 
@@ -912,6 +955,7 @@ pub struct DebugModule {
 }
 
 impl DebugModule {
+    /// Creates the module with no keyboard shortcuts installed.
     pub fn new() -> Self {
         Self {
             toggle_key: None,

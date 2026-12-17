@@ -1,8 +1,24 @@
+//! Style shaders for debug and overlay rendering.
+//!
+//! The wireframe material is assembled from engine vertex/instance node
+//! libraries plus a small entrypoint source; [`wireframe_descriptor`] returns a
+//! ready [`MaterialShaderDescriptor`] with line-list topology and no culling.
+//! [`debug_library`] exists for symmetry with the other shader crates and is
+//! currently empty.
+//!
+//! ```
+//! use ignit_shader_debug::wireframe_descriptor;
+//!
+//! let descriptor = wireframe_descriptor();
+//! assert_eq!(descriptor.primitive_topology, wgpu::PrimitiveTopology::LineList);
+//! assert!(descriptor.cull_mode.is_none());
+//! ```
 //! # Debug/Overlay Shader Module
 //!
 //! Style shaders for debug/overlay rendering (e.g. wireframes). These assemble
 //! full material shaders from the reusable engine/math node libraries plus a
 //! small shader-specific entrypoint.
+#![warn(missing_docs)]
 
 use ignit_material_shader::{MaterialShaderDescriptor, VertexStageLayout};
 use ignit_shader_preprocessor::NodeLibrary;

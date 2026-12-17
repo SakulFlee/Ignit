@@ -1,3 +1,31 @@
+//! Material shader descriptors, compiled programs, and forward/G-buffer pipelines.
+//!
+//! [`MaterialShaderDescriptor`] implements
+//! [`ShaderDescriptor`]: it lists root WGSL
+//! node names resolved through an
+//! [`ignit_shader_preprocessor::NodeRegistry`] with a
+//! [`ignit_shader_preprocessor::ShaderBuilder`], appends optional raw source
+//! (vertex/fragment entrypoints), declares bind-group [`VariableType`](ignit_shader_core::VariableType)
+//! resources, and configures pipeline state such as topology, culling, alpha
+//! mode, and render queue.
+//!
+//! [`ShaderProgram`] owns the compiled module, pipeline layouts, and shared
+//! material bind-group layout. [`MaterialShader`] realizes one material
+//! instance with its variables, bind group, and cached forward or G-buffer
+//! pipeline from [`PipelineCache`]. [`make_world_bind_group_layout`] builds the
+//! common group 0 layout shared by every material.
+//!
+//! ```
+//! use ignit_material_shader::{
+//!     AlphaMode, MaterialShaderDescriptor, RenderQueue,
+//! };
+//!
+//! let descriptor = MaterialShaderDescriptor::default();
+//! assert_eq!(descriptor.alpha_mode, AlphaMode::Opaque);
+//! assert_eq!(descriptor.render_queue, RenderQueue::Opaque);
+//! ```
+#![warn(missing_docs)]
+
 use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,26 +125,37 @@ impl MaterialShader {
         })
     }
 
+    /// Forward-render pipeline for this material instance.
     pub fn pipeline(&self) -> &RenderPipeline {
         &self.pipeline
     }
 
+    /// Deferred G-buffer pipeline, when the material provides a G-buffer
+    /// fragment entrypoint and G-buffer formats were supplied.
     pub fn gbuffer_pipeline(&self) -> Option<&RenderPipeline> {
         self.gbuffer_pipeline.as_deref()
     }
 
+    /// Returns the shared compiled program backing this material.
     pub fn program(&self) -> &ShaderProgram {
         &self.program
     }
 
+    /// Returns a shared handle to the compiled program.
     pub fn program_arc(&self) -> &Arc<ShaderProgram> {
         &self.program
     }
 
+    /// Whether this material can build a dedicated depth-only shadow
+    /// pipeline.
     pub fn has_shadow_variant(&self) -> bool {
         self.program.has_shadow_variant()
     }
 
+    /// Builds a depth-only shadow pipeline for this material.
+    ///
+    /// Group 0 is the material bind group and group 1 is the per-light matrix
+    /// layout. Returns `None` when the material has no shadow variant.
     pub fn create_shadow_pipeline(
         &self,
         light_matrix_layout: &wgpu::BindGroupLayout,
@@ -126,26 +165,33 @@ impl MaterialShader {
             .create_shadow_pipeline(light_matrix_layout, device)
     }
 
+    /// Alpha mode declared by the material descriptor.
     pub fn alpha_mode(&self) -> AlphaMode {
         self.program.alpha_mode()
     }
 
+    /// Render queue selected for this material.
     pub fn render_queue(&self) -> RenderQueue {
         self.program.render_queue()
     }
 
+    /// Whether this material casts shadows.
     pub fn cast_shadows(&self) -> bool {
         self.program.cast_shadows()
     }
 
+    /// Whether this material samples shadow maps.
     pub fn receive_shadows(&self) -> bool {
         self.program.receive_shadows()
     }
 
+    /// Realized material bind group (group 1), if the descriptor declares
+    /// variables.
     pub fn bind_group(&self) -> Option<&BindGroup> {
         self.bind_group.as_ref()
     }
 
+    /// Realized material variables held alive for the bind group, if any.
     pub fn variables(&self) -> Option<&Variables> {
         self.variables.as_ref()
     }

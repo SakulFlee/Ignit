@@ -1,3 +1,76 @@
+//! 3D scene rendering, post-processing, debug views, and standalone 2D/text/UI
+//! pipelines.
+//!
+//! ## Main frame graph
+//!
+//! [`Renderer`] schedules each frame from a [`RenderScene`] snapshot through the
+//! render graph in this order:
+//!
+//! 1. `Compute` — optional registered compute callbacks.
+//! 2. `Shadow` — directional, spot, and point shadow maps.
+//! 3. `PrepareWorld` — light count and shared world bind group.
+//! 4. `PlanarReflection` — optional mirrored floor camera pass.
+//! 5. `Sky` — skybox/environment background.
+//! 6. `Gbuffer` — deferred opaque material targets.
+//! 7. `LightCulling` — tiled light grid for deferred shading.
+//! 8. `DeferredLighting` — fullscreen deferred PBR lighting.
+//! 9. `Reflections` / `ReflectionComposite` — optional screen-space reflections.
+//! 10. `ClearDepth` — forward depth reset.
+//! 11. `Models` / `Transparent` — forward opaque and sorted transparent draws.
+//! 12. `Bloom` / `Glare` — HDR bloom and positional-light glare.
+//! 13. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
+//! 14. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
+//! 15. Anti-aliasing — `Taa` (HDR resolve via jittered camera), or `Fxaa` /
+//!     `Smaa` on the LDR output.
+//! 16. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
+//!     debug stage, recorded last when enabled via [`DebugView`] and
+//!     [`DebugChannels`].
+//!
+//! Passes declare resource reads/writes to [`ignit_render_graph::RenderGraph`],
+//! which compiles the dependency order and records per-pass CPU timings. When
+//! the scene viewport is inset or hidden, the renderer composites the scene
+//! into the reserved rectangle (or clears it to the viewport background) and
+//! still records overlays.
+//!
+//! ## Render layers and overlays
+//!
+//! Overlay work is passed to [`Renderer::render`] through an
+//! [`OverlayCallback`]: the callback records into the scene command encoder and
+//! may return extra command buffers that are submitted together with the scene.
+//! The runtime's `RenderLayer` overlay system uses
+//! this boundary for the main-encoder layers (including 3D debug overlays),
+//! the `RenderLayer::UI` main-submit layer, and owned submissions recorded after
+//! the scene. [`Renderer::render_to`] can render the scene into an offscreen
+//! target while clearing a separate output target for overlays, and
+//! [`Renderer::render_with_compute`] records compute work before the shadow
+//! pass.
+//!
+//! ## 2D, text, and UI paths
+//!
+//! Separate from the 3D graph, the crate exposes standalone overlay renderers
+//! that draw alpha-blended geometry with no depth testing after the scene:
+//!
+//! - [`Renderer2D`] with [`Camera2DUniform`] draws solid-color 2D shapes from
+//!   [`ignit_2d::Vertex2D`] vertices through [`Renderer::render_2d`].
+//! - [`TextRenderer`] with [`SdfParamsUniform`] samples an SDF glyph atlas
+//!   uploaded from [`ignit_text::SdfAtlas`] through [`Renderer::render_text`].
+//! - [`UiRenderer`] draws SDF rounded-rectangle UI primitives through
+//!   [`Renderer::render_ui`]. The retained ECS UI stack uses the same vertex
+//!   format through `ignit_ui_render`.
+//!
+//! Configuration is controlled through [`AntiAliasing`], [`SmaaQuality`],
+//! deferred/reflection toggles, exposure/bloom/glare/contrast settings, scene
+//! viewport setters, and the debug inspection toggles such as [`DebugView`].
+//!
+//! ```
+//! use ignit_renderer::{DebugChannel, DebugChannels, DebugView, SmaaQuality};
+//!
+//! assert_eq!(DebugView::Off.label(), "Off");
+//! assert!(DebugChannels::default().contains(DebugChannel::Red));
+//! let _ = SmaaQuality::default();
+//! ```
+#![warn(missing_docs)]
+
 mod debug_view;
 mod deferred;
 mod fxaa;

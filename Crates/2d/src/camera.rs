@@ -1,3 +1,5 @@
+//! Orthographic and perspective 2D cameras and screen/world conversions.
+
 use cgmath::{
     EuclideanSpace, Matrix4, Point2, Point3, Rad, SquareMatrix, Vector2, Vector3, Vector4,
 };

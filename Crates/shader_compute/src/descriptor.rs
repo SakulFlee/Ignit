@@ -10,30 +10,52 @@ use wgpu::{
 /// One binding in a compute shader's bind group.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ComputeBindingLayout {
+    /// Uniform or storage buffer binding.
     Buffer {
+        /// Binding index in the compute bind group.
         binding: u32,
+        /// Uniform or storage buffer binding type.
         ty: BufferBindingType,
+        /// Whether the binding accepts dynamic offsets.
         has_dynamic_offset: bool,
+        /// Minimum binding size in bytes, if constrained.
         min_binding_size: Option<NonZeroU64>,
+        /// Array count for binding arrays, if any.
         count: Option<NonZeroU32>,
     },
+    /// Sampled texture binding.
     Texture {
+        /// Binding index in the compute bind group.
         binding: u32,
+        /// Texture sample type visible to the shader.
         sample_type: TextureSampleType,
+        /// View dimension expected by the shader.
         view_dimension: TextureViewDimension,
+        /// Whether a multisampled texture is bound.
         multisampled: bool,
+        /// Array count for binding arrays, if any.
         count: Option<NonZeroU32>,
     },
+    /// Sampler binding.
     Sampler {
+        /// Binding index in the compute bind group.
         binding: u32,
+        /// Filtering, non-filtering, or comparison sampler type.
         ty: SamplerBindingType,
+        /// Array count for binding arrays, if any.
         count: Option<NonZeroU32>,
     },
+    /// Read-only or read-write storage texture binding.
     StorageTexture {
+        /// Binding index in the compute bind group.
         binding: u32,
+        /// Storage texture access mode.
         access: StorageTextureAccess,
+        /// Storage texture format.
         format: TextureFormat,
+        /// View dimension expected by the shader.
         view_dimension: TextureViewDimension,
+        /// Array count for binding arrays, if any.
         count: Option<NonZeroU32>,
     },
 }
@@ -186,11 +208,13 @@ impl ComputeBindingLayout {
 /// Describes a compute shader assembled from named shader nodes and raw WGSL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ComputeShaderDescriptor {
+    /// Optional debug label for the shader module and pipelines.
     pub name: Option<String>,
     /// Root node names resolved against the registry.
     pub nodes: &'static [&'static str],
     /// Raw WGSL appended after the nodes, usually containing the entrypoint.
     pub raw_source: Option<Arc<str>>,
+    /// Compute entrypoint name in the assembled WGSL.
     pub entrypoint: &'static str,
     /// Optional convenience for dispatch helpers. Must match the WGSL
     /// `@workgroup_size`.
