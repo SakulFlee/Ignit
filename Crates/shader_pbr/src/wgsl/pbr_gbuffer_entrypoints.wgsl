@@ -14,6 +14,9 @@ struct GbufferOutput {
 
 @fragment
 fn entrypoint_fragment_gbuffer(in: FragmentData) -> GbufferOutput {
+    if (dot(clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0) {
+        discard;
+    }
     let surface_data = surface(in);
 
     if (surface_data.alpha < pbr_factors.alpha_cutoff) {

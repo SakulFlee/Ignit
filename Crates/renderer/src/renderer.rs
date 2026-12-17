@@ -1,3 +1,5 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -10,7 +12,7 @@ use wgpu::{
     SamplerDescriptor, StoreOp, TextureFormat, TextureView, TextureViewDimension,
 };
 
-use ignit_camera::{Camera, CameraDescriptor};
+use ignit_camera::{Camera, CameraDescriptor, Frustum};
 use ignit_cull::CullResources;
 use ignit_ecs_bridge::MAX_PLANAR_REFLECTORS;
 use ignit_ibl_brdf::IblBrdf;
@@ -212,6 +214,126 @@ fn planar_params_bytes(
     data
 }
 
+/// Maximum frames a stationary probe may reuse its last capture while the
+/// scene is unchanged, covering skinned animation and dynamic sky updates that
+/// are not visible in the CPU scene hash.
+const PROBE_IDLE_REFRESH_INTERVAL: u64 = 4;
+/// Refresh interval when the scene changes but the capture position does not.
+const PROBE_DYNAMIC_REFRESH_INTERVAL: u64 = 2;
+
+/// Cheap state key for deciding whether the reflection probe must recapture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProbeCaptureState {
+    position_bits: [u32; 3],
+    near_bits: u32,
+    far_bits: u32,
+    scene_hash: u64,
+}
+
+/// Hashes the CPU-visible scene inputs that affect the probe capture.
+///
+/// Camera rotation is intentionally excluded: cube faces only depend on the
+/// capture position, so looking around without moving can reuse the probe.
+fn probe_scene_hash(scene: &RenderScene) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    scene.light_count.hash(&mut hasher);
+    scene
+        .light_buffer
+        .as_ref()
+        .map(|buffer| Arc::as_ptr(buffer) as usize)
+        .hash(&mut hasher);
+    scene
+        .environment
+        .as_ref()
+        .map(|environment| Arc::as_ptr(environment) as usize)
+        .hash(&mut hasher);
+    ignit_world_environment::dynamic_sky_updates().hash(&mut hasher);
+    scene.glare_lights.len().hash(&mut hasher);
+    for light in &scene.glare_lights {
+        light.position.x.to_bits().hash(&mut hasher);
+        light.position.y.to_bits().hash(&mut hasher);
+        light.position.z.to_bits().hash(&mut hasher);
+        light.color.x.to_bits().hash(&mut hasher);
+        light.color.y.to_bits().hash(&mut hasher);
+        light.color.z.to_bits().hash(&mut hasher);
+        light.intensity.to_bits().hash(&mut hasher);
+        light.direction.x.to_bits().hash(&mut hasher);
+        light.direction.y.to_bits().hash(&mut hasher);
+        light.direction.z.to_bits().hash(&mut hasher);
+        light.is_spot.hash(&mut hasher);
+        light.outer_cone_angle.to_bits().hash(&mut hasher);
+    }
+    scene.shadow_lights.len().hash(&mut hasher);
+    for light in &scene.shadow_lights {
+        light.light_type.hash(&mut hasher);
+        light.direction.x.to_bits().hash(&mut hasher);
+        light.direction.y.to_bits().hash(&mut hasher);
+        light.direction.z.to_bits().hash(&mut hasher);
+        light.position.x.to_bits().hash(&mut hasher);
+        light.position.y.to_bits().hash(&mut hasher);
+        light.position.z.to_bits().hash(&mut hasher);
+        light.outer_cone_angle.to_bits().hash(&mut hasher);
+        light.light_store_index.hash(&mut hasher);
+    }
+    scene.models.len().hash(&mut hasher);
+    for model in &scene.models {
+        (Arc::as_ptr(model) as usize).hash(&mut hasher);
+        model.instance_count().hash(&mut hasher);
+        model.instance_data().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Fills one probe-face cull buffer from the face frustum.
+fn cull_probe_face(
+    cull: &mut CullResources,
+    models: &[Arc<Model>],
+    frustum: &Frustum,
+    camera_position: Point3<f32>,
+    queue: &Queue,
+) {
+    cull.begin_frame();
+    let mut offset = 0u32;
+    for model in models {
+        let bounds = model.instance_bounds();
+        let instance_data = model.instance_data();
+        let instance_count = model.instance_count() as usize;
+        let mut visible_indices = Vec::new();
+        for (index, bound) in bounds.iter().take(instance_count).enumerate() {
+            let center = Point3::new(bound[0], bound[1], bound[2]);
+            if frustum.intersects_sphere(&center, bound[3]) {
+                visible_indices.push(index);
+            }
+        }
+        visible_indices.sort_by(|left, right| {
+            let distance = |index: usize| {
+                let Some(bound) = bounds.get(index) else {
+                    return f32::INFINITY;
+                };
+                let dx = bound[0] - camera_position.x;
+                let dy = bound[1] - camera_position.y;
+                let dz = bound[2] - camera_position.z;
+                dx * dx + dy * dy + dz * dz
+            };
+            distance(*left)
+                .partial_cmp(&distance(*right))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut visible = 0u32;
+        for index in visible_indices {
+            let start = index * 64;
+            let end = start + 64;
+            if end <= instance_data.len() {
+                cull.push_instance(&instance_data[start..end]);
+                visible += 1;
+            }
+        }
+        cull.push_model(offset, visible);
+        offset += visible;
+    }
+    cull.upload(queue);
+}
+
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
     format: TextureFormat,
@@ -255,11 +377,15 @@ fn add_scene_passes(
         &[RES_WORLD],
     );
     if has_planar {
+        let mut planar_outputs = vec![RES_PLANAR_REFLECTION];
+        if has_glare {
+            planar_outputs.push(RES_PLANAR_GLARE);
+        }
         graph.add_pass(
             ScenePass::PlanarReflection,
             "planar-reflection",
             &[RES_SHADOW_MAPS, RES_WORLD],
-            &[RES_PLANAR_REFLECTION],
+            &planar_outputs,
         );
     }
     graph.add_pass(
@@ -345,14 +471,9 @@ fn add_scene_passes(
 
     if has_glare {
         // Main-camera glare is also sampled by reflection rays, so it runs
-        // before the trace. The mirrored-camera glare feeds planar samples.
-        let mut glare_inputs = vec![RES_DEPTH];
-        let mut glare_outputs = vec![RES_GLARE];
-        if has_planar {
-            glare_inputs.push(RES_PLANAR_REFLECTION);
-            glare_outputs.push(RES_PLANAR_GLARE);
-        }
-        graph.add_pass(ScenePass::Glare, "glare", &glare_inputs, &glare_outputs);
+        // before the trace. Planar glare is rendered during each planar layer
+        // pass while that plane's depth is current.
+        graph.add_pass(ScenePass::Glare, "glare", &[RES_DEPTH], &[RES_GLARE]);
     }
 
     if has_reflections {
@@ -958,9 +1079,19 @@ pub struct Renderer {
     reflection_probe: Option<ReflectionProbe>,
     /// Cached world bind groups for the six reflection probe face cameras.
     probe_bind_group_cache: [Option<CachedWorldBindGroup>; 6],
+    /// Per-face cull buffers for the reflection probe.
+    probe_cull: Option<Vec<CullResources>>,
+    /// Last captured probe state used to skip redundant captures.
+    probe_capture_state: Option<ProbeCaptureState>,
+    /// Frame index of the last probe capture.
+    probe_last_capture_frame: u64,
     /// Plane points/normals consumed by deferred lighting for the flat IBL
     /// specular direction on each reflector.
     planar_params: wgpu::Buffer,
+    /// Per-plane world clip planes for the planar reflection passes.
+    planar_clip_planes: [wgpu::Buffer; MAX_PLANAR_REFLECTORS],
+    /// Disabled clip plane bound by non-planar world bind groups.
+    clip_plane_disabled: wgpu::Buffer,
     /// Placeholder layered view bound to the trace when no planar reflector is
     /// active.
     _planar_fallback_texture: wgpu::Texture,
@@ -1319,6 +1450,9 @@ impl Renderer {
             self.planar_world_bind_group_cache = std::array::from_fn(|_| None);
             self.reflection_probe = None;
             self.probe_bind_group_cache = std::array::from_fn(|_| None);
+            self.probe_cull = None;
+            self.probe_capture_state = None;
+            self.probe_last_capture_frame = 0;
         }
     }
 
@@ -1450,6 +1584,32 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let disabled_clip_plane = [0.0f32, 0.0, 0.0, 1.0];
+        let clip_plane_bytes = || {
+            let mut bytes = [0u8; 16];
+            for (index, value) in disabled_clip_plane.iter().enumerate() {
+                bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            bytes
+        };
+        let clip_plane_disabled = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Ignit::ClipPlaneDisabled"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&clip_plane_disabled, 0, &clip_plane_bytes());
+        let planar_clip_planes = std::array::from_fn(|index| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Ignit::PlanarClipPlane"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buffer, 0, &clip_plane_bytes());
+            let _ = index;
+            buffer
+        });
         let planar_fallback_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Ignit::PlanarFallback"),
             size: wgpu::Extent3d {
@@ -1522,7 +1682,12 @@ impl Renderer {
             planar_cameras,
             reflection_probe: None,
             probe_bind_group_cache: std::array::from_fn(|_| None),
+            probe_cull: None,
+            probe_capture_state: None,
+            probe_last_capture_frame: 0,
             planar_params,
+            planar_clip_planes,
+            clip_plane_disabled,
             _planar_fallback_texture: planar_fallback_texture,
             planar_fallback_view,
             shadow_renderer: None,
@@ -1700,6 +1865,27 @@ impl Renderer {
             self.reflection_intensity,
         );
         queue.write_buffer(&self.planar_params, 0, &data);
+        let mut disabled = [0u8; 16];
+        for (index, value) in [0.0f32, 0.0, 0.0, 1.0].iter().enumerate() {
+            disabled[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (index, buffer) in self.planar_clip_planes.iter().enumerate() {
+            let Some(planar) = planars.get(index) else {
+                queue.write_buffer(buffer, 0, &disabled);
+                continue;
+            };
+            let plane = [
+                planar.plane_normal.x,
+                planar.plane_normal.y,
+                planar.plane_normal.z,
+                -planar.plane_normal.dot(planar.plane_point),
+            ];
+            let mut bytes = [0u8; 16];
+            for (slot, value) in plane.iter().enumerate() {
+                bytes[slot * 4..slot * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            queue.write_buffer(buffer, 0, &bytes);
+        }
     }
 
     fn world_bind_group_key(&self, scene: &RenderScene, camera: usize) -> WorldBindGroupKey {
@@ -1762,7 +1948,12 @@ impl Renderer {
             return cached.bind_group.clone();
         }
 
-        let bind_group = self.create_world_bind_group(scene, self.camera_buffer(scene), device);
+        let bind_group = self.create_world_bind_group(
+            scene,
+            self.camera_buffer(scene),
+            &self.clip_plane_disabled,
+            device,
+        );
         self.world_bind_group_cache = Some(CachedWorldBindGroup {
             key,
             bind_group: bind_group.clone(),
@@ -1792,8 +1983,12 @@ impl Renderer {
             return cached.bind_group.clone();
         }
 
-        let bind_group =
-            self.create_world_bind_group(scene, self.planar_cameras[plane].camera_buffer(), device);
+        let bind_group = self.create_world_bind_group(
+            scene,
+            self.planar_cameras[plane].camera_buffer(),
+            &self.planar_clip_planes[plane],
+            device,
+        );
         self.planar_world_bind_group_cache[plane] = Some(CachedWorldBindGroup {
             key,
             bind_group: bind_group.clone(),
@@ -1820,7 +2015,12 @@ impl Renderer {
             return cached.bind_group.clone();
         }
 
-        let bind_group = self.create_world_bind_group(scene, probe.camera_buffer(face), device);
+        let bind_group = self.create_world_bind_group(
+            scene,
+            probe.camera_buffer(face),
+            &self.clip_plane_disabled,
+            device,
+        );
         self.probe_bind_group_cache[face] = Some(CachedWorldBindGroup {
             key,
             bind_group: bind_group.clone(),
@@ -1831,6 +2031,48 @@ impl Renderer {
         bind_group
     }
 
+    /// Whether the reflection probe needs a new capture this frame.
+    fn probe_capture_due(
+        &mut self,
+        scene: &RenderScene,
+        position: Point3<f32>,
+        near: f32,
+        far: f32,
+    ) -> bool {
+        let state = ProbeCaptureState {
+            position_bits: [
+                position.x.to_bits(),
+                position.y.to_bits(),
+                position.z.to_bits(),
+            ],
+            near_bits: near.to_bits(),
+            far_bits: far.to_bits(),
+            scene_hash: probe_scene_hash(scene),
+        };
+        let camera_changed = self.probe_capture_state.is_none_or(|previous| {
+            previous.position_bits != state.position_bits
+                || previous.near_bits != state.near_bits
+                || previous.far_bits != state.far_bits
+        });
+        let scene_changed = self
+            .probe_capture_state
+            .is_none_or(|previous| previous.scene_hash != state.scene_hash);
+        let age = self
+            .frame_index
+            .saturating_sub(self.probe_last_capture_frame);
+        let interval = if scene_changed {
+            PROBE_DYNAMIC_REFRESH_INTERVAL
+        } else {
+            PROBE_IDLE_REFRESH_INTERVAL
+        };
+        if !camera_changed && age < interval {
+            return false;
+        }
+        self.probe_capture_state = Some(state);
+        self.probe_last_capture_frame = self.frame_index;
+        true
+    }
+
     /// Captures the scene into the six reflection-probe cube faces.
     fn record_reflection_probe(
         &mut self,
@@ -1839,9 +2081,6 @@ impl Renderer {
         encoder: &mut CommandEncoder,
         scene: &RenderScene,
     ) {
-        let Some(mut probe) = self.reflection_probe.take() else {
-            return;
-        };
         let (position, near, far) = scene
             .camera
             .as_ref()
@@ -1853,23 +2092,54 @@ impl Renderer {
                     self.fallbacks.camera.far(),
                 )
             });
+        if !self.probe_capture_due(scene, position, near, far) {
+            return;
+        }
+        let Some(mut probe) = self.reflection_probe.take() else {
+            return;
+        };
         probe.update_cameras(position, near, far, queue);
         let sky_shader = scene
             .environment
             .as_deref()
             .map(|environment| environment.material_shader());
         let models = &scene.models;
+        let model_count = models.len() as u32;
+        let total_instances: u32 = models.iter().map(|model| model.instance_count()).sum();
+        let required_instances = total_instances.max(1).next_power_of_two();
+        let needs_cull_buffers = self.probe_cull.as_ref().is_none_or(|culls| {
+            culls.len() != 6
+                || culls[0].capacity() < required_instances
+                || culls[0].model_capacity() < model_count.max(1)
+        });
+        if needs_cull_buffers {
+            self.probe_cull = Some(
+                (0..6)
+                    .map(|_| CullResources::new(device, required_instances, model_count.max(1)))
+                    .collect(),
+            );
+        }
+        let bind_groups: Vec<BindGroup> = (0..6)
+            .map(|face| self.probe_world_bind_group(scene, face, &probe, device))
+            .collect();
+        if let Some(culls) = self.probe_cull.as_mut() {
+            for face in 0..6 {
+                let frustum = probe.frustum(face);
+                cull_probe_face(&mut culls[face], models, &frustum, position, queue);
+            }
+        }
         for face in 0..6 {
-            let bind_group = self.probe_world_bind_group(scene, face, &probe, device);
+            let bind_group = &bind_groups[face];
+            let cull = self.probe_cull.as_ref().map(|culls| &culls[face]);
             let face_view = probe.face_view(face);
-            self.render_sky_box(face_view, sky_shader, Some(&bind_group), encoder);
+            self.render_sky_box(face_view, sky_shader, Some(bind_group), encoder);
             self.clear_depth(encoder, probe.depth_view());
             self.render_models(
                 models,
                 face_view,
-                &bind_group,
+                bind_group,
                 encoder,
-                None,
+                cull,
                 probe.depth_view(),
                 ModelDraw::ForwardOpaqueAll,
                 Some(position),
@@ -1877,9 +2147,9 @@ impl Renderer {
             self.render_models(
                 models,
                 face_view,
-                &bind_group,
+                bind_group,
                 encoder,
-                None,
+                cull,
                 probe.depth_view(),
                 ModelDraw::Transparent,
                 Some(position),
@@ -1900,6 +2170,7 @@ impl Renderer {
         &self,
         scene: &RenderScene,
         camera_buffer: &wgpu::Buffer,
+        clip_plane_buffer: &wgpu::Buffer,
         device: &Device,
     ) -> BindGroup {
         let light_buffer = scene
@@ -2055,6 +2326,12 @@ impl Renderer {
                     binding: 17,
                     resource: wgpu::BindingResource::Buffer(
                         self.planar_params.as_entire_buffer_binding(),
+                    ),
+                },
+                BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::Buffer(
+                        clip_plane_buffer.as_entire_buffer_binding(),
                     ),
                 },
             ],
@@ -2365,7 +2642,9 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.scene_color_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         };
@@ -2469,6 +2748,9 @@ impl Renderer {
             self.reflection_probe =
                 Some(ReflectionProbe::new(device, queue, self.scene_color_format));
             self.probe_bind_group_cache = std::array::from_fn(|_| None);
+            self.probe_cull = None;
+            self.probe_capture_state = None;
+            self.probe_last_capture_frame = 0;
         }
 
         // Planar reflections additionally need a realized camera to mirror.
@@ -2525,20 +2807,23 @@ impl Renderer {
                 )
             });
         let has_planar_glare = has_glare && has_planar;
-        if has_planar_glare && let Some(&planar_camera_position) = planar_camera_positions.first() {
-            let planar_view_projection =
-                *self.planar_cameras[0].perspective_view_projection_matrix();
-            self.tonemap.set_planar_glare(
-                queue,
-                planar_view_projection,
-                planar_camera_position,
-                self.resolution,
-                self.resolution,
-                display_aspect,
-                camera_near,
-                camera_far,
-                &scene.glare_lights,
-            );
+        if has_planar_glare {
+            for (index, planar_camera_position) in planar_camera_positions.iter().enumerate() {
+                let planar_view_projection =
+                    *self.planar_cameras[index].perspective_view_projection_matrix();
+                self.tonemap.set_planar_glare(
+                    queue,
+                    index,
+                    planar_view_projection,
+                    *planar_camera_position,
+                    self.resolution,
+                    self.resolution,
+                    display_aspect,
+                    camera_near,
+                    camera_far,
+                    &scene.glare_lights,
+                );
+            }
         }
         if has_reflections {
             let mut params = ReflectionParams::new(
@@ -2572,6 +2857,26 @@ impl Renderer {
                     self.scene_color_format,
                     "Ignit::SceneColorComposite",
                 ),
+            )
+        });
+        let deferred_scene_color = has_reflections.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("Ignit::DeferredSceneColor"),
+                    size: wgpu::Extent3d {
+                        width: self.resolution.x.max(1),
+                        height: self.resolution.y.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.scene_color_format,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
             )
         });
         // The reflection trace needs the exact environment specular term the
@@ -2726,22 +3031,62 @@ impl Renderer {
                 (self.resolution.x / 2).max(1),
                 (self.resolution.y / 2).max(1),
             );
-            let descriptor =
-                gbuffer_texture_descriptor(resolution, SCENE_COLOR_FORMAT, "Ignit::PlanarGlare");
-            Some(self.texture_pool.acquire(device, &descriptor))
+            Some(self.texture_pool.acquire(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("Ignit::PlanarGlare"),
+                    size: wgpu::Extent3d {
+                        width: resolution.x,
+                        height: resolution.y,
+                        depth_or_array_layers: planars.len().max(1) as u32,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: SCENE_COLOR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+            ))
         } else {
             None
         };
+        let planar_glare_array_view = planar_glare_target.as_ref().map(|target| {
+            target.texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("Ignit::PlanarGlareArrayView"),
+                dimension: Some(TextureViewDimension::D2Array),
+                array_layer_count: Some(planars.len().max(1) as u32),
+                ..Default::default()
+            })
+        });
+        let planar_glare_layer_views: Vec<TextureView> = planar_glare_target
+            .as_ref()
+            .map(|target| {
+                (0..planars.len())
+                    .map(|layer| {
+                        target.texture.create_view(&wgpu::TextureViewDescriptor {
+                            label: Some("Ignit::PlanarGlareLayerView"),
+                            dimension: Some(TextureViewDimension::D2),
+                            base_array_layer: layer as u32,
+                            array_layer_count: Some(1),
+                            ..Default::default()
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         // The trace always binds both glare textures; disabled glare flags mean
         // the placeholder views are never sampled.
         let trace_glare: &TextureView = glare_target
             .as_ref()
             .map(|target| &target.view)
             .unwrap_or(&scene_color.view);
-        let trace_planar_glare: &TextureView = planar_glare_target
-            .as_ref()
-            .map(|target| &target.view)
-            .unwrap_or(&scene_color.view);
+        let trace_planar_glare_owned = planar_glare_array_view
+            .clone()
+            .unwrap_or_else(|| self.planar_fallback_view.clone());
+        let trace_planar_glare: &TextureView = &trace_planar_glare_owned;
 
         let mut volumetric_accumulated: Option<TextureView> = None;
         let mut volumetric_integrated: Option<TextureView> = None;
@@ -2879,6 +3224,17 @@ impl Renderer {
                                     ModelDraw::Transparent,
                                     planar_camera_position,
                                 );
+                                if has_planar_glare
+                                    && let Some(glare_view) = planar_glare_layer_views.get(plane)
+                                {
+                                    self.tonemap.record_planar_glare(
+                                        context.device,
+                                        context.encoder,
+                                        plane,
+                                        &planar_depth.view,
+                                        glare_view,
+                                    );
+                                }
                             }
                         }
                     }
@@ -2951,6 +3307,27 @@ impl Renderer {
                                 environment_specular.as_ref().map(|target| &target.view),
                             );
                         }
+                        if let Some(snapshot) = deferred_scene_color.as_ref() {
+                            context.encoder.copy_texture_to_texture(
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &scene_color.texture,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d::ZERO,
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &snapshot.texture,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d::ZERO,
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                wgpu::Extent3d {
+                                    width: self.resolution.x.max(1),
+                                    height: self.resolution.y.max(1),
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                        }
                         timestamps.write_until(context.encoder, 5);
                     }
                     ScenePass::Reflections => {
@@ -2992,14 +3369,17 @@ impl Renderer {
                         }
                     }
                     ScenePass::ReflectionComposite => {
-                        if let (Some(raw), Some(composite)) =
-                            (reflection_raw.as_ref(), scene_color_composite.as_ref())
-                        {
+                        if let (Some(raw), Some(composite), Some(deferred)) = (
+                            reflection_raw.as_ref(),
+                            scene_color_composite.as_ref(),
+                            deferred_scene_color.as_ref(),
+                        ) {
                             self.reflection.record_composite(
                                 context.device,
                                 context.encoder,
                                 &raw.view,
                                 &scene_color.view,
+                                &deferred.view,
                                 &composite.view,
                             );
                         }
@@ -3067,16 +3447,6 @@ impl Renderer {
                                 context.encoder,
                                 &depth.view,
                                 &glare.view,
-                            );
-                        }
-                        if let (Some(planar_glare), Some(planar_depth)) =
-                            (planar_glare_target.as_ref(), planar_depth.as_ref())
-                        {
-                            self.tonemap.record_planar_glare(
-                                context.device,
-                                context.encoder,
-                                &planar_depth.view,
-                                &planar_glare.view,
                             );
                         }
                     }
@@ -4027,6 +4397,28 @@ mod tests {
             preferred_scene_color_format(Features::RG11B10UFLOAT_RENDERABLE),
             TextureFormat::Rg11b10Ufloat
         );
+    }
+
+    #[test]
+    fn probe_capture_adapts_to_camera_and_scene_changes() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::new(
+            TextureFormat::Rgba8UnormSrgb,
+            Vector2::new(64, 64),
+            &device,
+            &queue,
+        );
+        let scene = RenderScene::default();
+        let position = Point3::new(0.0, 1.0, 2.0);
+        assert!(renderer.probe_capture_due(&scene, position, 0.1, 100.0));
+        renderer.frame_index = 1;
+        assert!(!renderer.probe_capture_due(&scene, position, 0.1, 100.0));
+        renderer.frame_index = 3;
+        assert!(!renderer.probe_capture_due(&scene, position, 0.1, 100.0));
+        renderer.frame_index = 4;
+        assert!(renderer.probe_capture_due(&scene, position, 0.1, 100.0));
+        renderer.frame_index = 5;
+        assert!(renderer.probe_capture_due(&scene, Point3::new(1.0, 1.0, 2.0), 0.1, 100.0));
     }
 
     #[test]

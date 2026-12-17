@@ -271,6 +271,11 @@ impl ReflectionProbe {
         self.cameras[face].camera_buffer()
     }
 
+    /// View frustum for one probe face after the latest camera update.
+    pub(crate) fn frustum(&self, face: usize) -> ignit_camera::Frustum {
+        self.cameras[face].frustum()
+    }
+
     /// Rewrites all six face view-projection matrices from `position`.
     pub(crate) fn update_cameras(
         &mut self,

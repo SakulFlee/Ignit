@@ -13,6 +13,7 @@ use wgpu::{
 };
 
 use crate::scene::{GlareLight, MAX_GLARE_LIGHTS};
+use ignit_ecs_bridge::MAX_PLANAR_REFLECTORS;
 
 const TONEMAP_WGSL: &str = include_str!("tonemap.wgsl");
 
@@ -66,7 +67,7 @@ const TONEMAP_PARAMS_BYTES: usize = 64;
 struct TonemapParams {
     buffer: wgpu::Buffer,
     glare_buffer: wgpu::Buffer,
-    planar_glare_buffer: wgpu::Buffer,
+    planar_glare_buffers: Vec<wgpu::Buffer>,
 }
 
 impl TonemapParams {
@@ -85,15 +86,19 @@ impl TonemapParams {
             contents: &[0u8; GLARE_PARAMS_BYTES],
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let planar_glare_buffer = device.create_buffer_init(&BufferInitDescriptor {
-            label: Some("Ignit::PlanarGlareParams"),
-            contents: &[0u8; GLARE_PARAMS_BYTES],
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let planar_glare_buffers = (0..MAX_PLANAR_REFLECTORS)
+            .map(|_| {
+                device.create_buffer_init(&BufferInitDescriptor {
+                    label: Some("Ignit::PlanarGlareParams"),
+                    contents: &[0u8; GLARE_PARAMS_BYTES],
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            })
+            .collect();
         Self {
             buffer,
             glare_buffer,
-            planar_glare_buffer,
+            planar_glare_buffers,
         }
     }
 }
@@ -712,6 +717,7 @@ impl Tonemap {
     pub fn set_planar_glare(
         &self,
         queue: &wgpu::Queue,
+        plane: usize,
         view_projection: Matrix4<f32>,
         camera_position: Point3<f32>,
         output_resolution: Vector2<u32>,
@@ -721,6 +727,9 @@ impl Tonemap {
         far: f32,
         lights: &[GlareLight],
     ) {
+        let Some(buffer) = self.params.planar_glare_buffers.get(plane) else {
+            return;
+        };
         let data = glare_params_data(
             view_projection,
             camera_position,
@@ -731,7 +740,7 @@ impl Tonemap {
             far,
             lights,
         );
-        queue.write_buffer(&self.params.planar_glare_buffer, 0, &data);
+        queue.write_buffer(buffer, 0, &data);
     }
 
     /// Build the bloom chain from `source` into `targets`.
@@ -863,13 +872,17 @@ impl Tonemap {
         &self,
         device: &Device,
         encoder: &mut wgpu::CommandEncoder,
+        plane: usize,
         depth: &TextureView,
         target: &TextureView,
     ) {
+        let Some(buffer) = self.params.planar_glare_buffers.get(plane) else {
+            return;
+        };
         self.record_glare_with(
             device,
             encoder,
-            &self.params.planar_glare_buffer,
+            buffer,
             depth,
             target,
             "RenderPass::PlanarGlare",

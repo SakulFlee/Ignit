@@ -41,15 +41,15 @@ const TRACE_NODES: &[&str] = &[
 /// Longest world-space distance a reflection ray travels.
 const MAX_DISTANCE: f32 = 30.0;
 /// How far behind a depth sample a ray still counts as a hit.
-const SURFACE_THICKNESS: f32 = 0.35;
+const SURFACE_THICKNESS: f32 = 0.45;
 /// Roughness below which reflections are applied at full strength.
 pub(crate) const ROUGHNESS_FADE_START: f32 = 0.12;
 /// Roughness at which reflections hand back to IBL.
 pub(crate) const ROUGHNESS_FADE_END: f32 = 0.45;
 /// Maximum march steps per pixel.
-const MAX_STEPS: u32 = 48;
+const MAX_STEPS: u32 = 64;
 /// Bisection steps used to refine a hit or a surface crossing.
-const REFINE_STEPS: u32 = 6;
+const REFINE_STEPS: u32 = 8;
 
 /// Uniform data shared by the trace and composite passes.
 ///
@@ -247,6 +247,7 @@ struct TraceBindGroup {
 struct CompositeBindGroup {
     raw: TextureView,
     scene_color: TextureView,
+    deferred_scene_color: TextureView,
     bind_group: BindGroup,
 }
 
@@ -288,7 +289,7 @@ impl ReflectionRenderer {
                 planar_texture_entry(6),
                 texture_entry(7, TextureSampleType::Float { filterable: false }),
                 texture_entry(8, TextureSampleType::Float { filterable: false }),
-                texture_entry(9, TextureSampleType::Float { filterable: false }),
+                planar_texture_entry(9),
                 array_texture_entry(10),
                 sampler_entry(11),
             ],
@@ -300,6 +301,7 @@ impl ReflectionRenderer {
                 texture_entry(0, TextureSampleType::Float { filterable: false }),
                 texture_entry(1, TextureSampleType::Float { filterable: false }),
                 params_entry(2),
+                texture_entry(3, TextureSampleType::Float { filterable: false }),
             ],
         });
 
@@ -530,12 +532,14 @@ impl ReflectionRenderer {
         encoder: &mut CommandEncoder,
         raw: &TextureView,
         scene_color: &TextureView,
+        deferred_scene_color: &TextureView,
         target: &TextureView,
     ) {
-        let cache_hit = self
-            .composite_cache
-            .as_ref()
-            .is_some_and(|cache| cache.raw == *raw && cache.scene_color == *scene_color);
+        let cache_hit = self.composite_cache.as_ref().is_some_and(|cache| {
+            cache.raw == *raw
+                && cache.scene_color == *scene_color
+                && cache.deferred_scene_color == *deferred_scene_color
+        });
 
         if !cache_hit {
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -554,11 +558,16 @@ impl ReflectionRenderer {
                         binding: 2,
                         resource: self.params.as_entire_binding(),
                     },
+                    BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(deferred_scene_color),
+                    },
                 ],
             });
             self.composite_cache = Some(CompositeBindGroup {
                 raw: raw.clone(),
                 scene_color: scene_color.clone(),
+                deferred_scene_color: deferred_scene_color.clone(),
                 bind_group,
             });
         }
@@ -661,5 +670,18 @@ mod tests {
         validator
             .validate(&module)
             .unwrap_or_else(|error| panic!("reflection trace WGSL failed validation: {error:?}"));
+    }
+
+    #[test]
+    fn composite_shader_parses_and_validates() {
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("reflection_composite.wgsl"))
+            .unwrap_or_else(|error| panic!("reflection composite WGSL failed to parse: {error:?}"));
+        let mut validator = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        );
+        validator.validate(&module).unwrap_or_else(|error| {
+            panic!("reflection composite WGSL failed validation: {error:?}")
+        });
     }
 }

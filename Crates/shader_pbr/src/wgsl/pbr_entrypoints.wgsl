@@ -3,6 +3,9 @@
 
 @fragment
 fn entrypoint_fragment(in: FragmentData) -> @location(0) vec4<f32> {
+    if (dot(clip_plane, vec4<f32>(in.world_position, 1.0)) < 0.0) {
+        discard;
+    }
     let pbr = pbr_data(in);
     var output = vec3(0.0);
 
