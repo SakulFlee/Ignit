@@ -17,9 +17,9 @@ use wgpu::{
     BindingType, BlendState, Buffer, BufferDescriptor, BufferUsages, Color, ColorTargetState,
     ColorWrites, CommandEncoder, Device, FragmentState, LoadOp, Operations,
     PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
-    ShaderSource, ShaderStages, StoreOp, TextureFormat, TextureSampleType, TextureView,
-    TextureViewDimension, VertexState,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, TextureFormat, TextureSampleType,
+    TextureView, TextureViewDimension, VertexState,
 };
 
 use crate::scene::PlanarReflection;
@@ -141,6 +141,28 @@ fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGroupLayou
     }
 }
 
+fn array_texture_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Sampler(SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
 fn depth_entry(binding: u32) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
         binding,
@@ -197,6 +219,7 @@ struct TraceBindGroup {
     planar: TextureView,
     glare: TextureView,
     planar_glare: TextureView,
+    probe: TextureView,
     bind_group: BindGroup,
 }
 
@@ -245,6 +268,8 @@ impl ReflectionRenderer {
                 texture_entry(7, TextureSampleType::Float { filterable: false }),
                 texture_entry(8, TextureSampleType::Float { filterable: false }),
                 texture_entry(9, TextureSampleType::Float { filterable: false }),
+                array_texture_entry(10),
+                sampler_entry(11),
             ],
         });
 
@@ -363,6 +388,8 @@ impl ReflectionRenderer {
         planar: &TextureView,
         glare: &TextureView,
         planar_glare: &TextureView,
+        probe: &TextureView,
+        probe_sampler: &Sampler,
         target: &TextureView,
     ) {
         let cache_hit = self.trace_cache.as_ref().is_some_and(|cache| {
@@ -375,6 +402,7 @@ impl ReflectionRenderer {
                 && cache.planar == *planar
                 && cache.glare == *glare
                 && cache.planar_glare == *planar_glare
+                && cache.probe == *probe
         });
 
         if !cache_hit {
@@ -422,6 +450,14 @@ impl ReflectionRenderer {
                         binding: 9,
                         resource: wgpu::BindingResource::TextureView(planar_glare),
                     },
+                    BindGroupEntry {
+                        binding: 10,
+                        resource: wgpu::BindingResource::TextureView(probe),
+                    },
+                    BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::Sampler(probe_sampler),
+                    },
                 ],
             });
             self.trace_cache = Some(TraceBindGroup {
@@ -432,6 +468,7 @@ impl ReflectionRenderer {
                 planar: planar.clone(),
                 glare: glare.clone(),
                 planar_glare: planar_glare.clone(),
+                probe: probe.clone(),
                 bind_group,
             });
         }

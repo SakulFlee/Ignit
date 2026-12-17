@@ -46,6 +46,8 @@ struct ReflectionParams {
 @group(1) @binding(7) var environment_specular_texture: texture_2d<f32>;
 @group(1) @binding(8) var glare_texture: texture_2d<f32>;
 @group(1) @binding(9) var planar_glare_texture: texture_2d<f32>;
+@group(1) @binding(10) var reflection_probe_texture: texture_2d_array<f32>;
+@group(1) @binding(11) var reflection_probe_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -179,6 +181,78 @@ fn sample_glare_texture(uv: vec2<f32>) -> vec3<f32> {
         mix(c01, c11, fraction.x),
         fraction.y,
     );
+}
+
+/// Samples the six-layer scene reflection probe using the same proper face
+/// orientations its cameras were rendered with.
+///
+/// Mip selection uses explicit derivatives derived from the continuous world
+/// reflection direction rather than the piecewise face UVs, so face seams do
+/// not produce huge implicit derivatives or blur spikes.
+fn sample_reflection_probe(direction: vec3<f32>) -> vec3<f32> {
+    let d = normalize(direction);
+    let ad = abs(d);
+    var layer = 0;
+    var face_forward = vec3<f32>(0.0, 0.0, 1.0);
+    var face_right = vec3<f32>(-1.0, 0.0, 0.0);
+    var face_up = vec3<f32>(0.0, 1.0, 0.0);
+    if (ad.x >= ad.y && ad.x >= ad.z) {
+        if (d.x >= 0.0) {
+            layer = 0;
+            face_forward = vec3<f32>(1.0, 0.0, 0.0);
+            face_right = vec3<f32>(0.0, 0.0, 1.0);
+            face_up = vec3<f32>(0.0, 1.0, 0.0);
+        } else {
+            layer = 1;
+            face_forward = vec3<f32>(-1.0, 0.0, 0.0);
+            face_right = vec3<f32>(0.0, 0.0, -1.0);
+            face_up = vec3<f32>(0.0, 1.0, 0.0);
+        }
+    } else if (ad.y >= ad.z) {
+        if (d.y >= 0.0) {
+            layer = 2;
+            face_forward = vec3<f32>(0.0, 1.0, 0.0);
+            face_right = vec3<f32>(1.0, 0.0, 0.0);
+            face_up = vec3<f32>(0.0, 0.0, 1.0);
+        } else {
+            layer = 3;
+            face_forward = vec3<f32>(0.0, -1.0, 0.0);
+            face_right = vec3<f32>(-1.0, 0.0, 0.0);
+            face_up = vec3<f32>(0.0, 0.0, 1.0);
+        }
+    } else if (d.z < 0.0) {
+        layer = 5;
+        face_forward = vec3<f32>(0.0, 0.0, -1.0);
+        face_right = vec3<f32>(1.0, 0.0, 0.0);
+        face_up = vec3<f32>(0.0, 1.0, 0.0);
+    }
+
+    let depth = max(dot(d, face_forward), 1.0e-6);
+    let projected = vec2<f32>(dot(d, face_right), dot(d, face_up));
+    let ndc = projected / depth;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+
+    let dd_dx = dpdx(direction);
+    let dd_dy = dpdy(direction);
+    let projected_dx = vec2<f32>(dot(dd_dx, face_right), dot(dd_dx, face_up));
+    let projected_dy = vec2<f32>(dot(dd_dy, face_right), dot(dd_dy, face_up));
+    let depth_dx = dot(dd_dx, face_forward);
+    let depth_dy = dot(dd_dy, face_forward);
+    let ndc_dx = (projected_dx * depth - projected * depth_dx) / (depth * depth);
+    let ndc_dy = (projected_dy * depth - projected * depth_dy) / (depth * depth);
+    let uv_dx = vec2<f32>(ndc_dx.x * 0.5, -ndc_dx.y * 0.5);
+    let uv_dy = vec2<f32>(ndc_dy.x * 0.5, -ndc_dy.y * 0.5);
+    let face_size = f32(textureDimensions(reflection_probe_texture).x);
+    let footprint = max(length(uv_dx), length(uv_dy)) * face_size;
+    let max_level = f32(textureNumLevels(reflection_probe_texture) - 1u);
+    let level = clamp(log2(max(footprint, 1.0)), 0.0, max_level);
+    return textureSampleLevel(
+        reflection_probe_texture,
+        reflection_probe_sampler,
+        uv,
+        i32(layer),
+        level,
+    ).rgb;
 }
 
 fn world_position_from(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
@@ -327,12 +401,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 let reflected_specular = calculate_specular_ibl(pbr);
                 // Deferred lighting already removed `planar_weight` of the IBL
                 // specular from the scene color, so add the planar radiance
-                // directly. Subtracting the stored IBL term here would leave a
-                // residual around bright IBL lights (the moon and stars)
-                // because the scene color and the stored term are quantized
-                // separately.
+                // directly. The planar target is already fully lit scene
+                // radiance, so do not apply AMBIENT_INTENSITY a second time
+                // (that scale belongs only to the environment IBL term).
                 let planar_delta = reflected_specular * pbr.occlusion
-                    * AMBIENT_INTENSITY * planar_weight;
+                    * planar_weight;
                 return vec4<f32>(planar_delta, planar_weight);
             }
             return vec4<f32>(0.0);
@@ -422,8 +495,32 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         hit.ray_depth = params.far;
         sky_hit = true;
     }
+    let roughness_fade = 1.0 - smoothstep(
+        params.roughness_fade_start,
+        params.roughness_fade_end,
+        pbr.roughness,
+    );
     if (!hit.hit) {
-        return vec4<f32>(0.0);
+        // The ray left the screen or pointed behind the camera. Sample the
+        // scene reflection probe so off-screen rooms, transparency, and
+        // reflected objects replace the sky-only environment fallback.
+        let weight = clamp(roughness_fade * params.intensity, 0.0, 1.0);
+        if (weight <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+        pbr.ibl_specular = sample_reflection_probe(reflection_direction);
+        let reflected_specular = calculate_specular_ibl(pbr);
+        // The probe is already lit scene radiance; environment_specular is the
+        // ambient-scaled sky term it replaces.
+        var delta = (
+            reflected_specular * pbr.occlusion
+                - environment_specular
+        ) * weight;
+        let own_color = load_scene_color(pixel).rgb;
+        delta = max(delta, -own_color);
+        // Keep the debug coverage channel SSR-only; the probe fallback does not
+        // count as a screen-space hit.
+        return vec4<f32>(delta, 0.0);
     }
 
     var hit_uv = hit.uv;
@@ -456,11 +553,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         1.0,
         sky_hit,
     );
-    let roughness_fade = 1.0 - smoothstep(
-        params.roughness_fade_start,
-        params.roughness_fade_end,
-        pbr.roughness,
-    );
     // No screen-fixed border mask: the coverage ends at the real hit boundary.
     // The screen edge itself is the only boundary the trace cannot cross.
     let weight = clamp(distance_fade * roughness_fade * params.intensity, 0.0, 1.0);
@@ -475,8 +567,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         pbr.ibl_specular = pbr.ibl_specular + sample_glare(hit_uv);
     }
     let reflected_specular = calculate_specular_ibl(pbr);
+    // Scene color is already fully lit, so the replacement radiance is not
+    // scaled by AMBIENT_INTENSITY again; only the stored environment term is.
     var delta = (
-        reflected_specular * pbr.occlusion * AMBIENT_INTENSITY
+        reflected_specular * pbr.occlusion
             - environment_specular
     ) * weight;
 
