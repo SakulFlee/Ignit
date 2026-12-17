@@ -254,15 +254,40 @@ fn add_scene_passes(
     }
 
     // Reflections need the deferred G-buffer, so they only run on the deferred
-    // path. The composite writes a separate HDR target that the remaining
-    // passes consume, which keeps scene color readable while it is sampled and
-    // avoids relying on signed blending into an unsigned HDR format.
+    // path. Forward opaque and transparent geometry draw into scene color first
+    // so reflection rays sample them; the composite then writes a separate HDR
+    // target that post passes consume, keeping scene color readable while it is
+    // sampled and avoiding signed blending into an unsigned HDR format.
     let has_reflections = has_reflections && has_deferred;
     let color_resource = if has_reflections {
         RES_SCENE_COLOR_COMPOSITE
     } else {
         RES_SCENE_COLOR
     };
+
+    if has_forward_opaque {
+        graph.add_pass(
+            ScenePass::Models,
+            "models",
+            &[RES_DEPTH, RES_SHADOW_MAPS, RES_ENVIRONMENT, RES_WORLD],
+            &[RES_SCENE_COLOR, RES_DEPTH],
+        );
+    }
+
+    if has_transparent {
+        graph.add_pass(
+            ScenePass::Transparent,
+            "transparent",
+            &[
+                RES_SCENE_COLOR,
+                RES_DEPTH,
+                RES_SHADOW_MAPS,
+                RES_ENVIRONMENT,
+                RES_WORLD,
+            ],
+            &[RES_SCENE_COLOR],
+        );
+    }
 
     if has_reflections {
         let mut reflection_inputs = vec![
@@ -286,30 +311,6 @@ fn add_scene_passes(
             "reflection-composite",
             &[RES_REFLECTION_RAW, RES_SCENE_COLOR, RES_DEPTH],
             &[RES_SCENE_COLOR_COMPOSITE],
-        );
-    }
-
-    if has_forward_opaque {
-        graph.add_pass(
-            ScenePass::Models,
-            "models",
-            &[RES_DEPTH, RES_SHADOW_MAPS, RES_ENVIRONMENT, RES_WORLD],
-            &[color_resource, RES_DEPTH],
-        );
-    }
-
-    if has_transparent {
-        graph.add_pass(
-            ScenePass::Transparent,
-            "transparent",
-            &[
-                color_resource,
-                RES_DEPTH,
-                RES_SHADOW_MAPS,
-                RES_ENVIRONMENT,
-                RES_WORLD,
-            ],
-            &[color_resource],
         );
     }
 
@@ -2287,8 +2288,8 @@ impl Renderer {
         }
 
         // Screen-space reflections need the deferred G-buffer. They run after
-        // deferred lighting and before forward opaque geometry so a later draw
-        // can still cover a reflection.
+        // deferred lighting and after forward/transparent draws so their rays
+        // sample the complete scene color.
         let has_reflections =
             has_deferred && self.reflections_enabled && self.reflection_intensity > 0.0;
         if !has_reflections {
@@ -2600,6 +2601,16 @@ impl Renderer {
                                 ModelDraw::ForwardOpaqueAll,
                                 planar_camera_position,
                             );
+                            self.render_models(
+                                &scene.models,
+                                &target.view,
+                                &planar_bind_group,
+                                context.encoder,
+                                None,
+                                &planar_depth.view,
+                                ModelDraw::Transparent,
+                                planar_camera_position,
+                            );
                         }
                     }
                     ScenePass::Sky => {
@@ -2666,6 +2677,8 @@ impl Renderer {
                         timestamps.write_until(context.encoder, 5);
                     }
                     ScenePass::Reflections => {
+                        // Close the transparent slot when that pass was skipped.
+                        timestamps.write_until(context.encoder, 7);
                         if let (
                             Some(bind_group),
                             Some(gbuffer),
@@ -2702,15 +2715,14 @@ impl Renderer {
                                 &composite.view,
                             );
                         }
-                        timestamps.write_until(context.encoder, 6);
+                        timestamps.write_until(context.encoder, 8);
                     }
                     ScenePass::ClearDepth => {
                         self.clear_depth(context.encoder, &depth.view);
                     }
                     ScenePass::Models => {
-                        // Forward-only and otherwise skipped passes close their
-                        // slots here so the model stage starts on time.
-                        timestamps.write_until(context.encoder, 6);
+                        // Close skipped deferred slots before forward models.
+                        timestamps.write_until(context.encoder, 5);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             let draw = if has_deferred {
                                 ModelDraw::ForwardOpaque
@@ -2719,7 +2731,7 @@ impl Renderer {
                             };
                             self.render_models(
                                 &scene.models,
-                                color_view,
+                                &scene_color.view,
                                 bind_group,
                                 context.encoder,
                                 cull,
@@ -2728,16 +2740,16 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        timestamps.write_until(context.encoder, 7);
+                        timestamps.write_until(context.encoder, 6);
                     }
                     ScenePass::Transparent => {
                         // Close the forward-model section if that pass was
                         // skipped, so transparency is not attributed to it.
-                        timestamps.write_until(context.encoder, 7);
+                        timestamps.write_until(context.encoder, 6);
                         if let Some(bind_group) = world_bind_group.as_ref() {
                             self.render_models(
                                 &scene.models,
-                                color_view,
+                                &scene_color.view,
                                 bind_group,
                                 context.encoder,
                                 cull,
@@ -2746,7 +2758,7 @@ impl Renderer {
                                 camera_position,
                             );
                         }
-                        timestamps.write_until(context.encoder, 8);
+                        timestamps.write_until(context.encoder, 7);
                     }
                     ScenePass::Bloom => {
                         if let Some(targets) = bloom_targets.as_ref() {
@@ -3989,7 +4001,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_graph_runs_reflections_after_deferred_before_forward() {
+    fn scene_graph_runs_reflections_after_transparent_before_post() {
         assert_eq!(
             graph_order_with_reflections(
                 AntiAliasing::Off,
@@ -4008,10 +4020,10 @@ mod tests {
                 "gbuffer",
                 "light-culling",
                 "deferred-lighting",
-                "reflections",
-                "reflection-composite",
                 "models",
                 "transparent",
+                "reflections",
+                "reflection-composite",
                 "tonemap"
             ]
         );
