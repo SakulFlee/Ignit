@@ -68,8 +68,12 @@ pub(crate) struct ReflectionParams {
     pub intensity: f32,
     pub max_steps: u32,
     pub refine_steps: u32,
-    pub _pad0: u32,
-    pub _pad1: u32,
+    /// Non-zero when the trace should add the screen-space light-glare target
+    /// to reflected geometry hits.
+    pub glare_enabled: u32,
+    /// Non-zero when the trace should add the mirrored glare target to planar
+    /// reflection samples.
+    pub planar_glare_enabled: u32,
     /// `xyz` is a point on the planar reflector, `w` is `1` when planar
     /// reflections are enabled for this frame.
     pub planar_plane: [f32; 4],
@@ -102,8 +106,8 @@ impl ReflectionParams {
             intensity: intensity.max(0.0),
             max_steps: MAX_STEPS,
             refine_steps: REFINE_STEPS,
-            _pad0: 0,
-            _pad1: 0,
+            glare_enabled: 0,
+            planar_glare_enabled: 0,
             planar_plane: planar.map_or([0.0; 4], |planar| {
                 [
                     planar.plane_point.x,
@@ -191,6 +195,8 @@ struct TraceBindGroup {
     gbuffer: [TextureView; 3],
     environment_specular: TextureView,
     planar: TextureView,
+    glare: TextureView,
+    planar_glare: TextureView,
     bind_group: BindGroup,
 }
 
@@ -237,6 +243,8 @@ impl ReflectionRenderer {
                 params_entry(5),
                 texture_entry(6, TextureSampleType::Float { filterable: false }),
                 texture_entry(7, TextureSampleType::Float { filterable: false }),
+                texture_entry(8, TextureSampleType::Float { filterable: false }),
+                texture_entry(9, TextureSampleType::Float { filterable: false }),
             ],
         });
 
@@ -353,6 +361,8 @@ impl ReflectionRenderer {
         gbuffer: [&TextureView; 3],
         environment_specular: &TextureView,
         planar: &TextureView,
+        glare: &TextureView,
+        planar_glare: &TextureView,
         target: &TextureView,
     ) {
         let cache_hit = self.trace_cache.as_ref().is_some_and(|cache| {
@@ -363,6 +373,8 @@ impl ReflectionRenderer {
                 && cache.gbuffer[2] == *gbuffer[2]
                 && cache.environment_specular == *environment_specular
                 && cache.planar == *planar
+                && cache.glare == *glare
+                && cache.planar_glare == *planar_glare
         });
 
         if !cache_hit {
@@ -402,6 +414,14 @@ impl ReflectionRenderer {
                         binding: 7,
                         resource: wgpu::BindingResource::TextureView(environment_specular),
                     },
+                    BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(glare),
+                    },
+                    BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::TextureView(planar_glare),
+                    },
                 ],
             });
             self.trace_cache = Some(TraceBindGroup {
@@ -410,6 +430,8 @@ impl ReflectionRenderer {
                 gbuffer: [gbuffer[0].clone(), gbuffer[1].clone(), gbuffer[2].clone()],
                 environment_specular: environment_specular.clone(),
                 planar: planar.clone(),
+                glare: glare.clone(),
+                planar_glare: planar_glare.clone(),
                 bind_group,
             });
         }
@@ -531,7 +553,8 @@ mod tests {
         assert_eq!(offset_of!(ReflectionParams, thickness), 32);
         assert_eq!(offset_of!(ReflectionParams, intensity), 44);
         assert_eq!(offset_of!(ReflectionParams, max_steps), 48);
-        assert_eq!(offset_of!(ReflectionParams, _pad1), 60);
+        assert_eq!(offset_of!(ReflectionParams, glare_enabled), 56);
+        assert_eq!(offset_of!(ReflectionParams, planar_glare_enabled), 60);
         assert_eq!(offset_of!(ReflectionParams, planar_plane), 64);
         assert_eq!(offset_of!(ReflectionParams, planar_normal), 80);
     }

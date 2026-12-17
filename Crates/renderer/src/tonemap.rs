@@ -66,6 +66,7 @@ const TONEMAP_PARAMS_BYTES: usize = 64;
 struct TonemapParams {
     buffer: wgpu::Buffer,
     glare_buffer: wgpu::Buffer,
+    planar_glare_buffer: wgpu::Buffer,
 }
 
 impl TonemapParams {
@@ -84,9 +85,15 @@ impl TonemapParams {
             contents: &[0u8; GLARE_PARAMS_BYTES],
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let planar_glare_buffer = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("Ignit::PlanarGlareParams"),
+            contents: &[0u8; GLARE_PARAMS_BYTES],
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         Self {
             buffer,
             glare_buffer,
+            planar_glare_buffer,
         }
     }
 }
@@ -117,6 +124,73 @@ fn tonemap_params_data(
 
 fn write_f32(data: &mut [u8], offset: usize, value: f32) {
     data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn glare_params_data(
+    view_projection: Matrix4<f32>,
+    camera_position: Point3<f32>,
+    output_resolution: Vector2<u32>,
+    depth_resolution: Vector2<u32>,
+    display_aspect: f32,
+    near: f32,
+    far: f32,
+    lights: &[GlareLight],
+) -> [u8; GLARE_PARAMS_BYTES] {
+    let mut data = [0u8; GLARE_PARAMS_BYTES];
+
+    for (column, vector) in [
+        view_projection.x,
+        view_projection.y,
+        view_projection.z,
+        view_projection.w,
+    ]
+    .iter()
+    .enumerate()
+    {
+        for (row, value) in [vector.x, vector.y, vector.z, vector.w].iter().enumerate() {
+            write_f32(&mut data, (column * 4 + row) * 4, *value);
+        }
+    }
+
+    write_f32(&mut data, 64, camera_position.x);
+    write_f32(&mut data, 68, camera_position.y);
+    write_f32(&mut data, 72, camera_position.z);
+
+    let selected = rank_glare_lights(lights, &view_projection, &camera_position);
+
+    write_f32(&mut data, 80, output_resolution.x as f32);
+    write_f32(&mut data, 84, output_resolution.y as f32);
+    write_f32(&mut data, 88, selected.len() as f32);
+    write_f32(&mut data, 92, GLARE_RADIUS);
+    write_f32(&mut data, 96, near);
+    write_f32(&mut data, 100, far);
+    write_f32(&mut data, 104, display_aspect.max(1.0e-4));
+    write_f32(&mut data, 112, depth_resolution.x.max(1) as f32);
+    write_f32(&mut data, 116, depth_resolution.y.max(1) as f32);
+
+    for (index, light) in selected.iter().enumerate() {
+        let offset = 128 + index * 64;
+        write_f32(&mut data, offset, light.position.x);
+        write_f32(&mut data, offset + 4, light.position.y);
+        write_f32(&mut data, offset + 8, light.position.z);
+        write_f32(&mut data, offset + 16, light.color.x);
+        write_f32(&mut data, offset + 20, light.color.y);
+        write_f32(&mut data, offset + 24, light.color.z);
+        write_f32(&mut data, offset + 28, light.intensity);
+        write_f32(&mut data, offset + 32, light.direction.x);
+        write_f32(&mut data, offset + 36, light.direction.y);
+        write_f32(&mut data, offset + 40, light.direction.z);
+        write_f32(
+            &mut data,
+            offset + 44,
+            if light.is_spot { 1.0 } else { 0.0 },
+        );
+        write_f32(&mut data, offset + 48, light.outer_cone_angle);
+        write_f32(&mut data, offset + 52, light.seed);
+    }
+
+    data
 }
 
 struct TonemapBindGroupCache {
@@ -617,60 +691,47 @@ impl Tonemap {
         far: f32,
         lights: &[GlareLight],
     ) {
-        let mut data = [0u8; GLARE_PARAMS_BYTES];
-
-        for (column, vector) in [
-            view_projection.x,
-            view_projection.y,
-            view_projection.z,
-            view_projection.w,
-        ]
-        .iter()
-        .enumerate()
-        {
-            for (row, value) in [vector.x, vector.y, vector.z, vector.w].iter().enumerate() {
-                write_f32(&mut data, (column * 4 + row) * 4, *value);
-            }
-        }
-
-        write_f32(&mut data, 64, camera_position.x);
-        write_f32(&mut data, 68, camera_position.y);
-        write_f32(&mut data, 72, camera_position.z);
-
-        let selected = rank_glare_lights(lights, &view_projection, &camera_position);
-
-        write_f32(&mut data, 80, output_resolution.x as f32);
-        write_f32(&mut data, 84, output_resolution.y as f32);
-        write_f32(&mut data, 88, selected.len() as f32);
-        write_f32(&mut data, 92, GLARE_RADIUS);
-        write_f32(&mut data, 96, near);
-        write_f32(&mut data, 100, far);
-        write_f32(&mut data, 104, display_aspect.max(1.0e-4));
-        write_f32(&mut data, 112, depth_resolution.x.max(1) as f32);
-        write_f32(&mut data, 116, depth_resolution.y.max(1) as f32);
-
-        for (index, light) in selected.iter().enumerate() {
-            let offset = 128 + index * 64;
-            write_f32(&mut data, offset, light.position.x);
-            write_f32(&mut data, offset + 4, light.position.y);
-            write_f32(&mut data, offset + 8, light.position.z);
-            write_f32(&mut data, offset + 16, light.color.x);
-            write_f32(&mut data, offset + 20, light.color.y);
-            write_f32(&mut data, offset + 24, light.color.z);
-            write_f32(&mut data, offset + 28, light.intensity);
-            write_f32(&mut data, offset + 32, light.direction.x);
-            write_f32(&mut data, offset + 36, light.direction.y);
-            write_f32(&mut data, offset + 40, light.direction.z);
-            write_f32(
-                &mut data,
-                offset + 44,
-                if light.is_spot { 1.0 } else { 0.0 },
-            );
-            write_f32(&mut data, offset + 48, light.outer_cone_angle);
-            write_f32(&mut data, offset + 52, light.seed);
-        }
-
+        let data = glare_params_data(
+            view_projection,
+            camera_position,
+            output_resolution,
+            depth_resolution,
+            display_aspect,
+            near,
+            far,
+            lights,
+        );
         queue.write_buffer(&self.params.glare_buffer, 0, &data);
+    }
+
+    /// Update the mirrored-camera and light data for planar reflection glare.
+    ///
+    /// The planar pass renders a horizontally flipped image with the mirrored
+    /// view-projection; the trace undoes both flips when it samples the target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_planar_glare(
+        &self,
+        queue: &wgpu::Queue,
+        view_projection: Matrix4<f32>,
+        camera_position: Point3<f32>,
+        output_resolution: Vector2<u32>,
+        depth_resolution: Vector2<u32>,
+        display_aspect: f32,
+        near: f32,
+        far: f32,
+        lights: &[GlareLight],
+    ) {
+        let data = glare_params_data(
+            view_projection,
+            camera_position,
+            output_resolution,
+            depth_resolution,
+            display_aspect,
+            near,
+            far,
+            lights,
+        );
+        queue.write_buffer(&self.params.planar_glare_buffer, 0, &data);
     }
 
     /// Build the bloom chain from `source` into `targets`.
@@ -786,6 +847,44 @@ impl Tonemap {
         depth: &TextureView,
         target: &TextureView,
     ) {
+        self.record_glare_with(
+            device,
+            encoder,
+            &self.params.glare_buffer,
+            depth,
+            target,
+            "RenderPass::Glare",
+        );
+    }
+
+    /// Render the glare seen from the mirrored planar camera into a
+    /// half-resolution target that the reflection trace samples.
+    pub fn record_planar_glare(
+        &self,
+        device: &Device,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: &TextureView,
+        target: &TextureView,
+    ) {
+        self.record_glare_with(
+            device,
+            encoder,
+            &self.params.planar_glare_buffer,
+            depth,
+            target,
+            "RenderPass::PlanarGlare",
+        );
+    }
+
+    fn record_glare_with(
+        &self,
+        device: &Device,
+        encoder: &mut wgpu::CommandEncoder,
+        glare_params: &wgpu::Buffer,
+        depth: &TextureView,
+        target: &TextureView,
+        label: &'static str,
+    ) {
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Ignit::GlareBindGroup"),
             layout: &self.glare_layout,
@@ -799,7 +898,7 @@ impl Tonemap {
                 BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Buffer(
-                        self.params.glare_buffer.as_entire_buffer_binding(),
+                        glare_params.as_entire_buffer_binding(),
                     ),
                 },
                 BindGroupEntry {
@@ -809,7 +908,7 @@ impl Tonemap {
             ],
         });
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("RenderPass::Glare"),
+            label: Some(label),
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: target,
                 resolve_target: None,
@@ -1008,6 +1107,56 @@ mod tests {
         validator
             .validate(&module)
             .unwrap_or_else(|error| panic!("tonemap WGSL failed validation: {error:?}"));
+    }
+
+    #[test]
+    fn glare_params_pack_camera_viewport_and_lights() {
+        let light = GlareLight {
+            position: Vector3::new(0.0, 0.0, 0.5),
+            color: Vector3::new(0.25, 0.5, 0.75),
+            intensity: 12.0,
+            direction: Vector3::new(0.0, 0.0, 0.0),
+            is_spot: false,
+            outer_cone_angle: 0.0,
+            seed: 3.0,
+        };
+        let data = glare_params_data(
+            Matrix4::from_scale(1.0),
+            Point3::new(1.0, 2.0, 3.0),
+            Vector2::new(1280, 720),
+            Vector2::new(640, 360),
+            16.0 / 9.0,
+            0.1,
+            100.0,
+            &[light],
+        );
+
+        assert_eq!(f32::from_le_bytes(data[64..68].try_into().unwrap()), 1.0);
+        assert_eq!(f32::from_le_bytes(data[68..72].try_into().unwrap()), 2.0);
+        assert_eq!(f32::from_le_bytes(data[72..76].try_into().unwrap()), 3.0);
+        assert_eq!(f32::from_le_bytes(data[80..84].try_into().unwrap()), 1280.0);
+        assert_eq!(f32::from_le_bytes(data[84..88].try_into().unwrap()), 720.0);
+        assert_eq!(f32::from_le_bytes(data[88..92].try_into().unwrap()), 1.0);
+        assert_eq!(f32::from_le_bytes(data[96..100].try_into().unwrap()), 0.1);
+        assert_eq!(
+            f32::from_le_bytes(data[100..104].try_into().unwrap()),
+            100.0
+        );
+        assert_eq!(
+            f32::from_le_bytes(data[112..116].try_into().unwrap()),
+            640.0
+        );
+        assert_eq!(
+            f32::from_le_bytes(data[116..120].try_into().unwrap()),
+            360.0
+        );
+        assert_eq!(f32::from_le_bytes(data[128..132].try_into().unwrap()), 0.0);
+        assert_eq!(f32::from_le_bytes(data[132..136].try_into().unwrap()), 0.0);
+        assert_eq!(f32::from_le_bytes(data[136..140].try_into().unwrap()), 0.5);
+        assert_eq!(f32::from_le_bytes(data[144..148].try_into().unwrap()), 0.25);
+        assert_eq!(f32::from_le_bytes(data[148..152].try_into().unwrap()), 0.5);
+        assert_eq!(f32::from_le_bytes(data[152..156].try_into().unwrap()), 0.75);
+        assert_eq!(f32::from_le_bytes(data[156..160].try_into().unwrap()), 12.0);
     }
 
     #[test]

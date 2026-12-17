@@ -14,17 +14,19 @@
 //! 6. `Gbuffer` — deferred opaque material targets.
 //! 7. `LightCulling` — tiled light grid for deferred shading.
 //! 8. `DeferredLighting` — fullscreen deferred PBR lighting.
-//! 9. `Models` / `Transparent` — forward opaque and sorted transparent draws.
-//! 10. `Reflections` / `ReflectionComposite` — optional screen-space
+//! 9. `ClearDepth` — forward depth reset when deferred is disabled.
+//! 10. `Models` / `Transparent` — forward opaque and sorted transparent draws.
+//! 11. `Glare` — optional positional-light glare, rendered before reflections
+//!     so reflection rays can sample the glow.
+//! 12. `Reflections` / `ReflectionComposite` — optional screen-space
 //!     reflections, traced after transparency so reflected rays sample both
 //!     opaque and blended geometry.
-//! 11. `ClearDepth` — forward depth reset when deferred is disabled.
-//! 12. `Bloom` / `Glare` — HDR bloom and positional-light glare.
-//! 13. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
-//! 14. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
-//! 15. Anti-aliasing — `Taa` (HDR resolve via jittered camera), or `Fxaa` /
+//! 13. `Bloom` — HDR bloom chain.
+//! 14. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
+//! 15. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
+//! 16. Anti-aliasing — `Taa` (HDR resolve via jittered camera), or `Fxaa` /
 //!     `Smaa` on the LDR output.
-//! 16. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
+//! 17. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
 //!     debug stage, recorded last when enabled via [`DebugView`] and
 //!     [`DebugChannels`].
 //!
