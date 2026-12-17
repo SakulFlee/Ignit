@@ -2,10 +2,10 @@ use std::ffi::OsString;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
-use ignit::app::input::{InputAxis, InputButton};
+use ignit::app::input::{GamepadButton, InputAxis, InputButton};
 use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
-    sys_camera_controller, sys_ortho_dolly,
+    sys_camera_controller, sys_ortho_dolly, touch_controls,
 };
 use ignit::audio::{
     AudioBusId, AudioEvent, AudioPlayRequest, AudioSource, AudioZone, AudioZoneAcoustics,
@@ -595,6 +595,299 @@ mod tests {
         assert!((open - player).magnitude() > (blocked - player).magnitude() + 1.0);
     }
 
+    fn controller_world(input: ignit::app::input::InputState) -> (World, Entity, Entity) {
+        let mut world = World::new();
+        let camera =
+            world.spawn_bundle((Position(Point3::new(0.0, 7.0, 0.0)), Rotation::identity()));
+        let player = world.spawn_bundle((
+            Position(Point3::new(PLAYER_SPAWN_X, PLAYER_CENTER_Y, PLAYER_SPAWN_Z)),
+            Rotation::identity(),
+        ));
+        world.insert_resource(ActiveCamera(camera));
+        world.insert_resource(DeltaTime(1.0 / 60.0));
+        world.insert_resource(CursorGrabState(false));
+        world.insert_resource(InputCapture::default());
+        world.insert_resource(InputSnapshot(input));
+        (world, camera, player)
+    }
+
+    fn step_controller(world: &mut World, controller: &mut AioPlayerController) {
+        let mut commands = Commands::new();
+        controller.run(world, &mut commands);
+        commands.flush(world).expect("controller commands");
+    }
+
+    fn camera_rotation(world: &World, camera: Entity) -> Rotation {
+        *world
+            .get_component_store::<Rotation>()
+            .expect("rotation store")
+            .get_component(camera.index)
+            .expect("camera rotation")
+    }
+
+    #[test]
+    fn aio_controller_gamepad_right_stick_rotates_camera() {
+        use ignit::app::input::{InputEvent, InputState};
+
+        let mut input = InputState::new();
+        input.handle_event(InputEvent::GamepadAxis {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadRightStick,
+            delta: Vector2::new(1.0, 0.0),
+        });
+        let (mut world, camera, player) = controller_world(input);
+        let mut controller = AioPlayerController::new(
+            player,
+            camera,
+            AioCameraMode::ThirdPerson,
+            Rotation::identity(),
+        );
+
+        step_controller(&mut world, &mut controller);
+
+        let rotation = camera_rotation(&world, camera);
+        assert!(
+            (rotation.0 * Vector3::unit_x() - Vector3::unit_x()).magnitude() > 1.0e-3,
+            "right stick did not rotate the camera"
+        );
+    }
+
+    #[test]
+    fn aio_controller_touch_look_rotates_camera() {
+        use ignit::app::input::{InputEvent, InputState};
+        use ignit::winit::dpi::{PhysicalPosition, PhysicalSize};
+        use ignit::winit::event::{DeviceId, Force, TouchPhase};
+
+        let mut input = InputState::new();
+        input.surface_resize(PhysicalSize::new(1000, 800));
+        input.handle_event(InputEvent::Touch {
+            device_id: DeviceId::dummy(),
+            phase: TouchPhase::Started,
+            location: PhysicalPosition::new(700.0, 400.0),
+            id: 2,
+            force: Some(Force::Normalized(1.0)),
+        });
+        input.handle_event(InputEvent::Touch {
+            device_id: DeviceId::dummy(),
+            phase: TouchPhase::Moved,
+            location: PhysicalPosition::new(750.0, 430.0),
+            id: 2,
+            force: Some(Force::Normalized(1.0)),
+        });
+        let (mut world, camera, player) = controller_world(input);
+        let mut controller = AioPlayerController::new(
+            player,
+            camera,
+            AioCameraMode::ThirdPerson,
+            Rotation::identity(),
+        );
+
+        step_controller(&mut world, &mut controller);
+
+        let (forward, _, _) = camera_rotation(&world, camera).forward_right_up();
+        assert!(
+            (forward - Vector3::unit_x()).magnitude() > 1.0e-3,
+            "touch look drag did not rotate the camera"
+        );
+    }
+
+    #[test]
+    fn aio_controller_gamepad_left_stick_moves_player() {
+        use ignit::app::input::{GamepadAxisComponent, InputEvent, InputState};
+
+        let mut input = InputState::new();
+        input.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadLeftStick,
+            component: GamepadAxisComponent::Y,
+            value: 1.0,
+        });
+        let (mut world, camera, player) = controller_world(input);
+        let mut controller = AioPlayerController::new(
+            player,
+            camera,
+            AioCameraMode::ThirdPerson,
+            Rotation::identity(),
+        );
+
+        step_controller(&mut world, &mut controller);
+
+        let controller = world
+            .get_component_store::<CharacterController3D>()
+            .expect("character controller store")
+            .get_component(player.index)
+            .expect("player controller")
+            .desired_velocity;
+        assert!(
+            controller.magnitude() > 1.0e-3,
+            "left stick did not move the player: {controller:?}"
+        );
+    }
+
+    #[test]
+    fn aio_controller_gamepad_left_stick_moves_player_in_physics() {
+        use ignit::app::input::{GamepadAxisComponent, InputEvent, InputState};
+
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld3D::new());
+        world.insert_resource(DeltaTime(1.0 / 60.0));
+        world.insert_resource(CursorGrabState(false));
+        world.insert_resource(InputCapture::default());
+        spawn_scene_colliders(&mut world, &scene);
+        let player = spawn_player(&mut world, &scene);
+        let camera =
+            world.spawn_bundle((Position(Point3::new(0.0, 7.0, 0.0)), Rotation::identity()));
+        world.insert_resource(ActiveCamera(camera));
+
+        let mut input = InputState::new();
+        input.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadLeftStick,
+            component: GamepadAxisComponent::Y,
+            value: 1.0,
+        });
+        world.insert_resource(InputSnapshot(input));
+
+        let start = world
+            .get_component_store::<Position>()
+            .expect("position store")
+            .get_component(player.index)
+            .expect("player position")
+            .0;
+
+        let mut physics = PhysicsSystem3D::new();
+        let mut controller = AioPlayerController::new(
+            player,
+            camera,
+            AioCameraMode::ThirdPerson,
+            Rotation::identity(),
+        );
+        for _ in 0..30 {
+            let mut commands = Commands::new();
+            physics.run(&world, &mut commands);
+            commands.flush(&mut world).expect("physics flush");
+            let snapshot = world
+                .get_resource_mut::<InputSnapshot>()
+                .unwrap()
+                .0
+                .take_snapshot();
+            world.insert_resource(InputSnapshot(snapshot));
+            let mut commands = Commands::new();
+            controller.run(&world, &mut commands);
+            commands.flush(&mut world).expect("controller flush");
+        }
+
+        let end = world
+            .get_component_store::<Position>()
+            .expect("position store")
+            .get_component(player.index)
+            .expect("player position")
+            .0;
+        assert!(
+            (end - start).magnitude() > 0.2,
+            "left stick did not move the player: {start:?} -> {end:?}"
+        );
+    }
+
+    #[test]
+    fn freecam_gamepad_left_stick_moves_camera() {
+        use ignit::app::input::{GamepadAxisComponent, InputEvent, InputState};
+
+        let mut world = World::new();
+        let camera = world.spawn_bundle((
+            CameraDescriptor::default(),
+            Position(Point3::new(0.0, 0.0, 0.0)),
+            Rotation::identity(),
+        ));
+        world.insert_resource(ActiveCamera(camera));
+        world.insert_resource(DeltaTime(1.0 / 60.0));
+        world.insert_resource(CursorGrabState(true));
+        world.insert_resource(InputCapture::default());
+        let mut input = InputState::new();
+        input.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadLeftStick,
+            component: GamepadAxisComponent::Y,
+            value: 1.0,
+        });
+        world.insert_resource(InputSnapshot(input));
+
+        let mut system = sys_camera_controller();
+        for _ in 0..30 {
+            let mut commands = Commands::new();
+            system.run(&world, &mut commands);
+            commands.flush(&mut world).expect("camera commands");
+            let snapshot = world
+                .get_resource_mut::<InputSnapshot>()
+                .unwrap()
+                .0
+                .take_snapshot();
+            world.insert_resource(InputSnapshot(snapshot));
+        }
+
+        let end = world
+            .get_component_store::<Position>()
+            .expect("position store")
+            .get_component(camera.index)
+            .expect("camera position")
+            .0;
+        assert!(
+            (end - Point3::new(0.0, 0.0, 0.0)).magnitude() > 0.2,
+            "left stick did not move the free camera: {end:?}"
+        );
+    }
+
+    #[test]
+    fn aio_controller_jumps_with_gamepad_b_not_x() {
+        use ignit::app::input::{InputEvent, InputState};
+
+        let mut b_input = InputState::new();
+        b_input.handle_event(InputEvent::GamepadButton {
+            gamepad_id: 0,
+            button: GamepadButton::East,
+            pressed: true,
+        });
+        let (mut world, camera, player) = controller_world(b_input);
+        let mut controller = AioPlayerController::new(
+            player,
+            camera,
+            AioCameraMode::ThirdPerson,
+            Rotation::identity(),
+        );
+        step_controller(&mut world, &mut controller);
+        assert!(controller.jump_was_pressed);
+        assert!(
+            world
+                .get_component_store::<JumpRequest3D>()
+                .is_some_and(|store| store.get_component(player.index).is_some()),
+            "B should trigger a jump"
+        );
+
+        let mut x_input = InputState::new();
+        x_input.handle_event(InputEvent::GamepadButton {
+            gamepad_id: 0,
+            button: GamepadButton::West,
+            pressed: true,
+        });
+        let (mut world, camera, player) = controller_world(x_input);
+        let mut controller = AioPlayerController::new(
+            player,
+            camera,
+            AioCameraMode::ThirdPerson,
+            Rotation::identity(),
+        );
+        step_controller(&mut world, &mut controller);
+        assert!(!controller.jump_was_pressed, "X must not trigger a jump");
+        assert!(
+            world
+                .get_component_store::<JumpRequest3D>()
+                .is_none_or(|store| store.get_component(player.index).is_none()),
+            "X must not attach a jump request"
+        );
+    }
+
     #[test]
     fn gallery_colliders_block_the_player_at_the_hall_end_wall() {
         let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
@@ -1017,6 +1310,9 @@ fn horizontal(vector: Vector3<f32>) -> Vector3<f32> {
     }
 }
 
+/// Angular speed (rad/s) for right-stick look at full deflection.
+const STICK_LOOK_SPEED: f32 = 2.0;
+
 fn set_camera_pose(world: &World, camera: Entity, position: Point3<f32>, rotation: Rotation) {
     if let Some(positions) = world.get_component_store_mut::<Position>() {
         let store = positions.get_mut_store();
@@ -1105,6 +1401,9 @@ impl System for AioPlayerController {
         let Some(input) = world.get_resource::<InputSnapshot>() else {
             return;
         };
+        let dt = world
+            .get_resource::<DeltaTime>()
+            .map_or(0.0, |delta| delta.0 as f32);
         let camera_active = world
             .get_resource::<ActiveCamera>()
             .is_some_and(|active| active.0 == self.camera);
@@ -1117,6 +1416,13 @@ impl System for AioPlayerController {
             input
                 .0
                 .button_state_any(&InputButton::Keyboard(PhysicalKey::Code(key)))
+                .map(|(_, pressed)| pressed)
+                .unwrap_or(false)
+        };
+        let gamepad_pressed = |button: GamepadButton| {
+            input
+                .0
+                .button_state_any(&InputButton::Gamepad(button))
                 .map(|(_, pressed)| pressed)
                 .unwrap_or(false)
         };
@@ -1135,9 +1441,12 @@ impl System for AioPlayerController {
         }
         self.switch_was_pressed = switch_pressed;
 
+        // Jump is Space on keyboard and B (East) on a gamepad.
+        let jump = pressed(KeyCode::Space) || gamepad_pressed(GamepadButton::East);
+
         if self.mode == AioCameraMode::Freecam {
             self.set_player_velocity(commands, Vector3::new(0.0, 0.0, 0.0));
-            self.jump_was_pressed = pressed(KeyCode::Space);
+            self.jump_was_pressed = jump;
             return;
         }
 
@@ -1148,26 +1457,65 @@ impl System for AioPlayerController {
             .get_resource::<InputCapture>()
             .is_some_and(|capture| capture.mouse_drag);
 
-        if cursor_grabbed
-            && !ui_drag
-            && let Some((_, delta)) = input.0.delta_state_any(&InputAxis::MouseMovement)
-        {
-            self.look
-                .rotate_pitch_clamped(Rad(delta.x as f32 * 1.5), Rad(1.45));
-            self.look.rotate_yaw(Rad(-(delta.y as f32) * 1.5));
+        let touch_cfg = touch_controls();
+        let gesture = input.0.has_active_touches().then(|| {
+            input
+                .0
+                .touch_gesture_with_config(touch_cfg.joystick_radius, touch_cfg.joystick_deadzone)
+        });
+
+        let mouse_look = if cursor_grabbed && !ui_drag {
+            input
+                .0
+                .delta_state_any(&InputAxis::MouseMovement)
+                .map(|(_, delta)| Vector2::new(delta.x as f32, delta.y as f32))
+                .unwrap_or(Vector2::new(0.0, 0.0))
+        } else {
+            Vector2::new(0.0, 0.0)
+        };
+        let stick_look = input
+            .0
+            .delta_state_any(&InputAxis::GamepadRightStick)
+            .map(|(_, delta)| Vector2::new(delta.x as f32, delta.y as f32))
+            .unwrap_or(Vector2::new(0.0, 0.0));
+        let touch_look = gesture
+            .as_ref()
+            .map(|gesture| gesture.look_delta)
+            .unwrap_or(Vector2::new(0.0, 0.0));
+
+        let pitch_delta = mouse_look.x * 1.5 + stick_look.x * STICK_LOOK_SPEED * dt
+            - touch_look.y as f32 * touch_cfg.look_sensitivity;
+        let yaw_delta = -mouse_look.y * 1.5
+            - stick_look.y * STICK_LOOK_SPEED * dt
+            - touch_look.x as f32 * touch_cfg.look_sensitivity;
+        if pitch_delta != 0.0 {
+            self.look.rotate_pitch_clamped(Rad(pitch_delta), Rad(1.45));
+        }
+        if yaw_delta != 0.0 {
+            self.look.rotate_yaw(Rad(yaw_delta));
         }
 
-        let (gamepad_active, gamepad_move) = input.0.movement_vector(
-            Some(&InputAxis::GamepadLeftStick),
-            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyW)),
-            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyS)),
-            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyA)),
-            &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyD)),
-        );
-        let move_vec = if gamepad_active {
-            gamepad_move
+        // Internal movement convention: x = forward, y = right. Touch uses
+        // its own joystick when a movement finger is down; the left stick
+        // takes priority over keyboard, which supports WASD and arrow keys.
+        let move_vec = if let Some(gesture) = gesture
+            .as_ref()
+            .filter(|gesture| gesture.joystick_origin.is_some())
+        {
+            Vector2::new(gesture.move_vector.y, gesture.move_vector.x)
         } else {
-            player_keyboard_movement(pressed)
+            let (gamepad_active, gamepad_move) = input.0.movement_vector(
+                Some(&InputAxis::GamepadLeftStick),
+                &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyW)),
+                &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyS)),
+                &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyA)),
+                &InputButton::Keyboard(PhysicalKey::Code(KeyCode::KeyD)),
+            );
+            if gamepad_active {
+                gamepad_move
+            } else {
+                player_keyboard_movement(pressed)
+            }
         };
         let sprint = pressed(KeyCode::ShiftLeft) || pressed(KeyCode::ShiftRight);
         let speed = if sprint { 7.5 } else { 4.0 };
@@ -1176,7 +1524,6 @@ impl System for AioPlayerController {
             + horizontal(right) * (move_vec.y as f32 * speed);
         self.set_player_velocity(commands, velocity);
 
-        let jump = pressed(KeyCode::Space);
         if jump && !self.jump_was_pressed {
             commands.attach_component(&self.player, JumpRequest3D);
         }

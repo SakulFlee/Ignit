@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use cgmath::{InnerSpace, Vector2, Zero};
 use objc2_game_controller::{GCController, GCControllerButtonInput, GCControllerDirectionPad};
 
-use ignit_input::{GamepadButton, InputAxis, InputEvent};
+use ignit_input::{GamepadAxisComponent, GamepadButton, InputAxis, InputEvent};
 
 /// Radial dead zone applied to both sticks: deflections below this
 /// magnitude report as centered, filtering out resting drift.
@@ -194,17 +194,19 @@ fn poll_trigger(
     if value != previous {
         if side == 0 {
             pad.triggers.0 = value;
-            events.push(InputEvent::GamepadAxis {
+            events.push(InputEvent::GamepadAxisValue {
                 gamepad_id: pad.id,
                 axis: InputAxis::GamepadTrigger,
-                delta: Vector2::new(value, 0.0),
+                component: GamepadAxisComponent::X,
+                value,
             });
         } else {
             pad.triggers.1 = value;
-            events.push(InputEvent::GamepadAxis {
+            events.push(InputEvent::GamepadAxisValue {
                 gamepad_id: pad.id,
                 axis: InputAxis::GamepadTrigger,
-                delta: Vector2::new(0.0, value),
+                component: GamepadAxisComponent::Y,
+                value,
             });
         }
     }
@@ -246,22 +248,24 @@ fn poll_stick(
         (&mut pad.left_stick, InputAxis::GamepadLeftStick)
     };
 
-    // Components are reported separately (x as `(x, 0)`, y as
-    // `(0, y)`) exactly like the gilrs and device-event conversions.
+    // Components are reported separately, exactly like the gilrs and
+    // device-event conversions.
     if position.x != previous.x {
         previous.x = position.x;
-        events.push(InputEvent::GamepadAxis {
+        events.push(InputEvent::GamepadAxisValue {
             gamepad_id: pad.id,
             axis,
-            delta: Vector2::new(position.x, 0.0),
+            component: GamepadAxisComponent::X,
+            value: position.x,
         });
     }
     if position.y != previous.y {
         previous.y = position.y;
-        events.push(InputEvent::GamepadAxis {
+        events.push(InputEvent::GamepadAxisValue {
             gamepad_id: pad.id,
             axis,
-            delta: Vector2::new(0.0, position.y),
+            component: GamepadAxisComponent::Y,
+            value: position.y,
         });
     }
 }
