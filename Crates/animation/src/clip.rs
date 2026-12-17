@@ -3,15 +3,20 @@ use cgmath::{Quaternion, Vector3};
 /// The TRS property an animation channel targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnimationPath {
+    /// Joint position, stored as [`AnimationValue::Vec3`].
     Translation,
+    /// Joint orientation, stored as [`AnimationValue::Quat`].
     Rotation,
+    /// Joint scale, stored as [`AnimationValue::Vec3`].
     Scale,
 }
 
 /// A sampled animation value.
 #[derive(Debug, Clone)]
 pub enum AnimationValue {
+    /// A 3D vector sample, used for translation and scale channels.
     Vec3(Vector3<f32>),
+    /// A quaternion sample, used for rotation channels.
     Quat(Quaternion<f32>),
 }
 
@@ -82,7 +87,9 @@ impl AnimationValue {
 /// Keyframe interpolation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Interpolation {
+    /// Hold the previous keyframe value until the next key time.
     Step,
+    /// Linearly blend between neighboring keyframes.
     Linear,
     /// Hermite interpolation with per-key in/out tangents.
     CubicSpline,
@@ -91,7 +98,9 @@ pub enum Interpolation {
 /// Keyframe times and values for one channel.
 #[derive(Debug, Clone)]
 pub struct AnimationSampler {
+    /// Keyframe timestamps in seconds, sorted in ascending order.
     pub times: Vec<f32>,
+    /// Sampled value for each timestamp, aligned with [`Self::times`].
     pub values: Vec<AnimationValue>,
     /// In-tangents of every keyframe; only populated for
     /// [`Interpolation::CubicSpline`].
@@ -99,10 +108,15 @@ pub struct AnimationSampler {
     /// Out-tangents of every keyframe; only populated for
     /// [`Interpolation::CubicSpline`].
     pub out_tangents: Vec<AnimationValue>,
+    /// Interpolation mode applied between keyframes.
     pub interpolation: Interpolation,
 }
 
 impl AnimationSampler {
+    /// Creates a sampler from key times and values with empty spline tangents.
+    ///
+    /// Use [`Self::new_cubic_spline`] when `interpolation` is
+    /// [`Interpolation::CubicSpline`], since spline sampling requires tangents.
     pub fn new(times: Vec<f32>, values: Vec<AnimationValue>, interpolation: Interpolation) -> Self {
         Self {
             times,
@@ -201,20 +215,27 @@ fn hermite(
 /// One animated property of one node.
 #[derive(Debug, Clone)]
 pub struct AnimationChannel {
+    /// Index of the target glTF node.
     pub node_index: usize,
+    /// Which TRS property of the node this channel drives.
     pub path: AnimationPath,
+    /// Keyframe data sampled for this channel.
     pub sampler: AnimationSampler,
 }
 
 /// A named set of animation channels.
 #[derive(Debug, Clone)]
 pub struct AnimationClip {
+    /// Human-readable clip name, usually taken from the source glTF.
     pub name: String,
+    /// Clip length in seconds, computed from the latest key time.
     pub duration: f32,
+    /// Channels that animate individual node properties.
     pub channels: Vec<AnimationChannel>,
 }
 
 impl AnimationClip {
+    /// Creates a clip and derives its duration from the last keyframe of each channel.
     pub fn new(name: impl Into<String>, channels: Vec<AnimationChannel>) -> Self {
         let duration = channels
             .iter()

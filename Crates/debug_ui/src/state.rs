@@ -59,21 +59,51 @@ pub enum DebugMessage {
     /// Remove the selected entity from the world.
     DespawnEntity(Entity),
     /// Remove one model instance by its ULID's integer representation.
-    RemoveModelInstance { entity: Entity, ulid: u128 },
+    RemoveModelInstance {
+        /// Entity whose model instances are edited.
+        entity: Entity,
+        /// Integer representation of the instance ULID to remove.
+        ulid: u128,
+    },
     /// Select the entity the animation panel controls.
     SelectAnimationEntity(Option<Entity>),
     /// Select the entity the audio panel controls.
     SelectAudioEntity(Option<Entity>),
     /// Pause or resume one entity's animation.
-    SetAnimationPlaying { entity: Entity, playing: bool },
+    SetAnimationPlaying {
+        /// Entity whose animation is controlled.
+        entity: Entity,
+        /// Whether the animation should play.
+        playing: bool,
+    },
     /// Enable or disable looping for one entity's animation.
-    SetAnimationLooping { entity: Entity, looping: bool },
+    SetAnimationLooping {
+        /// Entity whose animation is controlled.
+        entity: Entity,
+        /// Whether playback loops at the end of the clip.
+        looping: bool,
+    },
     /// Set the playback speed of one entity's animation.
-    SetAnimationSpeed { entity: Entity, speed: f32 },
+    SetAnimationSpeed {
+        /// Entity whose animation is controlled.
+        entity: Entity,
+        /// Playback speed multiplier.
+        speed: f32,
+    },
     /// Seek one entity's animation to a time in seconds.
-    SetAnimationTime { entity: Entity, time: f32 },
+    SetAnimationTime {
+        /// Entity whose animation is controlled.
+        entity: Entity,
+        /// New playback time in seconds.
+        time: f32,
+    },
     /// Crossfade one entity to an imported clip by name.
-    PlayAnimationClip { entity: Entity, clip: String },
+    PlayAnimationClip {
+        /// Entity whose animation is controlled.
+        entity: Entity,
+        /// Name of the imported clip to crossfade to.
+        clip: String,
+    },
     /// Flip a panel's visibility.
     TogglePanel(PanelId),
     /// Close one panel's window.
@@ -96,7 +126,9 @@ pub enum DebugMessage {
     SetDebugView(DebugView),
     /// Enable or disable one colour channel in the debug views.
     SetDebugChannel {
+        /// Colour channel to change.
         channel: DebugChannel,
+        /// Whether the channel is shown.
         enabled: bool,
     },
     /// Exposure curve applied to HDR debug views.
@@ -174,9 +206,19 @@ pub enum DebugMessage {
     /// Pause or resume the dynamic sky clock.
     SetSkyPaused(bool),
     /// Switch one animation's model between deformation paths.
-    SetAnimationSkinning { entity: Entity, mode: SkinningMode },
+    SetAnimationSkinning {
+        /// Entity whose skinned model is controlled.
+        entity: Entity,
+        /// Deformation mode to select.
+        mode: SkinningMode,
+    },
     /// Select the joint whose skin weights are visualized.
-    SetAnimationWeightJoint { entity: Entity, joint: String },
+    SetAnimationWeightJoint {
+        /// Entity whose skeleton owns the joint.
+        entity: Entity,
+        /// Name of the joint to visualize.
+        joint: String,
+    },
     /// Set the HDR brightness where bloom starts.
     SetBloomThreshold(f32),
     /// Set the bloom contribution strength.
@@ -300,12 +342,20 @@ pub enum GraphMetric {
 /// Identifies one of the debug panels, for show/hide and focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelId {
+    /// Frame timings, graphs, and the per-frame performance table.
     Performance,
+    /// Entity tree, component inspector, and component field editing.
     Ecs,
+    /// Captured log console with level filtering.
     Console,
+    /// Anti-aliasing, post-processing, sky, cloud, volumetric, and debug-render
+    /// controls.
     Rendering,
+    /// Animation selection, playback, clip crossfading, and skin debugging.
     Animation,
+    /// Live atlas of every render stage with GPU timings and debug views.
     Pipeline,
+    /// Audio sources, mixer buses, zones, and backend diagnostics.
     Audio,
 }
 
@@ -460,6 +510,19 @@ pub struct DebugUiState {
 
 impl DebugUiState {
     /// A fresh state with every panel visible and nothing selected.
+    ///
+    /// The overlay itself starts hidden, and its overlay panel set starts with
+    /// only the Performance panel enabled.
+    ///
+    /// ```
+    /// use ignit_debug_ui::state::{DebugUiState, PanelId};
+    /// use winit::keyboard::KeyCode;
+    ///
+    /// let mut state = DebugUiState::new(KeyCode::F1);
+    /// assert!(!state.visible);
+    /// state.toggle_visibility();
+    /// assert!(state.is_panel_visible(PanelId::Performance));
+    /// ```
     pub fn new(toggle_key: winit::keyboard::KeyCode) -> Self {
         Self {
             visible: false,

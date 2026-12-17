@@ -48,11 +48,18 @@ const MOBILE_TOGGLE: &str = "editor_app_mobile_toggle";
 /// Configuration for the unified editor application.
 #[derive(Clone, Debug)]
 pub struct EditorAppSettings {
+    /// Project title shown in the editor shell.
     pub title: String,
+    /// Scene document to open at startup; `None` starts with a starter scene.
     pub scene_path: Option<String>,
+    /// UI document to open at startup; `None` starts with a starter UI
+    /// document.
     pub ui_path: Option<String>,
+    /// Dock layout file to restore and persist; `None` disables persistence.
     pub layout_path: Option<String>,
+    /// Initial UI view width in logical pixels.
     pub view_width: f32,
+    /// Initial UI view height in logical pixels.
     pub view_height: f32,
     /// Key that shows or hides the editor overlay. `None` keeps it always on.
     pub toggle_key: Option<KeyCode>,
@@ -81,8 +88,11 @@ impl Default for EditorAppSettings {
 /// Persistent per-frame editor state.
 #[derive(Clone, Debug)]
 pub struct EditorAppState {
+    /// The scene document opened in the shared editor shell.
     pub scene_document: DocumentId,
+    /// The UI document opened in the shared editor shell.
     pub ui_document: DocumentId,
+    /// The reusable 3D scene viewport used while a scene document is active.
     pub scene_view: SceneViewport,
     ui_roots: Vec<Entity>,
     ui_revision: u64,
@@ -141,6 +151,15 @@ pub struct EditorAppModule {
 }
 
 impl EditorAppModule {
+    /// Creates the unified editor module with the given settings.
+    ///
+    /// ```no_run
+    /// use ignit_app::App;
+    /// use ignit_editor_app::{EditorAppModule, EditorAppSettings};
+    ///
+    /// let app = App::new().add_module(EditorAppModule::new(EditorAppSettings::default()));
+    /// # drop(app);
+    /// ```
     pub fn new(settings: EditorAppSettings) -> Self {
         Self { settings }
     }

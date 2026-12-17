@@ -11,23 +11,29 @@ use crate::{AnimationClip, AnimationPath, AnimationValue};
 pub struct JointDescriptor {
     /// glTF node index this joint belongs to.
     pub node_index: usize,
+    /// Joint name from the source asset.
     pub name: String,
     /// Parent joint index, not node index.
     pub parent: Option<usize>,
+    /// Rest-pose local transform.
     pub rest: Transform,
 }
 
 /// Immutable skeleton data produced by the importer.
 #[derive(Debug, Clone)]
 pub struct SkeletonDescriptor {
+    /// Joints in parent-before-child order.
     pub joints: Vec<JointDescriptor>,
+    /// Inverse bind matrices, aligned with [`Self::joints`].
     pub inverse_bind_matrices: Vec<Matrix4<f32>>,
 }
 
 /// One weighted animation layer for [`Skeleton::apply_clips`].
 #[derive(Debug, Clone, Copy)]
 pub struct AnimationLayer<'a> {
+    /// Clip to sample for this layer.
     pub clip: &'a AnimationClip,
+    /// Sample time in seconds.
     pub time: f32,
     /// Relative weight; weights are normalized across all layers.
     pub weight: f32,
@@ -36,11 +42,17 @@ pub struct AnimationLayer<'a> {
 /// Mutable joint state for one skeleton instance.
 #[derive(Debug, Clone)]
 pub struct JointState {
+    /// glTF node index this joint belongs to.
     pub node_index: usize,
+    /// Joint name from the source asset.
     pub name: String,
+    /// Parent joint index, not node index.
     pub parent: Option<usize>,
+    /// Rest-pose local transform.
     pub rest: Transform,
+    /// Current local transform, updated by clips.
     pub local: Transform,
+    /// Current world transform, recomputed by [`Skeleton::update_world`].
     pub world: Matrix4<f32>,
 }
 
@@ -54,6 +66,10 @@ pub struct Skeleton {
 }
 
 impl Skeleton {
+    /// Builds a runtime skeleton from imported descriptor data.
+    ///
+    /// Every joint starts at its rest transform and world matrices are
+    /// computed relative to the identity root.
     pub fn from_descriptor(descriptor: &SkeletonDescriptor) -> Self {
         let mut node_to_joint = HashMap::with_capacity(descriptor.joints.len());
         let joints = descriptor
@@ -84,24 +100,29 @@ impl Skeleton {
         skeleton
     }
 
+    /// Returns all runtime joints in skeleton order.
     pub fn joints(&self) -> &[JointState] {
         &self.joints
     }
 
+    /// Returns the skinning matrices computed by the last [`Self::update_world`].
     pub fn skin_matrices(&self) -> &[Matrix4<f32>] {
         &self.skin_matrices
     }
 
+    /// Returns the current local transform of the joint at `index`.
     pub fn local_transform(&self, index: usize) -> Option<&Transform> {
         self.joints.get(index).map(|joint| &joint.local)
     }
 
+    /// Replaces the local transform of the joint at `index`, if it exists.
     pub fn set_local_transform(&mut self, index: usize, transform: Transform) {
         if let Some(joint) = self.joints.get_mut(index) {
             joint.local = transform;
         }
     }
 
+    /// Maps a glTF node index to its joint index in this skeleton.
     pub fn joint_index_for_node(&self, node_index: usize) -> Option<usize> {
         self.node_to_joint.get(&node_index).copied()
     }

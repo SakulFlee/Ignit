@@ -425,6 +425,13 @@ impl SurfaceRecovery {
     }
 }
 
+/// Event-loop driver for a single [`Module`].
+///
+/// Owns the winit application state, ECS [`World`](ignit_ecs::World), core,
+/// UI, and game schedules, input state, renderer, performance capture, and
+/// overlay renderers. Created implicitly by [`ModuleRuntime::liftoff`]; most
+/// applications use [`App::liftoff`](crate::App::liftoff) instead of
+/// constructing it directly.
 pub struct ModuleRuntime {
     module: Box<dyn Module>,
     settings: AppSettings,
@@ -529,6 +536,39 @@ pub struct ModuleRuntime {
 }
 
 impl ModuleRuntime {
+    /// Runs the application event loop until the module requests an exit.
+    ///
+    /// Initializes logging, inserts the built-in ECS resources, creates the
+    /// window/GPU context and renderer on first resume, calls
+    /// [`Module::setup`] once, registers overlays and UI
+    /// systems, and then drives updates and redraws. Performance detail
+    /// profiling can be enabled with `IGNIT_PERF_DETAIL=1`.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ignit_app::{AppSettings, Module, ModuleRuntime};
+    /// use ignit_ecs::{System, World};
+    /// use wgpu::{Device, Queue};
+    ///
+    /// struct Game;
+    ///
+    /// impl Module for Game {
+    ///     fn setup(
+    ///         &self,
+    ///         _world: &mut World,
+    ///         _device: &Device,
+    ///         _queue: &Queue,
+    ///     ) -> Vec<Box<dyn System>> {
+    ///         Vec::new()
+    ///     }
+    /// }
+    ///
+    /// # fn main() -> Result<(), winit::error::EventLoopError> {
+    /// let event_loop = winit::event_loop::EventLoop::builder().build()?;
+    /// ModuleRuntime::liftoff(event_loop, AppSettings::default(), Game)
+    /// # }
+    /// ```
     pub fn liftoff<M: Module + 'static>(
         event_loop: EventLoop<()>,
         settings: AppSettings,

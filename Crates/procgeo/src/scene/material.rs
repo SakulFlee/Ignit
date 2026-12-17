@@ -26,11 +26,21 @@ fn mat_texture_usages() -> TextureUsages {
     TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST
 }
 
+/// Material definition stored in a procedural scene document.
+///
+/// Variants cover the common authoring cases without requiring an external
+/// material asset: flat colour factors, the generated marble pair, a file
+/// reference, and the debug grid wireframe shader.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SceneMaterial {
+    /// Constant-factor PBR material with no external textures.
     Color {
+        /// Linear-friendly sRGB RGBA colour; values are clamped to `0..=1`
+        /// and an alpha below `1.0` enables alpha blending.
         albedo: [f32; 4],
+        /// Metallic factor in `0..=1`.
         metallic: f32,
+        /// Perceptual roughness factor in `0..=1`.
         roughness: f32,
     },
     /// A polished stone material with a generated albedo and roughness map.
@@ -38,17 +48,34 @@ pub enum SceneMaterial {
     /// This is a dielectric: `metallic` is zero so the reflection stays
     /// neutral, and the roughness map supplies the veined polish variation.
     Marble {
+        /// Asset path to the marble albedo texture.
         albedo: String,
+        /// Asset path to the linear marble roughness texture.
         roughness: String,
     },
+    /// Reference to a PBR material asset by path.
+    ///
+    /// The current scene path falls back to the default material shader when
+    /// building, so the path is preserved for tooling and future resolution.
     PbrFile {
+        /// Asset path of the material description.
         path: String,
     },
+    /// Wireframe material used for grids and debug line geometry.
+    ///
+    /// Uses a custom vertex layout expecting positions at stride 56 plus
+    /// instance data, matching the debug wireframe shader.
     #[serde(rename = "Grid")]
     GridWireframe,
 }
 
 impl SceneMaterial {
+    /// Converts this scene material into a GPU descriptor ready for realization.
+    ///
+    /// Colour materials synthesize 1x1 fallback textures and drive the surface
+    /// entirely through PBR factors. Marble materials reference the albedo and
+    /// linear roughness files. The wireframe variant installs the debug
+    /// wireframe shader with its custom vertex stage layout.
     pub fn into_material_shader(self) -> Arc<MaterialShaderDescriptor> {
         match self {
             SceneMaterial::Color {

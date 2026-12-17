@@ -1,5 +1,6 @@
 //! In-game debug overlay for Ignit: performance timings, an ECS inspector, a
-//! log console, rendering controls and animation controls.
+//! log console, rendering controls, animation controls, a pipeline overview,
+//! audio diagnostics, and light-camera views.
 //!
 //! Add [`DebugUiModule`] to your app and press its toggle key (F1 by default) to
 //! show or hide the panels. Debug overlay categories are registered in the
@@ -14,8 +15,36 @@
 //! # drop(app);
 //! ```
 //!
-//! The panels are pure functions of the ECS world, so they always reflect live
-//! data and there is no snapshot to keep in sync.
+//! # Structure
+//!
+//! - [`DebugUiModule`] (re-exported from [`next`]) installs the ECS-native
+//!   debug document, the toggle and panel shortcut systems, the cursor-sync
+//!   system, timing-history configuration, and the optional light-camera
+//!   system. It requires `UiRenderModule` and is a no-op in release builds
+//!   unless built with [`DebugUiModule::allow_in_release`].
+//! - [`next`] builds the debug overlay document. Its private submodules provide
+//!   the individual Performance, ECS, Console, Rendering, Animation, Pipeline,
+//!   and Audio panel views. [`EDITOR_PANEL_IDS`] lists their dockable window
+//!   IDs in toolbar order so editors can adopt the windows into their own dock.
+//! - [`state`] holds [`DebugUiState`] and [`DebugMessage`], the per-panel
+//!   visibility, selection, graph, filter, and edit state plus the message enum
+//!   the panels dispatch. Panels are pure functions of the ECS world and the
+//!   debug state, so they always reflect live data and there is no snapshot to
+//!   keep in sync.
+//! - [`panels`] contains shared panel helpers, including the component edit
+//!   path in [`panels::edit`] that applies typed field text back into ECS
+//!   components and marks realization dirty flags.
+//! - [`editable`] exposes the type-erased field-editing bridge built on
+//!   `ignit_ecs_bridge`'s editable-field registry.
+//! - [`light_camera`] drives the debug camera that views the scene from a
+//!   light entity's point of view.
+//!
+//! Panel visibility is kept in two independent sets: the legacy `panels` and
+//! `visible` flags, and the overlay's `next_panels` and `next_visible` flags.
+//! The overlay starts with only the Performance panel open; plain F1–F8/F10
+//! shortcuts toggle the overlay and individual panels, with F8 opening the
+//! shortcut help window.
+#![warn(missing_docs)]
 
 pub mod editable;
 pub mod light_camera;

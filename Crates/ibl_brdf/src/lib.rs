@@ -1,3 +1,21 @@
+//! BRDF lookup-table generation for image-based lighting in Ignit.
+//!
+//! The crate owns [`IblBrdf`], which dispatches a compute shader to produce
+//! the split-sum BRDF integration LUT sampled by PBR shaders alongside the
+//! specular environment cubemap. Call [`IblBrdf::generate`] once during
+//! renderer setup, then keep the resulting [`IblBrdf::texture_ref`] or take
+//! ownership with [`IblBrdf::texture`].
+//!
+//! ```
+//! # fn generate_lut(device: &wgpu::Device, queue: &wgpu::Queue) {
+//! use ignit_ibl_brdf::IblBrdf;
+//!
+//! let brdf = IblBrdf::generate(device, queue);
+//! let _texture = brdf.texture_ref();
+//! # }
+//! ```
+#![warn(missing_docs)]
+
 use cgmath::Vector2;
 use wgpu::{
     AddressMode, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
@@ -10,6 +28,7 @@ use wgpu::{
 
 use ignit_texture::Texture;
 
+/// GPU BRDF lookup-table texture produced and owned by this crate.
 #[derive(Debug)]
 pub struct IblBrdf {
     texture: Option<Texture>,
@@ -18,6 +37,9 @@ pub struct IblBrdf {
 impl IblBrdf {
     const SIZE: u32 = 512;
 
+    /// Describes the bind group layout expected by the BRDF generation shader.
+    ///
+    /// Binding 0 is a write-only `Rgba32Float` storage texture view.
     pub fn bind_group_layout_descriptor() -> BindGroupLayoutDescriptor<'static> {
         BindGroupLayoutDescriptor {
             label: Some("IBL BRDF"),
@@ -89,6 +111,10 @@ impl IblBrdf {
         }
     }
 
+    /// Generates the 512×512 BRDF lookup table and submits the compute pass.
+    ///
+    /// The returned value owns the resulting `Rgba32Float` texture until it is
+    /// taken with [`Self::texture`] or borrowed with [`Self::texture_ref`].
     pub fn generate(device: &Device, queue: &Queue) -> Self {
         let dst_texture = Self::create_empty(
             Some("IBL BRDF DST"),
@@ -163,12 +189,22 @@ impl IblBrdf {
         })
     }
 
+    /// Borrows the generated BRDF texture.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the texture was already taken with [`Self::texture`].
     pub fn texture_ref(&self) -> &Texture {
         self.texture
             .as_ref()
             .expect("IBL BRDF texture was already taken!")
     }
 
+    /// Takes ownership of the generated BRDF texture.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called after the texture has already been taken.
     pub fn texture(mut self) -> Texture {
         self.texture
             .take()

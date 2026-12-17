@@ -4,6 +4,20 @@
 //! whenever the engine's default touch scheme has an active movement finger
 //! (see [`ignit_input::InputState::touch_gesture`]), plus a [`TouchUiModule`]
 //! to register it in an application.
+//!
+//! The main types are [`JoystickOverlay`], the GPU overlay renderer, and
+//! [`TouchUiModule`], which registers the overlay when the application
+//! starts. Add the module to an [`ignit_app::App`] to enable on-screen touch
+//! controls:
+//!
+//! ```
+//! use ignit_app::App;
+//! use ignit_touch_ui::TouchUiModule;
+//!
+//! let app = App::new().add_module(TouchUiModule);
+//! # drop(app);
+//! ```
+#![warn(missing_docs)]
 
 use cgmath::{InnerSpace, Vector2};
 use ignit_app::{LayerRenderer, Module, RenderLayer, RenderOverlayContext, touch_controls};
@@ -93,6 +107,7 @@ pub struct JoystickOverlay {
 }
 
 impl JoystickOverlay {
+    /// Creates the overlay pipeline and vertex buffer for the given surface format.
     pub fn new(device: &Device, format: TextureFormat) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Touch UI Shader"),

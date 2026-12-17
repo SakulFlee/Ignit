@@ -111,6 +111,8 @@ impl Default for DebugUiModule {
 }
 
 impl DebugUiModule {
+    /// Creates the debug overlay module toggled with `F1`, active only in debug
+    /// builds.
     pub fn new() -> Self {
         Self {
             toggle_key: KeyCode::F1,
@@ -119,6 +121,7 @@ impl DebugUiModule {
         }
     }
 
+    /// Sets the key that shows or hides the debug overlay.
     pub fn with_toggle_key(mut self, key: KeyCode) -> Self {
         self.toggle_key = key;
         self
@@ -133,6 +136,7 @@ impl DebugUiModule {
         self
     }
 
+    /// Enables the debug overlay in release builds as well as debug builds.
     pub fn allow_in_release(mut self) -> Self {
         self.allow_in_release = true;
         self

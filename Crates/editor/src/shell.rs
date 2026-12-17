@@ -26,14 +26,128 @@ struct PendingEdit {
 /// Public, cheap document metadata for tabs and the outliner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentInfo {
+    /// Stable ID assigned by the shell.
     pub id: DocumentId,
+    /// Current display title from the document.
     pub title: String,
+    /// Document kind reported by the document.
     pub kind: String,
+    /// On-disk path, when the document has one.
     pub path: Option<String>,
+    /// Whether the document has unsaved changes.
     pub dirty: bool,
 }
 
 /// The editor shell.
+///
+/// The shell owns open documents, their per-document undo stacks, the active
+/// document selection, panel metadata, the preview surface state, diagnostics,
+/// and the current [`EditorProject`]. It is fully headless and can be driven
+/// from any UI layer.
+///
+/// # Example
+///
+/// ```
+/// use ignit_editor::{
+///     EditorDocument, EditorShell, OutlinerItem, PropertyDescriptor, PropertyKind,
+///     PropertyValue, Selection, Snapshot,
+/// };
+///
+/// #[derive(Clone, PartialEq)]
+/// struct Note {
+///     text: String,
+///     revision: u64,
+///     selection: Selection,
+/// }
+///
+/// impl EditorDocument for Note {
+///     fn as_any(&self) -> &dyn std::any::Any {
+///         self
+///     }
+///
+///     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+///         self
+///     }
+///
+///     fn kind(&self) -> &'static str {
+///         "note"
+///     }
+///
+///     fn title(&self) -> String {
+///         self.text.clone()
+///     }
+///
+///     fn snapshot(&self) -> Snapshot {
+///         Snapshot::new(self.clone())
+///     }
+///
+///     fn restore(&mut self, snapshot: Snapshot) -> Result<(), String> {
+///         *self = snapshot.get::<Self>().ok_or("bad snapshot")?;
+///         Ok(())
+///     }
+///
+///     fn state_revision(&self) -> u64 {
+///         self.revision
+///     }
+///
+///     fn is_dirty(&self) -> bool {
+///         false
+///     }
+///
+///     fn mark_saved(&mut self) {}
+///
+///     fn save_to(&mut self, _path: &str) -> Result<(), String> {
+///         Ok(())
+///     }
+///
+///     fn outliner(&self) -> Vec<OutlinerItem> {
+///         Vec::new()
+///     }
+///
+///     fn selection(&self) -> Selection {
+///         self.selection.clone()
+///     }
+///
+///     fn set_selection(&mut self, selection: Selection) {
+///         self.selection = selection;
+///     }
+///
+///     fn properties(&self) -> Vec<PropertyDescriptor> {
+///         vec![PropertyDescriptor::new(
+///             "text",
+///             "Text",
+///             "General",
+///             PropertyValue::Text(self.text.clone()),
+///             PropertyKind::Text,
+///         )]
+///     }
+///
+///     fn set_property(&mut self, id: &str, value: PropertyValue) -> Result<(), String> {
+///         if id != "text" {
+///             return Err(format!("unknown property {id}"));
+///         }
+///         self.text = value.text().unwrap_or_default().to_string();
+///         self.revision += 1;
+///         Ok(())
+///     }
+/// }
+///
+/// let mut shell = EditorShell::new();
+/// shell.open_document(
+///     Box::new(Note {
+///         text: "first".into(),
+///         revision: 0,
+///         selection: Selection::none(),
+///     }),
+///     None,
+/// );
+/// shell
+///     .set_property("text", PropertyValue::Text("second".into()))
+///     .unwrap();
+/// assert!(shell.can_undo());
+/// assert_eq!(shell.undo().unwrap().as_deref(), Some("Set text"));
+/// assert_eq!(shell.active_document().unwrap().title(), "first");
+/// ```
 pub struct EditorShell {
     documents: BTreeMap<DocumentId, DocumentEntry>,
     order: Vec<DocumentId>,
@@ -53,6 +167,7 @@ impl Default for EditorShell {
 }
 
 impl EditorShell {
+    /// Creates an empty shell with no documents, panels, or project configured.
     pub fn new() -> Self {
         Self {
             documents: BTreeMap::new(),
@@ -70,6 +185,9 @@ impl EditorShell {
     // -- documents ---------------------------------------------------------
 
     /// Adds a document and makes it active.
+    ///
+    /// The document receives a fresh [`DocumentId`] allocated by
+    /// [`DocumentId::next`].
     pub fn open_document(
         &mut self,
         document: Box<dyn EditorDocument>,
@@ -78,6 +196,12 @@ impl EditorShell {
         self.open_document_with_id(DocumentId::next(), document, path)
     }
 
+    /// Registers a document under an existing ID, ensures it has a history
+    /// stack, and makes it active.
+    ///
+    /// The ID is appended to the tab order if not already present. Registering
+    /// an ID that is already open replaces the stored document entry in place
+    /// and preserves its existing history stack.
     pub fn open_document_with_id(
         &mut self,
         id: DocumentId,
@@ -94,6 +218,11 @@ impl EditorShell {
         id
     }
 
+    /// Closes a document and removes its history.
+    ///
+    /// Returns `false` when `id` is not open. Closing the active document
+    /// activates the most recently opened remaining document, if any. Any
+    /// pending edit belonging to the closed document is discarded.
     pub fn close_document(&mut self, id: DocumentId) -> bool {
         if self.documents.remove(&id).is_none() {
             return false;
@@ -113,6 +242,10 @@ impl EditorShell {
         true
     }
 
+    /// Commits any pending edit and activates the given document.
+    ///
+    /// Returns `false` without changing the active document when `id` is not
+    /// open.
     pub fn activate(&mut self, id: DocumentId) -> bool {
         if !self.documents.contains_key(&id) {
             return false;
@@ -122,16 +255,19 @@ impl EditorShell {
         true
     }
 
+    /// Returns the ID of the active document, if one is open.
     pub fn active_id(&self) -> Option<DocumentId> {
         self.active
     }
 
+    /// Returns a shared reference to the active document, if one is open.
     pub fn active_document(&self) -> Option<&(dyn EditorDocument + '_)> {
         self.active
             .and_then(|id| self.documents.get(&id))
             .map(|entry| entry.document.as_ref())
     }
 
+    /// Returns a mutable reference to the active document, if one is open.
     pub fn active_document_mut(&mut self) -> Option<&mut (dyn EditorDocument + '_)> {
         let id = self.active?;
         match self.documents.get_mut(&id) {
@@ -140,10 +276,12 @@ impl EditorShell {
         }
     }
 
+    /// Returns a shared reference to the document with the given ID.
     pub fn document(&self, id: DocumentId) -> Option<&(dyn EditorDocument + '_)> {
         self.documents.get(&id).map(|entry| entry.document.as_ref())
     }
 
+    /// Returns a mutable reference to the document with the given ID.
     pub fn document_mut(&mut self, id: DocumentId) -> Option<&mut (dyn EditorDocument + '_)> {
         match self.documents.get_mut(&id) {
             Some(entry) => Some(&mut *entry.document),
@@ -151,6 +289,7 @@ impl EditorShell {
         }
     }
 
+    /// Returns metadata for every open document in tab order.
     pub fn documents(&self) -> Vec<DocumentInfo> {
         self.order
             .iter()
@@ -165,14 +304,17 @@ impl EditorShell {
             .collect()
     }
 
+    /// Returns the open document IDs in tab order.
     pub fn document_ids(&self) -> &[DocumentId] {
         &self.order
     }
 
+    /// Returns the number of open documents.
     pub fn document_count(&self) -> usize {
         self.documents.len()
     }
 
+    /// Returns the stored path for a document, if it has one.
     pub fn document_path(&self, id: DocumentId) -> Option<&str> {
         self.documents
             .get(&id)
@@ -180,6 +322,9 @@ impl EditorShell {
     }
 
     /// Replaces the document body while keeping its ID and path.
+    ///
+    /// Clears that document's undo history and discards any pending edit.
+    /// Returns `false` when `id` is not open.
     pub fn replace_document(&mut self, id: DocumentId, document: Box<dyn EditorDocument>) -> bool {
         let Some(entry) = self.documents.get_mut(&id) else {
             return false;
@@ -190,12 +335,20 @@ impl EditorShell {
         true
     }
 
+    /// Updates the stored path of an open document.
+    ///
+    /// Does nothing when `id` is not open.
     pub fn set_document_path(&mut self, id: DocumentId, path: Option<String>) {
         if let Some(entry) = self.documents.get_mut(&id) {
             entry.path = path;
         }
     }
 
+    /// Saves a document to its stored path, committing any pending edit first.
+    ///
+    /// Returns an error when the document is not open, has no path, or the
+    /// document's save operation fails. On success the document is marked
+    /// saved.
     pub fn save_document(&mut self, id: DocumentId) -> Result<(), String> {
         self.commit_edit("Edit");
         let path = self
@@ -209,12 +362,19 @@ impl EditorShell {
         Ok(())
     }
 
+    /// Saves the active document and returns its ID.
+    ///
+    /// Returns an error when there is no active document or saving fails.
     pub fn save_active(&mut self) -> Result<DocumentId, String> {
         let id = self.active.ok_or("no active document")?;
         self.save_document(id)?;
         Ok(id)
     }
 
+    /// Saves every dirty open document in tab order and returns how many were
+    /// saved.
+    ///
+    /// Commits any pending edit first. Stops at the first save error.
     pub fn save_all(&mut self) -> Result<usize, String> {
         self.commit_edit("Edit");
         let mut saved = 0;
@@ -254,6 +414,9 @@ impl EditorShell {
     }
 
     /// Closes a mutation and records an undo entry when the document changed.
+    ///
+    /// Returns `true` when an undo entry was recorded. Returns `false` when no
+    /// edit was pending or the document's revision did not change.
     pub fn commit_edit(&mut self, label: impl Into<String>) -> bool {
         let Some(pending) = self.pending.take() else {
             return false;
@@ -278,6 +441,10 @@ impl EditorShell {
     }
 
     /// Runs `edit` as one undoable command on the active document.
+    ///
+    /// Commits any existing pending edit first, then brackets the closure with
+    /// [`begin_edit`](Self::begin_edit) and [`commit_edit`](Self::commit_edit).
+    /// On error the pending edit is cancelled.
     pub fn edit(
         &mut self,
         label: impl Into<String>,
@@ -298,6 +465,11 @@ impl EditorShell {
         result
     }
 
+    /// Undoes the last command on the active document.
+    ///
+    /// Commits any pending edit first. Returns the label of the undone command,
+    /// or `None` when there is nothing to undo. Errors when there is no active
+    /// document or the document cannot restore the snapshot.
     pub fn undo(&mut self) -> Result<Option<String>, String> {
         self.commit_edit("Edit");
         let id = self.active.ok_or("no active document")?;
@@ -310,6 +482,11 @@ impl EditorShell {
         history.undo(entry.document.as_mut())
     }
 
+    /// Redoes the next command on the active document.
+    ///
+    /// Commits any pending edit first. Returns the label of the redone command,
+    /// or `None` when there is nothing to redo. Errors when there is no active
+    /// document or the document cannot restore the snapshot.
     pub fn redo(&mut self) -> Result<Option<String>, String> {
         self.commit_edit("Edit");
         let id = self.active.ok_or("no active document")?;
@@ -322,42 +499,54 @@ impl EditorShell {
         history.redo(entry.document.as_mut())
     }
 
+    /// Returns `true` when the active document has a command to undo.
     pub fn can_undo(&self) -> bool {
         self.active
             .and_then(|id| self.history.get(&id))
             .is_some_and(UndoStack::can_undo)
     }
 
+    /// Returns `true` when the active document has a command to redo.
     pub fn can_redo(&self) -> bool {
         self.active
             .and_then(|id| self.history.get(&id))
             .is_some_and(UndoStack::can_redo)
     }
 
+    /// Returns the label of the next command that would be undone on the
+    /// active document.
     pub fn undo_label(&self) -> Option<&str> {
         self.active
             .and_then(|id| self.history.get(&id))
             .and_then(UndoStack::undo_label)
     }
 
+    /// Returns the label of the next command that would be redone on the
+    /// active document.
     pub fn redo_label(&self) -> Option<&str> {
         self.active
             .and_then(|id| self.history.get(&id))
             .and_then(UndoStack::redo_label)
     }
 
+    /// Returns the undo stack associated with a document ID.
     pub fn history(&self, id: DocumentId) -> Option<&UndoStack> {
         self.history.get(&id)
     }
 
     // -- selection and properties -----------------------------------------
 
+    /// Returns the active document's selection, or an empty selection when no
+    /// document is active.
     pub fn selection(&self) -> Selection {
         self.active_document()
             .map(EditorDocument::selection)
             .unwrap_or_default()
     }
 
+    /// Commits any pending edit and replaces the active document's selection.
+    ///
+    /// Selection changes themselves do not create undo entries.
     pub fn select(&mut self, selection: Selection) {
         self.commit_edit("Edit");
         if let Some(document) = self.active_document_mut() {
@@ -365,27 +554,36 @@ impl EditorShell {
         }
     }
 
+    /// Selects a single item on the active document.
     pub fn select_one(&mut self, id: impl Into<String>) {
         self.select(Selection::single(id));
     }
 
+    /// Returns the active document's outliner rows, or an empty list when no
+    /// document is active.
     pub fn outliner(&self) -> Vec<OutlinerItem> {
         self.active_document()
             .map(EditorDocument::outliner)
             .unwrap_or_default()
     }
 
+    /// Returns the active document's property descriptors for its current
+    /// selection, or an empty list when no document is active.
     pub fn properties(&self) -> Vec<PropertyDescriptor> {
         self.active_document()
             .map(EditorDocument::properties)
             .unwrap_or_default()
     }
 
+    /// Applies a property edit on the active document as an undoable command
+    /// labelled `"Set <id>"`.
     pub fn set_property(&mut self, id: &str, value: PropertyValue) -> Result<(), String> {
         let label = format!("Set {id}");
         self.edit(label, |document| document.set_property(id, value))
     }
 
+    /// Applies a structural command on the active document as an undoable
+    /// command labelled with the command's debug name.
     pub fn run_command(&mut self, command: crate::document::EditorCommand) -> Result<(), String> {
         self.edit(format!("{command:?}"), |document| document.command(command))
     }
@@ -407,6 +605,8 @@ impl EditorShell {
         self.commit_edit(label)
     }
 
+    /// Returns diagnostics from the active document followed by shell-level
+    /// diagnostics.
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         let mut diagnostics = self
             .active_document()
@@ -416,6 +616,9 @@ impl EditorShell {
         diagnostics
     }
 
+    /// Appends a shell-level diagnostic, retaining at most 64 entries.
+    ///
+    /// When full, the oldest shell diagnostic is dropped.
     pub fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
         self.diagnostics.push(diagnostic);
         if self.diagnostics.len() > 64 {
@@ -423,37 +626,50 @@ impl EditorShell {
         }
     }
 
+    /// Removes all shell-level diagnostics.
+    ///
+    /// Diagnostics reported by the active document are unaffected.
     pub fn clear_diagnostics(&mut self) {
         self.diagnostics.clear();
     }
 
     // -- panels, project, preview -----------------------------------------
 
+    /// Returns a shared reference to the panel registry.
     pub fn panels(&self) -> &PanelRegistry {
         &self.panels
     }
 
+    /// Returns a mutable reference to the panel registry.
     pub fn panels_mut(&mut self) -> &mut PanelRegistry {
         &mut self.panels
     }
 
+    /// Registers or replaces a panel descriptor in the panel registry.
     pub fn register_panel(&mut self, panel: PanelDescriptor) {
         self.panels.register(panel);
     }
 
+    /// Returns a shared reference to the current editor project.
     pub fn project(&self) -> &EditorProject {
         &self.project
     }
 
+    /// Returns a mutable reference to the current editor project.
     pub fn project_mut(&mut self) -> &mut EditorProject {
         &mut self.project
     }
 
+    /// Replaces the current editor project.
     pub fn set_project(&mut self, project: EditorProject) {
         self.project = project;
     }
 
     /// Synchronizes the project's document list with the open documents.
+    ///
+    /// Adds an [`EditorProjectDocument`] entry for each open document that has
+    /// a path, and sets [`open_documents`](EditorProject::open_documents) to
+    /// the current tab order.
     pub fn sync_project_documents(&mut self) {
         for info in self.documents() {
             let Some(path) = info.path else {
@@ -469,18 +685,22 @@ impl EditorShell {
         self.project.open_documents = self.order.iter().map(|id| id.to_string()).collect();
     }
 
+    /// Returns a shared reference to the preview surface state.
     pub fn preview(&self) -> &PreviewSurface {
         &self.preview
     }
 
+    /// Returns a mutable reference to the preview surface state.
     pub fn preview_mut(&mut self) -> &mut PreviewSurface {
         &mut self.preview
     }
 
+    /// Selects a preview device preset and resets zoom and pan to defaults.
     pub fn set_device(&mut self, device: DevicePreset) {
         self.preview.set_device(device);
     }
 
+    /// Returns all panels assigned to the given region, in registry order.
     pub fn horizontal_panels(&self, region: crate::panel::PanelRegion) -> Vec<&PanelDescriptor> {
         self.panels.panels_in(region).collect()
     }

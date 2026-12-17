@@ -8,11 +8,24 @@ use crate::document::EditorDocument;
 /// A type-erased, cheaply cloneable document snapshot.
 ///
 /// Documents choose their own snapshot type. The shell only stores and hands
-/// them back through [`EditorDocument::restore`].
+/// them back through [`EditorDocument::restore`]. Cloning a snapshot is cheap
+/// because the stored value is shared behind an [`Arc`].
+///
+/// # Example
+///
+/// ```
+/// use ignit_editor::Snapshot;
+///
+/// let snapshot = Snapshot::new(vec![1_u8, 2, 3]);
+/// assert!(snapshot.is::<Vec<u8>>());
+/// assert_eq!(snapshot.get::<Vec<u8>>(), Some(vec![1, 2, 3]));
+/// assert!(snapshot.get::<String>().is_none());
+/// ```
 #[derive(Clone)]
 pub struct Snapshot(Arc<dyn Any + Send + Sync>);
 
 impl Snapshot {
+    /// Wraps a cloneable document state value in a snapshot.
     pub fn new<T: Any + Send + Sync>(value: T) -> Self {
         Self(Arc::new(value))
     }
@@ -26,6 +39,7 @@ impl Snapshot {
             .map(|value| (*value).clone())
     }
 
+    /// Returns `true` when the stored value has the requested type.
     pub fn is<T: Any>(&self) -> bool {
         self.0.is::<T>()
     }
@@ -38,14 +52,21 @@ impl std::fmt::Debug for Snapshot {
 }
 
 /// One reversible command: the state before and after it.
+///
+/// Labels describe the user-facing action and are surfaced by undo/redo menu
+/// entries.
 #[derive(Clone, Debug)]
 pub struct UndoEntry {
+    /// User-facing command label, such as `"Set opacity"`.
     pub label: String,
+    /// Document state captured before the command ran.
     pub before: Snapshot,
+    /// Document state captured after the command ran.
     pub after: Snapshot,
 }
 
 impl UndoEntry {
+    /// Creates an undo entry from a label and the before/after snapshots.
     pub fn new(label: impl Into<String>, before: Snapshot, after: Snapshot) -> Self {
         Self {
             label: label.into(),
@@ -56,6 +77,30 @@ impl UndoEntry {
 }
 
 /// Per-document undo/redo stack.
+///
+/// The stack stores completed [`UndoEntry`] values up to a fixed `limit`,
+/// dropping the oldest entries when the limit is exceeded. Recording a new
+/// command clears the redo branch.
+///
+/// # Example
+///
+/// ```
+/// use ignit_editor::{Snapshot, UndoEntry, UndoStack};
+///
+/// let mut stack = UndoStack::new(4);
+/// stack.record(UndoEntry::new(
+///     "move",
+///     Snapshot::new(0_u32),
+///     Snapshot::new(1_u32),
+/// ));
+/// assert!(stack.can_undo());
+/// assert!(!stack.can_redo());
+/// assert_eq!(stack.undo_label(), Some("move"));
+/// assert_eq!(stack.undo_len(), 1);
+///
+/// stack.clear();
+/// assert!(!stack.can_undo());
+/// ```
 #[derive(Clone, Debug)]
 pub struct UndoStack {
     undo: Vec<UndoEntry>,
@@ -70,6 +115,9 @@ impl Default for UndoStack {
 }
 
 impl UndoStack {
+    /// Creates an empty stack that retains at most `limit` undo entries.
+    ///
+    /// A limit of zero is treated as one.
     pub fn new(limit: usize) -> Self {
         Self {
             undo: Vec::new(),
@@ -78,6 +126,7 @@ impl UndoStack {
         }
     }
 
+    /// Returns the maximum number of retained undo entries.
     pub fn limit(&self) -> usize {
         self.limit
     }
@@ -92,26 +141,32 @@ impl UndoStack {
         self.redo.clear();
     }
 
+    /// Returns `true` when there is an entry available to undo.
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
+    /// Returns `true` when there is an entry available to redo.
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
+    /// Returns the number of entries on the undo side.
     pub fn undo_len(&self) -> usize {
         self.undo.len()
     }
 
+    /// Returns the number of entries on the redo side.
     pub fn redo_len(&self) -> usize {
         self.redo.len()
     }
 
+    /// Returns the label of the next command that would be undone.
     pub fn undo_label(&self) -> Option<&str> {
         self.undo.last().map(|entry| entry.label.as_str())
     }
 
+    /// Returns the label of the next command that would be redone.
     pub fn redo_label(&self) -> Option<&str> {
         self.redo.last().map(|entry| entry.label.as_str())
     }
@@ -138,6 +193,7 @@ impl UndoStack {
         Ok(Some(label))
     }
 
+    /// Clears both the undo and redo stacks.
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();

@@ -34,6 +34,16 @@ pub struct SceneEditorDocument {
 }
 
 impl SceneEditorDocument {
+    /// Wraps an existing scene, assigning unique IDs to any unnamed items and
+    /// refreshing diagnostics.
+    ///
+    /// ```
+    /// use ignit_procgeo::scene::SceneBuilder;
+    /// use ignit_scene_editor::SceneEditorDocument;
+    ///
+    /// let document = SceneEditorDocument::new(SceneBuilder::new());
+    /// assert!(document.scene().entities.is_empty());
+    /// ```
     pub fn new(scene: SceneBuilder) -> Self {
         let mut scene = scene;
         ensure_ids(&mut scene);
@@ -50,15 +60,22 @@ impl SceneEditorDocument {
         document
     }
 
+    /// Parses a scene document from `source` using the given document format.
     pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
         let scene = SceneBuilder::from_source(source, format)?;
         Ok(Self::new(scene))
     }
 
+    /// Parses a scene document from RON source text.
     pub fn from_ron(source: &str) -> Result<Self, String> {
         Self::from_source(source, DocumentFormat::Ron)
     }
 
+    /// Loads a scene document from `path`, falling back to the global
+    /// [`ignit_file_manager::FileManager`] for packaged assets.
+    ///
+    /// The document format is chosen from the file extension, and a successful
+    /// load records the path as the document's path.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
         let source = fs::read_to_string(path).or_else(|_| {
@@ -72,18 +89,23 @@ impl SceneEditorDocument {
         Ok(document)
     }
 
+    /// The current editable scene data.
     pub fn scene(&self) -> &SceneBuilder {
         &self.scene
     }
 
+    /// Mutable access to the scene data for direct edits outside the shell's
+    /// property and command paths.
     pub fn scene_mut(&mut self) -> &mut SceneBuilder {
         &mut self.scene
     }
 
+    /// The document's file path, if it has been loaded from or saved to one.
     pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
     }
 
+    /// Sets the document path and updates the tab title to its file name.
     pub fn set_path(&mut self, path: impl Into<String>) {
         let path = path.into();
         let title = Path::new(&path)
@@ -94,14 +116,17 @@ impl SceneEditorDocument {
         self.title = title;
     }
 
+    /// Serializes the document in `format`.
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
         self.scene.to_source(format)
     }
 
+    /// Serializes the document as RON.
     pub fn to_ron(&self) -> Result<String, String> {
         self.to_source(DocumentFormat::Ron)
     }
 
+    /// Index of the selected entity in [`scene`](Self::scene)'s entity list.
     pub fn selected_entity(&self) -> Option<usize> {
         let id = self.selection.primary()?;
         self.scene.entities.iter().position(|entity| {
@@ -112,6 +137,7 @@ impl SceneEditorDocument {
         })
     }
 
+    /// Index of the selected light in [`scene`](Self::scene)'s light list.
     pub fn selected_light(&self) -> Option<usize> {
         let id = self.selection.primary()?;
         self.scene
@@ -120,6 +146,7 @@ impl SceneEditorDocument {
             .position(|light| light.id.as_deref().is_some_and(|candidate| candidate == id))
     }
 
+    /// Whether the scene's authoring camera is the selected item.
     pub fn is_camera_selected(&self) -> bool {
         self.scene
             .camera
@@ -128,10 +155,12 @@ impl SceneEditorDocument {
             .is_some_and(|id| self.selection.primary() == Some(id))
     }
 
+    /// Whether the scene environment is the selected item.
     pub fn is_environment_selected(&self) -> bool {
         self.selection.primary() == Some("__scene_environment") && self.scene.environment.is_some()
     }
 
+    /// The entity descriptor at `index`, if it exists.
     pub fn entity(&self, index: usize) -> Option<&EntityDescriptor> {
         self.scene.entities.get(index)
     }

@@ -1,6 +1,11 @@
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ignit_mesh::{MeshDescriptor, Vertex};
 
+/// Generates a capped cylinder aligned with the Y axis and centred at the origin.
+///
+/// `radius` is the side radius, `height` is the full height, and `segments` is
+/// the radial resolution (minimum 3). The side, top cap, and bottom cap are
+/// generated with smooth side normals and flat cap normals.
 pub fn cylinder(radius: f32, height: f32, segments: u32) -> MeshDescriptor {
     let segs = segments.max(3);
 

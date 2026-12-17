@@ -1,6 +1,12 @@
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ignit_mesh::{MeshDescriptor, Vertex};
 
+/// Generates a torus centred at the origin around the Y axis.
+///
+/// `major_radius` is the distance from the centre to the tube's centreline,
+/// `minor_radius` is the tube radius, and `major_segments`/`minor_segments`
+/// are the ring counts around the major and minor circles (each minimum 3).
+/// Normals point away from the tube centreline and UVs wrap along both rings.
 pub fn torus(
     major_radius: f32,
     minor_radius: f32,

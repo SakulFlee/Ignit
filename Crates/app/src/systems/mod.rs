@@ -1,3 +1,7 @@
+//! Engine systems for animation, camera control, culling, cursor input,
+//! importing, resource realization, GPU skinning, sky animation, and shadow
+//! staggering.
+
 pub mod animation;
 pub mod camera;
 pub mod cull;

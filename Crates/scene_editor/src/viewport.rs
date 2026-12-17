@@ -24,9 +24,13 @@ use crate::document::SceneEditorDocument;
 /// Orbit camera used by the editor viewport.
 #[derive(Clone, Debug)]
 pub struct OrbitCamera {
+    /// World-space point the camera orbits and looks at.
     pub target: Point3<f32>,
+    /// Horizontal orbit angle in radians.
     pub yaw: f32,
+    /// Vertical orbit angle in radians, positive looking down from above.
     pub pitch: f32,
+    /// Distance from `target` in world units.
     pub distance: f32,
 }
 
@@ -42,6 +46,8 @@ impl Default for OrbitCamera {
 }
 
 impl OrbitCamera {
+    /// World-space camera position for the current target, angles, and
+    /// distance.
     pub fn position(&self) -> Point3<f32> {
         let horizontal = self.distance * self.pitch.cos();
         Point3::new(
@@ -68,8 +74,13 @@ pub enum ViewportCameraMode {
 /// between the two modes does not rotate the view.
 #[derive(Clone, Copy, Debug)]
 pub struct FlyCamera {
+    /// World-space camera position.
     pub position: Point3<f32>,
+    /// Horizontal look angle in radians, using the same convention as
+    /// [`OrbitCamera::yaw`].
     pub yaw: f32,
+    /// Vertical look angle in radians, using the same convention as
+    /// [`OrbitCamera::pitch`].
     pub pitch: f32,
 }
 
@@ -161,9 +172,13 @@ struct PreviewEntities {
 pub struct SceneViewport {
     preview: PreviewEntities,
     revision: u64,
+    /// Orbit-mode camera and pivot.
     pub orbit: OrbitCamera,
+    /// Free-flight camera pose.
     pub fly: FlyCamera,
+    /// Active camera mode.
     pub mode: ViewportCameraMode,
+    /// Tunable free-flight controls.
     pub controls: ViewportCameraControls,
     /// Grab state to restore when free-flight releases the cursor.
     grab_restore: Option<bool>,
@@ -197,6 +212,15 @@ impl Default for SceneViewport {
 }
 
 impl SceneViewport {
+    /// Creates a viewport in the default orbit mode with no preview entities.
+    ///
+    /// ```
+    /// use ignit_scene_editor::{SceneViewport, ViewportCameraMode};
+    ///
+    /// let viewport = SceneViewport::new();
+    /// assert_eq!(viewport.mode, ViewportCameraMode::Orbit);
+    /// assert!(!viewport.is_flying());
+    /// ```
     pub fn new() -> Self {
         Self::default()
     }

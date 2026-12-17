@@ -1,5 +1,22 @@
 use std::time::Instant;
 
+/// Frame timer that tracks game delta time and one-second FPS windows.
+///
+/// Gameplay delta time is clamped to one second so a stall does not produce a
+/// huge movement step. The FPS window accumulates the real elapsed duration
+/// and reports `(total_delta, frames)` whenever it crosses a one-second
+/// boundary, keeping the remainder for the next window.
+///
+/// # Example
+///
+/// ```
+/// use ignit_app::Timer;
+///
+/// let mut timer = Timer::new();
+/// let (delta, cycle) = timer.tick();
+/// assert!((0.0..=1.0).contains(&delta));
+/// assert!(cycle.is_none());
+/// ```
 pub struct Timer {
     last_time: Instant,
     fps: u64,
@@ -8,6 +25,7 @@ pub struct Timer {
 }
 
 impl Timer {
+    /// Creates a timer whose first tick measures from now.
     pub fn new() -> Self {
         Self {
             last_time: Instant::now(),
@@ -17,6 +35,12 @@ impl Timer {
         }
     }
 
+    /// Advances the timer and returns `(delta_seconds, cycle)`.
+    ///
+    /// `delta_seconds` is the elapsed time since the previous tick clamped to
+    /// `0.0..=1.0`. `cycle` is `Some((window_seconds, fps))` when a one-second
+    /// FPS window completed, where `window_seconds` uses the unclamped elapsed
+    /// time.
     pub fn tick(&mut self) -> (f64, Option<(f64, u64)>) {
         self.tick_at(Instant::now())
     }

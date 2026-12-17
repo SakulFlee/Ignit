@@ -17,29 +17,41 @@ pub enum CameraCommand {
     /// Set the position and/or rotation of a camera. `None` targets the active
     /// camera.
     SetTransform {
+        /// Camera entity to update, or the active camera when `None`.
         camera: Option<Entity>,
+        /// New world-space position, when supplied.
         position: Option<Point3<f32>>,
+        /// New rotation, normalized before being stored, when supplied.
         rotation: Option<Quaternion<f32>>,
     },
     /// Switch the projection mode.
     SetProjection {
+        /// Camera entity to update, or the active camera when `None`.
         camera: Option<Entity>,
+        /// Projection mode to apply.
         projection: ProjectionMode,
     },
     /// Set a perspective camera's vertical field of view, in degrees.
     SetFov {
+        /// Camera entity to update, or the active camera when `None`.
         camera: Option<Entity>,
+        /// Vertical field of view in degrees, clamped to `1.0..=179.0`.
         degrees: f32,
     },
     /// Set an orthographic camera's vertical view height.
     SetZoom {
+        /// Camera entity to update, or the active camera when `None`.
         camera: Option<Entity>,
+        /// Orthographic vertical view height, clamped above zero.
         ortho_height: f32,
     },
     /// Set the camera clip planes. Values are ordered and validated.
     SetClipPlanes {
+        /// Camera entity to update, or the active camera when `None`.
         camera: Option<Entity>,
+        /// Near clipping plane distance, clamped above zero.
         near: f32,
+        /// Far clipping plane distance, clamped above `near`.
         far: f32,
     },
     /// Enable or disable the default camera controller.
@@ -49,6 +61,28 @@ pub enum CameraCommand {
 }
 
 /// Applies all pending [`CameraCommand`] events.
+///
+/// Drains the `Events<CameraCommand>` resource and updates the targeted camera
+/// components, marking each changed camera dirty for realization. Commands
+/// without a target entity fall back to the resource `ActiveCamera`.
+///
+/// # Example
+///
+/// ```
+/// use ignit_app::{CameraCommand, CameraControlSettings, apply_camera_commands};
+/// use ignit_ecs::{Events, World};
+///
+/// let mut world = World::new();
+/// world.insert_resource(CameraControlSettings::default());
+/// world.insert_resource(Events::<CameraCommand>::new());
+/// world
+///     .get_resource_mut::<Events<CameraCommand>>()
+///     .unwrap()
+///     .send(CameraCommand::SetControllerEnabled(false));
+///
+/// apply_camera_commands(&mut world);
+/// assert!(!world.get_resource::<CameraControlSettings>().unwrap().enabled);
+/// ```
 pub fn apply_camera_commands(world: &mut World) {
     let commands = world
         .get_resource_mut::<Events<CameraCommand>>()

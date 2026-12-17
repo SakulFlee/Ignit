@@ -3,9 +3,28 @@ use std::time::Duration;
 use ignit_renderer::{AntiAliasing, SmaaQuality};
 use winit::dpi::{PhysicalSize, Size};
 
+/// Startup configuration for the application window, pacing, and rendering.
+///
+/// Passed to [`App::liftoff`](crate::App::liftoff) or
+/// [`ModuleRuntime::liftoff`](crate::ModuleRuntime::liftoff). Most fields seed
+/// the runtime [`RenderSettings`](crate::RenderSettings) resource during module
+/// setup; the debug UI and gameplay can change those values at runtime.
+///
+/// # Example
+///
+/// ```
+/// use ignit_app::AppSettings;
+///
+/// let settings = AppSettings::default();
+/// assert_eq!(settings.name, "Ignit App");
+/// assert!(settings.vsync_enabled);
+/// assert_eq!(settings.target_fps, 60);
+/// ```
 #[derive(Debug, Clone)]
 pub struct AppSettings {
+    /// Window title shown in the title bar and task switcher.
     pub name: String,
+    /// Initial inner window size in logical or physical pixels.
     pub size: Size,
     /// Present with VSync.
     ///
