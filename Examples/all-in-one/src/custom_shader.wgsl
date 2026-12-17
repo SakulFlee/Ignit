@@ -32,7 +32,7 @@ fn entrypoint_vertex(
     // Local position (-1..1), reused as the per-corner colour coordinate.
     out.tangent = vertex.position / HALF_EXTENT;
     out.bitangent = vertex.bitangent;
-    out.normal = normalize(vertex.normal);
+    out.normal = normalize((model_space_matrix * vec4<f32>(vertex.normal, 0.0)).xyz);
     return out;
 }
 

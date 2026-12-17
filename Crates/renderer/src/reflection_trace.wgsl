@@ -6,8 +6,10 @@
 // delta in RGB and the coverage weight in alpha, composited at full resolution
 // by `reflection_composite.wgsl`.
 //
-// Only deferred opaque pixels participate: `gbuffer_emissive.a` is the G-buffer
-// coverage mask (the G-buffer pass clears it to zero and PBR writes one).
+// Only deferred opaque pixels participate: `gbuffer_emissive.a` stores the
+// deferred camera distance (zero on the cleared sky). Pixels overwritten by
+// later forward opaque draws have a different final depth distance and are
+// rejected before tracing.
 
 struct ReflectionParams {
     full_size: vec2<f32>,
@@ -192,7 +194,7 @@ fn sample_glare_texture(uv: vec2<f32>) -> vec3<f32> {
 fn sample_reflection_probe(direction: vec3<f32>) -> vec3<f32> {
     let d = normalize(direction);
     let ad = abs(d);
-    var layer = 0;
+    var layer = 4;
     var face_forward = vec3<f32>(0.0, 0.0, 1.0);
     var face_right = vec3<f32>(-1.0, 0.0, 0.0);
     var face_up = vec3<f32>(0.0, 1.0, 0.0);
@@ -224,6 +226,11 @@ fn sample_reflection_probe(direction: vec3<f32>) -> vec3<f32> {
         layer = 5;
         face_forward = vec3<f32>(0.0, 0.0, -1.0);
         face_right = vec3<f32>(1.0, 0.0, 0.0);
+        face_up = vec3<f32>(0.0, 1.0, 0.0);
+    } else {
+        layer = 4;
+        face_forward = vec3<f32>(0.0, 0.0, 1.0);
+        face_right = vec3<f32>(-1.0, 0.0, 0.0);
         face_up = vec3<f32>(0.0, 1.0, 0.0);
     }
 
@@ -332,10 +339,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (depth >= 1.0) {
         return vec4<f32>(0.0);
     }
+    let surface_position = world_position_from(pixel, depth);
 
-    // Deferred coverage mask: forward-only pixels keep their own lighting and
-    // must not receive a reflection delta.
-    if (textureLoad(gbuffer_emissive, pixel, 0).a < 0.5) {
+    // Deferred coverage: G-buffer emissive alpha stores the deferred camera
+    // distance (zero on the cleared sky). Forward opaque models draw after the
+    // deferred lighting pass and overwrite scene depth without touching the
+    // G-buffer, so the G-buffer behind them can still contain a valid deferred
+    // surface. Reject any pixel whose final scene depth no longer matches the
+    // deferred surface it was shaded from.
+    let gbuffer_emissive_value = textureLoad(gbuffer_emissive, pixel, 0);
+    if (gbuffer_emissive_value.a <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let deferred_distance = gbuffer_emissive_value.a;
+    let surface_distance = length(surface_position - camera.position.xyz);
+    if (abs(surface_distance - deferred_distance) > max(0.02, deferred_distance * 0.002)) {
         return vec4<f32>(0.0);
     }
 
@@ -351,7 +369,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     pbr.emissive = vec3<f32>(0.0);
     pbr.ibl_diffuse = vec3<f32>(0.0);
     pbr.N = octahedral_decode(normal_material.xy);
-    let surface_position = world_position_from(pixel, depth);
     pbr.V = normalize(camera.position.xyz - surface_position);
     pbr.NdotV = clamp(dot(pbr.N, pbr.V), 0.0, 1.0);
 
@@ -401,11 +418,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 let reflected_specular = calculate_specular_ibl(pbr);
                 // Deferred lighting already removed `planar_weight` of the IBL
                 // specular from the scene color, so add the planar radiance
-                // directly. The planar target is already fully lit scene
-                // radiance, so do not apply AMBIENT_INTENSITY a second time
-                // (that scale belongs only to the environment IBL term).
+                // directly. Keep the global ambient scale here so full-
+                // intensity mirrored metallic objects do not overpower the
+                // floor diffuse and tint its shadows.
                 let planar_delta = reflected_specular * pbr.occlusion
-                    * planar_weight;
+                    * AMBIENT_INTENSITY * planar_weight;
                 return vec4<f32>(planar_delta, planar_weight);
             }
             return vec4<f32>(0.0);

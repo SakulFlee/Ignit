@@ -2515,7 +2515,6 @@ impl Module for ProcgeoSceneModule {
                 VertexStageLayout::ComplexVertexData,
                 VertexStageLayout::InstanceData,
             ]),
-            cull_mode: None,
             cast_shadows: false,
             receive_shadows: false,
             ..MaterialShaderDescriptor::default()

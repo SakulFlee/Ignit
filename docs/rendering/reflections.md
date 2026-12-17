@@ -102,10 +102,11 @@ sample wins. When it leaves the view or points behind the camera, the probe
 radiance replaces the sky-only environment fallback. The probe renders only sky
 and model passes, so volumetric fog, screen-space light glare, and overlays are
 not present in probe fallback; glare is still added to on-screen SSR and planar
-hits. Scene-sampled reflections (SSR, planar, and probe) use the scene radiance
-at full intensity; the global `AMBIENT_INTENSITY` factor remains on the
-environment IBL term only so already lit scene radiance is not darkened a
-second time.
+hits. Screen-space and probe reflections sample scene radiance at full
+intensity so metallic reflections are not darkened a second time by the global
+`AMBIENT_INTENSITY` factor. The planar floor path keeps that ambient scale
+because the mirrored target contains already lit metallic objects; adding them
+at full intensity overpowers the floor diffuse and tints contact shadows.
 
 The composite deliberately writes a fresh target instead of adding a signed
 delta into scene color. The preferred scene-color format is
@@ -130,11 +131,11 @@ Reflectivity is not a separate material flag. The trace reconstructs the same
   reflect at grazing angles.
 - `occlusion` is applied identically to the environment path. The deferred pass
   stores the exact ambient-scaled environment specular term, and the trace
-  subtracts it when replacing IBL with scene radiance. Planar pixels instead
-  scale the IBL by `1 - planar_weight` and add the mirrored radiance, so the
-  blend is exact without a subtraction. Scene-sampled radiance (SSR hits,
-  probe fallback, and the planar target) is already lit and is not multiplied
-  by `AMBIENT_INTENSITY` again.
+  subtracts it when replacing IBL with scene radiance. SSR hits and probe
+  fallback sample already lit radiance directly, while the planar path scales
+  the mirrored radiance by `AMBIENT_INTENSITY` like the IBL term it blends
+  against. Planar pixels scale the IBL by `1 - planar_weight` and add the
+  mirrored radiance, so the blend is exact without a subtraction.
 - The SSR delta is clamped so a pixel can never lose more light than it has.
 
 Consequently, changing a material's roughness or metallic value changes both
@@ -215,8 +216,10 @@ weight is zero.
 
 `Crates/renderer/src/reflection_trace.wgsl` runs once per pixel:
 
-1. Read depth and the G-buffer. Pixels with `gbuffer_emissive.a < 0.5` are not
-   deferred and are skipped, as is the sky.
+1. Read depth and the G-buffer. The G-buffer emissive alpha stores the
+   deferred camera distance (zero on the cleared sky); pixels overwritten by
+   later forward opaque draws no longer match that distance and are skipped,
+   along with the sky.
 2. Rebuild the surface position, normal, and `PBRData`, then read the stored
    `EnvironmentSpecular` value for this pixel.
 3. If planar reflections are active and the surface lies on the reflector plane
