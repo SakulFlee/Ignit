@@ -23,6 +23,7 @@ use wgpu::{
 };
 
 use crate::scene::PlanarReflection;
+use ignit_ecs_bridge::MAX_PLANAR_REFLECTORS;
 
 /// Shader nodes required by the trace shader.
 ///
@@ -71,15 +72,17 @@ pub(crate) struct ReflectionParams {
     /// Non-zero when the trace should add the screen-space light-glare target
     /// to reflected geometry hits.
     pub glare_enabled: u32,
-    /// Non-zero when the trace should add the mirrored glare target to planar
-    /// reflection samples.
+    /// Non-zero when the trace should add the mirrored glare target to the
+    /// primary planar reflection samples.
     pub planar_glare_enabled: u32,
-    /// `xyz` is a point on the planar reflector, `w` is `1` when planar
-    /// reflections are enabled for this frame.
-    pub planar_plane: [f32; 4],
-    /// `xyz` is the reflector normal, `w` is the plane tolerance. Both are
-    /// zero when planar reflections are disabled.
-    pub planar_normal: [f32; 4],
+    /// Number of active planar reflector planes, capped at
+    /// [`MAX_PLANAR_REFLECTORS`].
+    pub planar_count: u32,
+    pub _planar_pad: [u32; 3],
+    /// `xyz` is a point on the plane, `w` is `1` when active.
+    pub planar_planes: [[f32; 4]; MAX_PLANAR_REFLECTORS],
+    /// `xyz` is the plane normal, `w` is the plane tolerance.
+    pub planar_normals: [[f32; 4]; MAX_PLANAR_REFLECTORS],
 }
 
 impl ReflectionParams {
@@ -89,10 +92,27 @@ impl ReflectionParams {
         far: f32,
         is_perspective: bool,
         intensity: f32,
-        planar: Option<PlanarReflection>,
+        planars: &[PlanarReflection],
     ) -> Self {
         let width = full_size[0].max(1);
         let height = full_size[1].max(1);
+        let mut planar_planes = [[0.0; 4]; MAX_PLANAR_REFLECTORS];
+        let mut planar_normals = [[0.0; 4]; MAX_PLANAR_REFLECTORS];
+        let count = planars.len().min(MAX_PLANAR_REFLECTORS);
+        for (index, planar) in planars.iter().take(count).enumerate() {
+            planar_planes[index] = [
+                planar.plane_point.x,
+                planar.plane_point.y,
+                planar.plane_point.z,
+                1.0,
+            ];
+            planar_normals[index] = [
+                planar.plane_normal.x,
+                planar.plane_normal.y,
+                planar.plane_normal.z,
+                planar.plane_tolerance,
+            ];
+        }
         Self {
             full_size: [width as f32, height as f32],
             trace_size: [width as f32, height as f32],
@@ -108,22 +128,10 @@ impl ReflectionParams {
             refine_steps: REFINE_STEPS,
             glare_enabled: 0,
             planar_glare_enabled: 0,
-            planar_plane: planar.map_or([0.0; 4], |planar| {
-                [
-                    planar.plane_point.x,
-                    planar.plane_point.y,
-                    planar.plane_point.z,
-                    1.0,
-                ]
-            }),
-            planar_normal: planar.map_or([0.0; 4], |planar| {
-                [
-                    planar.plane_normal.x,
-                    planar.plane_normal.y,
-                    planar.plane_normal.z,
-                    planar.plane_tolerance,
-                ]
-            }),
+            planar_count: count as u32,
+            _planar_pad: [0; 3],
+            planar_planes,
+            planar_normals,
         }
     }
 }
@@ -135,6 +143,19 @@ fn texture_entry(binding: u32, sample_type: TextureSampleType) -> BindGroupLayou
         ty: BindingType::Texture {
             sample_type,
             view_dimension: TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn planar_texture_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: false },
+            view_dimension: TextureViewDimension::D2Array,
             multisampled: false,
         },
         count: None,
@@ -264,7 +285,7 @@ impl ReflectionRenderer {
                 texture_entry(3, TextureSampleType::Float { filterable: false }),
                 texture_entry(4, TextureSampleType::Float { filterable: false }),
                 params_entry(5),
-                texture_entry(6, TextureSampleType::Float { filterable: false }),
+                planar_texture_entry(6),
                 texture_entry(7, TextureSampleType::Float { filterable: false }),
                 texture_entry(8, TextureSampleType::Float { filterable: false }),
                 texture_entry(9, TextureSampleType::Float { filterable: false }),
@@ -580,7 +601,7 @@ mod tests {
     fn reflection_params_match_the_shader_layout() {
         use std::mem::offset_of;
 
-        assert_eq!(std::mem::size_of::<ReflectionParams>(), 96);
+        assert_eq!(std::mem::size_of::<ReflectionParams>(), 208);
         assert_eq!(offset_of!(ReflectionParams, full_size), 0);
         assert_eq!(offset_of!(ReflectionParams, trace_size), 8);
         assert_eq!(offset_of!(ReflectionParams, near), 16);
@@ -592,28 +613,40 @@ mod tests {
         assert_eq!(offset_of!(ReflectionParams, max_steps), 48);
         assert_eq!(offset_of!(ReflectionParams, glare_enabled), 56);
         assert_eq!(offset_of!(ReflectionParams, planar_glare_enabled), 60);
-        assert_eq!(offset_of!(ReflectionParams, planar_plane), 64);
-        assert_eq!(offset_of!(ReflectionParams, planar_normal), 80);
+        assert_eq!(offset_of!(ReflectionParams, planar_count), 64);
+        assert_eq!(offset_of!(ReflectionParams, planar_planes), 80);
+        assert_eq!(offset_of!(ReflectionParams, planar_normals), 144);
     }
 
     #[test]
     fn trace_size_matches_the_render_resolution() {
-        let params = ReflectionParams::new([1920, 1080], 0.1, 1000.0, true, 1.0, None);
+        let params = ReflectionParams::new([1920, 1080], 0.1, 1000.0, true, 1.0, &[]);
         assert_eq!(params.full_size, [1920.0, 1080.0]);
         assert_eq!(params.trace_size, [1920.0, 1080.0]);
     }
 
     #[test]
-    fn planar_params_encode_the_plane_and_tolerance() {
-        let planar = PlanarReflection {
-            plane_point: Vector3::new(1.0, 2.0, 3.0),
-            plane_normal: Vector3::new(0.0, 1.0, 0.0),
-            plane_tolerance: 0.25,
-        };
-        let params = ReflectionParams::new([640, 480], 0.1, 100.0, true, 1.0, Some(planar));
+    fn planar_params_encode_the_planes_and_tolerance() {
+        let planars = [
+            PlanarReflection {
+                plane_point: Vector3::new(1.0, 2.0, 3.0),
+                plane_normal: Vector3::new(0.0, 1.0, 0.0),
+                plane_tolerance: 0.25,
+            },
+            PlanarReflection {
+                plane_point: Vector3::new(0.0, 1.5, -1.8),
+                plane_normal: Vector3::new(0.0, 0.0, 1.0),
+                plane_tolerance: 0.05,
+            },
+        ];
+        let params = ReflectionParams::new([640, 480], 0.1, 100.0, true, 1.0, &planars);
 
-        assert_eq!(params.planar_plane, [1.0, 2.0, 3.0, 1.0]);
-        assert_eq!(params.planar_normal, [0.0, 1.0, 0.0, 0.25]);
+        assert_eq!(params.planar_count, 2);
+        assert_eq!(params.planar_planes[0], [1.0, 2.0, 3.0, 1.0]);
+        assert_eq!(params.planar_normals[0], [0.0, 1.0, 0.0, 0.25]);
+        assert_eq!(params.planar_planes[1], [0.0, 1.5, -1.8, 1.0]);
+        assert_eq!(params.planar_normals[1], [0.0, 0.0, 1.0, 0.05]);
+        assert_eq!(params.planar_planes[2], [0.0; 4]);
     }
 
     #[test]

@@ -87,8 +87,8 @@ pub struct AppSettings {
     /// Requires deferred rendering; forward-only frames ignore it. Off by
     /// default because the trace costs time and an extra HDR target even when
     /// no visible material is reflective. This is the master switch: when a
-    /// `PlanarReflectionSettings` resource is present, the planar mirror pass
-    /// runs only while this is enabled.
+    /// `PlanarReflectionSettings` resource is present, the planar mirror passes
+    /// run only while this is enabled.
     pub reflections_enabled: bool,
     /// Scale factor for the reflected contribution.
     ///

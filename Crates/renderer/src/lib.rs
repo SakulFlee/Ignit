@@ -9,7 +9,7 @@
 //! 1. `Compute` — optional registered compute callbacks.
 //! 2. `Shadow` — directional, spot, and point shadow maps.
 //! 3. `PrepareWorld` — light count and shared world bind group.
-//! 4. `PlanarReflection` — optional mirrored floor camera pass.
+//! 4. `PlanarReflection` — optional mirrored camera passes for reflector planes.
 //! 5. `Sky` — skybox/environment background.
 //! 6. `Gbuffer` — deferred opaque material targets.
 //! 7. `LightCulling` — tiled light grid for deferred shading.
