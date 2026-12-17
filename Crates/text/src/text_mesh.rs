@@ -1,3 +1,5 @@
+//! Text mesh generation for 2D screen-space and world-space billboard text.
+
 use ignit_2d::Vertex2D;
 
 use crate::atlas::SdfAtlas;

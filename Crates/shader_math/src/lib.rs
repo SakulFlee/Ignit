@@ -4,6 +4,25 @@
 //! mapping, low-discrepancy sampling, cubemap helpers). Each node is a
 //! [`ignit_shader_preprocessor::ShaderNode`] whose WGSL source lives in a
 //! `.wgsl` file (via `include_str!`), making the library fully portable.
+//!
+//! Register [`math_library`] in an
+//! [`ignit_shader_preprocessor::NodeRegistry`] and request nodes by name from a
+//! [`ignit_shader_preprocessor::ShaderBuilder`]. Nodes include constants and
+//! helpers such as `pi`, `distribution_ggx`, `aces_tone_map`,
+//! `hammersley2d_scrambled`, `importance_sample_ggx_ibl`, and `star_hash`.
+//!
+//! ```
+//! use std::sync::Arc;
+//! use ignit_shader_math::math_library;
+//! use ignit_shader_preprocessor::{NodeRegistry, ShaderBuilder};
+//!
+//! let mut registry = NodeRegistry::new();
+//! registry.register_library(&math_library()).unwrap();
+//! let mut builder = ShaderBuilder::new(Arc::new(registry));
+//! builder.add_node("aces_tone_map").unwrap();
+//! assert!(!builder.build().is_empty());
+//! ```
+#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

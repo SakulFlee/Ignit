@@ -213,6 +213,7 @@ pub struct Text {
 }
 
 impl Text {
+    /// Creates blended white world-space text with default font size and scale.
     pub fn new(value: impl Into<String>) -> Self {
         Self {
             value: value.into(),
@@ -227,36 +228,42 @@ impl Text {
         }
     }
 
+    /// Sets the font size in atlas pixels.
     pub fn with_font_size(mut self, font_size: f32) -> Self {
         self.font_size = font_size;
         self.mark_dirty();
         self
     }
 
+    /// Sets the text color.
     pub fn with_color(mut self, color: [f32; 4]) -> Self {
         self.color = color;
         self.mark_dirty();
         self
     }
 
+    /// Sets an optional background color behind the glyphs.
     pub fn with_background(mut self, background: Option<[f32; 4]>) -> Self {
         self.background = background;
         self.mark_dirty();
         self
     }
 
+    /// Sets the world size of one font pixel.
     pub fn with_world_scale(mut self, world_scale: f32) -> Self {
         self.world_scale = world_scale;
         self.mark_dirty();
         self
     }
 
+    /// Sets the edge length of the square SDF atlas in pixels.
     pub fn with_atlas_size(mut self, atlas_size: u32) -> Self {
         self.atlas_size = atlas_size;
         self.mark_dirty();
         self
     }
 
+    /// Sets whether the text renders opaque, masked, or blended.
     pub fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
         self.alpha_mode = alpha_mode;
         self.mark_dirty();

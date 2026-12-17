@@ -38,6 +38,7 @@ pub struct Billboard {
     pub rotation: f32,
     /// Normalized pivot in `[0, 1]`; `(0.5, 0.5)` is centered.
     pub pivot: Vector2<f32>,
+    /// How the quad faces the camera.
     pub mode: BillboardMode,
     /// Material used for the quad. Use the constructors or `with_material`.
     pub material: Arc<MaterialShaderDescriptor>,
@@ -46,6 +47,7 @@ pub struct Billboard {
 }
 
 impl Billboard {
+    /// Creates an untextured unlit billboard of `size`.
     pub fn unlit(size: Vector2<f32>, alpha_mode: AlphaMode) -> Self {
         Self::from_material(
             size,
@@ -57,6 +59,7 @@ impl Billboard {
         )
     }
 
+    /// Creates an unlit billboard sampling `texture` with `color` tint.
     pub fn unlit_textured(
         size: Vector2<f32>,
         texture: TextureDescriptor,
@@ -66,6 +69,7 @@ impl Billboard {
         Self::from_material(size, unlit_material(texture, color, alpha_mode))
     }
 
+    /// Creates an untextured PBR-lit billboard of `size`.
     pub fn lit(size: Vector2<f32>, alpha_mode: AlphaMode) -> Self {
         Self::from_material(
             size,
@@ -77,6 +81,7 @@ impl Billboard {
         )
     }
 
+    /// Creates a PBR-lit billboard sampling `texture` with `color` tint.
     pub fn lit_textured(
         size: Vector2<f32>,
         texture: TextureDescriptor,
@@ -86,6 +91,7 @@ impl Billboard {
         Self::from_material(size, lit_material(texture, color, alpha_mode))
     }
 
+    /// Creates a billboard with a custom material descriptor.
     pub fn from_material(size: Vector2<f32>, material: Arc<MaterialShaderDescriptor>) -> Self {
         Self {
             position: Point3::new(0.0, 0.0, 0.0),
@@ -98,36 +104,43 @@ impl Billboard {
         }
     }
 
+    /// Sets the world-space center position.
     pub fn with_position(mut self, position: Point3<f32>) -> Self {
         self.position = position;
         self
     }
 
+    /// Sets the billboard width and height in world units.
     pub fn with_size(mut self, size: Vector2<f32>) -> Self {
         self.size = size;
         self
     }
 
+    /// Sets rotation around the billboard normal in radians.
     pub fn with_rotation(mut self, rotation: f32) -> Self {
         self.rotation = rotation;
         self
     }
 
+    /// Sets the normalized pivot in `[0, 1]`.
     pub fn with_pivot(mut self, pivot: Vector2<f32>) -> Self {
         self.pivot = pivot;
         self
     }
 
+    /// Sets the camera-facing orientation mode.
     pub fn with_mode(mut self, mode: BillboardMode) -> Self {
         self.mode = mode;
         self
     }
 
+    /// Replaces the billboard material.
     pub fn with_material(mut self, material: Arc<MaterialShaderDescriptor>) -> Self {
         self.material = material;
         self
     }
 
+    /// Uses a custom mesh instead of the shared unit quad.
     pub fn with_mesh(mut self, mesh: Arc<MeshDescriptor>) -> Self {
         self.mesh = Some(mesh);
         self

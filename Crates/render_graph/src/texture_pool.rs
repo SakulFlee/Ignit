@@ -51,7 +51,9 @@ struct PoolEntry {
 /// A texture borrowed from the pool for the current frame.
 #[derive(Clone, Debug)]
 pub struct PooledTexture {
+    /// Borrowed GPU texture.
     pub texture: Texture,
+    /// Default view of `texture`.
     pub view: TextureView,
 }
 
@@ -127,10 +129,12 @@ impl TexturePool {
             .retain(|entry| current.saturating_sub(entry.last_used) <= max_age);
     }
 
+    /// Number of textures currently retained in the pool.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether the pool retains no textures.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

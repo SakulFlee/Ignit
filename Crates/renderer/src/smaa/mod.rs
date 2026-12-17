@@ -32,10 +32,16 @@ const BLEND_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 /// diagonal/corner handling is enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SmaaQuality {
+    /// Low cost: larger edge threshold, few search steps, no diagonal/corner
+    /// handling.
     Low,
+    /// Medium cost: balanced threshold and search steps.
     Medium,
+    /// Default balanced quality with diagonal and corner handling.
     #[default]
     High,
+    /// Highest quality: tight threshold, long searches, diagonal/corner
+    /// handling.
     Ultra,
 }
 

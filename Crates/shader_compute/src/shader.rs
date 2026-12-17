@@ -85,10 +85,12 @@ impl ComputeShader {
         })
     }
 
+    /// Computed pipeline owned by this shader.
     pub fn pipeline(&self) -> &ComputePipeline {
         &self.pipeline
     }
 
+    /// Bind group for the shader's own resources, if any.
     pub fn bind_group(&self) -> Option<&BindGroup> {
         self.bind_group.as_ref()
     }
@@ -101,18 +103,22 @@ impl ComputeShader {
         self.bind_group_index
     }
 
+    /// Returns the compiled compute program backing this shader.
     pub fn program(&self) -> &ComputeShaderProgram {
         &self.program
     }
 
+    /// Returns a shared handle to the compiled compute program.
     pub fn program_arc(&self) -> &Arc<ComputeShaderProgram> {
         &self.program
     }
 
+    /// Returns the resources bound for this shader.
     pub fn bindings(&self) -> &ComputeBindings {
         &self.bindings
     }
 
+    /// Workgroup size declared by the program, if known.
     pub fn workgroup_size(&self) -> Option<[u32; 3]> {
         self.program.workgroup_size()
     }

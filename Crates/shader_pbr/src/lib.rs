@@ -3,6 +3,29 @@
 //! PBR-specific WGSL nodes (BRDF orchestration, material data gathering, IBL,
 //! shadow sampling) plus the [`PBRMaterialShaderDescriptor`] that assembles a
 //! full PBR material shader from the reusable node libraries.
+//!
+//! Register [`pbr_library`] together with the engine and math libraries, then
+//! resolve nodes such as `pbr_vertex`, `pbr_data`, or
+//! `compute_shadow_for_light` through a
+//! [`ignit_shader_preprocessor::ShaderBuilder`]. The resulting source is
+//! consumed by [`PBRMaterialShaderDescriptor`].
+//!
+//! ```
+//! use std::sync::Arc;
+//! use ignit_shader_engine::engine_library;
+//! use ignit_shader_math::math_library;
+//! use ignit_shader_pbr::pbr_library;
+//! use ignit_shader_preprocessor::{NodeRegistry, ShaderBuilder};
+//!
+//! let mut registry = NodeRegistry::new();
+//! registry.register_library(&engine_library()).unwrap();
+//! registry.register_library(&math_library()).unwrap();
+//! registry.register_library(&pbr_library()).unwrap();
+//! let mut builder = ShaderBuilder::new(Arc::new(registry));
+//! builder.add_node("compute_shadow_for_light").unwrap();
+//! assert!(builder.build().contains("compute_shadow_for_light"));
+//! ```
+#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

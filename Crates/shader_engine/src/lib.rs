@@ -4,6 +4,24 @@
 //! shadow, sky) and the engine's vertex/instance/fragment layouts. These are
 //! the "bindings/structs" that all engine material and environment shaders
 //! share. The Rust bind-group layout builder lives in `ignit_resources`.
+//!
+//! Register [`engine_library`] alongside the math library so shaders can
+//! resolve shared structs such as `camera_uniform`, `light_struct`,
+//! `shadow_types`, `vertex_data_complex`, `instance_data`, `fragment_data`, and
+//! `sky_color`.
+//!
+//! ```
+//! use std::sync::Arc;
+//! use ignit_shader_engine::engine_library;
+//! use ignit_shader_preprocessor::{NodeRegistry, ShaderBuilder};
+//!
+//! let mut registry = NodeRegistry::new();
+//! registry.register_library(&engine_library()).unwrap();
+//! let mut builder = ShaderBuilder::new(Arc::new(registry));
+//! builder.add_node("camera_uniform").unwrap();
+//! assert!(!builder.build().is_empty());
+//! ```
+#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

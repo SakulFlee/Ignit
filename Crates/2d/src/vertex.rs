@@ -1,3 +1,5 @@
+//! Shared 2D, UI, and text vertex format and wgpu buffer layout.
+
 /// Vertex format for 2D rendering **and 2D text**.
 ///
 /// Each vertex contains:
@@ -12,9 +14,13 @@
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex2D {
+    /// Position in 2D world or screen space.
     pub position: [f32; 2],
+    /// Linear or sRGB RGBA color, depending on the pass.
     pub color: [f32; 4],
+    /// Texture coordinates for textured 2D and text quads.
     pub texcoord: [f32; 2],
+    /// Shader-specific shape parameters (for example corner radius).
     pub shape_params: [f32; 2],
 }
 
