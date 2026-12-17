@@ -36,6 +36,7 @@ shadow -> prepare-world
     -> planar-reflection       (optional, full-resolution HDR mirror view)
     -> sky -> gbuffer -> light-culling -> deferred-lighting
     -> models (forward opaque) -> transparent
+    -> glare                   (optional, main + planar half-resolution targets)
     -> reflections             (full resolution, one ray per pixel)
     -> reflection-composite    (scene color + delta)
     -> bloom -> ... -> taa -> tonemap -> AA
@@ -69,7 +70,17 @@ alignment residuals that an exact subtraction leaves around bright lights.
 
 The planar pass adds one more full-resolution HDR target (`PlanarReflection`)
 that holds the scene rendered from the mirrored camera. The trace samples it for
-pixels on the reflector plane.
+pixels on the reflector plane. A half-resolution `PlanarGlare` target is
+rendered with the mirrored view-projection and planar depth when positional
+light glare is enabled, so planar samples include the reflected glare too.
+
+When screen-space light glare is enabled, both the main half-resolution glare
+target and the mirrored planar glare target are rendered before the trace. The
+trace samples glare at each geometry hit (for SSR) or at the flipped planar
+pixel (for planar reflectors) and adds that additive radiance to the sampled
+scene color before the shared specular BRDF. This makes light halos and
+diffraction stars visible in reflections without baking them into the G-buffer
+or scene color.
 
 The composite deliberately writes a fresh target instead of adding a signed
 delta into scene color. The preferred scene-color format is
@@ -231,9 +242,10 @@ scene color and adds the reflection delta 1:1.
   reflector plane, so the scene should stay above it. The reflector itself must
   be single-sided with its visible side facing the reflective side; otherwise
   the mirrored camera sees it and it occludes the reflection.
-- **Planar cost**: the planar pass renders every opaque model a second time at
-  full render resolution into an HDR target. It is opt-in and desktop-only in
-  the example for that reason.
+- **Planar cost**: the planar pass renders every model a second time at full
+  render resolution into an HDR target and adds a half-resolution planar glare
+  target when light glare is on. It is opt-in and desktop-only in the example
+  for that reason.
 - **Deferred only**: disabling deferred rendering disables reflections.
 - **Deferred reflectors only**: forward-only materials and blended transparency
   are sampled by reflection rays, but do not receive SSR themselves. The
@@ -243,7 +255,9 @@ scene color and adds the reflection delta 1:1.
   `0.12` and `0.45` blend toward the roughness-filtered environment map.
 - **Single ray**: the trace marches one ray per pixel with no temporal
   accumulation, so thin highlights can show some stair-stepping.
-- **One bounce**: reflections do not contain other reflections.
+- **One bounce**: reflections do not contain other reflections. Bloom and
+  tonemapping are also not reflected; only scene color and screen-space light
+  glare feed the reflection radiance.
 - **Cost**: the trace dominates; it is one ray with up to 48 depth fetches per
   pixel, plus three full-resolution HDR targets (the environment-specular copy,
   the reflection buffer, and the scene-color copy). The feature is opt-in for

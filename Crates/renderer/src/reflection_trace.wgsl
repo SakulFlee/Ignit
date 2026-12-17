@@ -22,8 +22,8 @@ struct ReflectionParams {
     intensity: f32,
     max_steps: u32,
     refine_steps: u32,
-    _pad0: u32,
-    _pad1: u32,
+    glare_enabled: u32,
+    planar_glare_enabled: u32,
     planar_plane: vec4<f32>,
     planar_normal: vec4<f32>,
 }
@@ -44,6 +44,8 @@ struct ReflectionParams {
 @group(1) @binding(5) var<uniform> params: ReflectionParams;
 @group(1) @binding(6) var planar_texture: texture_2d<f32>;
 @group(1) @binding(7) var environment_specular_texture: texture_2d<f32>;
+@group(1) @binding(8) var glare_texture: texture_2d<f32>;
+@group(1) @binding(9) var planar_glare_texture: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -105,6 +107,78 @@ fn sample_scene_color(uv: vec2<f32>) -> vec3<f32> {
         mix(c01, c11, fraction.x),
         fraction.y,
     ).rgb;
+}
+
+/// Bilinear lookup of the half-resolution screen-space light glare target.
+fn sample_glare(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(glare_texture));
+    let coordinate = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(size)
+        - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(coordinate));
+    let fraction = fract(coordinate);
+    let max_pixel = size - vec2<i32>(1);
+    let c00 = textureLoad(glare_texture, clamp(base, vec2<i32>(0), max_pixel), 0).rgb;
+    let c10 = textureLoad(
+        glare_texture,
+        clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_pixel),
+        0,
+    ).rgb;
+    let c01 = textureLoad(
+        glare_texture,
+        clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_pixel),
+        0,
+    ).rgb;
+    let c11 = textureLoad(
+        glare_texture,
+        clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_pixel),
+        0,
+    ).rgb;
+    return mix(
+        mix(c00, c10, fraction.x),
+        mix(c01, c11, fraction.x),
+        fraction.y,
+    );
+}
+
+/// Samples the glare target rendered from the mirrored planar camera. The
+/// planar view uses the same horizontal flip as `planar_texture`.
+fn sample_planar_glare(pixel: vec2<i32>) -> vec3<f32> {
+    let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) / params.full_size;
+    return sample_glare_texture(vec2<f32>(1.0 - uv.x, uv.y));
+}
+
+fn sample_glare_texture(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(planar_glare_texture));
+    let coordinate = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * vec2<f32>(size)
+        - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(coordinate));
+    let fraction = fract(coordinate);
+    let max_pixel = size - vec2<i32>(1);
+    let c00 = textureLoad(
+        planar_glare_texture,
+        clamp(base, vec2<i32>(0), max_pixel),
+        0,
+    ).rgb;
+    let c10 = textureLoad(
+        planar_glare_texture,
+        clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_pixel),
+        0,
+    ).rgb;
+    let c01 = textureLoad(
+        planar_glare_texture,
+        clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_pixel),
+        0,
+    ).rgb;
+    let c11 = textureLoad(
+        planar_glare_texture,
+        clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_pixel),
+        0,
+    ).rgb;
+    return mix(
+        mix(c00, c10, fraction.x),
+        mix(c01, c11, fraction.x),
+        fraction.y,
+    );
 }
 
 fn world_position_from(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
@@ -247,6 +321,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             );
             if (planar_weight > 0.0) {
                 pbr.ibl_specular = load_planar(pixel);
+                if (params.planar_glare_enabled > 0u) {
+                    pbr.ibl_specular = pbr.ibl_specular + sample_planar_glare(pixel);
+                }
                 let reflected_specular = calculate_specular_ibl(pbr);
                 // Deferred lighting already removed `planar_weight` of the IBL
                 // specular from the scene color, so add the planar radiance
@@ -392,6 +469,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     pbr.ibl_specular = sample_scene_color(hit_uv);
+    if (params.glare_enabled > 0u) {
+        // Light glare is post-lighting additive radiance, so it is not part of
+        // scene color; sample it at the hit pixel so mirrors reflect the glow.
+        pbr.ibl_specular = pbr.ibl_specular + sample_glare(hit_uv);
+    }
     let reflected_specular = calculate_specular_ibl(pbr);
     var delta = (
         reflected_specular * pbr.occlusion * AMBIENT_INTENSITY

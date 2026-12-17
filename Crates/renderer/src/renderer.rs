@@ -166,6 +166,7 @@ const RES_REFLECTION_RAW: ResourceId = ResourceId::new(14);
 const RES_SCENE_COLOR_COMPOSITE: ResourceId = ResourceId::new(15);
 const RES_PLANAR_REFLECTION: ResourceId = ResourceId::new(16);
 const RES_ENVIRONMENT_SPECULAR: ResourceId = ResourceId::new(17);
+const RES_PLANAR_GLARE: ResourceId = ResourceId::new(18);
 
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
@@ -289,6 +290,18 @@ fn add_scene_passes(
         );
     }
 
+    if has_glare {
+        // Main-camera glare is also sampled by reflection rays, so it runs
+        // before the trace. The mirrored-camera glare feeds planar samples.
+        let mut glare_inputs = vec![RES_DEPTH];
+        let mut glare_outputs = vec![RES_GLARE];
+        if has_planar {
+            glare_inputs.push(RES_PLANAR_REFLECTION);
+            glare_outputs.push(RES_PLANAR_GLARE);
+        }
+        graph.add_pass(ScenePass::Glare, "glare", &glare_inputs, &glare_outputs);
+    }
+
     if has_reflections {
         let mut reflection_inputs = vec![
             RES_SCENE_COLOR,
@@ -299,6 +312,12 @@ fn add_scene_passes(
         ];
         if has_planar {
             reflection_inputs.push(RES_PLANAR_REFLECTION);
+        }
+        if has_glare {
+            reflection_inputs.push(RES_GLARE);
+            if has_planar {
+                reflection_inputs.push(RES_PLANAR_GLARE);
+            }
         }
         graph.add_pass(
             ScenePass::Reflections,
@@ -316,10 +335,6 @@ fn add_scene_passes(
 
     if has_bloom {
         graph.add_pass(ScenePass::Bloom, "bloom", &[color_resource], &[RES_BLOOM]);
-    }
-
-    if has_glare {
-        graph.add_pass(ScenePass::Glare, "glare", &[RES_DEPTH], &[RES_GLARE]);
     }
 
     if has_volumetrics {
@@ -2342,18 +2357,33 @@ impl Renderer {
                     self.fallbacks.camera.is_perspective(),
                 )
             });
-        if has_reflections {
-            self.reflection.update_params(
+        let has_planar_glare = has_glare && has_planar;
+        if let (true, Some(planar_camera_position)) = (has_planar_glare, planar_camera_position) {
+            let planar_view_projection = *self.planar_camera.perspective_view_projection_matrix();
+            self.tonemap.set_planar_glare(
                 queue,
-                ReflectionParams::new(
-                    [self.resolution.x, self.resolution.y],
-                    camera_near,
-                    camera_far,
-                    camera_is_perspective,
-                    self.reflection_intensity,
-                    if has_planar { planar } else { None },
-                ),
+                planar_view_projection,
+                planar_camera_position,
+                self.resolution,
+                self.resolution,
+                display_aspect,
+                camera_near,
+                camera_far,
+                &scene.glare_lights,
             );
+        }
+        if has_reflections {
+            let mut params = ReflectionParams::new(
+                [self.resolution.x, self.resolution.y],
+                camera_near,
+                camera_far,
+                camera_is_perspective,
+                self.reflection_intensity,
+                if has_planar { planar } else { None },
+            );
+            params.glare_enabled = u32::from(has_glare);
+            params.planar_glare_enabled = u32::from(has_planar_glare);
+            self.reflection.update_params(queue, params);
         }
 
         let reflection_raw = has_reflections.then(|| {
@@ -2486,6 +2516,27 @@ impl Renderer {
         } else {
             None
         };
+        let planar_glare_target = if has_planar_glare {
+            let resolution = cgmath::Vector2::new(
+                (self.resolution.x / 2).max(1),
+                (self.resolution.y / 2).max(1),
+            );
+            let descriptor =
+                gbuffer_texture_descriptor(resolution, SCENE_COLOR_FORMAT, "Ignit::PlanarGlare");
+            Some(self.texture_pool.acquire(device, &descriptor))
+        } else {
+            None
+        };
+        // The trace always binds both glare textures; disabled glare flags mean
+        // the placeholder views are never sampled.
+        let trace_glare: &TextureView = glare_target
+            .as_ref()
+            .map(|target| &target.view)
+            .unwrap_or(&scene_color.view);
+        let trace_planar_glare: &TextureView = planar_glare_target
+            .as_ref()
+            .map(|target| &target.view)
+            .unwrap_or(&scene_color.view);
 
         let mut volumetric_accumulated: Option<TextureView> = None;
         let mut volumetric_integrated: Option<TextureView> = None;
@@ -2699,6 +2750,8 @@ impl Renderer {
                                 [&gbuffer[0].view, &gbuffer[1].view, &gbuffer[2].view],
                                 &environment_specular.view,
                                 trace_planar,
+                                trace_glare,
+                                trace_planar_glare,
                                 &raw.view,
                             );
                         }
@@ -2779,6 +2832,16 @@ impl Renderer {
                                 context.encoder,
                                 &depth.view,
                                 &glare.view,
+                            );
+                        }
+                        if let (Some(planar_glare), Some(planar_depth)) =
+                            (planar_glare_target.as_ref(), planar_depth.as_ref())
+                        {
+                            self.tonemap.record_planar_glare(
+                                context.device,
+                                context.encoder,
+                                &planar_depth.view,
+                                &planar_glare.view,
                             );
                         }
                     }
@@ -3931,7 +3994,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_graph_runs_glare_after_bloom_before_tonemap() {
+    fn scene_graph_runs_glare_before_bloom_and_reflections() {
         assert_eq!(
             graph_order_with_bloom(AntiAliasing::Off, true, false, true, false, true, true),
             [
@@ -3942,8 +4005,35 @@ mod tests {
                 "light-culling",
                 "deferred-lighting",
                 "transparent",
-                "bloom",
                 "glare",
+                "bloom",
+                "tonemap"
+            ]
+        );
+        assert_eq!(
+            graph_order_with_reflections(
+                AntiAliasing::Off,
+                true,
+                true,
+                true,
+                false,
+                true,
+                true,
+                true
+            ),
+            [
+                "shadow",
+                "prepare-world",
+                "sky",
+                "gbuffer",
+                "light-culling",
+                "deferred-lighting",
+                "models",
+                "transparent",
+                "glare",
+                "reflections",
+                "reflection-composite",
+                "bloom",
                 "tonemap"
             ]
         );
