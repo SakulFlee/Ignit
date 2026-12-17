@@ -15,3 +15,17 @@ pub enum InputAxis {
     #[cfg(feature = "gamepad_input")]
     GamepadTrigger,
 }
+
+/// Which component of a two-axis gamepad control reported a value.
+///
+/// Carried explicitly by [`crate::InputEvent::GamepadAxisValue`] so a centered
+/// component (value `0`) can be distinguished from the other component of the
+/// same stick or trigger pair.
+#[cfg(feature = "gamepad_input")]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
+pub enum GamepadAxisComponent {
+    /// Horizontal component of the stick or trigger pair.
+    X,
+    /// Vertical component of the stick or trigger pair.
+    Y,
+}

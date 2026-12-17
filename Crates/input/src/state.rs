@@ -4,7 +4,15 @@ use log::warn;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, TouchPhase};
 
+#[cfg(feature = "gamepad_input")]
+use crate::GamepadAxisComponent;
 use crate::{InputAxis, InputButton, InputEvent, InputId};
+
+/// Radial dead zone for analog sticks. Controllers such as the Steam Deck
+/// built-in pad rest slightly off-center; without this, camera look and
+/// movement drift while the sticks are untouched.
+#[cfg(feature = "gamepad_input")]
+pub const GAMEPAD_STICK_DEADZONE: f64 = 0.15;
 
 /// Per-frame snapshot of keyboard, mouse, touch, and gamepad input.
 ///
@@ -71,9 +79,26 @@ impl InputState {
     /// touch fields when they were added, breaking touch camera control and
     /// the on-screen joystick with no compile or test failure.
     pub fn take_snapshot(&mut self) -> Self {
+        // Mouse and scroll axes accumulate per frame, so move them out. Gamepad
+        // sticks and triggers are absolute state like buttons: backends only
+        // emit events when the value changes, so clone them into the snapshot
+        // and keep them live for frames with no new event. Moving them out
+        // would drop a held stick after one frame.
+        let delta_states = self
+            .delta_states
+            .iter()
+            .map(|(input_id, axes)| (*input_id, axes.clone()))
+            .collect();
+        for axes in self.delta_states.values_mut() {
+            axes.retain(|axis, _| {
+                !matches!(axis, InputAxis::MouseMovement | InputAxis::MouseScrollWheel)
+            });
+        }
+        self.delta_states.retain(|_, axes| !axes.is_empty());
+
         Self {
             button_states: self.button_states.clone(),
-            delta_states: std::mem::take(&mut self.delta_states),
+            delta_states,
             mouse_cursor_position_state: self.mouse_cursor_position_state,
             touch_positions: self.touch_positions.clone(),
             touch_origins: self.touch_origins.clone(),
@@ -262,7 +287,57 @@ impl InputState {
                 if delta.magnitude2() > 0.01 {
                     self.last_input_was_touch = false;
                 }
-                (InputId::Gamepad(gamepad_id), None, Some((axis, delta)))
+                let x = delta.x.clamp(-1.0, 1.0);
+                let y = delta.y.clamp(-1.0, 1.0);
+                let input_id = InputId::Gamepad(gamepad_id);
+                {
+                    let vector = self
+                        .delta_states
+                        .entry(input_id)
+                        .or_default()
+                        .entry(axis)
+                        .or_insert_with(Vector2::zero);
+                    let x_valid = x.abs() > 0.0001;
+                    let y_valid = y.abs() > 0.0001;
+                    if x_valid && y_valid {
+                        *vector = Vector2::new(y, x);
+                    } else if x_valid {
+                        vector.y = x;
+                    } else if y_valid {
+                        vector.x = y;
+                    } else {
+                        *vector = Vector2::zero();
+                    }
+                }
+                self.apply_gamepad_deadzone(input_id, axis);
+                return;
+            }
+            #[cfg(feature = "gamepad_input")]
+            InputEvent::GamepadAxisValue {
+                gamepad_id,
+                axis,
+                component,
+                value,
+            } => {
+                if value.abs() > 0.01 {
+                    self.last_input_was_touch = false;
+                }
+                let clamped = value.clamp(-1.0, 1.0);
+                let input_id = InputId::Gamepad(gamepad_id);
+                {
+                    let vector = self
+                        .delta_states
+                        .entry(input_id)
+                        .or_default()
+                        .entry(axis)
+                        .or_insert_with(Vector2::zero);
+                    match component {
+                        GamepadAxisComponent::X => vector.y = clamped,
+                        GamepadAxisComponent::Y => vector.x = clamped,
+                    }
+                }
+                self.apply_gamepad_deadzone(input_id, axis);
+                return;
             }
             _ => return,
         };
@@ -318,6 +393,24 @@ impl InputState {
                     }
                 })
                 .or_insert(flipped_delta);
+        }
+    }
+
+    #[cfg(feature = "gamepad_input")]
+    fn apply_gamepad_deadzone(&mut self, input_id: InputId, axis: InputAxis) {
+        if !matches!(
+            axis,
+            InputAxis::GamepadLeftStick | InputAxis::GamepadRightStick
+        ) {
+            return;
+        }
+        if let Some(vector) = self
+            .delta_states
+            .get_mut(&input_id)
+            .and_then(|states| states.get_mut(&axis))
+            && vector.magnitude() < GAMEPAD_STICK_DEADZONE
+        {
+            *vector = Vector2::zero();
         }
     }
 
@@ -918,6 +1011,78 @@ mod tests {
     }
 
     #[test]
+    fn gamepad_axis_components_do_not_clobber_each_other() {
+        let mut state = setup_state();
+        // Android repeats every axis each frame. A centered Y must not erase
+        // a deflected X on the same stick.
+        state.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadRightStick,
+            component: GamepadAxisComponent::X,
+            value: 1.0,
+        });
+        state.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadRightStick,
+            component: GamepadAxisComponent::Y,
+            value: 0.0,
+        });
+        let (_, stick) = state
+            .delta_state_any(&InputAxis::GamepadRightStick)
+            .expect("right stick state");
+        assert_eq!(stick, Vector2::new(0.0, 1.0));
+
+        // Releasing X clears only X and preserves a later Y deflection.
+        state.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadRightStick,
+            component: GamepadAxisComponent::Y,
+            value: -0.5,
+        });
+        state.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadRightStick,
+            component: GamepadAxisComponent::X,
+            value: 0.0,
+        });
+        let (_, stick) = state
+            .delta_state_any(&InputAxis::GamepadRightStick)
+            .expect("right stick state");
+        assert_eq!(stick, Vector2::new(-0.5, 0.0));
+    }
+
+    #[test]
+    fn gamepad_stick_deadzone_filters_resting_drift() {
+        let mut state = setup_state();
+        for (component, value) in [
+            (GamepadAxisComponent::X, 0.02),
+            (GamepadAxisComponent::Y, -0.03),
+        ] {
+            state.handle_event(InputEvent::GamepadAxisValue {
+                gamepad_id: 0,
+                axis: InputAxis::GamepadRightStick,
+                component,
+                value,
+            });
+        }
+        let (_, stick) = state
+            .delta_state_any(&InputAxis::GamepadRightStick)
+            .expect("right stick state");
+        assert!(stick.is_zero(), "resting drift leaked through: {stick:?}");
+
+        state.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadRightStick,
+            component: GamepadAxisComponent::Y,
+            value: 0.5,
+        });
+        let (_, stick) = state
+            .delta_state_any(&InputAxis::GamepadRightStick)
+            .expect("right stick state");
+        assert_eq!(stick, Vector2::new(0.5, 0.0));
+    }
+
+    #[test]
     fn take_snapshot_moves_axis_deltas_and_clones_buttons() {
         let mut state = setup_state();
         let device_id = DeviceId::dummy();
@@ -951,6 +1116,37 @@ mod tests {
         let left = InputButton::Mouse(MouseButton::Left);
         assert!(state.button_state_specific(&left, kb_mouse).unwrap());
         assert!(snapshot.button_state_specific(&left, kb_mouse).unwrap());
+    }
+
+    #[test]
+    fn take_snapshot_keeps_held_gamepad_axes_live() {
+        let mut state = setup_state();
+        state.handle_event(InputEvent::GamepadAxisValue {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadLeftStick,
+            component: GamepadAxisComponent::X,
+            value: 0.75,
+        });
+
+        let expected = Vector2::new(0.0, 0.75);
+        let first = state.take_snapshot();
+        assert_eq!(
+            first
+                .delta_state_any(&InputAxis::GamepadLeftStick)
+                .expect("first snapshot axis")
+                .1,
+            expected
+        );
+
+        // No new gamepad event arrived, but the stick is still held.
+        let second = state.take_snapshot();
+        assert_eq!(
+            second
+                .delta_state_any(&InputAxis::GamepadLeftStick)
+                .expect("second snapshot axis")
+                .1,
+            expected
+        );
     }
 
     #[test]

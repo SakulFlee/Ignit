@@ -13,7 +13,10 @@ use winit::{
 };
 
 #[cfg(feature = "gamepad_input")]
+use crate::GamepadAxisComponent;
+#[cfg(feature = "gamepad_input")]
 use crate::GamepadButton;
+#[cfg(feature = "gamepad_input")]
 use crate::InputAxis;
 
 /// Device-event axis codes shared with our winit fork's mobile joystick
@@ -140,7 +143,24 @@ pub enum InputEvent {
         /// Absolute stick/trigger position, shaped as `(x, 0)` / `(0, y)`
         /// per reported component; `InputState` stores it as the current
         /// deflection (unlike mouse deltas, which accumulate per frame).
+        ///
+        /// Prefer [`InputEvent::GamepadAxisValue`] when reporting a centered
+        /// component, since `(0, 0)` cannot identify which component changed.
         delta: Vector2<f64>,
+    },
+    /// A single component of a gamepad stick or trigger pair reporting its
+    /// absolute current value. Unlike [`InputEvent::GamepadAxis`], a `0` value
+    /// only clears the reported component and preserves the other one.
+    #[cfg(feature = "gamepad_input")]
+    GamepadAxisValue {
+        /// Backend-assigned gamepad id.
+        gamepad_id: u32,
+        /// Semantic axis that changed.
+        axis: InputAxis,
+        /// Component of the two-axis control that changed.
+        component: GamepadAxisComponent,
+        /// Absolute component value in `-1.0..=1.0`.
+        value: f64,
     },
     /// A gamepad was connected.
     #[cfg(feature = "gamepad_input")]
@@ -181,34 +201,35 @@ impl InputEvent {
                 feature = "gamepad_input"
             ))]
             DeviceEvent::Motion { axis, value } => {
-                let (input_axis, delta) = match axis {
+                let (input_axis, component) = match axis {
                     MOTION_AXIS_LEFT_STICK_X => {
-                        (InputAxis::GamepadLeftStick, Vector2::new(value, 0.0))
+                        (InputAxis::GamepadLeftStick, GamepadAxisComponent::X)
                     }
                     MOTION_AXIS_LEFT_STICK_Y => {
-                        (InputAxis::GamepadLeftStick, Vector2::new(0.0, value))
+                        (InputAxis::GamepadLeftStick, GamepadAxisComponent::Y)
                     }
                     MOTION_AXIS_RIGHT_STICK_X => {
-                        (InputAxis::GamepadRightStick, Vector2::new(value, 0.0))
+                        (InputAxis::GamepadRightStick, GamepadAxisComponent::X)
                     }
                     MOTION_AXIS_RIGHT_STICK_Y => {
-                        (InputAxis::GamepadRightStick, Vector2::new(0.0, value))
+                        (InputAxis::GamepadRightStick, GamepadAxisComponent::Y)
                     }
                     MOTION_AXIS_TRIGGER_LEFT => {
-                        (InputAxis::GamepadTrigger, Vector2::new(value, 0.0))
+                        (InputAxis::GamepadTrigger, GamepadAxisComponent::X)
                     }
                     MOTION_AXIS_TRIGGER_RIGHT => {
-                        (InputAxis::GamepadTrigger, Vector2::new(0.0, value))
+                        (InputAxis::GamepadTrigger, GamepadAxisComponent::Y)
                     }
                     _ => return None,
                 };
                 // Mobile multiplexes its pads behind a single device id
                 // (winit's DeviceId has no stable numeric form), so the
                 // first gamepad is id 0.
-                Some(Self::GamepadAxis {
+                Some(Self::GamepadAxisValue {
                     gamepad_id: 0,
                     axis: input_axis,
-                    delta,
+                    component,
+                    value,
                 })
             }
             #[cfg(all(
@@ -246,31 +267,22 @@ impl InputEvent {
                 pressed: false,
             }),
             EventType::AxisChanged(axis, value, _) => {
-                let (input_axis, delta) = match axis {
-                    Axis::LeftStickX => {
-                        (InputAxis::GamepadLeftStick, Vector2::new(value as f64, 0.0))
-                    }
-                    Axis::LeftStickY => {
-                        (InputAxis::GamepadLeftStick, Vector2::new(0.0, value as f64))
-                    }
-                    Axis::RightStickX => (
-                        InputAxis::GamepadRightStick,
-                        Vector2::new(value as f64, 0.0),
-                    ),
-                    Axis::RightStickY => (
-                        InputAxis::GamepadRightStick,
-                        Vector2::new(0.0, value as f64),
-                    ),
-                    Axis::LeftZ => (InputAxis::GamepadTrigger, Vector2::new(value as f64, 0.0)),
-                    Axis::RightZ => (InputAxis::GamepadTrigger, Vector2::new(0.0, value as f64)),
+                let (input_axis, component) = match axis {
+                    Axis::LeftStickX => (InputAxis::GamepadLeftStick, GamepadAxisComponent::X),
+                    Axis::LeftStickY => (InputAxis::GamepadLeftStick, GamepadAxisComponent::Y),
+                    Axis::RightStickX => (InputAxis::GamepadRightStick, GamepadAxisComponent::X),
+                    Axis::RightStickY => (InputAxis::GamepadRightStick, GamepadAxisComponent::Y),
+                    Axis::LeftZ => (InputAxis::GamepadTrigger, GamepadAxisComponent::X),
+                    Axis::RightZ => (InputAxis::GamepadTrigger, GamepadAxisComponent::Y),
                     // D-pad axes and unknown axes are not modeled — D-pad
                     // presses arrive as button events instead.
                     _ => return None,
                 };
-                Some(Self::GamepadAxis {
+                Some(Self::GamepadAxisValue {
                     gamepad_id,
                     axis: input_axis,
-                    delta,
+                    component,
+                    value: value as f64,
                 })
             }
             EventType::Connected => Some(Self::GamepadConnected { gamepad_id }),
