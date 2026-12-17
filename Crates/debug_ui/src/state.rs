@@ -7,7 +7,9 @@ use ignit_app::OrthographicForwardMode;
 use ignit_camera::ProjectionMode;
 use ignit_debug_render::BoundsMode;
 use ignit_ecs::Entity;
-use ignit_ecs_bridge::{CloudMode, ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality};
+use ignit_ecs_bridge::{
+    CloudMode, CloudQuality, ShadowPcf, SkinningMode, TIMING_STAGES, VolumetricQuality,
+};
 use ignit_physics::PhysicsTimingMetric;
 use ignit_renderer::{AntiAliasing, DebugChannel, DebugView, SmaaQuality};
 use ignit_ui::UiGraphStyle;
@@ -277,10 +279,18 @@ pub enum DebugMessage {
     SetCloudCellSize(f32),
     /// Set the cloud deck altitude in metres.
     SetCloudAltitude(f32),
+    /// Set the raymarched cloud slab thickness in metres.
+    SetCloudThickness(f32),
     /// Set the high-frequency detail amplitude.
     SetCloudDetail(f32),
     /// Set the direct sun strength on the deck.
     SetCloudSunStrength(f32),
+    /// Set the raymarch step quality tier.
+    SetCloudQuality(CloudQuality),
+    /// Enable or disable temporal reprojection for raymarched clouds.
+    SetCloudTemporalHistory(bool),
+    /// Set the raymarched cloud shadow strength on scene geometry.
+    SetCloudShadowStrength(f32),
     /// Set the deck drift speed in noise cells per second.
     SetCloudWindSpeed(f32),
     /// Set the deck drift direction in radians.
@@ -892,8 +902,12 @@ impl DebugUiState {
             | DebugMessage::SetCloudDensity(_)
             | DebugMessage::SetCloudCellSize(_)
             | DebugMessage::SetCloudAltitude(_)
+            | DebugMessage::SetCloudThickness(_)
             | DebugMessage::SetCloudDetail(_)
             | DebugMessage::SetCloudSunStrength(_)
+            | DebugMessage::SetCloudQuality(_)
+            | DebugMessage::SetCloudTemporalHistory(_)
+            | DebugMessage::SetCloudShadowStrength(_)
             | DebugMessage::SetCloudWindSpeed(_)
             | DebugMessage::SetCloudWindDirection(_)
             | DebugMessage::SetAnimationPlaying { .. }

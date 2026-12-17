@@ -2537,36 +2537,95 @@ impl VolumetricQuality {
     }
 }
 
-/// Where the analytic cloud deck comes from.
+/// Which cloud rendering tier is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CloudMode {
-    /// No cloud deck.
+    /// No clouds.
     Off,
     /// Analytic, plane-projected deck evaluated by the sky shader.
     #[default]
     Sky,
+    /// Raymarched volumetric cloud slab rendered by a dedicated renderer pass.
+    ///
+    /// The generated sky's analytic deck is cleared in this mode so the
+    /// raymarched clouds are not drawn twice.
+    Volume,
 }
 
 impl CloudMode {
     /// Every cloud mode, in display order.
-    pub const ALL: [Self; 2] = [Self::Off, Self::Sky];
+    pub const ALL: [Self; 3] = [Self::Off, Self::Sky, Self::Volume];
 
     /// Human-readable label for this cloud mode.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
             Self::Sky => "Sky",
+            Self::Volume => "Volume",
         }
     }
 }
 
-/// Runtime control of the analytic cloud deck in a generated sky.
+/// Sampling quality for the raymarched volumetric cloud pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloudQuality {
+    /// Fewest view and light steps; intended for low-end GPUs.
+    Low,
+    /// Balanced desktop step counts.
+    #[default]
+    Medium,
+    /// Highest desktop step counts.
+    High,
+    /// Reduced step counts for mobile GPUs.
+    Mobile,
+}
+
+impl CloudQuality {
+    /// Every cloud quality tier, in display order.
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Mobile];
+
+    /// Human-readable label for this quality tier.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Mobile => "Mobile",
+        }
+    }
+
+    /// View-march steps through the cloud slab.
+    pub const fn steps(self) -> u32 {
+        match self {
+            Self::Low => 16,
+            Self::Medium => 32,
+            Self::High => 48,
+            Self::Mobile => 12,
+        }
+    }
+
+    /// Light-march steps used for self-shadowing.
+    pub const fn light_steps(self) -> u32 {
+        match self {
+            Self::Low => 2,
+            Self::Medium => 3,
+            Self::High => 4,
+            Self::Mobile => 1,
+        }
+    }
+}
+
+/// Runtime control of clouds in a generated sky.
 ///
-/// Insert this resource to turn the deck on. When present it overrides
+/// Insert this resource to turn clouds on. In [`CloudMode::Sky`] it overrides
 /// [`GeneratedSkyParameters::clouds`](ignit_world_environment::GeneratedSkyParameters)
 /// for the realized environment, including the specular IBL cube, so
-/// reflections and ambient light match the sky. Defaults to a light scattered
-/// deck in [`CloudMode::Sky`].
+/// reflections and ambient light match the sky. In [`CloudMode::Volume`] the
+/// analytic sky deck is cleared and the renderer raymarches the layer with the
+/// same parameters, including sun self-shadowing, temporal reprojection, and
+/// cloud shadows on scene geometry.
+///
+/// Defaults to a light scattered deck in [`CloudMode::Sky`].
 ///
 /// ```
 /// use ignit_ecs_bridge::{CloudMode, CloudSettings};
@@ -2574,16 +2633,29 @@ impl CloudMode {
 /// let mut settings = CloudSettings::default();
 /// assert_eq!(settings.mode, CloudMode::Sky);
 /// assert!(settings.resolved_layer().coverage > 0.0);
+/// assert!(settings.volumetric_layer().is_none());
+///
+/// settings.mode = CloudMode::Volume;
+/// assert_eq!(settings.resolved_layer().coverage, 0.0);
+/// assert!(settings.volumetric_layer().is_some());
 ///
 /// settings.mode = CloudMode::Off;
 /// assert_eq!(settings.resolved_layer().coverage, 0.0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CloudSettings {
-    /// Which deck mode applies.
+    /// Which cloud mode applies.
     pub mode: CloudMode,
-    /// Authored layer parameters; [`CloudMode::Off`] disables its coverage.
+    /// Authored layer parameters; [`CloudMode::Off`] and [`CloudMode::Volume`]
+    /// disable the analytic deck coverage.
     pub layer: CloudLayerParameters,
+    /// Sampling quality of the raymarched cloud pass.
+    pub quality: CloudQuality,
+    /// Blend raymarched clouds with reprojected history when valid.
+    pub temporal_history: bool,
+    /// Strength of the raymarched cloud shadow cast on scene geometry,
+    /// `0.0` (off) to `1.0` (full attenuation).
+    pub shadow_strength: f32,
 }
 
 impl Default for CloudSettings {
@@ -2591,6 +2663,9 @@ impl Default for CloudSettings {
         Self {
             mode: CloudMode::Sky,
             layer: CloudLayerParameters::scattered(),
+            quality: CloudQuality::Medium,
+            temporal_history: true,
+            shadow_strength: 0.7,
         }
     }
 }
@@ -2600,13 +2675,24 @@ impl CloudSettings {
     ///
     /// [`CloudMode::Off`] keeps the authored colours but disables coverage, so
     /// toggling the deck back on restores the previous look.
+    /// [`CloudMode::Volume`] also clears the sky shader's deck because the
+    /// renderer pass draws the same layer instead.
     pub fn resolved_layer(self) -> CloudLayerParameters {
         match self.mode {
-            CloudMode::Off => CloudLayerParameters {
+            CloudMode::Off | CloudMode::Volume => CloudLayerParameters {
                 coverage: 0.0,
                 ..self.layer
             },
             CloudMode::Sky => self.layer,
+        }
+    }
+
+    /// Layer parameters for the raymarched cloud pass, if [`CloudMode::Volume`]
+    /// is active.
+    pub fn volumetric_layer(self) -> Option<CloudLayerParameters> {
+        match self.mode {
+            CloudMode::Volume => Some(self.layer),
+            CloudMode::Off | CloudMode::Sky => None,
         }
     }
 }
@@ -2898,5 +2984,31 @@ mod volumetric_tests {
 
         assert!(last.dynamic_sky_time().is_none());
         assert!(last.with_dynamic_sky_time(1.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn volumetric_cloud_mode_clears_the_sky_deck_and_requests_the_pass() {
+        let mut settings = CloudSettings::default();
+        assert_eq!(settings.mode, CloudMode::Sky);
+        assert_eq!(settings.quality, CloudQuality::Medium);
+        assert!(settings.temporal_history);
+        assert!(settings.resolved_layer().coverage > 0.0);
+        assert!(settings.volumetric_layer().is_none());
+
+        settings.mode = CloudMode::Volume;
+        assert_eq!(settings.resolved_layer().coverage, 0.0);
+        assert!(settings.resolved_layer().thickness > 0.0);
+        assert_eq!(settings.volumetric_layer(), Some(settings.layer));
+        assert!(CloudMode::ALL.contains(&CloudMode::Volume));
+
+        for (quality, steps, light_steps) in [
+            (CloudQuality::Low, 16, 2),
+            (CloudQuality::Medium, 32, 3),
+            (CloudQuality::High, 48, 4),
+            (CloudQuality::Mobile, 12, 1),
+        ] {
+            assert_eq!(quality.steps(), steps);
+            assert_eq!(quality.light_steps(), light_steps);
+        }
     }
 }

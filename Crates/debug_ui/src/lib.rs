@@ -747,6 +747,12 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
             update_clouds(world, |settings| settings.layer.altitude = altitude);
             return;
         }
+        DebugMessage::SetCloudThickness(thickness) => {
+            update_clouds(world, |settings| {
+                settings.layer.thickness = thickness.clamp(1.0, 4000.0);
+            });
+            return;
+        }
         DebugMessage::SetCloudDetail(detail) => {
             update_clouds(world, |settings| {
                 settings.layer.detail = detail.clamp(0.0, 1.0);
@@ -756,6 +762,20 @@ pub(crate) fn handle_debug_message_world(message: DebugMessage, world: &mut Worl
         DebugMessage::SetCloudSunStrength(strength) => {
             update_clouds(world, |settings| {
                 settings.layer.sun_strength = strength.clamp(0.0, 4.0);
+            });
+            return;
+        }
+        DebugMessage::SetCloudQuality(quality) => {
+            update_clouds(world, |settings| settings.quality = quality);
+            return;
+        }
+        DebugMessage::SetCloudTemporalHistory(enabled) => {
+            update_clouds(world, |settings| settings.temporal_history = enabled);
+            return;
+        }
+        DebugMessage::SetCloudShadowStrength(strength) => {
+            update_clouds(world, |settings| {
+                settings.shadow_strength = strength.clamp(0.0, 1.0);
             });
             return;
         }

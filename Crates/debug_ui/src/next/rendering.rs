@@ -12,8 +12,8 @@ use ignit_camera::ProjectionMode;
 use ignit_debug_render::{BoundsMode, DebugToggleState};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CloudMode, CloudSettings, ShadowPcf, ShadowSettings, SkyClock,
-    VolumetricQuality, VolumetricSettings,
+    ActiveCamera, CameraDescriptor, CloudMode, CloudQuality, CloudSettings, ShadowPcf,
+    ShadowSettings, SkyClock, VolumetricQuality, VolumetricSettings,
 };
 use ignit_physics::{PhysicsDebugSettings2D, PhysicsDebugSettings3D};
 use ignit_renderer::{AntiAliasing, SmaaQuality};
@@ -55,6 +55,12 @@ const QUALITY_OPTIONS: [VolumetricQuality; 4] = [
     VolumetricQuality::Medium,
     VolumetricQuality::High,
     VolumetricQuality::Mobile,
+];
+const CLOUD_QUALITY_OPTIONS: [CloudQuality; 4] = [
+    CloudQuality::Low,
+    CloudQuality::Medium,
+    CloudQuality::High,
+    CloudQuality::Mobile,
 ];
 const GLARE_ARMS: [u32; 3] = [4, 6, 8];
 const PRESET_PERCENTS: [u32; 4] = [100, 75, 50, 25];
@@ -513,6 +519,13 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         clouds.layer.altitude,
     ));
     content = content.child(slider(
+        "Thickness (m)",
+        "debug_render_cloud_thickness",
+        50.0,
+        2000.0,
+        clouds.layer.thickness,
+    ));
+    content = content.child(slider(
         "Feature size (m)",
         "debug_render_cloud_cell_size",
         100.0,
@@ -533,6 +546,18 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         3.0,
         clouds.layer.sun_strength,
     ));
+    content = content.child(toggle_row(
+        "Temporal clouds",
+        "debug_render_cloud_temporal",
+        clouds.temporal_history,
+    ));
+    content = content.child(slider(
+        "Cloud shadows",
+        "debug_render_cloud_shadow",
+        0.0,
+        1.0,
+        clouds.shadow_strength,
+    ));
     content = content.child(slider(
         "Wind speed (m/s)",
         "debug_render_cloud_wind_speed",
@@ -546,6 +571,12 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         -180.0,
         180.0,
         clouds.layer.wind_direction.to_degrees(),
+    ));
+    content = content.child(labelled_radio_column(
+        "Raymarch quality",
+        "debug_render_cloud_quality",
+        &CLOUD_QUALITY_OPTIONS.map(|quality| quality.label()),
+        cloud_quality_index(clouds.quality),
     ));
 
     content = content.child(heading("Sky"));
@@ -1285,6 +1316,9 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 "debug_render_cloud_altitude" => {
                     parse_f32(value).map(DebugMessage::SetCloudAltitude)
                 }
+                "debug_render_cloud_thickness" => {
+                    parse_f32(value).map(DebugMessage::SetCloudThickness)
+                }
                 "debug_render_cloud_cell_size" => {
                     parse_f32(value).map(DebugMessage::SetCloudCellSize)
                 }
@@ -1292,6 +1326,15 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                 "debug_render_cloud_sun_strength" => {
                     parse_f32(value).map(DebugMessage::SetCloudSunStrength)
                 }
+                "debug_render_cloud_temporal" => {
+                    parse_bool(value).map(DebugMessage::SetCloudTemporalHistory)
+                }
+                "debug_render_cloud_shadow" => {
+                    parse_f32(value).map(DebugMessage::SetCloudShadowStrength)
+                }
+                "debug_render_cloud_quality" => parse_index(value)
+                    .and_then(|index| CLOUD_QUALITY_OPTIONS.get(index).copied())
+                    .map(DebugMessage::SetCloudQuality),
                 "debug_render_cloud_wind_speed" => {
                     parse_f32(value).map(DebugMessage::SetCloudWindSpeed)
                 }
@@ -1704,6 +1747,14 @@ pub(super) fn refresh(world: &mut World) {
     );
     sync_slider(
         world,
+        "debug_render_cloud_thickness",
+        "Thickness (m)",
+        clouds.layer.thickness,
+        0,
+        "",
+    );
+    sync_slider(
+        world,
         "debug_render_cloud_cell_size",
         "Feature size (m)",
         cloud_cell_size(clouds.layer.scale),
@@ -1726,6 +1777,19 @@ pub(super) fn refresh(world: &mut World) {
         2,
         "",
     );
+    set_toggle(
+        world,
+        "debug_render_cloud_temporal",
+        clouds.temporal_history,
+    );
+    sync_slider(
+        world,
+        "debug_render_cloud_shadow",
+        "Cloud shadows",
+        clouds.shadow_strength,
+        2,
+        "",
+    );
     sync_slider(
         world,
         "debug_render_cloud_wind_speed",
@@ -1741,6 +1805,11 @@ pub(super) fn refresh(world: &mut World) {
         clouds.layer.wind_direction.to_degrees(),
         0,
         "",
+    );
+    set_radio(
+        world,
+        "debug_render_cloud_quality",
+        cloud_quality_index(clouds.quality),
     );
 
     if let Some(sky) = sky {
@@ -2121,6 +2190,13 @@ fn cloud_cell_size(scale: f32) -> f32 {
     1.0 / scale.max(1.0e-6)
 }
 
+fn cloud_quality_index(quality: CloudQuality) -> usize {
+    CLOUD_QUALITY_OPTIONS
+        .iter()
+        .position(|candidate| *candidate == quality)
+        .unwrap_or(1)
+}
+
 fn quality_index(quality: VolumetricQuality) -> usize {
     match quality {
         VolumetricQuality::Low => 0,
@@ -2414,9 +2490,13 @@ mod tests {
             "debug_render_cloud_softness",
             "debug_render_cloud_density",
             "debug_render_cloud_altitude",
+            "debug_render_cloud_thickness",
             "debug_render_cloud_cell_size",
             "debug_render_cloud_detail",
             "debug_render_cloud_sun_strength",
+            "debug_render_cloud_temporal",
+            "debug_render_cloud_shadow",
+            "debug_render_cloud_quality",
             "debug_render_cloud_wind_speed",
             "debug_render_cloud_wind_direction",
             "debug_render_sky_hours",
@@ -2503,6 +2583,27 @@ mod tests {
             .expect("cloud settings");
         assert!((clouds.layer.wind_speed - 0.1).abs() < 1.0e-6);
         assert!((clouds.layer.wind_direction - std::f32::consts::FRAC_PI_2).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn cloud_volume_controls_update_the_runtime_settings() {
+        let mut world = test_world();
+        let _ = build_document(&mut world).expect("document");
+
+        send(&mut world, "debug_render_cloud_thickness", "900");
+        send(&mut world, "debug_render_cloud_temporal", "false");
+        send(&mut world, "debug_render_cloud_shadow", "0.25");
+        send(&mut world, "debug_render_cloud_quality", "2");
+        send(&mut world, "debug_render_clouds_mode", "2");
+
+        let clouds = *world
+            .get_resource::<CloudSettings>()
+            .expect("cloud settings");
+        assert!((clouds.layer.thickness - 900.0).abs() < 1.0e-6);
+        assert!(!clouds.temporal_history);
+        assert!((clouds.shadow_strength - 0.25).abs() < 1.0e-6);
+        assert_eq!(clouds.quality, ignit_ecs_bridge::CloudQuality::High);
+        assert_eq!(clouds.mode, CloudMode::Volume);
     }
 
     #[test]
