@@ -9,8 +9,10 @@ use ignit_math::{ortho_wgpu, perspective_wgpu};
 /// Selects how a [`CameraDescriptor`](crate::CameraDescriptor) is projected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ProjectionMode {
+    /// Perspective projection using `fovy` and `aspect`.
     #[default]
     Perspective,
+    /// Orthographic projection using `ortho_height` and `aspect`.
     Orthographic,
 }
 
@@ -27,19 +29,32 @@ impl fmt::Display for ProjectionMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CameraProjection {
     /// `fovy` is in degrees; `aspect` is width / height.
-    Perspective { fovy: f32, aspect: f32 },
+    Perspective {
+        /// Vertical field of view in degrees.
+        fovy: f32,
+        /// Width divided by height.
+        aspect: f32,
+    },
     /// `height` is the full vertical view size in world units; `aspect` is
     /// width / height.
-    Orthographic { height: f32, aspect: f32 },
+    Orthographic {
+        /// Full vertical view size in world units.
+        height: f32,
+        /// Width divided by height.
+        aspect: f32,
+    },
 }
 
 impl CameraProjection {
+    /// Width divided by height for either projection mode.
     pub fn aspect(self) -> f32 {
         match self {
             Self::Perspective { aspect, .. } | Self::Orthographic { aspect, .. } => aspect,
         }
     }
 
+    /// Vertical field of view in degrees, or `None` for orthographic
+    /// projections.
     pub fn fovy_degrees(self) -> Option<f32> {
         match self {
             Self::Perspective { fovy, .. } => Some(fovy),
@@ -47,6 +62,8 @@ impl CameraProjection {
         }
     }
 
+    /// Full vertical view height in world units, or `None` for perspective
+    /// projections.
     pub fn orthographic_height(self) -> Option<f32> {
         match self {
             Self::Perspective { .. } => None,

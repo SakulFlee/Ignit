@@ -21,6 +21,7 @@ pub struct DesktopAssetSource {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl DesktopAssetSource {
+    /// Creates an asset source rooted at `<current working directory>/Assets`.
     pub fn new() -> Self {
         Self::with_base_dir(
             std::env::current_dir()
@@ -95,6 +96,8 @@ impl DirStorage {
         }
     }
 
+    /// Resolves a relative storage or cache path against this backend's base
+    /// directory.
     pub fn resolve(&self, path: &str) -> PathBuf {
         self.base_dir.join(path)
     }
@@ -172,6 +175,8 @@ pub struct DesktopStorage {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl DesktopStorage {
+    /// Creates desktop storage rooted at the current working directory, with
+    /// cached files in the user cache directory when available.
     pub fn new() -> Self {
         let cwd = std::env::current_dir().unwrap_or_default();
         let cache_dir = dirs::cache_dir().unwrap_or_else(|| cwd.clone());

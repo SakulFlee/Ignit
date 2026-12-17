@@ -2,10 +2,14 @@ use std::fmt::{Display, Formatter, Result as FmtResult};
 
 use wgpu::TextureFormat;
 
+/// Errors returned while loading, validating, or realizing textures.
 #[derive(Debug)]
 pub enum TextureError {
+    /// Decoding an image file failed.
     ImageError(image::ImageError),
+    /// Reading or opening image data failed.
     IOError(std::io::Error),
+    /// The file manager backend failed to read an asset.
     FsError(ignit_file_manager::FsError),
     /// A DDS file could not be parsed, or used an unsupported layout.
     Dds(String),
@@ -17,21 +21,32 @@ pub enum TextureError {
     /// The compressed pixel data is smaller than the block-rounded mip chain
     /// requires. Writing it would leave the tail of the texture undefined.
     CompressedDataSizeMismatch {
+        /// Minimum number of bytes required for the block-rounded mip chain.
         expected: usize,
+        /// Number of bytes supplied.
         actual: usize,
+        /// Virtual base-level width in pixels.
         width: u32,
+        /// Virtual base-level height in pixels.
         height: u32,
+        /// Number of mip levels in the supplied chain.
         mip_levels: u32,
     },
     /// The supplied pixel data is smaller than the `width x height x
     /// depth_or_array_layers` extent requires. Writing it would leave the tail
     /// of the texture undefined, so this is rejected instead of uploaded.
     DataSizeMismatch {
+        /// Minimum number of bytes required for the extent.
         expected: usize,
+        /// Number of bytes supplied.
         actual: usize,
+        /// Texture width in pixels.
         width: u32,
+        /// Texture height in pixels.
         height: u32,
+        /// Number of array layers or depth slices.
         depth_or_array_layers: u32,
+        /// Bytes per pixel for the target format.
         bytes_per_pixel: u32,
     },
     /// A GPU texture readback failed, timed out, or could not be mapped.
