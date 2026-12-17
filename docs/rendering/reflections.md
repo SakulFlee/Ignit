@@ -183,11 +183,14 @@ weight is zero.
    `(delta, coverage)` result. Otherwise continue with the screen-space path.
 4. March one mirror ray in world space. Step length starts at roughly 2 % of
    the starting view depth and grows by 1.12 per step, up to 48 steps.
-5. Sample the depth buffer at each projected point and linearize it. A point
-   behind a surface is a hit; the surface crossing is bisected so a coarse step
-   cannot miss it. Far-plane samples are treated as sky and use the rendered
-   skybox from scene color when the ray stays on screen, which keeps sky
-   reflections at full resolution instead of the environment cube's mips.
+5. Sample the depth buffer at each projected point and linearize it. A ray
+   counts as a hit only when it crosses from in front of the visible surface
+   into the surface thickness shell; the crossing is bisected so a coarse step
+   cannot miss it. Depth discontinuities at foreground silhouettes are not
+   treated as crossings, so a ray passing behind an on-screen object cannot
+   latch onto its edge. Far-plane samples are treated as sky and use the
+   rendered skybox from scene color when the ray stays on screen, which keeps
+   sky reflections at full resolution instead of the environment cube's mips.
 6. Refine a hit with six bisection steps, then sample scene color bilinearly.
 7. Fade the contribution at the maximum trace distance (sky hits skip it). The
    reflection ends at the real hit boundary; the screen edge is a hard limit, so
@@ -214,7 +217,11 @@ scene color and adds the reflection delta 1:1.
 - **Screen space**: geometry outside the view cannot be reflected by the
   screen-space trace. Those rays keep the environment reflection; on-screen sky
   directions use the rendered skybox, and off-screen sky uses the environment
-  cubemap. The planar pass removes this limit for surfaces on its plane.
+  cubemap. The planar pass removes this limit for surfaces on its plane. A flat
+  mirror facing the camera mostly reflects the room behind the viewer, and a
+  polished sphere reflects mostly directions behind or occluded from the
+  current view, so those shapes legitimately show more environment fallback
+  than vertical or sideways-facing surfaces.
 - **One planar plane**: `PlanarReflectionSettings` describes a single plane. Use
   the screen-space trace for any other reflective surfaces.
 - **No plane clipping**: the mirror pass does not clip geometry below the
