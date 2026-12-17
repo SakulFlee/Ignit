@@ -23,12 +23,14 @@
 //! 13. `Reflections` / `ReflectionComposite` — optional screen-space
 //!     reflections, traced after transparency so reflected rays sample both
 //!     opaque and blended geometry.
-//! 14. `Bloom` — HDR bloom chain.
-//! 15. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
-//! 16. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
-//! 17. Anti-aliasing — `Taa` (HDR resolve via jittered camera), or `Fxaa` /
+//! 14. `Clouds` / `CloudComposite` — optional raymarched volumetric clouds and
+//!     scene-cloud-shadow composite.
+//! 15. `Bloom` — HDR bloom chain.
+//! 16. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
+//! 17. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
+//! 18. Anti-aliasing — `Taa` (HDR resolve via jittered camera), or `Fxaa` /
 //!     `Smaa` on the LDR output.
-//! 18. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
+//! 19. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
 //!     debug stage, recorded last when enabled via [`DebugView`] and
 //!     [`DebugChannels`].
 //!
@@ -76,6 +78,7 @@
 //! let _ = SmaaQuality::default();
 //! ```
 
+mod clouds;
 mod debug_view;
 mod deferred;
 mod fxaa;
@@ -99,5 +102,5 @@ pub use renderer::*;
 pub use renderer_2d::{Camera2DUniform, Renderer2D};
 pub use renderer_text::{SdfParamsUniform, TextRenderer};
 pub use renderer_ui::UiRenderer;
-pub use scene::{GlareLight, MAX_GLARE_LIGHTS, RenderCamera, RenderScene};
+pub use scene::{GlareLight, MAX_GLARE_LIGHTS, RenderCamera, RenderScene, VolumetricClouds};
 pub use smaa::SmaaQuality;

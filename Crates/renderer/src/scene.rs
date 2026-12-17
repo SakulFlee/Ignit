@@ -15,14 +15,17 @@ use cgmath::{InnerSpace, Matrix4, Point3, Vector3};
 use ignit_camera::Camera;
 use ignit_ecs::World;
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraStore, EnvironmentGpuResource, LightBufferResource, LightDescriptor,
-    LightSlotIndex, MAX_PLANAR_REFLECTORS, ModelRealization, PlanarReflectionPlane,
-    PlanarReflectionSettings, Position, VolumetricSettings,
+    ActiveCamera, CameraStore, CloudQuality, CloudSettings, EnvironmentDescriptorLast,
+    EnvironmentGpuResource, LightBufferResource, LightDescriptor, LightSlotIndex,
+    MAX_PLANAR_REFLECTORS, ModelRealization, PlanarReflectionPlane, PlanarReflectionSettings,
+    Position, SkyClock, VolumetricSettings,
 };
 use ignit_light::LightType;
 use ignit_model::Model;
 use ignit_shadow::{ShadowCaster, ShadowLightInfo};
-use ignit_world_environment::WorldEnvironment;
+use ignit_world_environment::{
+    CloudLayerParameters, GeneratedSkyParameters, WorldEnvironment, WorldEnvironmentDescriptor,
+};
 use wgpu::Buffer;
 
 /// Maximum number of point/spot lights considered for screen-space glare.
@@ -108,6 +111,38 @@ pub struct PlanarReflection {
     pub plane_tolerance: f32,
 }
 
+/// Raymarched volumetric cloud inputs for one frame.
+///
+/// Built from the runtime [`CloudSettings`] and the active generated-sky
+/// parameters when [`ignit_ecs_bridge::CloudMode::Volume`] is selected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VolumetricClouds {
+    /// Layer coverage, density, altitude/thickness, colours, and wind settings.
+    pub layer: CloudLayerParameters,
+    /// View and light-march step quality tier.
+    pub quality: CloudQuality,
+    /// Blend with reprojected temporal history when valid.
+    pub temporal_history: bool,
+    /// Strength of the cloud shadow applied to scene geometry, `0.0..=1.0`.
+    pub shadow_strength: f32,
+    /// Unit direction toward the sun.
+    pub sun_direction: [f32; 3],
+    /// Tint of the sun disk and cloud direct light.
+    pub sun_color: [f32; 3],
+    /// Sky exposure multiplier from the generated-sky parameters.
+    pub exposure: f32,
+    /// Daytime zenith colour used as ambient cloud light.
+    pub day_zenith: [f32; 3],
+    /// Daytime horizon colour used as ambient cloud light.
+    pub day_horizon: [f32; 3],
+    /// Night-time zenith colour used as ambient cloud light.
+    pub night_zenith: [f32; 3],
+    /// Night-time horizon colour used as ambient cloud light.
+    pub night_horizon: [f32; 3],
+    /// Accumulated cloud drift in noise cells from [`SkyClock`].
+    pub cloud_drift: [f32; 2],
+}
+
 /// Everything the renderer needs from the ECS for one frame.
 ///
 /// This is deliberately a snapshot: all references are owned (`Arc` or wgpu
@@ -131,6 +166,8 @@ pub struct RenderScene {
     pub glare_lights: Vec<GlareLight>,
     /// Optional volumetric lighting/fog settings.
     pub volumetrics: Option<VolumetricSettings>,
+    /// Optional raymarched volumetric cloud settings.
+    pub clouds: Option<VolumetricClouds>,
     /// Planar reflectors used for offscreen mirror reflections.
     pub planar_reflections: Vec<PlanarReflection>,
     /// Comparison taps used by shadowed shading.
@@ -156,6 +193,7 @@ impl RenderScene {
                 .unwrap_or(0),
             glare_lights: collect_glare_lights(world),
             volumetrics: world.get_resource::<VolumetricSettings>().map(|s| *s),
+            clouds: extract_clouds(world),
             planar_reflections: extract_planar_reflections(world),
             shadow_pcf_taps: world
                 .get_resource::<ignit_ecs_bridge::ShadowSettings>()
@@ -163,6 +201,41 @@ impl RenderScene {
                 .unwrap_or(9),
         }
     }
+}
+
+fn extract_clouds(world: &World) -> Option<VolumetricClouds> {
+    let settings = *world.get_resource::<CloudSettings>()?;
+    let layer = settings.volumetric_layer()?;
+
+    // Volumetric clouds use the generated sky's sun/palette so lighting stays
+    // consistent with the time-of-day sky. Non-generated environments do not
+    // carry these parameters and skip the pass.
+    let last = world.get_resource::<EnvironmentDescriptorLast>()?;
+    let WorldEnvironmentDescriptor::Generated { parameters, .. } = last.0.as_ref()? else {
+        return None;
+    };
+    let parameters = parameters.clone().unwrap_or_default();
+    let GeneratedSkyParameters {
+        palette, exposure, ..
+    } = &parameters;
+    let cloud_drift = world
+        .get_resource::<SkyClock>()
+        .map_or([0.0; 2], |clock| clock.cloud_drift);
+
+    Some(VolumetricClouds {
+        layer,
+        quality: settings.quality,
+        temporal_history: settings.temporal_history,
+        shadow_strength: settings.shadow_strength.clamp(0.0, 1.0),
+        sun_direction: parameters.sun_direction(),
+        sun_color: palette.sun_color,
+        exposure: *exposure,
+        day_zenith: palette.day_zenith,
+        day_horizon: palette.day_horizon,
+        night_zenith: palette.night_zenith,
+        night_horizon: palette.night_horizon,
+        cloud_drift,
+    })
 }
 
 fn extract_camera(world: &World) -> Option<RenderCamera> {
@@ -438,6 +511,49 @@ mod tests {
 
         assert_eq!(scene.light_count, 2);
         assert!(scene.shadow_lights.is_empty());
+    }
+
+    #[test]
+    fn extracts_volumetric_clouds_only_in_volume_mode_with_a_generated_sky() {
+        use ignit_ecs_bridge::{CloudMode, CloudSettings, EnvironmentDescriptorLast};
+        use ignit_world_environment::WorldEnvironmentDescriptor;
+
+        let mut world = World::new();
+        world.insert_resource(CloudSettings::default());
+        world.insert_resource(EnvironmentDescriptorLast(Some(
+            WorldEnvironmentDescriptor::Generated {
+                cube_face_size: 32,
+                sampling_type: WorldEnvironmentDescriptor::DEFAULT_SAMPLING_TYPE,
+                custom_specular_mip_level_count: None,
+                parameters: None,
+                dynamic: false,
+            },
+        )));
+        assert!(
+            RenderScene::from_world(&world).clouds.is_none(),
+            "Sky mode must not schedule the raymarch pass"
+        );
+
+        world.insert_resource(CloudSettings {
+            mode: CloudMode::Volume,
+            quality: CloudQuality::High,
+            temporal_history: false,
+            shadow_strength: 0.4,
+            ..CloudSettings::default()
+        });
+        let scene = RenderScene::from_world(&world);
+        let clouds = scene.clouds.expect("volume clouds snapshot");
+        assert_eq!(clouds.quality, CloudQuality::High);
+        assert!(!clouds.temporal_history);
+        assert!((clouds.shadow_strength - 0.4).abs() < 1.0e-6);
+        assert!((clouds.layer.coverage - 0.42).abs() < 1.0e-6);
+        let sun = GeneratedSkyParameters::default().sun_direction();
+        assert!((clouds.sun_direction[1] - sun[1]).abs() < 1.0e-6);
+
+        world.insert_resource(EnvironmentDescriptorLast(Some(
+            WorldEnvironmentDescriptor::None,
+        )));
+        assert!(RenderScene::from_world(&world).clouds.is_none());
     }
 
     #[test]

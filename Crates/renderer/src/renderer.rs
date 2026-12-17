@@ -23,6 +23,7 @@ use ignit_shadow::{ShadowGpuData, ShadowRenderer};
 use ignit_texture::Texture;
 use ignit_world_environment::{GeneratedSkyParameters, WorldEnvironment};
 
+use crate::clouds::CloudRenderer;
 use crate::debug_view::{DebugChannels, DebugTile, DebugTileSource, DebugView, DebugViewRenderer};
 use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
@@ -108,6 +109,8 @@ enum ScenePass {
     Transparent,
     Bloom,
     Glare,
+    Clouds,
+    CloudComposite,
     VolumetricInject,
     Tonemap,
     Taa,
@@ -173,6 +176,8 @@ const RES_PLANAR_REFLECTION: ResourceId = ResourceId::new(16);
 const RES_ENVIRONMENT_SPECULAR: ResourceId = ResourceId::new(17);
 const RES_PLANAR_GLARE: ResourceId = ResourceId::new(18);
 const RES_REFLECTION_PROBE: ResourceId = ResourceId::new(19);
+const RES_CLOUDS: ResourceId = ResourceId::new(20);
+const RES_SCENE_COLOR_CLOUDS: ResourceId = ResourceId::new(21);
 
 /// Byte size of the deferred lighting `PlanarParams` uniform.
 const PLANAR_PARAMS_SIZE: usize = 160;
@@ -368,6 +373,7 @@ fn add_scene_passes(
     has_glare: bool,
     has_reflections: bool,
     has_planar: bool,
+    has_clouds: bool,
 ) {
     graph.add_pass(ScenePass::Shadow, "shadow", &[], &[RES_SHADOW_MAPS]);
     graph.add_pass(
@@ -430,10 +436,15 @@ fn add_scene_passes(
     // target that post passes consume, keeping scene color readable while it is
     // sampled and avoiding signed blending into an unsigned HDR format.
     let has_reflections = has_reflections && has_deferred;
-    let color_resource = if has_reflections {
+    let pre_cloud_color = if has_reflections {
         RES_SCENE_COLOR_COMPOSITE
     } else {
         RES_SCENE_COLOR
+    };
+    let color_resource = if has_clouds {
+        RES_SCENE_COLOR_CLOUDS
+    } else {
+        pre_cloud_color
     };
 
     if has_forward_opaque {
@@ -505,6 +516,21 @@ fn add_scene_passes(
             "reflection-composite",
             &[RES_REFLECTION_RAW, RES_SCENE_COLOR, RES_DEPTH],
             &[RES_SCENE_COLOR_COMPOSITE],
+        );
+    }
+
+    if has_clouds {
+        graph.add_pass(
+            ScenePass::Clouds,
+            "clouds",
+            &[RES_DEPTH, RES_SCENE_COLOR],
+            &[RES_CLOUDS],
+        );
+        graph.add_pass(
+            ScenePass::CloudComposite,
+            "cloud-composite",
+            &[RES_CLOUDS, RES_DEPTH, pre_cloud_color],
+            &[RES_SCENE_COLOR_CLOUDS],
         );
     }
 
@@ -1069,6 +1095,7 @@ pub struct Renderer {
     deferred_lighting: DeferredLighting,
     light_culling: LightCulling,
     volumetric: VolumetricRenderer,
+    clouds: CloudRenderer,
     reflection: ReflectionRenderer,
     deferred_enabled: bool,
     reflections_enabled: bool,
@@ -1565,6 +1592,7 @@ impl Renderer {
             &fallbacks.world_bind_group_layout,
         );
         let volumetric = VolumetricRenderer::new(device, queue, &fallbacks.world_bind_group_layout);
+        let clouds = CloudRenderer::new(device, scene_color_format);
         let reflection = ReflectionRenderer::new(
             device,
             scene_color_format,
@@ -1675,6 +1703,7 @@ impl Renderer {
             deferred_lighting,
             light_culling,
             volumetric,
+            clouds,
             reflection,
             deferred_enabled: true,
             reflections_enabled: false,
@@ -1763,6 +1792,7 @@ impl Renderer {
         if let Some(taa) = &mut self.taa {
             taa.resize(device, resolution.x.max(1), resolution.y.max(1));
         }
+        self.clouds.reset_history();
         self.light_culling.ensure(device, queue, resolution);
     }
 
@@ -2939,7 +2969,7 @@ impl Renderer {
             })
             .unwrap_or_default();
         let planar_depth = has_planar.then(|| self.texture_pool.acquire(device, &depth_descriptor));
-        let color_view: &TextureView = scene_color_composite
+        let pre_cloud_color_view: &TextureView = scene_color_composite
             .as_ref()
             .map(|target| &target.view)
             .unwrap_or(&scene_color.view);
@@ -2992,6 +3022,39 @@ impl Renderer {
         } else {
             None
         };
+
+        let clouds = scene.clouds;
+        let has_clouds = clouds.is_some();
+        if !has_clouds {
+            self.clouds.reset_history();
+        }
+        if let Some(cloud_config) = clouds.as_ref() {
+            self.clouds.prepare(
+                device,
+                queue,
+                cloud_config,
+                self.resolution,
+                scene
+                    .camera
+                    .as_ref()
+                    .map(|camera| camera.perspective_view_projection),
+                scene.camera.as_ref().map(|camera| camera.position),
+            );
+        }
+        let scene_cloud_color = has_clouds.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &gbuffer_texture_descriptor(
+                    self.resolution,
+                    self.scene_color_format,
+                    "Ignit::SceneColorClouds",
+                ),
+            )
+        });
+        let color_view: &TextureView = scene_cloud_color
+            .as_ref()
+            .map(|target| &target.view)
+            .unwrap_or(pre_cloud_color_view);
 
         let bloom_targets = if has_bloom {
             Some(
@@ -3106,6 +3169,7 @@ impl Renderer {
             has_glare,
             has_reflections,
             has_planar,
+            has_clouds,
         );
         if self.debug_overview {
             graph.add_pass(ScenePass::DebugOverview, "debug-overview", &[], &[]);
@@ -3427,6 +3491,20 @@ impl Renderer {
                             );
                         }
                         timestamps.write_until(context.encoder, 7);
+                    }
+                    ScenePass::Clouds => {
+                        self.clouds
+                            .record_clouds(context.device, context.encoder, &depth.view);
+                    }
+                    ScenePass::CloudComposite => {
+                        if let Some(target) = scene_cloud_color.as_ref() {
+                            self.clouds.record_composite(
+                                context.device,
+                                context.encoder,
+                                pre_cloud_color_view,
+                                &target.view,
+                            );
+                        }
                     }
                     ScenePass::Bloom => {
                         if let Some(targets) = bloom_targets.as_ref() {
@@ -3859,6 +3937,10 @@ impl Renderer {
             )
             .expect("render graph must be compiled before execution");
 
+        if has_clouds {
+            self.clouds.complete_frame();
+        }
+
         // Close any timestamp slot the frame never reached, so the resolve
         // below can never read a value left by an earlier frame.
         timestamps.finish(&mut command_encoder);
@@ -3911,6 +3993,9 @@ impl Renderer {
                 | ScenePass::ReflectionProbe
                 | ScenePass::Models => {
                     models_ms += ms(timing.cpu);
+                }
+                ScenePass::Clouds | ScenePass::CloudComposite => {
+                    skybox_ms += ms(timing.cpu);
                 }
                 ScenePass::VolumetricInject => {
                     volumetrics_ms += ms(timing.cpu);
@@ -4520,6 +4605,7 @@ mod tests {
             has_glare,
             has_reflections,
             false,
+            false,
         );
         graph.compile().unwrap();
         graph
@@ -4797,6 +4883,136 @@ mod tests {
         );
         assert!(!order.contains(&"reflections"));
         assert!(!order.contains(&"reflection-composite"));
+    }
+
+    #[test]
+    fn scene_graph_runs_clouds_before_composite_and_post() {
+        let mut graph = RenderGraph::new();
+        add_scene_passes(
+            &mut graph,
+            AntiAliasing::Off,
+            true,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        graph.compile().unwrap();
+
+        let order: Vec<&str> = graph.ordered_passes().map(|(_, name)| name).collect();
+        assert_eq!(
+            order,
+            [
+                "shadow",
+                "prepare-world",
+                "sky",
+                "gbuffer",
+                "light-culling",
+                "deferred-lighting",
+                "transparent",
+                "clouds",
+                "cloud-composite",
+                "tonemap",
+            ]
+        );
+    }
+
+    #[test]
+    fn renderer_renders_volumetric_clouds_and_accumulates_history_on_noop_backend() {
+        use cgmath::Quaternion;
+        use ignit_ecs_bridge::{ActiveCamera, CameraStore};
+
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut renderer = Renderer::new(
+            TextureFormat::Bgra8UnormSrgb,
+            Vector2::new(320, 180),
+            &device,
+            &queue,
+        );
+        let target = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Renderer cloud noop target"),
+                size: wgpu::Extent3d {
+                    width: 320,
+                    height: 180,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: TextureFormat::Bgra8UnormSrgb,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
+
+        let mut world = ignit_ecs::World::new();
+        world.insert_resource(ignit_ecs_bridge::CloudSettings {
+            mode: ignit_ecs_bridge::CloudMode::Volume,
+            ..Default::default()
+        });
+        world.insert_resource(ignit_ecs_bridge::EnvironmentDescriptorLast(Some(
+            ignit_world_environment::WorldEnvironmentDescriptor::Generated {
+                cube_face_size: 32,
+                sampling_type:
+                    ignit_world_environment::WorldEnvironmentDescriptor::DEFAULT_SAMPLING_TYPE,
+                custom_specular_mip_level_count: None,
+                parameters: None,
+                dynamic: false,
+            },
+        )));
+        let camera = Camera::new(
+            Point3::new(0.0, 1.0, 5.0),
+            Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            45.0,
+            16.0 / 9.0,
+            0.1,
+            100.0,
+            2.2,
+            &device,
+            &queue,
+        );
+        let camera_entity = world.spawn_entity();
+        let mut cameras = CameraStore::new();
+        cameras.insert(camera_entity.index, Arc::new(RwLock::new(camera)));
+        world.insert_resource(cameras);
+        world.insert_resource(ActiveCamera(camera_entity));
+        let scene = RenderScene::from_world(&world);
+        assert!(scene.clouds.is_some());
+
+        for _ in 0..2 {
+            renderer.render(
+                &target,
+                &scene,
+                &device,
+                &queue,
+                None,
+                &std::collections::HashSet::new(),
+                None,
+            );
+        }
+
+        let names = renderer
+            .render_graph
+            .ordered_passes()
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"clouds"));
+        assert!(names.contains(&"cloud-composite"));
+        assert!(
+            names.iter().position(|name| *name == "clouds")
+                < names.iter().position(|name| *name == "cloud-composite")
+        );
+        assert!(
+            names.iter().position(|name| *name == "cloud-composite")
+                < names.iter().position(|name| *name == "tonemap")
+        );
+        assert!(renderer.clouds.history_is_valid());
     }
 
     #[test]
@@ -5429,6 +5645,7 @@ mod tests {
             false,
             true,
             true,
+            false,
         );
         graph.compile().unwrap();
 

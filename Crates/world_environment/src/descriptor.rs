@@ -110,11 +110,14 @@ impl Hash for SkyPalette {
     }
 }
 
-/// Look of the analytic cloud deck in a generated sky.
+/// Look of a cloud layer in a generated sky.
 ///
-/// The same parameters drive the skybox, the specular IBL cube and the
-/// analytic diffuse pass, so reflections and ambient light stay consistent
-/// with the sky. `coverage == 0.0` disables the deck.
+/// In the analytic tier the same parameters drive the skybox, the specular IBL
+/// cube and the analytic diffuse pass, so reflections and ambient light stay
+/// consistent with the sky. `coverage == 0.0` disables the deck. The same
+/// fields also drive the renderer's raymarched volumetric cloud pass when the
+/// runtime selects `CloudMode::Volume`; that tier additionally uses
+/// [`Self::thickness`].
 #[derive(Debug, Clone, Copy)]
 pub struct CloudLayerParameters {
     /// Fraction of the sky covered by the deck, `0.0` (clear) to `1.0`.
@@ -126,8 +129,13 @@ pub struct CloudLayerParameters {
     /// World-space XZ to noise-space scale. One noise cell spans
     /// `1.0 / scale` metres.
     pub scale: f32,
-    /// World-space Y of the deck in metres.
+    /// World-space Y of the cloud base in metres.
     pub altitude: f32,
+    /// Vertical thickness of the volumetric layer in metres.
+    ///
+    /// The analytic deck ignores this field; the raymarched cloud pass uses it
+    /// as the distance from [`Self::altitude`] to the top of the cloud slab.
+    pub thickness: f32,
     /// Static pattern offset in noise space, for art direction.
     pub offset: [f32; 2],
     /// Drift speed in metres per second at the deck. `0.0` freezes the deck.
@@ -155,6 +163,7 @@ impl Default for CloudLayerParameters {
             density: 0.9,
             scale: 0.0006,
             altitude: 1800.0,
+            thickness: 620.0,
             offset: [0.0, 0.0],
             wind_speed: 40.0,
             wind_direction: 0.6,
@@ -207,6 +216,7 @@ impl PartialEq for CloudLayerParameters {
             && self.density.to_bits() == other.density.to_bits()
             && self.scale.to_bits() == other.scale.to_bits()
             && self.altitude.to_bits() == other.altitude.to_bits()
+            && self.thickness.to_bits() == other.thickness.to_bits()
             && f2_eq(&self.offset, &other.offset)
             && self.wind_speed.to_bits() == other.wind_speed.to_bits()
             && self.wind_direction.to_bits() == other.wind_direction.to_bits()
@@ -237,6 +247,7 @@ impl Hash for CloudLayerParameters {
         self.density.to_bits().hash(state);
         self.scale.to_bits().hash(state);
         self.altitude.to_bits().hash(state);
+        self.thickness.to_bits().hash(state);
         hash_f2(state, &self.offset);
         self.wind_speed.to_bits().hash(state);
         self.wind_direction.to_bits().hash(state);
@@ -852,6 +863,12 @@ mod tests {
             "the default generated sky must stay cloudless"
         );
         assert!(CloudLayerParameters::scattered().coverage > 0.0);
+        assert!(CloudLayerParameters::default().thickness > 0.0);
+        let thicker = CloudLayerParameters {
+            thickness: CloudLayerParameters::default().thickness + 100.0,
+            ..CloudLayerParameters::scattered()
+        };
+        assert_ne!(thicker, CloudLayerParameters::scattered());
     }
 
     #[test]
