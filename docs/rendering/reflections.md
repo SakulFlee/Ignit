@@ -28,15 +28,17 @@ panel can enable it.
 ## Pipeline
 
 Reflections only run for **deferred opaque** pixels. The passes are scheduled
-between deferred lighting and forward/transparent geometry:
+after deferred lighting and after forward opaque and transparent geometry have
+drawn, so reflection rays sample blended transparency and forward materials:
 
 ```
 shadow -> prepare-world
     -> planar-reflection       (optional, full-resolution HDR mirror view)
     -> sky -> gbuffer -> light-culling -> deferred-lighting
+    -> models (forward opaque) -> transparent
     -> reflections             (full resolution, one ray per pixel)
     -> reflection-composite    (scene color + delta)
-    -> models (forward opaque) -> transparent -> bloom -> ... -> taa -> tonemap -> AA
+    -> bloom -> ... -> taa -> tonemap -> AA
 ```
 
 While SSR is active it adds these targets:
@@ -47,9 +49,9 @@ While SSR is active it adds these targets:
 - `ReflectionRaw`: full-resolution `Rgba16Float`; RGB is the reflection delta,
   alpha is the coverage weight.
 - `SceneColorComposite`: full-resolution HDR copy of scene color plus the
-  reflection delta. Forward opaque, transparent, bloom, TAA, the tonemap, and
-  the scene-color debug view read this target instead of the deferred scene
-  color.
+  reflection delta. Forward opaque and transparent draw into the base scene
+  color before the trace reads it; bloom, TAA, the tonemap, and the scene-color
+  debug view read the composite target instead.
 
 The screen-space trace subtracts the stored `EnvironmentSpecular` value instead
 of re-evaluating the cubemap. That makes the replacement exact even when a bright
@@ -74,9 +76,10 @@ delta into scene color. The preferred scene-color format is
 `Rg11b10Ufloat`, which cannot store a negative blend result, and a reflection
 can be darker than the environment it replaces.
 
-Running before forward opaque and transparent draws means a later draw always
-covers a reflection correctly. The cost is that forward-only materials and
-blended transparency are not themselves reflected.
+Running the trace after forward opaque and transparent draws means reflection
+rays sample the complete scene color, including blended transparency and
+forward-only materials. Those surfaces still do not receive reflections
+themselves because only deferred opaque pixels are traced as reflectors.
 
 ## PBR integration
 
@@ -232,8 +235,9 @@ scene color and adds the reflection delta 1:1.
   full render resolution into an HDR target. It is opt-in and desktop-only in
   the example for that reason.
 - **Deferred only**: disabling deferred rendering disables reflections.
-- **Opaque only**: forward-only materials and blended transparency do not
-  receive SSR and are not reflected by it.
+- **Deferred reflectors only**: forward-only materials and blended transparency
+  are sampled by reflection rays, but do not receive SSR themselves. The
+  planar pass also draws transparent geometry into its mirrored target.
 - **No rough blur**: the reflected image is sharp; roughness fades the
   contribution out instead of blurring the local reflection. Surfaces between
   `0.12` and `0.45` blend toward the roughness-filtered environment map.

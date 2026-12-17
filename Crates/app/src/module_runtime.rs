@@ -102,8 +102,8 @@ impl FrameStageScratch {
 
     fn set_gpu(&mut self, gpu_ns: [f64; GPU_TIMESTAMP_COUNT]) {
         // gpu_ns: [shadow start, after shadow, after sky, after G-buffer,
-        // after light culling, after deferred lighting, after reflections,
-        // after forward models, after transparent, after volumetric inject,
+        // after light culling, after deferred lighting, after forward models,
+        // after transparent, after reflections, after volumetric inject,
         // after volumetric accumulate, after volumetric integrate, after
         // volumetric composite, after tonemap, after AA].
         //
@@ -116,9 +116,9 @@ impl FrameStageScratch {
             (STAGE_GPU_GBUFFER, 3, 2),
             (STAGE_GPU_LIGHT_CULLING, 4, 3),
             (STAGE_GPU_DEFERRED, 5, 4),
-            (STAGE_GPU_REFLECTIONS, 6, 5),
-            (STAGE_GPU_MODELS, 7, 6),
-            (STAGE_GPU_TRANSPARENT, 8, 7),
+            (STAGE_GPU_MODELS, 6, 5),
+            (STAGE_GPU_TRANSPARENT, 7, 6),
+            (STAGE_GPU_REFLECTIONS, 8, 7),
             (STAGE_GPU_SCENE_TOTAL, 8, 0),
             (STAGE_GPU_VOLUMETRIC_INJECT, 9, 8),
             (STAGE_GPU_VOLUMETRIC_ACCUMULATE, 10, 9),

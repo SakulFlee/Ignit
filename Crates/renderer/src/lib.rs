@@ -14,9 +14,11 @@
 //! 6. `Gbuffer` — deferred opaque material targets.
 //! 7. `LightCulling` — tiled light grid for deferred shading.
 //! 8. `DeferredLighting` — fullscreen deferred PBR lighting.
-//! 9. `Reflections` / `ReflectionComposite` — optional screen-space reflections.
-//! 10. `ClearDepth` — forward depth reset.
-//! 11. `Models` / `Transparent` — forward opaque and sorted transparent draws.
+//! 9. `Models` / `Transparent` — forward opaque and sorted transparent draws.
+//! 10. `Reflections` / `ReflectionComposite` — optional screen-space
+//!     reflections, traced after transparency so reflected rays sample both
+//!     opaque and blended geometry.
+//! 11. `ClearDepth` — forward depth reset when deferred is disabled.
 //! 12. `Bloom` / `Glare` — HDR bloom and positional-light glare.
 //! 13. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
 //! 14. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
