@@ -26,8 +26,12 @@ struct ReflectionParams {
     refine_steps: u32,
     glare_enabled: u32,
     planar_glare_enabled: u32,
-    planar_plane: vec4<f32>,
-    planar_normal: vec4<f32>,
+    planar_count: u32,
+    _planar_pad0: u32,
+    _planar_pad1: u32,
+    _planar_pad2: u32,
+    planar_planes: array<vec4<f32>, 4>,
+    planar_normals: array<vec4<f32>, 4>,
 }
 
 // Subset of the world bind group. The pipeline layout is the full world layout;
@@ -44,7 +48,7 @@ struct ReflectionParams {
 @group(1) @binding(3) var gbuffer_normal_material: texture_2d<f32>;
 @group(1) @binding(4) var gbuffer_emissive: texture_2d<f32>;
 @group(1) @binding(5) var<uniform> params: ReflectionParams;
-@group(1) @binding(6) var planar_texture: texture_2d<f32>;
+@group(1) @binding(6) var planar_texture: texture_2d_array<f32>;
 @group(1) @binding(7) var environment_specular_texture: texture_2d<f32>;
 @group(1) @binding(8) var glare_texture: texture_2d<f32>;
 @group(1) @binding(9) var planar_glare_texture: texture_2d<f32>;
@@ -275,12 +279,13 @@ fn world_position_from(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
 ///
 /// The planar pass renders with a horizontally flipped projection so mirrored
 /// camera winding stays consistent with the material cull mode; undo that flip.
-fn load_planar(pixel: vec2<i32>) -> vec3<f32> {
+fn load_planar(pixel: vec2<i32>, layer: u32) -> vec3<f32> {
     let size = vec2<i32>(params.full_size);
     let coordinate = vec2<i32>(size.x - 1 - pixel.x, pixel.y);
     return textureLoad(
         planar_texture,
         clamp(coordinate, vec2<i32>(0), size - vec2<i32>(1)),
+        i32(layer),
         0,
     ).rgb;
 }
@@ -391,15 +396,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         0.0,
     ).rg;
 
-    // Planar reflection. Surfaces on the reflector plane use the offscreen
-    // mirrored view, whose coverage does not end at the camera frustum. The
-    // roughness fade below keeps matte floors on their image-based lighting.
-    if (params.planar_plane.w > 0.5) {
-        let plane_normal = normalize(params.planar_normal.xyz);
-        let plane_offset = surface_position - params.planar_plane.xyz;
+    // Planar reflections. Surfaces on a reflector plane use that plane's
+    // offscreen mirrored layer, whose coverage does not end at the camera
+    // frustum. The roughness fade below keeps matte surfaces on their
+    // image-based lighting.
+    for (var plane_index: u32 = 0u; plane_index < params.planar_count; plane_index = plane_index + 1u) {
+        let plane = params.planar_planes[plane_index];
+        if (plane.w <= 0.5) {
+            continue;
+        }
+        let normal_data = params.planar_normals[plane_index];
+        let plane_normal = normalize(normal_data.xyz);
+        let plane_offset = surface_position - plane.xyz;
         let plane_distance = abs(dot(plane_offset, plane_normal));
         let faces_plane = dot(pbr.N, plane_normal) > 0.5;
-        if (plane_distance <= max(params.planar_normal.w, 0.001) && faces_plane) {
+        if (plane_distance <= max(normal_data.w, 0.001) && faces_plane) {
             let planar_roughness_fade = 1.0 - smoothstep(
                 params.roughness_fade_start,
                 params.roughness_fade_end,
@@ -411,24 +422,31 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 1.0,
             );
             if (planar_weight > 0.0) {
-                pbr.ibl_specular = load_planar(pixel);
-                if (params.planar_glare_enabled > 0u) {
+                pbr.ibl_specular = load_planar(pixel, plane_index);
+                if (params.planar_glare_enabled > 0u && plane_index == 0u) {
                     pbr.ibl_specular = pbr.ibl_specular + sample_planar_glare(pixel);
                 }
                 let reflected_specular = calculate_specular_ibl(pbr);
                 // Deferred lighting already removed `planar_weight` of the IBL
                 // specular from the scene color, so add the planar radiance
-                // directly. Keep the global ambient scale here so full-
-                // intensity mirrored metallic objects do not overpower the
-                // floor diffuse and tint its shadows.
+                // directly. Keep the global ambient scale on dielectric
+                // reflectors so full-intensity mirrored objects do not
+                // overpower the floor diffuse and tint its shadows; metallic
+                // mirrors show full scene radiance.
+                let planar_ambient = mix(
+                    AMBIENT_INTENSITY,
+                    1.0,
+                    clamp(pbr.metallic, 0.0, 1.0),
+                );
                 let planar_delta = reflected_specular * pbr.occlusion
-                    * AMBIENT_INTENSITY * planar_weight;
+                    * planar_ambient * planar_weight;
                 return vec4<f32>(planar_delta, planar_weight);
             }
             return vec4<f32>(0.0);
         }
     }
 
+    let approaching_viewer = dot(reflection_direction, pbr.V) > 0.0;
     let view_depth = linearize_depth(depth);
     var position = surface_position + pbr.N * max(0.02, view_depth * 0.002);
     var previous = position;
@@ -466,7 +484,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             step_length = step_length * 1.12;
             continue;
         }
-        if (ray.hit && previous_in_front) {
+        if (ray.hit && (previous_in_front || approaching_viewer)) {
+            // A ray moving toward the camera crosses the visible front depth
+            // from behind when it strikes a foreground object between the
+            // reflector and the viewer (for example a mirror sphere reflecting
+            // the player capsule). The thickness bound already keeps
+            // background depth discontinuities from counting as hits.
             hit = ray;
             break;
         }

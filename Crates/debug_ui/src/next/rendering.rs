@@ -257,7 +257,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         render.reflection_intensity,
     ));
     content = content.child(note(
-        "Reflects geometry on polished deferred surfaces, including the optional planar floor pass; matte surfaces keep image-based reflections.",
+        "Reflects geometry on polished deferred surfaces, including the optional planar mirror passes; matte surfaces keep image-based reflections.",
     ));
 
     content = content.child(heading("Exposure & bloom"));

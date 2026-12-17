@@ -18,12 +18,17 @@
 @group(0) @binding(13) var<uniform> light_count: u32;
 
 struct PlanarParams {
-    /// xyz = point on the plane, w = 1 when planar reflections are active.
-    plane: vec4<f32>,
-    /// xyz = plane normal, w = plane tolerance.
-    normal: vec4<f32>,
+    /// Each entry is xyz = point on the plane, w = 1 when active.
+    planes: array<vec4<f32>, 4>,
+    /// Each entry is xyz = plane normal, w = plane tolerance.
+    normals: array<vec4<f32>, 4>,
     /// x = roughness fade start, y = fade end, z = reflection intensity.
     fade: vec4<f32>,
+    /// Active planar reflector count, capped at 4.
+    count: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(17) var<uniform> planar_params: PlanarParams;
@@ -110,18 +115,26 @@ fn deferred_lighting(in: VertexOutput) -> DeferredOutput {
     // an exact-subtraction residual around bright IBL lights.
     var reflection_normal = pbr.N;
     var planar_weight = 0.0;
-    if (planar_params.plane.w > 0.5) {
-        let plane_normal = normalize(planar_params.normal.xyz);
-        let plane_distance = abs(dot(world_position - planar_params.plane.xyz, plane_normal));
-        if (plane_distance <= max(planar_params.normal.w, 0.001)
+    for (var plane_index: u32 = 0u; plane_index < planar_params.count; plane_index = plane_index + 1u) {
+        let plane = planar_params.planes[plane_index];
+        if (plane.w <= 0.5) {
+            continue;
+        }
+        let normal_data = planar_params.normals[plane_index];
+        let plane_normal = normalize(normal_data.xyz);
+        let plane_distance = abs(dot(world_position - plane.xyz, plane_normal));
+        if (plane_distance <= max(normal_data.w, 0.001)
             && dot(pbr.N, plane_normal) > 0.5) {
-            reflection_normal = plane_normal;
             let fade = 1.0 - smoothstep(
                 planar_params.fade.x,
                 planar_params.fade.y,
                 pbr.roughness,
             );
-            planar_weight = clamp(fade * planar_params.fade.z, 0.0, 1.0);
+            let weight = clamp(fade * planar_params.fade.z, 0.0, 1.0);
+            if (weight > planar_weight) {
+                planar_weight = weight;
+                reflection_normal = plane_normal;
+            }
         }
     }
     let reflection = normalize(reflect(-pbr.V, reflection_normal));

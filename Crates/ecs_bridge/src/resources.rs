@@ -2666,27 +2666,57 @@ impl Default for VolumetricSettings {
     }
 }
 
-/// Planar reflection settings.
+/// Maximum number of planar reflector planes rendered in one frame.
 ///
-/// When present and enabled, the renderer draws one mirrored view of the scene
-/// into an offscreen HDR target and uses it for polished surfaces lying on the
-/// reflector plane. Screen-space reflections keep running for every other
-/// surface, so the planar pass fills the reflections that leave the screen.
-///
-/// The plane must be single-sided and face toward the reflective side so the
-/// reflected camera does not see the reflector itself. Geometry below the plane
-/// is not clipped; keep the scene above it.
+/// The primary plane in [`PlanarReflectionSettings`] counts toward this limit.
+pub const MAX_PLANAR_REFLECTORS: usize = 4;
+
+/// One additional planar reflector plane in [`PlanarReflectionSettings`].
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlanarReflectionSettings {
-    /// Whether the planar reflection pass is rendered.
-    pub enabled: bool,
+pub struct PlanarReflectionPlane {
     /// A point on the reflector plane in world space.
     pub plane_point: [f32; 3],
-    /// Plane normal, pointing toward the reflective side. Normalized by the
-    /// renderer, so it does not have to be unit length here.
+    /// Plane normal, pointing toward the reflective side.
     pub plane_normal: [f32; 3],
     /// Distance from the plane within which a surface counts as a reflector.
     pub plane_tolerance: f32,
+}
+
+impl Default for PlanarReflectionPlane {
+    fn default() -> Self {
+        Self {
+            plane_point: [0.0, 0.0, 0.0],
+            plane_normal: [0.0, 1.0, 0.0],
+            plane_tolerance: 0.05,
+        }
+    }
+}
+
+/// Planar reflection settings.
+///
+/// When present and enabled, the renderer draws a mirrored view of the scene
+/// for each reflector plane (up to [`MAX_PLANAR_REFLECTORS`]) into offscreen HDR
+/// targets and uses them for polished surfaces lying on those planes.
+/// Screen-space reflections keep running for every other surface, so the planar
+/// passes fill the reflections that leave the screen.
+///
+/// Each plane must be single-sided and face toward the reflective side so the
+/// reflected camera does not see the reflector itself. Geometry behind a plane
+/// is not clipped; keep the scene in front of the reflector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanarReflectionSettings {
+    /// Whether the planar reflection passes are rendered.
+    pub enabled: bool,
+    /// A point on the primary reflector plane in world space.
+    pub plane_point: [f32; 3],
+    /// Primary plane normal, pointing toward the reflective side. Normalized by
+    /// the renderer, so it does not have to be unit length here.
+    pub plane_normal: [f32; 3],
+    /// Distance from the primary plane within which a surface counts as a
+    /// reflector.
+    pub plane_tolerance: f32,
+    /// Additional reflector planes, capped by [`MAX_PLANAR_REFLECTORS`].
+    pub extra_planes: Vec<PlanarReflectionPlane>,
 }
 
 impl Default for PlanarReflectionSettings {
@@ -2696,6 +2726,7 @@ impl Default for PlanarReflectionSettings {
             plane_point: [0.0, 0.0, 0.0],
             plane_normal: [0.0, 1.0, 0.0],
             plane_tolerance: 0.05,
+            extra_planes: Vec::new(),
         }
     }
 }

@@ -12,6 +12,7 @@ use wgpu::{
 
 use ignit_camera::{Camera, CameraDescriptor};
 use ignit_cull::CullResources;
+use ignit_ecs_bridge::MAX_PLANAR_REFLECTORS;
 use ignit_ibl_brdf::IblBrdf;
 use ignit_material_shader::{MaterialShader, RenderQueue};
 use ignit_model::Model;
@@ -170,6 +171,46 @@ const RES_PLANAR_REFLECTION: ResourceId = ResourceId::new(16);
 const RES_ENVIRONMENT_SPECULAR: ResourceId = ResourceId::new(17);
 const RES_PLANAR_GLARE: ResourceId = ResourceId::new(18);
 const RES_REFLECTION_PROBE: ResourceId = ResourceId::new(19);
+
+/// Byte size of the deferred lighting `PlanarParams` uniform.
+const PLANAR_PARAMS_SIZE: usize = 160;
+
+/// Packs up to [`MAX_PLANAR_REFLECTORS`] reflector planes for the deferred
+/// lighting pass.
+///
+/// Layout matches `PlanarParams` in `deferred_lighting.wgsl`: four plane
+/// `vec4`s, four normal `vec4`s, one fade `vec4`, then the active plane count
+/// and padding.
+fn planar_params_bytes(
+    planars: &[PlanarReflection],
+    fade_start: f32,
+    fade_end: f32,
+    intensity: f32,
+) -> [u8; PLANAR_PARAMS_SIZE] {
+    let mut data = [0u8; PLANAR_PARAMS_SIZE];
+    let count = planars.len().min(MAX_PLANAR_REFLECTORS);
+    let mut write_f32 = |slot: usize, value: f32| {
+        data[slot * 4..slot * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    for (index, planar) in planars.iter().take(count).enumerate() {
+        let plane_slot = index * 4;
+        write_f32(plane_slot, planar.plane_point.x);
+        write_f32(plane_slot + 1, planar.plane_point.y);
+        write_f32(plane_slot + 2, planar.plane_point.z);
+        write_f32(plane_slot + 3, 1.0);
+        let normal_slot = 16 + index * 4;
+        write_f32(normal_slot, planar.plane_normal.x);
+        write_f32(normal_slot + 1, planar.plane_normal.y);
+        write_f32(normal_slot + 2, planar.plane_normal.z);
+        write_f32(normal_slot + 3, planar.plane_tolerance);
+    }
+    write_f32(32, fade_start);
+    write_f32(33, fade_end);
+    write_f32(34, intensity);
+    write_f32(35, 0.0);
+    data[144..148].copy_from_slice(&(count as u32).to_le_bytes());
+    data
+}
 
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
@@ -911,19 +952,23 @@ pub struct Renderer {
     deferred_enabled: bool,
     reflections_enabled: bool,
     reflection_intensity: f32,
-    /// Mirrored camera uniform used by the planar reflection pass.
-    planar_camera: Camera,
+    /// Mirrored camera uniforms used by the planar reflection pass.
+    planar_cameras: [Camera; MAX_PLANAR_REFLECTORS],
     /// Camera-centered scene cube map used as the off-screen SSR fallback.
     reflection_probe: Option<ReflectionProbe>,
     /// Cached world bind groups for the six reflection probe face cameras.
     probe_bind_group_cache: [Option<CachedWorldBindGroup>; 6],
-    /// Plane point/normal consumed by deferred lighting for the flat IBL
-    /// specular direction on the reflector.
+    /// Plane points/normals consumed by deferred lighting for the flat IBL
+    /// specular direction on each reflector.
     planar_params: wgpu::Buffer,
+    /// Placeholder layered view bound to the trace when no planar reflector is
+    /// active.
+    _planar_fallback_texture: wgpu::Texture,
+    planar_fallback_view: TextureView,
     shadow_renderer: Option<ShadowRenderer>,
     fallbacks: RendererFallbacks,
     world_bind_group_cache: Option<CachedWorldBindGroup>,
-    planar_world_bind_group_cache: Option<CachedWorldBindGroup>,
+    planar_world_bind_group_cache: [Option<CachedWorldBindGroup>; MAX_PLANAR_REFLECTORS],
     timestamp_query_set: Option<wgpu::QuerySet>,
     timestamp_resolve_buffer: wgpu::Buffer,
     timestamp_staging_bufs: [TimestampReadback; STAGING_SLOTS],
@@ -1271,7 +1316,7 @@ impl Renderer {
         self.reflection_intensity = intensity.max(0.0);
         if !enabled {
             self.reflection.clear_cache();
-            self.planar_world_bind_group_cache = None;
+            self.planar_world_bind_group_cache = std::array::from_fn(|_| None);
             self.reflection_probe = None;
             self.probe_bind_group_cache = std::array::from_fn(|_| None);
         }
@@ -1391,18 +1436,42 @@ impl Renderer {
             scene_color_format,
             &fallbacks.world_bind_group_layout,
         );
-        // The planar pass mirrors this camera across the reflector plane every
-        // frame; the initial descriptor only allocates the uniform buffer.
-        let planar_camera = Camera::from_descriptor(CameraDescriptor::default(), device, queue);
-        // Plane point/normal used by deferred lighting so the IBL specular
-        // direction matches the flat planar reflection for pixels on the
+        // The planar passes mirror the active camera across each reflector
+        // plane every frame; the initial descriptors only allocate uniforms.
+        let planar_cameras: [Camera; MAX_PLANAR_REFLECTORS] = std::array::from_fn(|_| {
+            Camera::from_descriptor(CameraDescriptor::default(), device, queue)
+        });
+        // Plane points/normals used by deferred lighting so the IBL specular
+        // direction matches the flat planar reflection for pixels on any
         // reflector. The initial state has reflections disabled.
         let planar_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Ignit::PlanarParams"),
-            size: 48,
+            size: PLANAR_PARAMS_SIZE as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let planar_fallback_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Ignit::PlanarFallback"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let planar_fallback_view =
+            planar_fallback_texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("Ignit::PlanarFallbackView"),
+                dimension: Some(TextureViewDimension::D2Array),
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
 
         Self {
             surface_texture_format,
@@ -1450,14 +1519,16 @@ impl Renderer {
             deferred_enabled: true,
             reflections_enabled: false,
             reflection_intensity: 1.0,
-            planar_camera,
+            planar_cameras,
             reflection_probe: None,
             probe_bind_group_cache: std::array::from_fn(|_| None),
             planar_params,
+            _planar_fallback_texture: planar_fallback_texture,
+            planar_fallback_view,
             shadow_renderer: None,
             fallbacks,
             world_bind_group_cache: None,
-            planar_world_bind_group_cache: None,
+            planar_world_bind_group_cache: std::array::from_fn(|_| None),
             timestamp_query_set,
             timestamp_resolve_buffer,
             timestamp_staging_bufs,
@@ -1486,7 +1557,7 @@ impl Renderer {
     ) {
         self.shadow_renderer = Some(ShadowRenderer::new(device, queue, max_slots, resolution));
         self.world_bind_group_cache = None;
-        self.planar_world_bind_group_cache = None;
+        self.planar_world_bind_group_cache = std::array::from_fn(|_| None);
         self.probe_bind_group_cache = std::array::from_fn(|_| None);
     }
 
@@ -1616,45 +1687,18 @@ impl Renderer {
             .unwrap_or_else(|| self.fallbacks.camera.camera_buffer())
     }
 
-    /// Uploads the reflector plane so deferred lighting can use the flat plane
-    /// normal for the IBL specular direction. Without this, the octahedral
-    /// G-buffer normal quantizes `(0, 1, 0)` to a slightly tilted normal and
-    /// the environment moon/star is subtracted a few pixels away from the
-    /// planar reflection.
-    fn write_planar_params(&self, planar: Option<PlanarReflection>, queue: &Queue) {
-        let (plane, normal) = match planar {
-            Some(planar) => (
-                [
-                    planar.plane_point.x,
-                    planar.plane_point.y,
-                    planar.plane_point.z,
-                    1.0,
-                ],
-                [
-                    planar.plane_normal.x,
-                    planar.plane_normal.y,
-                    planar.plane_normal.z,
-                    planar.plane_tolerance,
-                ],
-            ),
-            None => ([0.0; 4], [0.0; 4]),
-        };
-        let fade = [
+    /// Uploads the reflector planes so deferred lighting can use each flat
+    /// plane normal for the IBL specular direction. Without this, the
+    /// octahedral G-buffer normal quantizes `(0, 1, 0)` to a slightly tilted
+    /// normal and the environment moon/star is shifted a few pixels away from
+    /// the planar reflection.
+    fn write_planar_params(&self, planars: &[PlanarReflection], queue: &Queue) {
+        let data = planar_params_bytes(
+            planars,
             crate::reflection::ROUGHNESS_FADE_START,
             crate::reflection::ROUGHNESS_FADE_END,
             self.reflection_intensity,
-            0.0,
-        ];
-
-        let mut data = [0u8; 48];
-        for (index, value) in plane
-            .iter()
-            .chain(normal.iter())
-            .chain(fade.iter())
-            .enumerate()
-        {
-            data[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
-        }
+        );
         queue.write_buffer(&self.planar_params, 0, &data);
     }
 
@@ -1729,23 +1773,28 @@ impl Renderer {
         bind_group
     }
 
-    /// The world bind group for the mirrored planar camera.
+    /// The world bind group for one mirrored planar camera.
     ///
     /// Runs after `PrepareWorld`, so the light count is already current. The
     /// mirror camera buffer is owned by the renderer, so the cached group stays
     /// valid until the light environment or shadow textures change.
-    fn planar_world_bind_group(&mut self, scene: &RenderScene, device: &Device) -> BindGroup {
-        let camera = self.planar_camera.camera_buffer() as *const wgpu::Buffer as usize;
+    fn planar_world_bind_group(
+        &mut self,
+        scene: &RenderScene,
+        plane: usize,
+        device: &Device,
+    ) -> BindGroup {
+        let camera = self.planar_cameras[plane].camera_buffer() as *const wgpu::Buffer as usize;
         let key = self.world_bind_group_key(scene, camera);
-        if let Some(cached) = &self.planar_world_bind_group_cache
+        if let Some(cached) = &self.planar_world_bind_group_cache[plane]
             && cached.key == key
         {
             return cached.bind_group.clone();
         }
 
         let bind_group =
-            self.create_world_bind_group(scene, self.planar_camera.camera_buffer(), device);
-        self.planar_world_bind_group_cache = Some(CachedWorldBindGroup {
+            self.create_world_bind_group(scene, self.planar_cameras[plane].camera_buffer(), device);
+        self.planar_world_bind_group_cache[plane] = Some(CachedWorldBindGroup {
             key,
             bind_group: bind_group.clone(),
             _camera_source: None,
@@ -2423,38 +2472,45 @@ impl Renderer {
         }
 
         // Planar reflections additionally need a realized camera to mirror.
-        let planar = if has_reflections {
-            scene.planar_reflection.filter(|_| scene.camera.is_some())
+        let planars: Vec<PlanarReflection> = if has_reflections && scene.camera.is_some() {
+            scene
+                .planar_reflections
+                .iter()
+                .copied()
+                .take(MAX_PLANAR_REFLECTORS)
+                .collect()
         } else {
-            None
+            Vec::new()
         };
-        let has_planar = planar.is_some();
-        self.write_planar_params(planar, queue);
+        let has_planar = !planars.is_empty();
+        self.write_planar_params(&planars, queue);
         if !has_planar {
-            self.planar_world_bind_group_cache = None;
+            self.planar_world_bind_group_cache = std::array::from_fn(|_| None);
         }
-        let mut planar_camera_position: Option<Point3<f32>> = None;
-        if let (Some(camera), Some(planar)) = (scene.camera.as_ref(), planar) {
-            let mirror = reflection_matrix(planar.plane_point, planar.plane_normal);
-            let mirrored_view = camera.view_matrix * mirror;
-            // Negating clip-space X restores triangle winding after the
-            // mirror flip. The trace shader undoes the horizontal flip when it
-            // samples the result.
-            let mirrored_projection = clip_x_flip() * camera.projection_matrix;
-            let homogeneous = mirror * camera.position.to_homogeneous();
-            let mirrored_position = Point3::new(
-                homogeneous.x / homogeneous.w,
-                homogeneous.y / homogeneous.w,
-                homogeneous.z / homogeneous.w,
-            );
-            self.planar_camera.write_view_projection(
-                mirrored_position,
-                mirrored_view,
-                mirrored_projection,
-                2.2,
-                queue,
-            );
-            planar_camera_position = Some(mirrored_position);
+        let mut planar_camera_positions = Vec::with_capacity(planars.len());
+        if let Some(camera) = scene.camera.as_ref() {
+            for (index, planar) in planars.iter().enumerate() {
+                let mirror = reflection_matrix(planar.plane_point, planar.plane_normal);
+                let mirrored_view = camera.view_matrix * mirror;
+                // Negating clip-space X restores triangle winding after the
+                // mirror flip. The trace shader undoes the horizontal flip when
+                // it samples the result.
+                let mirrored_projection = clip_x_flip() * camera.projection_matrix;
+                let homogeneous = mirror * camera.position.to_homogeneous();
+                let mirrored_position = Point3::new(
+                    homogeneous.x / homogeneous.w,
+                    homogeneous.y / homogeneous.w,
+                    homogeneous.z / homogeneous.w,
+                );
+                self.planar_cameras[index].write_view_projection(
+                    mirrored_position,
+                    mirrored_view,
+                    mirrored_projection,
+                    2.2,
+                    queue,
+                );
+                planar_camera_positions.push(mirrored_position);
+            }
         }
 
         let (camera_near, camera_far, camera_is_perspective) = scene
@@ -2469,8 +2525,9 @@ impl Renderer {
                 )
             });
         let has_planar_glare = has_glare && has_planar;
-        if let (true, Some(planar_camera_position)) = (has_planar_glare, planar_camera_position) {
-            let planar_view_projection = *self.planar_camera.perspective_view_projection_matrix();
+        if has_planar_glare && let Some(&planar_camera_position) = planar_camera_positions.first() {
+            let planar_view_projection =
+                *self.planar_cameras[0].perspective_view_projection_matrix();
             self.tonemap.set_planar_glare(
                 queue,
                 planar_view_projection,
@@ -2490,7 +2547,7 @@ impl Renderer {
                 camera_far,
                 camera_is_perspective,
                 self.reflection_intensity,
-                if has_planar { planar } else { None },
+                &planars,
             );
             params.glare_enabled = u32::from(has_glare);
             params.planar_glare_enabled = u32::from(has_planar_glare);
@@ -2531,26 +2588,63 @@ impl Renderer {
             )
         });
         let planar_target = has_planar.then(|| {
+            let plane_count = planars.len().max(1) as u32;
             self.texture_pool.acquire(
                 device,
-                &gbuffer_texture_descriptor(
-                    self.resolution,
-                    self.scene_color_format,
-                    "Ignit::PlanarReflection",
-                ),
+                &wgpu::TextureDescriptor {
+                    label: Some("Ignit::PlanarReflection"),
+                    size: wgpu::Extent3d {
+                        width: self.resolution.x.max(1),
+                        height: self.resolution.y.max(1),
+                        depth_or_array_layers: plane_count,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.scene_color_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
             )
         });
+        let planar_array_view = planar_target.as_ref().map(|target| {
+            target.texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("Ignit::PlanarReflectionArrayView"),
+                dimension: Some(TextureViewDimension::D2Array),
+                array_layer_count: Some(planars.len().max(1) as u32),
+                ..Default::default()
+            })
+        });
+        let planar_layer_views: Vec<TextureView> = planar_target
+            .as_ref()
+            .map(|target| {
+                (0..planars.len())
+                    .map(|layer| {
+                        target.texture.create_view(&wgpu::TextureViewDescriptor {
+                            label: Some("Ignit::PlanarReflectionLayerView"),
+                            dimension: Some(TextureViewDimension::D2),
+                            base_array_layer: layer as u32,
+                            array_layer_count: Some(1),
+                            ..Default::default()
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let planar_depth = has_planar.then(|| self.texture_pool.acquire(device, &depth_descriptor));
         let color_view: &TextureView = scene_color_composite
             .as_ref()
             .map(|target| &target.view)
             .unwrap_or(&scene_color.view);
-        // The trace always binds a planar texture; when planar reflections are
-        // off the placeholder is never sampled because the plane flag is zero.
-        let trace_planar: &TextureView = planar_target
-            .as_ref()
-            .map(|target| &target.view)
-            .unwrap_or(&scene_color.view);
+        // The trace always binds a layered planar texture; when planar
+        // reflections are off the placeholder is never sampled because the
+        // plane count is zero.
+        let trace_planar_owned = planar_array_view
+            .clone()
+            .unwrap_or_else(|| self.planar_fallback_view.clone());
+        let trace_planar: &TextureView = &trace_planar_owned;
 
         let volumetrics = scene.volumetrics.filter(|settings| settings.enabled);
         let has_volumetrics = volumetrics.is_some();
@@ -2735,44 +2829,57 @@ impl Renderer {
                         world_bind_group = Some(self.world_bind_group(scene, device, queue));
                     }
                     ScenePass::PlanarReflection => {
-                        if let (Some(target), Some(planar_depth)) =
+                        if let (Some(_target), Some(planar_depth)) =
                             (planar_target.as_ref(), planar_depth.as_ref())
                         {
-                            let planar_bind_group =
-                                self.planar_world_bind_group(scene, context.device);
-                            self.render_sky_box(
-                                &target.view,
-                                scene
-                                    .environment
-                                    .as_deref()
-                                    .map(|environment| environment.material_shader()),
-                                Some(&planar_bind_group),
-                                context.encoder,
-                            );
-                            self.clear_depth(context.encoder, &planar_depth.view);
-                            self.render_models(
-                                &scene.models,
-                                &target.view,
-                                &planar_bind_group,
-                                context.encoder,
-                                // The CPU cull set is built from the main
-                                // camera; the mirrored view must see off-screen
-                                // geometry too, so draw every instance.
-                                None,
-                                &planar_depth.view,
-                                ModelDraw::ForwardOpaqueAll,
-                                planar_camera_position,
-                            );
-                            self.render_models(
-                                &scene.models,
-                                &target.view,
-                                &planar_bind_group,
-                                context.encoder,
-                                None,
-                                &planar_depth.view,
-                                ModelDraw::Transparent,
-                                planar_camera_position,
-                            );
+                            let bind_groups: Vec<BindGroup> = (0..planar_layer_views.len())
+                                .map(|plane| {
+                                    self.planar_world_bind_group(scene, plane, context.device)
+                                })
+                                .collect();
+                            let sky_shader = scene
+                                .environment
+                                .as_deref()
+                                .map(|environment| environment.material_shader());
+                            // Render the primary plane last so the shared depth
+                            // target ends up containing its depth for the
+                            // planar glare pass.
+                            for plane in (0..planar_layer_views.len()).rev() {
+                                let target_view = &planar_layer_views[plane];
+                                let planar_bind_group = &bind_groups[plane];
+                                let planar_camera_position =
+                                    planar_camera_positions.get(plane).copied();
+                                self.render_sky_box(
+                                    target_view,
+                                    sky_shader,
+                                    Some(planar_bind_group),
+                                    context.encoder,
+                                );
+                                self.clear_depth(context.encoder, &planar_depth.view);
+                                self.render_models(
+                                    &scene.models,
+                                    target_view,
+                                    planar_bind_group,
+                                    context.encoder,
+                                    // The CPU cull set is built from the main
+                                    // camera; the mirrored view must see off-screen
+                                    // geometry too, so draw every instance.
+                                    None,
+                                    &planar_depth.view,
+                                    ModelDraw::ForwardOpaqueAll,
+                                    planar_camera_position,
+                                );
+                                self.render_models(
+                                    &scene.models,
+                                    target_view,
+                                    planar_bind_group,
+                                    context.encoder,
+                                    None,
+                                    &planar_depth.view,
+                                    ModelDraw::Transparent,
+                                    planar_camera_position,
+                                );
+                            }
                         }
                     }
                     ScenePass::ReflectionProbe => {
@@ -3163,10 +3270,10 @@ impl Renderer {
                                 source: DebugTileSource::Color { view: &target.view },
                             });
                         }
-                        if let Some(target) = planar_target.as_ref() {
+                        if let Some(view) = planar_layer_views.first() {
                             tiles.push(DebugTile {
                                 stage: DebugView::PlanarReflection,
-                                source: DebugTileSource::Color { view: &target.view },
+                                source: DebugTileSource::Color { view },
                             });
                         }
                         if let Some((view, crop)) = shadow_map {
@@ -3316,10 +3423,7 @@ impl Renderer {
                                     .unwrap_or(color_view),
                             }),
                             DebugView::PlanarReflection => Some(DebugTileSource::Color {
-                                view: planar_target
-                                    .as_ref()
-                                    .map(|target| &target.view)
-                                    .unwrap_or(color_view),
+                                view: planar_layer_views.first().unwrap_or(color_view),
                             }),
                             DebugView::ShadowMap => Some(shadow_map.map_or(
                                 DebugTileSource::Depth {
@@ -3923,6 +4027,43 @@ mod tests {
             preferred_scene_color_format(Features::RG11B10UFLOAT_RENDERABLE),
             TextureFormat::Rg11b10Ufloat
         );
+    }
+
+    #[test]
+    fn planar_params_pack_multiple_reflectors() {
+        let planars = [
+            PlanarReflection {
+                plane_point: Vector3::new(0.0, 0.0, 0.0),
+                plane_normal: Vector3::new(0.0, 1.0, 0.0),
+                plane_tolerance: 0.05,
+            },
+            PlanarReflection {
+                plane_point: Vector3::new(-17.6, 1.5, -1.8),
+                plane_normal: Vector3::new(0.0, 0.0, 1.0),
+                plane_tolerance: 0.05,
+            },
+        ];
+        let bytes = planar_params_bytes(&planars, 0.12, 0.45, 1.0);
+
+        let f32_at =
+            |slot: usize| f32::from_le_bytes(bytes[slot * 4..slot * 4 + 4].try_into().unwrap());
+        assert_eq!(bytes.len(), 160);
+        assert_eq!(f32_at(0), 0.0);
+        assert_eq!(f32_at(1), 0.0);
+        assert_eq!(f32_at(2), 0.0);
+        assert_eq!(f32_at(3), 1.0);
+        assert_eq!(f32_at(4), -17.6);
+        assert_eq!(f32_at(5), 1.5);
+        assert_eq!(f32_at(6), -1.8);
+        assert_eq!(f32_at(7), 1.0);
+        assert_eq!(f32_at(17), 1.0);
+        assert_eq!(f32_at(19), 0.05);
+        assert_eq!(f32_at(22), 1.0);
+        assert_eq!(f32_at(23), 0.05);
+        assert_eq!(f32_at(32), 0.12);
+        assert_eq!(f32_at(33), 0.45);
+        assert_eq!(f32_at(34), 1.0);
+        assert_eq!(u32::from_le_bytes(bytes[144..148].try_into().unwrap()), 2);
     }
 
     fn graph_order(

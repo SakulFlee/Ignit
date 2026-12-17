@@ -5,10 +5,11 @@ with screen-space ray marching (SSR). The feature replaces the image-based
 specular term for a surface when a reflection ray hits rendered geometry, and
 falls back to the environment reflection when it does not.
 
-Scenes with a large planar mirror (a polished floor is the common case) can
-additionally request one offscreen mirrored view. Surfaces on that plane sample
-the mirrored image instead of the screen-space trace, so their reflections keep
-working when the reflected geometry is outside the camera frustum.
+Scenes with planar mirrors (a polished floor is the common case) can
+additionally request up to four offscreen mirrored views. Surfaces on each
+plane sample that plane's mirrored image instead of the screen-space trace, so
+their reflections keep working when the reflected geometry is outside the
+camera frustum or behind the viewer.
 
 | Setting | Default | Notes |
 |---------|---------|-------|
@@ -16,14 +17,16 @@ working when the reflected geometry is outside the camera frustum.
 | `AppSettings::reflection_intensity` | `1.0` | Scales the reflected contribution |
 | `RenderSettings::reflections_enabled` | `false` | Live toggle used by the debug UI |
 | `RenderSettings::reflection_intensity` | `1.0` | Live intensity |
-| `PlanarReflectionSettings::enabled` | `false` | Opt-in ECS resource for the mirror pass |
+| `PlanarReflectionSettings::enabled` | `false` | Opt-in ECS resource for the mirror passes |
+| `PlanarReflectionSettings::extra_planes` | empty | Additional planes, up to four total |
 
 The all-in-one example enables reflections on desktop and points them at the
-polished marble hallway and R1 gallery floor (mirrored into R6). The same
-scenario inserts a `PlanarReflectionSettings` resource for the `y = 0` floor
-plane. Walk into the gallery and look down at the floor to see the objects and
-walls reflected; Android and iOS start with the feature off and the Rendering
-panel can enable it.
+polished marble hallway and R1 gallery floor (mirrored into R6), plus the
+vertical platinum mirror panel in R4. The same scenario inserts a
+`PlanarReflectionSettings` resource for the `y = 0` floor plane and the vertical
+panel. Walk into the gallery and look down at the floor or at the panel to see
+the objects and walls reflected; Android and iOS start with the feature off and
+the Rendering panel can enable it.
 
 ## Pipeline
 
@@ -33,7 +36,7 @@ drawn, so reflection rays sample blended transparency and forward materials:
 
 ```
 shadow -> prepare-world
-    -> planar-reflection       (optional, full-resolution HDR mirror view)
+    -> planar-reflection       (optional, layered full-resolution HDR mirror views)
     -> sky -> gbuffer -> light-culling -> deferred-lighting
     -> models (forward opaque) -> transparent
     -> reflection-probe        (optional, camera-centered scene cube + mips)
@@ -58,6 +61,9 @@ While SSR is active it adds these targets:
   active camera position, plus a seven-level box-filtered mip chain. It captures
   sky, opaque models, and transparent geometry; the trace samples it whenever a
   screen-space ray leaves the view or points behind the camera.
+- `PlanarReflection`: one full-resolution HDR layer per active planar reflector,
+  rendered from the camera mirrored across that plane. Layer 0 is the primary
+  reflector; additional layers hold the other configured planes.
 
 The screen-space trace subtracts the stored `EnvironmentSpecular` value instead
 of re-evaluating the cubemap. That makes the replacement exact even when a bright
@@ -104,9 +110,10 @@ and model passes, so volumetric fog, screen-space light glare, and overlays are
 not present in probe fallback; glare is still added to on-screen SSR and planar
 hits. Screen-space and probe reflections sample scene radiance at full
 intensity so metallic reflections are not darkened a second time by the global
-`AMBIENT_INTENSITY` factor. The planar floor path keeps that ambient scale
+`AMBIENT_INTENSITY` factor. Dielectric planar reflectors keep that ambient scale
 because the mirrored target contains already lit metallic objects; adding them
 at full intensity overpowers the floor diffuse and tints contact shadows.
+Metallic planar reflectors show full scene radiance.
 
 The composite deliberately writes a fresh target instead of adding a signed
 delta into scene color. The preferred scene-color format is
@@ -132,10 +139,11 @@ Reflectivity is not a separate material flag. The trace reconstructs the same
 - `occlusion` is applied identically to the environment path. The deferred pass
   stores the exact ambient-scaled environment specular term, and the trace
   subtracts it when replacing IBL with scene radiance. SSR hits and probe
-  fallback sample already lit radiance directly, while the planar path scales
-  the mirrored radiance by `AMBIENT_INTENSITY` like the IBL term it blends
-  against. Planar pixels scale the IBL by `1 - planar_weight` and add the
-  mirrored radiance, so the blend is exact without a subtraction.
+  fallback sample already lit radiance directly, while dielectric planar pixels
+  scale the mirrored radiance by `AMBIENT_INTENSITY` like the IBL term they
+  blend against (metallic planar pixels use full radiance). Planar pixels scale
+  the IBL by `1 - planar_weight` and add the mirrored radiance, so the blend is
+  exact without a subtraction.
 - The SSR delta is clamped so a pixel can never lose more light than it has.
 
 Consequently, changing a material's roughness or metallic value changes both
@@ -169,7 +177,8 @@ Set `IGNIT_DUMP_SKY_STARS=1` to write the upper-hemisphere map to
 
 ## Planar reflections
 
-Insert a `PlanarReflectionSettings` resource to add a single mirror plane:
+Insert a `PlanarReflectionSettings` resource to add a primary mirror plane and
+optional additional planes (up to four total):
 
 ```rust
 ecs.insert_resource(PlanarReflectionSettings {
@@ -177,25 +186,31 @@ ecs.insert_resource(PlanarReflectionSettings {
     plane_point: [0.0, 0.0, 0.0], // a point on the floor
     plane_normal: [0.0, 1.0, 0.0], // points toward the reflective side
     plane_tolerance: 0.05,        // metres
+    extra_planes: vec![PlanarReflectionPlane {
+        plane_point: [-17.6, 1.5, -1.8],
+        plane_normal: [0.0, 0.0, 1.0],
+        plane_tolerance: 0.05,
+    }],
+    ..PlanarReflectionSettings::default()
 });
 ```
 
 When reflections are enabled, the renderer:
 
-1. Mirrors the active camera across the plane and writes the mirrored view and
-   projection into a second camera uniform buffer.
-2. Renders the sky and every opaque model from that camera into
-   `PlanarReflection`. The CPU instance cull set belongs to the main camera, so
-   this pass draws all instances; otherwise off-screen reflected geometry would
-   still be missing.
-3. The trace detects pixels whose world position is within `plane_tolerance` of
-   the plane and whose normal faces the same way as the plane. For those pixels
-   it samples the mirrored target instead of marching.
+1. Mirrors the active camera across each active plane and writes each mirrored
+   view and projection into its own camera uniform buffer.
+2. Renders the sky and every opaque model from each mirrored camera into that
+   plane's layer of `PlanarReflection`. The CPU instance cull set belongs to the
+   main camera, so these passes draw all instances; otherwise off-screen
+   reflected geometry would still be missing.
+3. The trace checks each active plane. Pixels whose world position is within
+   that plane's `plane_tolerance` and whose normal faces the same way as the
+   plane sample that plane's mirrored layer instead of marching.
 
-Deferred lighting also receives the plane through the world bind group. Pixels
-on the reflector use the exact plane normal for the IBL specular direction
-instead of the octahedral G-buffer normal, whose quantization tilts `(0, 1, 0)`
-by a fraction of a degree. Without that, the environment moon and stars are
+Deferred lighting also receives all planes through the world bind group. Pixels
+on a reflector use its exact plane normal for the IBL specular direction instead
+of the octahedral G-buffer normal, whose quantization tilts `(0, 1, 0)` by a
+fraction of a degree. Without that, the environment moon and stars are
 subtracted a few pixels away from the planar reflection and leave a dark
 residual of their shape.
 
@@ -209,8 +224,9 @@ The planar branch still runs the same `calculate_specular_ibl` math, so
 roughness, metallic, Fresnel, and occlusion behave exactly like the SSR path.
 Deferred lighting removes `planar_weight` of the IBL specular and the trace adds
 the same weight of the planar radiance, giving `(1 - w) · IBL + w · planar`.
-Matte floors stay on their environment reflection because the roughness fade
-weight is zero.
+Matte surfaces stay on their environment reflection because the roughness fade
+weight is zero. Positional-light planar glare is rendered for the primary plane
+(layer 0) only.
 
 ## Algorithm
 
@@ -222,19 +238,23 @@ weight is zero.
    along with the sky.
 2. Rebuild the surface position, normal, and `PBRData`, then read the stored
    `EnvironmentSpecular` value for this pixel.
-3. If planar reflections are active and the surface lies on the reflector plane
-   with a matching normal, sample the mirrored target and emit the same
+3. If planar reflections are active and the surface lies on a reflector plane
+   with a matching normal, sample that plane's mirrored layer and emit the same
    `(delta, coverage)` result. Otherwise continue with the screen-space path.
 4. March one mirror ray in world space. Step length starts at roughly 2 % of
    the starting view depth and grows by 1.12 per step, up to 48 steps.
 5. Sample the depth buffer at each projected point and linearize it. A ray
-   counts as a hit only when it crosses from in front of the visible surface
-   into the surface thickness shell; the crossing is bisected so a coarse step
-   cannot miss it. Depth discontinuities at foreground silhouettes are not
-   treated as crossings, so a ray passing behind an on-screen object cannot
-   latch onto its edge. Far-plane samples are treated as sky and use the
-   rendered skybox from scene color when the ray stays on screen, which keeps
-   sky reflections at full resolution instead of the environment cube's mips.
+   counts as a hit when it enters the surface thickness shell; a front-to-back
+   crossing is bisected so a coarse step cannot miss it. Depth discontinuities
+   at foreground silhouettes are not treated as crossings, so a ray passing
+   behind an on-screen object cannot latch onto its edge. A ray moving toward
+   the camera can still enter a foreground object's thickness shell before the
+   visible front depth (mirror spheres reflecting the player capsule); shell
+   hits are accepted along that approach while away-facing rays keep the
+   silhouette rejection. Far-plane samples are treated as sky and use the
+   rendered skybox
+   from scene color when the ray stays on screen, which keeps sky reflections
+   at full resolution instead of the environment cube's mips.
 6. Refine a hit with six bisection steps, then sample scene color bilinearly.
 7. Fade the contribution at the maximum trace distance (sky hits skip it). The
    reflection ends at the real hit boundary; the screen edge is a hard limit, so
@@ -275,18 +295,20 @@ scene color and adds the reflection delta 1:1.
   facing the camera mostly reflects the room behind the viewer, and a polished
   sphere reflects directions from behind the camera around to the room in
   front, so the probe supplies most of their reflection content.
-- **One planar plane**: `PlanarReflectionSettings` describes a single plane. Use
-  the screen-space trace for any other reflective surfaces.
-- **No plane clipping**: the mirror pass does not clip geometry below the
-  reflector plane, so the scene should stay above it. The reflector itself must
-  be single-sided with its visible side facing the reflective side; otherwise
-  the mirrored camera sees it and it occludes the reflection.
-- **Planar and probe cost**: the planar pass renders every model a second time
-  at full render resolution into an HDR target and adds a half-resolution
-  planar glare target when light glare is on. The probe additionally renders six
-  512² faces plus its mip chain every frame while reflections are enabled.
-  Reflections remain opt-in for that reason and are disabled at startup on
-  mobile in the example.
+- **Four planar planes**: `PlanarReflectionSettings` supports up to four
+  reflector planes (the primary plane plus `extra_planes`). Use the
+  screen-space trace for any other reflective surfaces.
+- **No plane clipping**: the mirror passes do not clip geometry behind a
+  reflector plane, so the scene should stay in front of each reflector. The
+  reflector itself must be single-sided with its visible side facing the
+  reflective side; otherwise the mirrored camera sees it and it occludes the
+  reflection.
+- **Planar and probe cost**: each planar plane renders every model a second time
+  at full render resolution into its own HDR layer and the primary plane adds a
+  half-resolution planar glare target when light glare is on. The probe
+  additionally renders six 512² faces plus its mip chain every frame while
+  reflections are enabled. Reflections remain opt-in for that reason and are
+  disabled at startup on mobile in the example.
 - **Deferred only**: disabling deferred rendering disables reflections.
 - **Deferred reflectors only**: forward-only materials and blended transparency
   are sampled by reflection rays, but do not receive SSR themselves. The

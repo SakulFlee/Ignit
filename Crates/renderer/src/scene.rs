@@ -16,7 +16,8 @@ use ignit_camera::Camera;
 use ignit_ecs::World;
 use ignit_ecs_bridge::{
     ActiveCamera, CameraStore, EnvironmentGpuResource, LightBufferResource, LightDescriptor,
-    LightSlotIndex, ModelRealization, PlanarReflectionSettings, Position, VolumetricSettings,
+    LightSlotIndex, MAX_PLANAR_REFLECTORS, ModelRealization, PlanarReflectionPlane,
+    PlanarReflectionSettings, Position, VolumetricSettings,
 };
 use ignit_light::LightType;
 use ignit_model::Model;
@@ -130,8 +131,8 @@ pub struct RenderScene {
     pub glare_lights: Vec<GlareLight>,
     /// Optional volumetric lighting/fog settings.
     pub volumetrics: Option<VolumetricSettings>,
-    /// Optional planar reflector used for offscreen floor reflections.
-    pub planar_reflection: Option<PlanarReflection>,
+    /// Planar reflectors used for offscreen mirror reflections.
+    pub planar_reflections: Vec<PlanarReflection>,
     /// Comparison taps used by shadowed shading.
     pub shadow_pcf_taps: u32,
 }
@@ -155,7 +156,7 @@ impl RenderScene {
                 .unwrap_or(0),
             glare_lights: collect_glare_lights(world),
             volumetrics: world.get_resource::<VolumetricSettings>().map(|s| *s),
-            planar_reflection: extract_planar_reflection(world),
+            planar_reflections: extract_planar_reflections(world),
             shadow_pcf_taps: world
                 .get_resource::<ignit_ecs_bridge::ShadowSettings>()
                 .map(|settings| settings.pcf.taps())
@@ -183,31 +184,56 @@ fn extract_camera(world: &World) -> Option<RenderCamera> {
     })
 }
 
-fn extract_planar_reflection(world: &World) -> Option<PlanarReflection> {
-    let settings = world.get_resource::<PlanarReflectionSettings>()?;
-    if !settings.enabled {
-        return None;
-    }
-
-    let normal = Vector3::new(
-        settings.plane_normal[0],
-        settings.plane_normal[1],
-        settings.plane_normal[2],
-    );
+fn planar_reflection_from_plane(
+    plane_point: [f32; 3],
+    plane_normal: [f32; 3],
+    plane_tolerance: f32,
+) -> Option<PlanarReflection> {
+    let normal = Vector3::new(plane_normal[0], plane_normal[1], plane_normal[2]);
     // A zero normal would produce a degenerate mirror matrix.
     if normal.magnitude2() < 1.0e-8 {
         return None;
     }
 
     Some(PlanarReflection {
-        plane_point: Vector3::new(
-            settings.plane_point[0],
-            settings.plane_point[1],
-            settings.plane_point[2],
-        ),
+        plane_point: Vector3::new(plane_point[0], plane_point[1], plane_point[2]),
         plane_normal: normal.normalize(),
-        plane_tolerance: settings.plane_tolerance.max(0.0),
+        plane_tolerance: plane_tolerance.max(0.0),
     })
+}
+
+fn extract_planar_reflections(world: &World) -> Vec<PlanarReflection> {
+    let Some(settings) = world.get_resource::<PlanarReflectionSettings>() else {
+        return Vec::new();
+    };
+    if !settings.enabled {
+        return Vec::new();
+    }
+
+    let mut reflections = Vec::with_capacity(MAX_PLANAR_REFLECTORS);
+    if let Some(primary) = planar_reflection_from_plane(
+        settings.plane_point,
+        settings.plane_normal,
+        settings.plane_tolerance,
+    ) {
+        reflections.push(primary);
+    }
+    for PlanarReflectionPlane {
+        plane_point,
+        plane_normal,
+        plane_tolerance,
+    } in &settings.extra_planes
+    {
+        if reflections.len() >= MAX_PLANAR_REFLECTORS {
+            break;
+        }
+        if let Some(plane) =
+            planar_reflection_from_plane(*plane_point, *plane_normal, *plane_tolerance)
+        {
+            reflections.push(plane);
+        }
+    }
+    reflections
 }
 
 fn collect_models(world: &World) -> Vec<Arc<Model>> {
@@ -480,28 +506,38 @@ mod tests {
     }
 
     #[test]
-    fn extracts_and_normalizes_the_planar_reflector() {
+    fn extracts_and_normalizes_planar_reflectors() {
         let mut world = World::new();
         world.insert_resource(PlanarReflectionSettings {
             enabled: true,
             plane_point: [1.0, 0.0, 2.0],
             plane_normal: [0.0, 2.0, 0.0],
             plane_tolerance: 0.1,
+            extra_planes: vec![ignit_ecs_bridge::PlanarReflectionPlane {
+                plane_point: [0.0, 5.0, -2.0],
+                plane_normal: [0.0, 0.0, 2.0],
+                plane_tolerance: 0.2,
+            }],
         });
 
-        let planar = RenderScene::from_world(&world)
-            .planar_reflection
-            .expect("planar reflection");
-
-        assert_eq!(planar.plane_point, cgmath::Vector3::new(1.0, 0.0, 2.0));
-        assert!((planar.plane_normal.y - 1.0).abs() < 1.0e-6);
-        assert!((planar.plane_tolerance - 0.1).abs() < 1.0e-6);
+        let planars = RenderScene::from_world(&world).planar_reflections;
+        assert_eq!(planars.len(), 2);
+        assert_eq!(planars[0].plane_point, cgmath::Vector3::new(1.0, 0.0, 2.0));
+        assert!((planars[0].plane_normal.y - 1.0).abs() < 1.0e-6);
+        assert!((planars[0].plane_tolerance - 0.1).abs() < 1.0e-6);
+        assert_eq!(planars[1].plane_point, cgmath::Vector3::new(0.0, 5.0, -2.0));
+        assert!((planars[1].plane_normal.z - 1.0).abs() < 1.0e-6);
+        assert!((planars[1].plane_tolerance - 0.2).abs() < 1.0e-6);
     }
 
     #[test]
     fn disabled_planar_reflector_is_ignored() {
         let mut world = World::new();
         world.insert_resource(PlanarReflectionSettings::default());
-        assert!(RenderScene::from_world(&world).planar_reflection.is_none());
+        assert!(
+            RenderScene::from_world(&world)
+                .planar_reflections
+                .is_empty()
+        );
     }
 }

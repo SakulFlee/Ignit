@@ -31,7 +31,7 @@ from the extra presentation pass.
 | Reflection coverage | Screen-space reflection weight stored in alpha |
 | Reflection delta | Signed change in the specular IBL term the trace replaces |
 | Environment specular | The exact specular IBL term stored for the trace |
-| Planar reflection | The mirrored offscreen pass for a reflector plane |
+| Planar reflection | The primary mirrored offscreen pass (planar layer 0) |
 | Shadow map | The selected 2D shadow layer, cropped to its rendered region |
 | Point shadow map | The selected point-light cube face |
 | TAA color | The current frame's resolved TAA output |

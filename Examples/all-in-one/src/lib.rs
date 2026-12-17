@@ -30,7 +30,8 @@ use ignit::ecs_bridge::{
     ActiveCamera, CameraDescriptor, CloudSettings, CursorGrabConfig, CursorGrabState, DeltaTime,
     EnvironmentDescriptorResource, ImportQueueResource, InputCapture, InputSnapshot,
     LightDescriptor, LightDirty, ModelDescriptor, ModelDirty, ModelInstances,
-    PlanarReflectionSettings, Position, Rotation, SkyClock, VolumetricQuality, VolumetricSettings,
+    PlanarReflectionPlane, PlanarReflectionSettings, Position, Rotation, SkyClock,
+    VolumetricQuality, VolumetricSettings,
 };
 use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2401,14 +2402,20 @@ impl Module for ProcgeoSceneModule {
         ecs.insert_resource(CursorGrabConfig(true));
         ecs.insert_resource(CursorGrabState(true));
 
-        // High-cost planar reflection for the polished floors. The marble
-        // hallway and the R1/R6 gallery share the world-space plane y = 0, so
-        // one mirrored view serves all of them. Desktop only for the same
-        // reason as the screen-space trace.
+        // High-cost planar reflections for the polished marble floor and the
+        // small vertical platinum mirror in R4. The marble hallway and the
+        // R1/R6 gallery share the world-space plane y = 0, and the vertical
+        // panel mirrors the R4 torus without relying on the environment probe.
+        // Desktop only for the same reason as the screen-space trace.
         ecs.insert_resource(PlanarReflectionSettings {
             enabled: !cfg!(any(target_os = "android", target_os = "ios")),
             plane_point: [0.0, 0.0, 0.0],
             plane_normal: [0.0, 1.0, 0.0],
+            extra_planes: vec![PlanarReflectionPlane {
+                plane_point: [-17.6, 1.5, -1.8],
+                plane_normal: [0.0, 0.0, 1.0],
+                plane_tolerance: 0.05,
+            }],
             ..PlanarReflectionSettings::default()
         });
 
