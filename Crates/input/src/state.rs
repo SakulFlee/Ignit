@@ -21,6 +21,10 @@ pub struct InputState {
     /// Whether any touch event has ever been observed — used to detect that
     /// the running platform actually reports touch input (e.g. Android/iOS).
     seen_touch: bool,
+    /// Whether the most recent touch, keyboard, or gamepad input event was a
+    /// touch event. Mouse events are ignored so touch-emulated pointer events
+    /// do not hide the touch controls.
+    last_input_was_touch: bool,
     surface_size: Option<Vector2<u64>>,
 }
 
@@ -40,6 +44,7 @@ impl InputState {
             touch_origins: HashMap::new(),
             touch_deltas: HashMap::new(),
             seen_touch: false,
+            last_input_was_touch: false,
             surface_size: None,
         }
     }
@@ -66,6 +71,7 @@ impl InputState {
             touch_origins: self.touch_origins.clone(),
             touch_deltas: std::mem::take(&mut self.touch_deltas),
             seen_touch: self.seen_touch,
+            last_input_was_touch: self.last_input_was_touch,
             surface_size: self.surface_size,
         }
     }
@@ -116,15 +122,20 @@ impl InputState {
             InputEvent::KeyboardButton {
                 device_id,
                 event,
-                is_synthetic: _,
-            } => (
-                InputId::KeyboardOrMouse(device_id),
-                Some((
-                    InputButton::Keyboard(event.physical_key),
-                    event.state == ElementState::Pressed,
-                )),
-                None,
-            ),
+                is_synthetic,
+            } => {
+                if !is_synthetic && event.state == ElementState::Pressed {
+                    self.last_input_was_touch = false;
+                }
+                (
+                    InputId::KeyboardOrMouse(device_id),
+                    Some((
+                        InputButton::Keyboard(event.physical_key),
+                        event.state == ElementState::Pressed,
+                    )),
+                    None,
+                )
+            }
             InputEvent::MouseButton {
                 device_id,
                 state,
@@ -178,6 +189,7 @@ impl InputState {
                 force: _,
             } => {
                 self.seen_touch = true;
+                self.last_input_was_touch = true;
                 let position = Vector2::new(location.x, location.y);
                 let input_id = InputId::Touch(device_id);
                 let input_button = InputButton::Touch(id);
@@ -216,17 +228,27 @@ impl InputState {
                 gamepad_id,
                 button,
                 pressed,
-            } => (
-                InputId::Gamepad(gamepad_id),
-                Some((InputButton::Gamepad(button), pressed)),
-                None,
-            ),
+            } => {
+                if pressed {
+                    self.last_input_was_touch = false;
+                }
+                (
+                    InputId::Gamepad(gamepad_id),
+                    Some((InputButton::Gamepad(button), pressed)),
+                    None,
+                )
+            }
             #[cfg(feature = "gamepad_input")]
             InputEvent::GamepadAxis {
                 gamepad_id,
                 axis,
                 delta,
-            } => (InputId::Gamepad(gamepad_id), None, Some((axis, delta))),
+            } => {
+                if delta.magnitude2() > 0.01 {
+                    self.last_input_was_touch = false;
+                }
+                (InputId::Gamepad(gamepad_id), None, Some((axis, delta)))
+            }
             _ => return,
         };
 
@@ -321,6 +343,17 @@ impl InputState {
     /// `true` once any touch has been seen on a touch-capable device.
     pub fn has_seen_touch(&self) -> bool {
         self.seen_touch
+    }
+
+    /// Whether touch is the most recently used input source.
+    ///
+    /// This starts `false`, becomes `true` on any touch event, and is cleared
+    /// by hardware keyboard or gamepad input. Mouse events are intentionally
+    /// ignored because touchscreens can synthesize pointer events. Overlays
+    /// such as the touch joystick use this to disappear while a keyboard or
+    /// controller is being used and return when the screen is touched again.
+    pub fn last_input_was_touch(&self) -> bool {
+        self.last_input_was_touch
     }
 
     /// Number of fingers currently touching the screen.
@@ -754,6 +787,42 @@ mod tests {
         // Remains true after the finger lifts.
         state.handle_event(touch_event(TouchPhase::Ended, (200.0, 400.0), 1));
         assert!(state.has_seen_touch());
+    }
+
+    #[test]
+    fn last_input_modality_tracks_touch_keyboard_and_gamepad() {
+        let mut state = InputState::new();
+        assert!(!state.last_input_was_touch());
+
+        state.handle_event(touch_event(TouchPhase::Started, (100.0, 200.0), 1));
+        assert!(state.last_input_was_touch());
+        let snapshot = state.take_snapshot();
+        assert!(snapshot.last_input_was_touch());
+
+        state.handle_event(InputEvent::GamepadButton {
+            gamepad_id: 0,
+            button: crate::GamepadButton::South,
+            pressed: true,
+        });
+        assert!(!state.last_input_was_touch());
+
+        state.handle_event(touch_event(TouchPhase::Started, (140.0, 220.0), 1));
+        assert!(state.last_input_was_touch());
+        state.handle_event(InputEvent::GamepadAxis {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadLeftStick,
+            delta: Vector2::new(0.0, 0.0),
+        });
+        assert!(state.last_input_was_touch());
+        state.handle_event(InputEvent::GamepadAxis {
+            gamepad_id: 0,
+            axis: InputAxis::GamepadLeftStick,
+            delta: Vector2::new(0.5, 0.0),
+        });
+        assert!(!state.last_input_was_touch());
+
+        state.handle_event(touch_event(TouchPhase::Started, (180.0, 240.0), 1));
+        assert!(state.last_input_was_touch());
     }
 
     #[test]

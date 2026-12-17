@@ -2742,6 +2742,7 @@ name = "ignit_touch_ui"
 version = "1.8.0"
 dependencies = [
  "cgmath",
+ "ignit-winit",
  "ignit_app",
  "ignit_core",
  "ignit_ecs",
