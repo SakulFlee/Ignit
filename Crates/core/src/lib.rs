@@ -14,7 +14,6 @@
 //! assert_eq!(max_mip_level(1), 1);
 //! assert_eq!(max_mip_level(8), 4);
 //! ```
-#![warn(missing_docs)]
 
 /// Time- and reference-count-based asset cache.
 pub mod cache;

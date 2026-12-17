@@ -30,7 +30,6 @@
 //!     Camera::from_descriptor(descriptor, device, queue)
 //! }
 //! ```
-#![warn(missing_docs)]
 
 use std::mem;
 

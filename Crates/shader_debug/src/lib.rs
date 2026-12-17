@@ -18,7 +18,6 @@
 //! Style shaders for debug/overlay rendering (e.g. wireframes). These assemble
 //! full material shaders from the reusable engine/math node libraries plus a
 //! small shader-specific entrypoint.
-#![warn(missing_docs)]
 
 use ignit_material_shader::{MaterialShaderDescriptor, VertexStageLayout};
 use ignit_shader_preprocessor::NodeLibrary;

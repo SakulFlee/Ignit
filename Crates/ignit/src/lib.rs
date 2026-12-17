@@ -159,6 +159,7 @@ pub use ignit_ui_render as ui_render;
 pub use ignit_ui_text as ui_text;
 
 #[cfg(test)]
+/// Test-only wgpu adapter helpers used by the crate's integration tests.
 pub mod wgpu_test_adapter;
 
 pub use ignit_core::{cache, logging, mip_level, or, quaternion};

@@ -17,7 +17,6 @@
 //! let app = App::new().add_module(TouchUiModule);
 //! # drop(app);
 //! ```
-#![warn(missing_docs)]
 
 use cgmath::{InnerSpace, Vector2};
 use ignit_app::{LayerRenderer, Module, RenderLayer, RenderOverlayContext, touch_controls};

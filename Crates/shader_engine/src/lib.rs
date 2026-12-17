@@ -21,7 +21,6 @@
 //! builder.add_node("camera_uniform").unwrap();
 //! assert!(!builder.build().is_empty());
 //! ```
-#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

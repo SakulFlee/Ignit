@@ -24,7 +24,6 @@
 //! let vertices = generate_text_mesh("Hello, World!", &font, &config, None);
 //! assert!(!vertices.is_empty());
 //! ```
-#![warn(missing_docs)]
 
 pub mod atlas;
 pub mod font;

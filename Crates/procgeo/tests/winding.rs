@@ -1,3 +1,5 @@
+//! Winding-consistency tests for procedural mesh shapes.
+
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ignit_mesh::MeshDescriptor;
 use ignit_procgeo::shapes::*;

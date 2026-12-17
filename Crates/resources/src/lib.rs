@@ -15,7 +15,6 @@
 //! let disabled = WorldEnvironmentDescriptor::None;
 //! assert_eq!(disabled, WorldEnvironmentDescriptor::None);
 //! ```
-#![warn(missing_docs)]
 
 // Flat re-exports for backward compatibility
 pub use ignit_animation::*;

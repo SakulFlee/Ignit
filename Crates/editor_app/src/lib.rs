@@ -42,7 +42,6 @@
 //! let app = App::new().add_module(EditorAppModule::new(settings));
 //! # drop(app);
 //! ```
-#![warn(missing_docs)]
 
 pub mod module;
 

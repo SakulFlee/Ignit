@@ -1,3 +1,5 @@
+//! Integration tests for the notification overlay layout and painting.
+
 use ignit_ecs::World;
 use ignit_ui::{
     UiBuilder, UiDocumentNode, UiDrawCommand, UiLayout, UiNotification, UiNotificationPlacement,

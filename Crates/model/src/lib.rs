@@ -7,7 +7,6 @@
 //!
 //! Models are normally created by the engine's resource realization systems
 //! rather than directly by gameplay code.
-#![warn(missing_docs)]
 
 use std::{
     error::Error,

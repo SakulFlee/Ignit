@@ -1,3 +1,5 @@
+//! Integration tests for UI text shaping, the glyph atlas, and text editing.
+
 use ignit_ui::{UiKey, UiModifiers, UiTextMeasure, UiTextStyle, UiTextWrap};
 use ignit_ui_text::{FontStack, TextEditState, TextEngine, UiClipboard};
 

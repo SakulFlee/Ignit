@@ -1,3 +1,5 @@
+//! Criterion benchmarks for ECS entity allocation and component operations.
+
 #[path = "ecs_bench/commands.rs"]
 mod commands;
 #[path = "ecs_bench/common.rs"]

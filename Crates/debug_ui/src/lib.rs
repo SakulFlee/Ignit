@@ -44,7 +44,6 @@
 //! The overlay starts with only the Performance panel open; plain F1–F8/F10
 //! shortcuts toggle the overlay and individual panels, with F8 opening the
 //! shortcut help window.
-#![warn(missing_docs)]
 
 pub mod editable;
 pub mod light_camera;

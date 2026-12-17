@@ -23,7 +23,6 @@
 //! let source = builder.build();
 //! assert!(source.find("fn base").unwrap() < source.find("fn derived").unwrap());
 //! ```
-#![warn(missing_docs)]
 
 mod builder;
 mod error;

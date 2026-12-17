@@ -74,8 +74,6 @@
 //!
 //! [`SceneViewport`]: ignit_ecs_bridge::SceneViewport
 
-#![warn(missing_docs)]
-
 mod quick_menu;
 mod renderer;
 mod runtime;

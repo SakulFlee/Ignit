@@ -1,5 +1,3 @@
-#![warn(missing_docs)]
-
 //! Application runtime, schedules, render settings, overlays, and resource
 //! realization for Ignit.
 //!

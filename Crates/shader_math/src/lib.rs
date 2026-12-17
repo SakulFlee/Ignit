@@ -22,7 +22,6 @@
 //! builder.add_node("aces_tone_map").unwrap();
 //! assert!(!builder.build().is_empty());
 //! ```
-#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

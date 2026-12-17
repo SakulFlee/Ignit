@@ -40,7 +40,6 @@
 //!
 //! assert_eq!(clip.duration, 1.0);
 //! ```
-#![warn(missing_docs)]
 
 mod clip;
 pub use clip::*;

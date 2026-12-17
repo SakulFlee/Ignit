@@ -25,7 +25,6 @@
 //! - 2D shape rendering (colored, textured)
 //! - UI rendering
 //! - Text rendering (SDF)
-#![warn(missing_docs)]
 
 use ignit_shader_preprocessor::{NodeLibrary, ShaderNode};
 

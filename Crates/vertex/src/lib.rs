@@ -18,7 +18,6 @@
 //! );
 //! assert_eq!(vertex.to_bytes().len(), Vertex::BYTE_SIZE);
 //! ```
-#![warn(missing_docs)]
 
 use std::{hash::Hash, mem::size_of};
 

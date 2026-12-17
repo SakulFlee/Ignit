@@ -14,7 +14,6 @@
 //! let _texture = brdf.texture_ref();
 //! # }
 //! ```
-#![warn(missing_docs)]
 
 use cgmath::Vector2;
 use wgpu::{
