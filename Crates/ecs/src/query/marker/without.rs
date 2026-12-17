@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 use crate::Component;
 use crate::query::filter::QueryFilter;
 
+/// Filter restricting a query to entities that do not have component `T`.
 pub struct Without<T>(PhantomData<T>);
 
 impl<T: Component> QueryFilter for Without<T> {

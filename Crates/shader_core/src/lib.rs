@@ -1,3 +1,23 @@
+//! Descriptors and bind-group plumbing for WGSL shader programs.
+//!
+//! A [`ShaderDescriptor`] names root WGSL nodes from an
+//! [`ignit_shader_preprocessor::NodeRegistry`], optionally appends raw source,
+//! and declares bindings through [`VariableType`]. The trait can build the
+//! [`ShaderModule`] and matching bind-group layout, variables, and bind groups.
+//!
+//! ```no_run
+//! use ignit_shader_core::ShaderDescriptor;
+//! # fn demo(device: &wgpu::Device) {
+//! struct MyShader;
+//! impl ShaderDescriptor for MyShader {
+//!     fn nodes(&self) -> &[&str] { &[] }
+//! }
+//! let module = MyShader.shader_module(device).unwrap();
+//! # let _ = module;
+//! # }
+//! ```
+#![warn(missing_docs)]
+
 use std::sync::Arc;
 
 use wgpu::{
@@ -29,6 +49,7 @@ pub use variable_type::*;
 /// resolved against a [`NodeRegistry`], optionally followed by raw WGSL
 /// (e.g. an entrypoint body). See [`ShaderDescriptor`].
 pub trait ShaderDescriptor {
+    /// Optional debug label used for the shader module and bind-group objects.
     fn name(&self) -> Option<String> {
         None
     }
@@ -48,14 +69,18 @@ pub trait ShaderDescriptor {
         Arc::new(NodeRegistry::global().clone())
     }
 
+    /// Bind-group variable declarations in binding order, if the shader has
+    /// any bindings.
     fn variables(&self) -> Option<&Vec<VariableType>> {
         None
     }
 
+    /// Shader stages visible to the bind-group layout entries.
     fn stages(&self) -> ShaderStages {
         ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE
     }
 
+    /// Resolves the declared nodes and raw source and compiles the WGSL module.
     fn shader_module(&self, device: &Device) -> Result<ShaderModule, ShaderError> {
         let mut builder = ShaderBuilder::new(self.registry());
         builder
@@ -261,6 +286,7 @@ pub trait ShaderDescriptor {
         })))
     }
 
+    /// Creates the bind-group layout and realizes its texture/buffer variables.
     fn bind_group_layout(
         &self,
         device: &Device,
@@ -276,6 +302,8 @@ pub trait ShaderDescriptor {
         Ok(Some((layout, variables)))
     }
 
+    /// Creates the bind-group layout, realizes variables, and builds the bind
+    /// group ready to pass to a render or compute pass.
     fn bind_group(
         &self,
         device: &Device,

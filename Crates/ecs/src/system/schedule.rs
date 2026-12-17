@@ -61,6 +61,30 @@ impl Entry {
     }
 }
 
+/// An ordered collection of systems grouped into [`SystemSet`]s and executed
+/// in conflict-free batches.
+///
+/// Systems are added with [`add_system`](Self::add_system) or assigned to an
+/// explicit set; sets run in declaration order unless reordered with
+/// [`set_after`](Self::set_after)/[`set_before`](Self::set_before). Call
+/// [`run`](Self::run) to execute everything or
+/// [`run_with_time`](Self::run_with_time) to throttle interval systems.
+///
+/// ```
+/// use ignit_ecs::{Schedule, World};
+///
+/// #[derive(Debug, Clone)]
+/// struct Counter(u32);
+///
+/// let mut world = World::new();
+/// let entity = world.spawn_bundle((Counter(0),));
+/// let mut schedule = Schedule::new();
+/// schedule.add_system::<fn(&mut Counter), _>(|counter: &mut Counter| counter.0 += 1);
+/// schedule.run(&mut world);
+///
+/// let store = world.get_component_store::<Counter>().unwrap();
+/// assert_eq!(store.get_component(entity.index).unwrap().0, 1);
+/// ```
 pub struct Schedule {
     entries: Vec<Entry>,
     sets: Vec<SetInfo>,
@@ -68,6 +92,8 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// Creates an empty schedule with the default set and the default
+    /// [`SnapshotExecutor`].
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -79,6 +105,7 @@ impl Schedule {
         }
     }
 
+    /// Creates an empty schedule using a custom [`Executor`].
     pub fn with_executor(executor: Box<dyn Executor>) -> Self {
         Self {
             entries: Vec::new(),
@@ -172,6 +199,7 @@ impl Schedule {
         self.entries.push(entry);
     }
 
+    /// Adds a system to [`SystemSet::DEFAULT`].
     pub fn add_system<M, S>(&mut self, system: S)
     where
         S: IntoSystem<M, System = Box<dyn System>>,

@@ -1,3 +1,26 @@
+//! Entity-Component-System world, query, and scheduling toolkit.
+//!
+//! [`World`] owns generational [`Entity`] handles, sparse-set component
+//! storage, typed resources, and a set of systems executed by a [`Schedule`].
+//! Components are plain `Debug + Send + Sync` values; bundles attach several
+//! at once, [`Query`] iterates matching components with [`Read`]/[`Write`]
+//! access and [`With`]/[`Without`] filters, and [`Commands`] buffers deferred
+//! structural changes made inside systems. [`Events`] provides a simple
+//! per-frame event queue.
+//!
+//! ```
+//! use ignit_ecs::World;
+//!
+//! #[derive(Debug, PartialEq)]
+//! struct Position(f32, f32);
+//!
+//! let mut world = World::new();
+//! let entity = world.spawn_bundle((Position(1.0, 2.0),));
+//! let store = world.get_component_store::<Position>().unwrap();
+//! assert_eq!(store.get_component(entity.index), Some(&Position(1.0, 2.0)));
+//! ```
+#![warn(missing_docs)]
+
 mod entity;
 pub use entity::*;
 
@@ -19,9 +42,11 @@ pub use query::*;
 mod system;
 pub use system::*;
 
+/// Parent/child entity relationships and traversal helpers.
 pub mod hierarchy;
 pub use hierarchy::{Children, Parent};
 
+/// Per-frame typed event queues.
 pub mod events;
 pub use events::Events;
 

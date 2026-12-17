@@ -6,7 +6,12 @@ pub use world_store::*;
 
 use std::{any::Any, fmt::Debug};
 
+/// Any `Debug + Send + Sync` value that can be stored on an entity.
+///
+/// The trait is blanket-implemented for every type satisfying those bounds,
+/// so gameplay types do not need to derive or implement anything extra.
 pub trait Component: Any + Debug + Send + Sync {
+    /// Creates an empty component store for `Self`.
     fn make_store(&self) -> ComponentStore<Self>
     where
         Self: Sized,

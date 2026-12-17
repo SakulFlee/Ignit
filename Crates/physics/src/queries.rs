@@ -79,6 +79,7 @@ pub struct QueryHit {
 }
 
 impl QueryHit {
+    /// Creates a query hit for `handle` at `distance` metres from the origin.
     pub fn new(handle: PhysicsHandle, distance: f32) -> Self {
         Self { handle, distance }
     }

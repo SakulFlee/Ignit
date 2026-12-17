@@ -180,6 +180,8 @@ impl Log for CaptureAndroidLogger {
     }
 }
 
+/// Initializes logging for Android using `android_logger` and the in-memory
+/// log capture ring. Safe to call more than once.
 #[cfg(target_os = "android")]
 pub fn init() {
     static ONCE: Once = Once::new();
@@ -209,6 +211,8 @@ pub fn init() {
 
 /// iOS logging: stdout only (no file rotation — the sandbox restricts
 /// filesystem access to the bundle and Documents directories).
+/// Initializes logging for iOS to stdout and the in-memory log capture ring.
+/// Safe to call more than once.
 #[cfg(target_os = "ios")]
 pub fn init() {
     static ONCE: Once = Once::new();
@@ -241,6 +245,8 @@ pub fn init() {
     });
 }
 
+/// Initializes desktop logging to stdout and rotated log files, while also
+/// feeding the in-memory log capture ring. Safe to call more than once.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn init() {
     static ONCE: Once = Once::new();
@@ -295,6 +301,8 @@ pub fn init() {
     });
 }
 
+/// Initializes a debug-level stdout logger for tests without touching the
+/// rotated log files.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn test_init() {
     let dispatch = target_filtered_dispatch(LevelFilter::Debug)

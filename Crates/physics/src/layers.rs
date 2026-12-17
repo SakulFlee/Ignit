@@ -59,14 +59,17 @@ impl CollisionLayers {
         if index < 32 { 1 << index } else { 0 }
     }
 
+    /// The membership bitmask describing what this layer is.
     pub const fn memberships(self) -> u32 {
         self.memberships
     }
 
+    /// The filter bitmask describing what this layer collides with.
     pub const fn filters(self) -> u32 {
         self.filters
     }
 
+    /// Replaces the membership mask while keeping the filter mask.
     pub const fn with_memberships(self, memberships: u32) -> Self {
         Self {
             memberships,
@@ -74,6 +77,7 @@ impl CollisionLayers {
         }
     }
 
+    /// Replaces the filter mask while keeping the membership mask.
     pub const fn with_filters(self, filters: u32) -> Self {
         Self {
             memberships: self.memberships,

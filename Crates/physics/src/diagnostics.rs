@@ -128,6 +128,7 @@ impl Default for PhysicsDiagnostics {
 }
 
 impl PhysicsDiagnostics {
+    /// Number of registered physics bodies.
     pub fn body_count(&self) -> usize {
         self.body_count
     }

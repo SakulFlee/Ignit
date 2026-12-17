@@ -1,3 +1,7 @@
+/// Sparse-set storage for one component type across all entities.
+///
+/// `sparse` maps entity indices to positions in the dense `components`/`dense`
+/// arrays, giving O(1) lookup, insertion, and swap-remove removal.
 #[derive(Clone, Debug)]
 pub struct ComponentStore<T> {
     /// [Entity ID] -> [Component Index]
@@ -14,6 +18,7 @@ pub struct ComponentStore<T> {
 }
 
 impl<T> ComponentStore<T> {
+    /// Creates an empty component store.
     pub fn new() -> Self {
         Self {
             sparse: Vec::new(),
@@ -50,6 +55,10 @@ impl<T> ComponentStore<T> {
         self.sparse[entity_id] = Some(next_index);
     }
 
+    /// Removes and returns the component held by `entity_id`, if any.
+    ///
+    /// The dense arrays are swap-removed, updating the moved entity's sparse
+    /// entry.
     pub fn detach(&mut self, entity_id: usize) -> Option<T> {
         if entity_id >= self.sparse.len() {
             // Cannot logically be present
@@ -75,6 +84,7 @@ impl<T> ComponentStore<T> {
         Some(component)
     }
 
+    /// Borrows the component held by `entity_id`, if any.
     pub fn get_component(&self, entity_id: usize) -> Option<&T> {
         if entity_id >= self.sparse.len() {
             // Cannot logically be present

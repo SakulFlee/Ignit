@@ -30,6 +30,17 @@
 //! Backends depend on this crate, the facade optionally depends on the
 //! backends, and this crate never depends on either. Rapier types stay inside
 //! the backend crates.
+//!
+//! ```
+//! use ignit_physics::{CollisionLayers, FixedStep};
+//!
+//! let player = CollisionLayers::new(0b0001, 0b0010);
+//! let walls = CollisionLayers::new(0b0010, 0b0001);
+//! assert!(player.interacts_with(&walls));
+//!
+//! let mut clock = FixedStep::new(60.0);
+//! assert_eq!(clock.advance(1.0 / 30.0), 2);
+//! ```
 
 pub mod debug;
 pub mod debug_settings;

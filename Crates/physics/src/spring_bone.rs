@@ -26,10 +26,12 @@ pub struct SpringBoneCollider {
     pub center: Point3<f32>,
     /// Capsule tail. `None` makes this a sphere.
     pub tail: Option<Point3<f32>>,
+    /// Collider radius in metres.
     pub radius: f32,
 }
 
 impl SpringBoneCollider {
+    /// Creates a sphere collider centered at `center`.
     pub fn sphere(center: Point3<f32>, radius: f32) -> Self {
         Self {
             center,
@@ -38,6 +40,7 @@ impl SpringBoneCollider {
         }
     }
 
+    /// Creates a capsule collider spanning `head` to `tail`.
     pub fn capsule(head: Point3<f32>, tail: Point3<f32>, radius: f32) -> Self {
         Self {
             center: head,
@@ -103,8 +106,35 @@ impl SpringBoneJoint {
 }
 
 /// A secondary-motion chain.
+///
+/// Call [`from_rest_positions`](Self::from_rest_positions) to build the chain,
+/// move the root with [`set_joint_position`](Self::set_joint_position) as the
+/// animation advances, and call [`step`](Self::step) each frame with optional
+/// [`SpringBoneCollider`]s.
+///
+/// ```
+/// use cgmath::{InnerSpace, Point3};
+/// use ignit_physics::SpringBoneChain;
+///
+/// let mut chain = SpringBoneChain::from_rest_positions([
+///     Point3::new(0.0, 1.0, 0.0),
+///     Point3::new(0.5, 1.0, 0.0),
+/// ])
+/// .with_gravity(cgmath::Vector3::new(0.0, -9.81, 0.0))
+/// .with_stiffness(0.0);
+///
+/// for _ in 0..60 {
+///     chain.step(1.0 / 60.0, &[]);
+/// }
+///
+/// let root = chain.joints[0].position;
+/// let tip = chain.joints[1].position;
+/// assert!((tip - root).magnitude() > 0.49);
+/// assert!(tip.y < 1.0);
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpringBoneChain {
+    /// Joints ordered from root to tip.
     pub joints: Vec<SpringBoneJoint>,
     /// Gravity in metres per second squared.
     pub gravity: Vector3<f32>,
@@ -138,21 +168,25 @@ impl SpringBoneChain {
         }
     }
 
+    /// Sets the gravity vector applied to the chain.
     pub fn with_gravity(mut self, gravity: Vector3<f32>) -> Self {
         self.gravity = gravity;
         self
     }
 
+    /// Sets the rest-pose stiffness, clamped to `0.0..=1.0`.
     pub fn with_stiffness(mut self, stiffness: f32) -> Self {
         self.stiffness = stiffness.clamp(0.0, 1.0);
         self
     }
 
+    /// Sets the velocity drag, clamped to `0.0..=1.0`.
     pub fn with_drag(mut self, drag: f32) -> Self {
         self.drag = drag.clamp(0.0, 1.0);
         self
     }
 
+    /// Sets the collision radius of each joint.
     pub fn with_joint_radius(mut self, radius: f32) -> Self {
         self.joint_radius = radius.max(0.0);
         self
@@ -163,6 +197,7 @@ impl SpringBoneChain {
         self.joints.len()
     }
 
+    /// Whether the chain has no joints.
     pub fn is_empty(&self) -> bool {
         self.joints.is_empty()
     }

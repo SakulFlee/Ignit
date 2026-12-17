@@ -6,9 +6,18 @@ use crate::system::commands::Commands;
 /// The preset used by "low priority" helpers: run at most once per second.
 pub const LOW_PRIORITY_INTERVAL: Duration = Duration::from_secs(1);
 
+/// A schedulable unit of world logic.
+///
+/// Systems declare a name, their component/resource [`ComponentAccess`], and a
+/// `run` method that executes against a shared world and a deferred
+/// [`Commands`] buffer.
 pub trait System: Send {
+    /// Human-readable system name used in diagnostics.
     fn name(&self) -> &str;
+    /// Declares what this system reads and writes for conflict batching.
     fn access(&self) -> &ComponentAccess;
+    /// Runs the system against `world`, queuing structural changes in
+    /// `commands`.
     fn run(&mut self, world: &crate::World, commands: &mut Commands);
 
     /// How often this system wants to run, in wall-clock-ish schedule time
@@ -29,18 +38,24 @@ pub trait System: Send {
     }
 }
 
+/// Static metadata for a closure-backed [`FunctionSystem`].
 pub struct FunctionSystemMetadata {
+    /// System name, usually the closure's type name.
     pub name: &'static str,
+    /// Component and resource access declaration.
     pub access: ComponentAccess,
 }
 
+/// A [`System`] backed by a boxed closure.
 pub struct FunctionSystem {
+    /// Name and access metadata.
     pub metadata: FunctionSystemMetadata,
     #[allow(clippy::type_complexity)]
     run_fn: Box<dyn FnMut(&crate::World, &mut Commands) + Send>,
 }
 
 impl FunctionSystem {
+    /// Creates a function system from its metadata and run closure.
     #[allow(clippy::type_complexity)]
     pub fn new(
         metadata: FunctionSystemMetadata,
@@ -62,8 +77,14 @@ impl System for FunctionSystem {
     }
 }
 
+/// Converts a closure or type into a boxed [`System`].
+///
+/// The `Marker` type parameter lets the compiler select among the
+/// `IntoSystem` implementations for different closure parameter shapes.
 pub trait IntoSystem<Marker>: Sized {
+    /// The boxed system type produced by conversion.
     type System: System + 'static;
+    /// Performs the conversion into a runnable system.
     fn into_system(self) -> Self::System;
 }
 

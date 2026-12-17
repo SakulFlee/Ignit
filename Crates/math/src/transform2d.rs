@@ -5,13 +5,16 @@ use cgmath::{Matrix4, Rad, Vector2, Vector3};
 /// The transform is applied in scale, rotation, translation order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Transform2D {
+    /// Translation in 2D space.
     pub position: Vector2<f32>,
     /// Counter-clockwise rotation in radians.
     pub rotation: f32,
+    /// Per-axis 2D scale.
     pub scale: Vector2<f32>,
 }
 
 impl Transform2D {
+    /// Creates a 2D transform from translation, rotation in radians, and scale.
     pub fn new(position: Vector2<f32>, rotation: f32, scale: Vector2<f32>) -> Self {
         Self {
             position,
@@ -29,6 +32,7 @@ impl Transform2D {
         }
     }
 
+    /// Creates a transform with only a translation.
     pub fn from_translation(position: Vector2<f32>) -> Self {
         Self {
             position,
