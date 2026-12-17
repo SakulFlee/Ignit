@@ -3,7 +3,8 @@
 //
 // Target 1 packs the octahedral normal (RG) with roughness (B) and metallic
 // (A) into RGBA8. Target 2 keeps the emissive colour in RGBA16F so bright
-// emitters stay HDR.
+// emitters stay HDR, with the deferred camera distance in alpha so reflection
+// tracing can reject pixels later overwritten by forward geometry.
 
 struct GbufferOutput {
     @location(0) albedo_ao: vec4<f32>,
@@ -26,6 +27,9 @@ fn entrypoint_fragment_gbuffer(in: FragmentData) -> GbufferOutput {
         surface_data.roughness,
         surface_data.metallic,
     );
-    out.emissive = vec4<f32>(surface_data.emissive, 1.0);
+    out.emissive = vec4<f32>(
+        surface_data.emissive,
+        length(camera.position - in.world_position),
+    );
     return out;
 }
