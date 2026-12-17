@@ -36,6 +36,7 @@ shadow -> prepare-world
     -> planar-reflection       (optional, full-resolution HDR mirror view)
     -> sky -> gbuffer -> light-culling -> deferred-lighting
     -> models (forward opaque) -> transparent
+    -> reflection-probe        (optional, camera-centered scene cube + mips)
     -> glare                   (optional, main + planar half-resolution targets)
     -> reflections             (full resolution, one ray per pixel)
     -> reflection-composite    (scene color + delta)
@@ -53,6 +54,10 @@ While SSR is active it adds these targets:
   reflection delta. Forward opaque and transparent draw into the base scene
   color before the trace reads it; bloom, TAA, the tonemap, and the scene-color
   debug view read the composite target instead.
+- `ReflectionProbe`: a persistent 512² six-face scene cube map rendered from the
+  active camera position, plus a seven-level box-filtered mip chain. It captures
+  sky, opaque models, and transparent geometry; the trace samples it whenever a
+  screen-space ray leaves the view or points behind the camera.
 
 The screen-space trace subtracts the stored `EnvironmentSpecular` value instead
 of re-evaluating the cubemap. That makes the replacement exact even when a bright
@@ -82,6 +87,26 @@ scene color before the shared specular BRDF. This makes light halos and
 diffraction stars visible in reflections without baking them into the G-buffer
 or scene color.
 
+The reflection probe is captured from the active camera position before the
+trace. Its six faces are rendered with proper (non-mirrored) 90° cameras into
+a layered `texture_2d_array` target, then downsampled into mip levels. The trace
+maps a world reflection direction into the same face orientation and derives
+its mip level from the screen-space derivative of that direction rather than
+from the piecewise face UVs, so face seams and highly curved mirrors stay
+smooth instead of aliasing or blurring into spikes. Because the probe renders
+forward sky and model passes, it also includes blended transparency and rooms
+that are off-screen behind the viewer.
+
+When a trace ray hits on-screen geometry, the full-resolution screen-space
+sample wins. When it leaves the view or points behind the camera, the probe
+radiance replaces the sky-only environment fallback. The probe renders only sky
+and model passes, so volumetric fog, screen-space light glare, and overlays are
+not present in probe fallback; glare is still added to on-screen SSR and planar
+hits. Scene-sampled reflections (SSR, planar, and probe) use the scene radiance
+at full intensity; the global `AMBIENT_INTENSITY` factor remains on the
+environment IBL term only so already lit scene radiance is not darkened a
+second time.
+
 The composite deliberately writes a fresh target instead of adding a signed
 delta into scene color. The preferred scene-color format is
 `Rg11b10Ufloat`, which cannot store a negative blend result, and a reflection
@@ -103,11 +128,13 @@ Reflectivity is not a separate material flag. The trace reconstructs the same
 - `metallic` and `albedo` set `F0`; the shared Fresnel/BRDF-LUT term means
   metals reflect head-on while dielectrics (marble, tile, plastic) primarily
   reflect at grazing angles.
-- `occlusion` and the global ambient scale are applied identically to the
-  environment path. The deferred pass stores that exact term for screen-space
-  reflections and the trace subtracts it. Planar pixels instead scale the IBL
-  by `1 - planar_weight` and add the mirrored radiance, so the blend is exact
-  without a subtraction.
+- `occlusion` is applied identically to the environment path. The deferred pass
+  stores the exact ambient-scaled environment specular term, and the trace
+  subtracts it when replacing IBL with scene radiance. Planar pixels instead
+  scale the IBL by `1 - planar_weight` and add the mirrored radiance, so the
+  blend is exact without a subtraction. Scene-sampled radiance (SSR hits,
+  probe fallback, and the planar target) is already lit and is not multiplied
+  by `AMBIENT_INTENSITY` again.
 - The SSR delta is clamped so a pixel can never lose more light than it has.
 
 Consequently, changing a material's roughness or metallic value changes both
@@ -208,7 +235,14 @@ weight is zero.
 6. Refine a hit with six bisection steps, then sample scene color bilinearly.
 7. Fade the contribution at the maximum trace distance (sky hits skip it). The
    reflection ends at the real hit boundary; the screen edge is a hard limit, so
-   there is no screen-fixed border mask. Output `(delta, coverage)`.
+   there is no screen-fixed border mask.
+8. If the ray never hits geometry or sky (it left the screen or pointed behind
+   the camera), sample the camera-centered reflection probe along the surface
+   reflection direction with explicit derivative-based mip filtering. The probe
+   includes lit geometry, off-screen rooms, and transparent surfaces.
+9. Output `(delta, SSR coverage)`. The probe fallback contributes to the delta
+   but leaves alpha at zero so `DebugView::Reflections` still shows only
+   screen-space hits.
 
 `Crates/renderer/src/reflection_composite.wgsl` copies the full-resolution
 scene color and adds the reflection delta 1:1.
@@ -220,7 +254,8 @@ scene color and adds the reflection delta 1:1.
   reflection delta, the stored environment-specular term, and the planar
   reflection buffer. The scene-color tile is the post-composite HDR target.
 - **Debug view**: `DebugView::Reflections` ("Reflection coverage") shows the
-  alpha coverage channel, so it is obvious which pixels produced a hit.
+  alpha coverage channel, so it is obvious which pixels produced a screen-space
+  hit; probe fallback pixels are not included in that alpha channel.
   `DebugView::ReflectionDelta` shows the signed change around mid-grey, and
   `DebugView::EnvironmentSpecular` shows the exact IBL term the trace replaces.
 - **Timing**: the trace and composite are attributed to the `gpu reflections`
@@ -228,24 +263,27 @@ scene color and adds the reflection delta 1:1.
 
 ## Known limits
 
-- **Screen space**: geometry outside the view cannot be reflected by the
-  screen-space trace. Those rays keep the environment reflection; on-screen sky
-  directions use the rendered skybox, and off-screen sky uses the environment
-  cubemap. The planar pass removes this limit for surfaces on its plane. A flat
-  mirror facing the camera mostly reflects the room behind the viewer, and a
-  polished sphere reflects mostly directions behind or occluded from the
-  current view, so those shapes legitimately show more environment fallback
-  than vertical or sideways-facing surfaces.
+- **Probe fallback**: geometry outside the view cannot be reflected by the
+  screen-space trace. On-screen hits use the full-resolution scene; off-screen
+  and behind-camera directions fall back to the camera-centered scene probe.
+  The probe is one capture position, so it has no per-object parallax, uses a
+  fixed 512² face resolution with mip filtering, and refreshes with the frame.
+  The planar pass is still exact for surfaces on its plane. A flat mirror
+  facing the camera mostly reflects the room behind the viewer, and a polished
+  sphere reflects directions from behind the camera around to the room in
+  front, so the probe supplies most of their reflection content.
 - **One planar plane**: `PlanarReflectionSettings` describes a single plane. Use
   the screen-space trace for any other reflective surfaces.
 - **No plane clipping**: the mirror pass does not clip geometry below the
   reflector plane, so the scene should stay above it. The reflector itself must
   be single-sided with its visible side facing the reflective side; otherwise
   the mirrored camera sees it and it occludes the reflection.
-- **Planar cost**: the planar pass renders every model a second time at full
-  render resolution into an HDR target and adds a half-resolution planar glare
-  target when light glare is on. It is opt-in and desktop-only in the example
-  for that reason.
+- **Planar and probe cost**: the planar pass renders every model a second time
+  at full render resolution into an HDR target and adds a half-resolution
+  planar glare target when light glare is on. The probe additionally renders six
+  512² faces plus its mip chain every frame while reflections are enabled.
+  Reflections remain opt-in for that reason and are disabled at startup on
+  mobile in the example.
 - **Deferred only**: disabling deferred rendering disables reflections.
 - **Deferred reflectors only**: forward-only materials and blended transparency
   are sampled by reflection rays, but do not receive SSR themselves. The

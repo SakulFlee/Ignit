@@ -25,6 +25,7 @@ use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
 use crate::reflection::{ReflectionParams, ReflectionRenderer};
+use crate::reflection_probe::ReflectionProbe;
 use crate::scene::{PlanarReflection, RenderScene};
 use crate::smaa::{SmaaQuality, SmaaTarget};
 use crate::taa::TaaTarget;
@@ -92,6 +93,7 @@ enum ScenePass {
     Shadow,
     PrepareWorld,
     PlanarReflection,
+    ReflectionProbe,
     Sky,
     Gbuffer,
     LightCulling,
@@ -167,6 +169,7 @@ const RES_SCENE_COLOR_COMPOSITE: ResourceId = ResourceId::new(15);
 const RES_PLANAR_REFLECTION: ResourceId = ResourceId::new(16);
 const RES_ENVIRONMENT_SPECULAR: ResourceId = ResourceId::new(17);
 const RES_PLANAR_GLARE: ResourceId = ResourceId::new(18);
+const RES_REFLECTION_PROBE: ResourceId = ResourceId::new(19);
 
 fn gbuffer_texture_descriptor(
     resolution: Vector2<u32>,
@@ -290,6 +293,15 @@ fn add_scene_passes(
         );
     }
 
+    if has_reflections {
+        graph.add_pass(
+            ScenePass::ReflectionProbe,
+            "reflection-probe",
+            &[RES_SHADOW_MAPS, RES_WORLD],
+            &[RES_REFLECTION_PROBE],
+        );
+    }
+
     if has_glare {
         // Main-camera glare is also sampled by reflection rays, so it runs
         // before the trace. The mirrored-camera glare feeds planar samples.
@@ -309,6 +321,7 @@ fn add_scene_passes(
             RES_GBUFFER,
             RES_WORLD,
             RES_ENVIRONMENT_SPECULAR,
+            RES_REFLECTION_PROBE,
         ];
         if has_planar {
             reflection_inputs.push(RES_PLANAR_REFLECTION);
@@ -900,6 +913,10 @@ pub struct Renderer {
     reflection_intensity: f32,
     /// Mirrored camera uniform used by the planar reflection pass.
     planar_camera: Camera,
+    /// Camera-centered scene cube map used as the off-screen SSR fallback.
+    reflection_probe: Option<ReflectionProbe>,
+    /// Cached world bind groups for the six reflection probe face cameras.
+    probe_bind_group_cache: [Option<CachedWorldBindGroup>; 6],
     /// Plane point/normal consumed by deferred lighting for the flat IBL
     /// specular direction on the reflector.
     planar_params: wgpu::Buffer,
@@ -1255,6 +1272,8 @@ impl Renderer {
         if !enabled {
             self.reflection.clear_cache();
             self.planar_world_bind_group_cache = None;
+            self.reflection_probe = None;
+            self.probe_bind_group_cache = std::array::from_fn(|_| None);
         }
     }
 
@@ -1432,6 +1451,8 @@ impl Renderer {
             reflections_enabled: false,
             reflection_intensity: 1.0,
             planar_camera,
+            reflection_probe: None,
+            probe_bind_group_cache: std::array::from_fn(|_| None),
             planar_params,
             shadow_renderer: None,
             fallbacks,
@@ -1466,6 +1487,7 @@ impl Renderer {
         self.shadow_renderer = Some(ShadowRenderer::new(device, queue, max_slots, resolution));
         self.world_bind_group_cache = None;
         self.planar_world_bind_group_cache = None;
+        self.probe_bind_group_cache = std::array::from_fn(|_| None);
     }
 
     /// Borrows the shadow renderer, if shadows were enabled.
@@ -1731,6 +1753,91 @@ impl Renderer {
             _environment: scene.environment.clone(),
         });
         bind_group
+    }
+
+    /// Cached world bind group for one reflection-probe cube face camera.
+    fn probe_world_bind_group(
+        &mut self,
+        scene: &RenderScene,
+        face: usize,
+        probe: &ReflectionProbe,
+        device: &Device,
+    ) -> BindGroup {
+        let camera = probe.camera_buffer(face) as *const wgpu::Buffer as usize;
+        let key = self.world_bind_group_key(scene, camera);
+        if let Some(cached) = &self.probe_bind_group_cache[face]
+            && cached.key == key
+        {
+            return cached.bind_group.clone();
+        }
+
+        let bind_group = self.create_world_bind_group(scene, probe.camera_buffer(face), device);
+        self.probe_bind_group_cache[face] = Some(CachedWorldBindGroup {
+            key,
+            bind_group: bind_group.clone(),
+            _camera_source: None,
+            _light_buffer: scene.light_buffer.clone(),
+            _environment: scene.environment.clone(),
+        });
+        bind_group
+    }
+
+    /// Captures the scene into the six reflection-probe cube faces.
+    fn record_reflection_probe(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        encoder: &mut CommandEncoder,
+        scene: &RenderScene,
+    ) {
+        let Some(mut probe) = self.reflection_probe.take() else {
+            return;
+        };
+        let (position, near, far) = scene
+            .camera
+            .as_ref()
+            .map(|camera| (camera.position, camera.near, camera.far))
+            .unwrap_or_else(|| {
+                (
+                    self.fallbacks.camera.position(),
+                    self.fallbacks.camera.near(),
+                    self.fallbacks.camera.far(),
+                )
+            });
+        probe.update_cameras(position, near, far, queue);
+        let sky_shader = scene
+            .environment
+            .as_deref()
+            .map(|environment| environment.material_shader());
+        let models = &scene.models;
+        for face in 0..6 {
+            let bind_group = self.probe_world_bind_group(scene, face, &probe, device);
+            let face_view = probe.face_view(face);
+            self.render_sky_box(face_view, sky_shader, Some(&bind_group), encoder);
+            self.clear_depth(encoder, probe.depth_view());
+            self.render_models(
+                models,
+                face_view,
+                &bind_group,
+                encoder,
+                None,
+                probe.depth_view(),
+                ModelDraw::ForwardOpaqueAll,
+                Some(position),
+            );
+            self.render_models(
+                models,
+                face_view,
+                &bind_group,
+                encoder,
+                None,
+                probe.depth_view(),
+                ModelDraw::Transparent,
+                Some(position),
+            );
+        }
+        probe.generate_mips(encoder);
+        self.reflection_probe = Some(probe);
     }
 
     fn write_light_count(&self, scene: &RenderScene, queue: &Queue) {
@@ -2309,6 +2416,10 @@ impl Renderer {
             has_deferred && self.reflections_enabled && self.reflection_intensity > 0.0;
         if !has_reflections {
             self.reflection.clear_cache();
+        } else if self.reflection_probe.is_none() {
+            self.reflection_probe =
+                Some(ReflectionProbe::new(device, queue, self.scene_color_format));
+            self.probe_bind_group_cache = std::array::from_fn(|_| None);
         }
 
         // Planar reflections additionally need a realized camera to mirror.
@@ -2664,6 +2775,14 @@ impl Renderer {
                             );
                         }
                     }
+                    ScenePass::ReflectionProbe => {
+                        self.record_reflection_probe(
+                            context.device,
+                            context.queue,
+                            context.encoder,
+                            scene,
+                        );
+                    }
                     ScenePass::Sky => {
                         self.render_sky_box(
                             &scene_color.view,
@@ -2741,6 +2860,13 @@ impl Renderer {
                             reflection_raw.as_ref(),
                             environment_specular.as_ref(),
                         ) {
+                            let (probe_view, probe_sampler) = {
+                                let probe = self
+                                    .reflection_probe
+                                    .as_ref()
+                                    .expect("reflection probe allocated with reflections");
+                                (probe.array_view(), probe.sampler())
+                            };
                             self.reflection.record_trace(
                                 context.device,
                                 context.encoder,
@@ -2752,6 +2878,8 @@ impl Renderer {
                                 trace_planar,
                                 trace_glare,
                                 trace_planar_glare,
+                                probe_view,
+                                probe_sampler,
                                 &raw.view,
                             );
                         }
@@ -3306,6 +3434,7 @@ impl Renderer {
                 | ScenePass::Reflections
                 | ScenePass::ReflectionComposite
                 | ScenePass::PlanarReflection
+                | ScenePass::ReflectionProbe
                 | ScenePass::Models => {
                     models_ms += ms(timing.cpu);
                 }
@@ -4030,6 +4159,7 @@ mod tests {
                 "deferred-lighting",
                 "models",
                 "transparent",
+                "reflection-probe",
                 "glare",
                 "reflections",
                 "reflection-composite",
@@ -4112,6 +4242,7 @@ mod tests {
                 "deferred-lighting",
                 "models",
                 "transparent",
+                "reflection-probe",
                 "reflections",
                 "reflection-composite",
                 "tonemap"
