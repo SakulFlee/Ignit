@@ -54,11 +54,13 @@ impl RigidBody2D {
         }
     }
 
+    /// Sets the multiplier for world gravity.
     pub fn with_gravity_scale(mut self, scale: f32) -> Self {
         self.gravity_scale = scale;
         self
     }
 
+    /// Sets the linear and angular velocity damping per second.
     pub fn with_damping(mut self, linear: f32, angular: f32) -> Self {
         self.linear_damping = linear;
         self.angular_damping = angular;
@@ -78,6 +80,7 @@ impl Default for RigidBody2D {
 /// rendered outline and the collider cannot drift apart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Collider2D {
+    /// Local-space shape of the collider.
     pub shape: ColliderShape,
     /// Local-space translation from the body origin to the collider centre.
     pub offset: Vector2<f32>,
@@ -85,7 +88,9 @@ pub struct Collider2D {
     pub layers: CollisionLayers,
     /// Sensors report overlaps but do not push.
     pub sensor: bool,
+    /// Coulomb friction coefficient.
     pub friction: f32,
+    /// Restitution coefficient, where `1.0` is perfectly elastic.
     pub restitution: f32,
     /// Opts into contact-force events above this threshold, in newtons.
     ///
@@ -108,6 +113,7 @@ impl Default for Collider2D {
 }
 
 impl Collider2D {
+    /// Creates a collider with `shape` and default material and layers.
     pub fn new(shape: ColliderShape) -> Self {
         Self {
             shape,
@@ -125,21 +131,25 @@ impl Collider2D {
         }
     }
 
+    /// Sets the collision membership and filter layers.
     pub fn with_layers(mut self, layers: CollisionLayers) -> Self {
         self.layers = layers;
         self
     }
 
+    /// Makes the collider a sensor that reports overlaps without pushing.
     pub fn as_sensor(mut self) -> Self {
         self.sensor = true;
         self
     }
 
+    /// Sets the Coulomb friction coefficient.
     pub fn with_friction(mut self, friction: f32) -> Self {
         self.friction = friction;
         self
     }
 
+    /// Sets the restitution coefficient.
     pub fn with_restitution(mut self, restitution: f32) -> Self {
         self.restitution = restitution;
         self
@@ -161,7 +171,9 @@ impl Collider2D {
 /// body without preserving velocity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Velocity2D {
+    /// Linear velocity in metres per second.
     pub linear: Vector2<f32>,
+    /// Angular velocity in radians per second.
     pub angular: f32,
 }
 
@@ -175,6 +187,7 @@ impl Default for Velocity2D {
 }
 
 impl Velocity2D {
+    /// Creates a velocity from linear and angular components.
     pub fn new(linear: Vector2<f32>, angular: f32) -> Self {
         Self { linear, angular }
     }
@@ -187,14 +200,17 @@ impl Velocity2D {
 /// the only supported way to move a dynamic body from gameplay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TeleportRequest2D {
+    /// The target pose to apply on the next prepare pass.
     pub pose: PhysicsPose2D,
 }
 
 impl TeleportRequest2D {
+    /// Creates a teleport request for `pose`.
     pub fn new(pose: PhysicsPose2D) -> Self {
         Self { pose }
     }
 
+    /// Creates a teleport request with no rotation at `position`.
     pub fn from_position(position: Vector2<f32>) -> Self {
         Self::new(PhysicsPose2D::from_position(cgmath::Point2::new(
             position.x, position.y,
@@ -209,10 +225,12 @@ impl TeleportRequest2D {
 /// meant to persist, so an unmoving target keeps the body still.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KinematicTarget2D {
+    /// The pose the kinematic body should reach.
     pub pose: PhysicsPose2D,
 }
 
 impl KinematicTarget2D {
+    /// Creates a kinematic target for `pose`.
     pub fn new(pose: PhysicsPose2D) -> Self {
         Self { pose }
     }
@@ -296,35 +314,42 @@ impl Default for CharacterController2D {
 }
 
 impl CharacterController2D {
+    /// Creates a controller with the default platformer settings.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Sets the desired movement velocity.
     pub fn with_desired_velocity(mut self, velocity: Vector2<f32>) -> Self {
         self.desired_velocity = velocity;
         self
     }
 
+    /// Sets the gap kept between the character and obstacles, clamping negatives to zero.
     pub fn with_offset(mut self, offset: f32) -> Self {
         self.offset = offset.max(0.0);
         self
     }
 
+    /// Enables automatic step-over with the given tuning.
     pub fn with_autostep(mut self, autostep: AutoStep2D) -> Self {
         self.autostep = Some(autostep);
         self
     }
 
+    /// Disables automatic step-over.
     pub fn without_autostep(mut self) -> Self {
         self.autostep = None;
         self
     }
 
+    /// Enables ground snapping within `distance` metres, clamping negatives to zero.
     pub fn with_snap_to_ground(mut self, distance: f32) -> Self {
         self.snap_to_ground = Some(distance.max(0.0));
         self
     }
 
+    /// Disables ground snapping.
     pub fn without_snap_to_ground(mut self) -> Self {
         self.snap_to_ground = None;
         self
@@ -337,11 +362,13 @@ impl CharacterController2D {
         self
     }
 
+    /// Sets the multiplier for world gravity.
     pub fn with_gravity_scale(mut self, scale: f32) -> Self {
         self.gravity_scale = scale;
         self
     }
 
+    /// Sets the take-off speed of a jump, clamping negatives to zero.
     pub fn with_jump_speed(mut self, speed: f32) -> Self {
         self.jump_speed = speed.max(0.0);
         self
@@ -369,6 +396,7 @@ pub struct CharacterState2D {
 }
 
 impl CharacterState2D {
+    /// Creates a character state from its published fields.
     pub fn new(grounded: bool, vertical_velocity: f32, is_sliding_down_slope: bool) -> Self {
         Self {
             grounded,
@@ -387,14 +415,17 @@ impl CharacterState2D {
 pub struct PhysicsPose2DComponent(pub PoseHistory<PhysicsPose2D>);
 
 impl PhysicsPose2DComponent {
+    /// Creates a pose history seeded with `pose`.
     pub fn new(pose: PhysicsPose2D) -> Self {
         Self(PoseHistory::new(pose))
     }
 
+    /// Returns the pose interpolated between the last two steps at `alpha`.
     pub fn interpolated(&self, alpha: f32) -> PhysicsPose2D {
         self.0.interpolated(alpha)
     }
 
+    /// Returns the most recent confirmed pose.
     pub fn current(&self) -> PhysicsPose2D {
         self.0.current()
     }

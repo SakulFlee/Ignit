@@ -87,30 +87,45 @@ pub struct PhysicsWorld3D {
 /// A body's confirmed state, for debug drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DebugBody3D {
+    /// The entity that owns the body.
     pub entity: Entity,
+    /// The pose the solver has, in metres and quaternion rotation.
     pub pose: PhysicsPose3D,
+    /// Dynamic, kinematic, or static.
     pub kind: BodyKind,
+    /// Whether the body is currently asleep.
     pub sleeping: bool,
 }
 
 /// A collider's shape and world pose, for debug drawing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DebugCollider3D {
+    /// The entity that owns the collider.
     pub entity: Entity,
+    /// The collider's world pose, including its offset from the body.
     pub pose: PhysicsPose3D,
+    /// The local-space shape to draw at [`Self::pose`].
     pub shape: ColliderShape3D,
+    /// The kind of body the collider belongs to.
     pub kind: BodyKind,
+    /// Sensors report overlaps but do not push.
     pub sensor: bool,
+    /// Whether the owning body is currently asleep.
     pub sleeping: bool,
 }
 
 /// A narrow-phase contact point, for debug drawing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DebugContact3D {
+    /// The first collider's entity.
     pub entity_a: Entity,
+    /// The second collider's entity.
     pub entity_b: Entity,
+    /// The contact point in world space.
     pub point: Point3<f32>,
+    /// The unit contact normal, pointing from `entity_a` towards `entity_b`.
     pub normal: Vector3<f32>,
+    /// Penetration depth, positive when the shapes overlap.
     pub depth: f32,
 }
 
@@ -134,16 +149,19 @@ impl PhysicsWorld3D {
         }
     }
 
+    /// Creates a world with a custom gravity vector in metres per second².
     pub fn with_gravity(gravity: Vector3<f32>) -> Self {
         let mut world = Self::new();
         world.set_gravity(gravity);
         world
     }
 
+    /// Sets world gravity in metres per second².
     pub fn set_gravity(&mut self, gravity: Vector3<f32>) {
         self.world.gravity = Vector::new(gravity.x, gravity.y, gravity.z);
     }
 
+    /// Returns world gravity in metres per second².
     pub fn gravity(&self) -> Vector3<f32> {
         Vector3::new(
             self.world.gravity.x,
@@ -152,18 +170,22 @@ impl PhysicsWorld3D {
         )
     }
 
+    /// The fixed-step clock shared with the render interpolator.
     pub fn clock(&self) -> &FixedStep {
         &self.clock
     }
 
+    /// Mutable access to the fixed-step clock, e.g. to change its rate.
     pub fn clock_mut(&mut self) -> &mut FixedStep {
         &mut self.clock
     }
 
+    /// The stable physics handle for `entity`, if it has a body.
     pub fn handle_for(&self, entity: Entity) -> Option<PhysicsHandle> {
         self.entities.handle(&entity)
     }
 
+    /// The entity behind `handle`, if it is still registered.
     pub fn entity_for(&self, handle: PhysicsHandle) -> Option<Entity> {
         self.entities.element(handle)
     }
@@ -200,6 +222,7 @@ impl PhysicsWorld3D {
         query
     }
 
+    /// Number of registered entities with a body.
     pub fn body_count(&self) -> usize {
         self.entities.len()
     }
@@ -367,6 +390,9 @@ impl PhysicsWorld3D {
         contacts
     }
 
+    /// Registers a body for `entity` at `pose`.
+    ///
+    /// Returns `None` if the entity already has one.
     pub fn insert_body(
         &mut self,
         entity: Entity,
@@ -404,6 +430,10 @@ impl PhysicsWorld3D {
         Some(physics_handle)
     }
 
+    /// Attaches (or replaces) the collider of `entity`.
+    ///
+    /// Returns `false` when the entity has no body or the shape cannot be
+    /// built (for example a degenerate convex hull).
     pub fn attach_collider(&mut self, entity: Entity, collider: &Collider3D) -> bool {
         let Some(physics_handle) = self.entities.handle(&entity) else {
             return false;
@@ -440,6 +470,7 @@ impl PhysicsWorld3D {
         true
     }
 
+    /// Removes the body and collider of `entity`.
     pub fn remove_body(&mut self, entity: Entity) -> bool {
         let Some(physics_handle) = self.entities.remove(&entity) else {
             return false;
@@ -448,6 +479,9 @@ impl PhysicsWorld3D {
         true
     }
 
+    /// Drops every body whose entity no longer exists.
+    ///
+    /// Returns the removed handles so callers can mirror the cleanup.
     pub fn retain_entities(&mut self, keep: impl FnMut(&Entity) -> bool) -> Vec<PhysicsHandle> {
         let removed = self.entities.retain_handles(keep);
         for handle in &removed {
@@ -483,6 +517,7 @@ impl PhysicsWorld3D {
         );
     }
 
+    /// The confirmed pose of `entity`, if it has a body.
     pub fn pose(&self, entity: Entity) -> Option<PhysicsPose3D> {
         let handle = self.handle_for(entity)?;
         let record = self.records.get(&handle)?;
@@ -493,6 +528,7 @@ impl PhysicsWorld3D {
         ))
     }
 
+    /// The current linear and angular velocity of `entity`.
     pub fn velocity(&self, entity: Entity) -> Option<(Vector3<f32>, Vector3<f32>)> {
         let handle = self.handle_for(entity)?;
         let record = self.records.get(&handle)?;
@@ -504,6 +540,7 @@ impl PhysicsWorld3D {
         ))
     }
 
+    /// Teleports `entity` and clears its linear and angular velocity.
     pub fn teleport(&mut self, entity: Entity, pose: PhysicsPose3D) -> bool {
         let Some(handle) = self.handle_for(entity) else {
             return false;
@@ -522,6 +559,7 @@ impl PhysicsWorld3D {
         true
     }
 
+    /// Sets the velocity of `entity`.
     pub fn set_velocity(
         &mut self,
         entity: Entity,
@@ -543,6 +581,7 @@ impl PhysicsWorld3D {
         true
     }
 
+    /// Moves a kinematic body to `pose` for the next step.
     pub fn set_kinematic_target(&mut self, entity: Entity, pose: PhysicsPose3D) -> bool {
         let Some(handle) = self.handle_for(entity) else {
             return false;
@@ -761,12 +800,14 @@ impl PhysicsWorld3D {
             .is_some()
     }
 
+    /// Whether `entity` currently runs a character controller.
     pub fn is_character(&self, entity: Entity) -> bool {
         self.handle_for(entity)
             .and_then(|handle| self.records.get(&handle))
             .is_some_and(|record| record.character.is_some())
     }
 
+    /// Every entity that currently runs a character controller.
     pub fn character_entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.records.iter().filter_map(|(handle, record)| {
             record.character.as_ref()?;
@@ -811,6 +852,11 @@ impl PhysicsWorld3D {
         self.record_step(started.elapsed());
     }
 
+    /// Steps the raw Rapier world with a caller-provided event handler.
+    ///
+    /// Unlike [`step`](Self::step), this bypasses character movement and the
+    /// backend's own collision event collector. It is an escape hatch for
+    /// callers that need Rapier's raw stepping path.
     pub fn step_with_events(&mut self, events: &dyn rapier3d::prelude::EventHandler) {
         let started = Instant::now();
         self.world.step_with_events(&(), events);
@@ -970,10 +1016,12 @@ impl PhysicsWorld3D {
             .collect()
     }
 
+    /// Number of bodies currently simulated.
     pub fn len(&self) -> usize {
         self.world.bodies.len()
     }
 
+    /// Whether the world contains no bodies.
     pub fn is_empty(&self) -> bool {
         self.world.bodies.is_empty()
     }

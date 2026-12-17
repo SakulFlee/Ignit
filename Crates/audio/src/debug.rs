@@ -24,7 +24,9 @@ const RING_SEGMENTS: usize = 24;
 /// Edge-detected toggle for [`AudioDebugSettings::enabled`].
 #[derive(Debug, Clone, Copy)]
 pub struct AudioDebugToggle {
+    /// Physical key that toggles the overlay, or `None` for a disabled toggle.
     pub key: Option<KeyCode>,
+    /// Modifiers that must be held together with [`Self::key`].
     pub modifiers: ModifiersState,
     was_pressed: bool,
 }

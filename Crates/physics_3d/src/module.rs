@@ -41,11 +41,13 @@ impl PhysicsModule3D {
         }
     }
 
+    /// Overrides gravity, in metres per second².
     pub fn with_gravity(mut self, gravity: Vector3<f32>) -> Self {
         self.gravity = gravity;
         self
     }
 
+    /// Overrides the fixed simulation rate.
     pub fn with_rate_hz(mut self, rate_hz: f32) -> Self {
         self.rate_hz = rate_hz;
         self
@@ -74,6 +76,7 @@ pub struct PhysicsSystem3D {
 }
 
 impl PhysicsSystem3D {
+    /// Creates the system with its declared component access.
     pub fn new() -> Self {
         Self {
             access: ComponentAccess::new()

@@ -86,9 +86,10 @@ lint:doc:
       when: never
     - if: $CI_PIPELINE_SOURCE == "web"
   script:
-    # Rustdoc lints are shared through `[lints] workspace = true`; `-D warnings`
-    # additionally fails on broken links, invalid HTML, and rustdoc warnings
-    # that have no workspace-lint counterpart.
+    # Rustdoc lints and `missing_docs = "deny"` are shared through
+    # `[lints] workspace = true`; `-D warnings` additionally fails on broken
+    # links, invalid HTML, and rustdoc warnings that have no workspace-lint
+    # counterpart.
     - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --keep-going
   cache:
     - key:

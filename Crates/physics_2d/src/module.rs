@@ -88,6 +88,7 @@ pub struct PhysicsSystem2D {
 }
 
 impl PhysicsSystem2D {
+    /// Creates the system with its declared component access.
     pub fn new() -> Self {
         Self {
             access: ComponentAccess::new()

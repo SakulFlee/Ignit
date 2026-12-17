@@ -1,9 +1,17 @@
-// ── CPU frustum culling infrastructure ─────────────────────────────────
-//
-// Frustum-sphere testing runs on the CPU. Visible instance matrices are
-// compacted into `filtered_instance_buffer` (VERTEX | COPY_DST) and the
-// renderer issues direct `draw_indexed` calls with per-model visible
-// counts.  No GPU compute, no indirect draw buffers.
+//! # Ignit Cull
+//!
+//! CPU frustum-culling output buffers for the renderer.
+//!
+//! Frustum-sphere testing runs on the CPU. Visible instance matrices are
+//! compacted into a vertex buffer managed by [`CullResources`] and the renderer
+//! issues direct `draw_indexed` calls with per-model visible counts. There is
+//! no GPU compute and no indirect draw buffer.
+//!
+//! `CullResources` owns persistent GPU buffers and scratch vectors across
+//! frames. A cull pass calls [`CullResources::begin_frame`], appends each
+//! visible instance with [`CullResources::push_instance`], records each model's
+//! first-instance offset and count with [`CullResources::push_model`], and
+//! uploads the compacted matrices once with [`CullResources::upload`].
 
 use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device, Queue};
 

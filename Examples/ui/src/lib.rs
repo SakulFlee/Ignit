@@ -1,3 +1,8 @@
+//! ECS-native UI showcase.
+//!
+//! Demonstrates code-authored and document-driven screens, themes, widgets,
+//! notifications, and the unified editor/debug overlays. Run with `cargo run -p
+//! template_ui` from the repository root or `cargo run` from this directory.
 use std::sync::{Arc, Mutex};
 
 use ignit::app::{App, AppSettings, Module, UiSystem};
@@ -19,8 +24,10 @@ use ignit::ui::{
 use ignit::ui_render::UiRenderModule;
 use ignit::ui_text::TextEngine;
 
+/// Cargo package name used as the window title.
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
+/// Starts the UI showcase on the current platform.
 #[ignit::main]
 pub fn entrypoint(
     event_loop_result: Result<

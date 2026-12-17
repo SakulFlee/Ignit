@@ -33,12 +33,15 @@ const CONTACT_COLOR: [f32; 3] = [1.0, 0.35, 0.25];
 /// Edge-detected toggle for [`PhysicsDebugSettings3D::enabled`].
 #[derive(Debug, Clone, Copy)]
 pub struct PhysicsDebugToggle3D {
+    /// Optional key that flips [`PhysicsDebugSettings3D::enabled`].
     pub key: Option<KeyCode>,
+    /// Modifiers that must be held with `key`.
     pub modifiers: ModifiersState,
     was_pressed: bool,
 }
 
 impl PhysicsDebugToggle3D {
+    /// Creates a toggle bound to `key` without modifiers.
     pub fn new(key: KeyCode) -> Self {
         Self {
             key: Some(key),
@@ -65,6 +68,10 @@ impl PhysicsDebugToggle3D {
         }
     }
 
+    /// Applies one frame of key state.
+    ///
+    /// Returns `true` only on the frame the key goes down, so holding the key
+    /// does not flicker the overlay.
     pub fn update(&mut self, pressed: bool, settings: &mut PhysicsDebugSettings3D) -> bool {
         let toggled = pressed && !self.was_pressed;
         if toggled {

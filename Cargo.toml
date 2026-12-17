@@ -21,8 +21,9 @@ private_intra_doc_links = "deny"
 redundant_explicit_links = "deny"
 
 [workspace.lints.rust]
-# `missing_docs` is enabled per crate while the documentation sweep (#1408) is in
-# progress and becomes "deny" here once every crate's public API is documented.
+# Public API documentation is required workspace-wide. Every crate inherits
+# `[lints] workspace = true`, including the examples; see the `lint:doc` job.
+missing_docs = "deny"
 
 [workspace.dependencies]
 # Ignit crates

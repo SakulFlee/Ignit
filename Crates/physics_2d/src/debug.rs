@@ -58,6 +58,7 @@ pub struct PhysicsDebugToggle2D {
 }
 
 impl PhysicsDebugToggle2D {
+    /// Creates a toggle bound to `key` without modifiers.
     pub fn new(key: KeyCode) -> Self {
         Self {
             key: Some(key),

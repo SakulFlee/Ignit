@@ -1,3 +1,11 @@
+//! All-in-one Ignit example and template.
+//!
+//! A walkable procedural gallery demonstrating glTF and procedural assets, PBR
+//! lighting, shadows, IBL, billboards and SDF text, the ECS-native UI and
+//! notifications, physics 3D with a walkable character and physics room,
+//! spatial audio, volumetrics, anti-aliasing, screen-space/planar reflections,
+//! and the unified editor overlay. Run with `cargo run -p template_all_in_one`
+//! from the repository root or `cargo run` from this directory.
 use std::ffi::OsString;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -47,6 +55,7 @@ use ignit::twod::Vertex2D;
 use ignit::wgpu::TextureUsages;
 use ignit::winit::keyboard::{KeyCode, PhysicalKey};
 
+/// Cargo package name used as the window title.
 pub const NAME: &str = env!("CARGO_PKG_NAME");
 
 #[cfg(test)]
@@ -1557,6 +1566,7 @@ fn platform_pose(x: f32) -> PhysicsPose3D {
     )
 }
 
+/// Starts the all-in-one gallery on the current platform.
 #[ignit::main]
 pub fn entrypoint(
     event_loop_result: Result<
