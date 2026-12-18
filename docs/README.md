@@ -22,8 +22,9 @@ Each part has a short overview and, where useful, deep-dive chapters:
   Each opens with a quick overview; the nested chapters go into detail.
 - **Extending Ignit** shows how to add your own modules, replace a subsystem
   backend, and draw custom overlays.
-- **Reference** holds the CLI, configuration, feature flags, and platform
-  notes.
+- **CI and environments** covers headless builds, NixOS, and containers.
+- **Reference** holds the CLI, configuration, feature flags, and performance
+  reporting.
 
 If you are skimming, read the overview pages and follow links only when you
 need them. Deep-dive chapters assume the concepts from the earlier part.
@@ -45,27 +46,42 @@ the docs.rs build.
 ## A map of the engine
 
 ```mermaid
-flowchart LR
-    App["Your game<br/>modules, components, systems"] --> ECS["ignit_ecs<br/>World, entities, resources, schedules"]
-    App --> Facade["ignit facade<br/>re-exports and feature flags"]
-    Facade --> Engine["Engine modules<br/>app, renderer, UI, importer, editor"]
-    Facade -. optional .-> Physics["ignit_physics_2d / 3d<br/>Rapier backends"]
-    Facade -. optional .-> Audio["ignit_audio<br/>Kira/cpal backend"]
-    Engine --> WGPU["wgpu / WGSL<br/>GPU rendering"]
-    Physics --> Rapier["Rapier"]
-    Audio --> Kira["Kira / cpal"]
+flowchart TB
+    subgraph application [Application]
+        App["<b>App + modules</b><br/>gameplay components · resources · systems"]
+    end
+
+    Facade["<b>ignit facade</b><br/>stable re-exports · feature flags"]
+
+    subgraph foundations [Engine foundations]
+        ECS["<b>ignit_ecs</b><br/>World · entities · resources · schedules"]
+        Runtime["<b>ignit_app</b><br/>runtime · modules · realization · overlays"]
+        Renderer["<b>ignit_renderer</b><br/>wgpu · WGSL scene passes"]
+    end
+
+    subgraph optional [Optional and feature-gated]
+        Physics["<b>ignit_physics_2d / 3d</b><br/>Ignit's Rapier bridge"]
+        Audio["<b>ignit_audio</b><br/>Ignit's Kira/cpal bridge"]
+        Modules["<b>UI · editor · debug · importer</b><br/>optional crates and modules"]
+    end
+
+    App --> Facade
+    Facade --> ECS
+    Facade --> Runtime
+    Facade --> Renderer
+    Facade -. "physics2d / physics3d feature" .-> Physics
+    Facade -. "audio feature (default)" .-> Audio
+    Facade -. "add modules" .-> Modules
+    Physics --> ECS
+    Audio --> ECS
+    Modules --> ECS
+    Runtime --> ECS
+    Renderer --> Runtime
 ```
 
-The rest of the book unpacks this picture: the ECS is the shared data model,
-descriptors declare what should exist, realization turns that into engine and
-GPU resources, and modules connect the optional parts.
-
-## Platforms at a glance
-
-- **Windows, Linux, macOS:** supported desktop targets.
-- **Android:** builds and runs; some platform paths need periodic upkeep.
-- **iOS:** simulator builds, install, and launch work; physical-device signing
-  and rendering are not yet verified.
-- **Web/WASM:** possible in principle, not currently supported.
-
-See [Platforms](getting-started/platforms.md) for details.
+The optional crates are still part of Ignit: they are the engine's bridges to
+external libraries and its opt-in functionality, exposed through the same
+facade and integrated through the same ECS data model. The rest of the book
+unpacks this picture: descriptors declare what should exist, realization turns
+that into engine and GPU resources, and modules connect the parts you choose
+to use.

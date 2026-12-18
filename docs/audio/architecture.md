@@ -25,10 +25,10 @@ ignit = { version = "1.8", default-features = false, features = [
 
 There is no universally adopted "Vulkan of audio". OpenAL is the closest legacy
 API, but its Rust bindings are unmaintained, it needs a native runtime on every
-platform, and its Android/WASM story is weak. Ignit uses:
+platform, and its Android story is weak. Ignit uses:
 
-- **cpal** for the cross-platform device layer: WASAPI, CoreAudio, ALSA,
-  AAudio, and WebAudio.
+- **cpal** for the cross-platform device layer: WASAPI, CoreAudio, ALSA, and
+  AAudio.
 - **Kira** for decoding, mixer tracks, spatial tracks, sends/effects, tweening,
   and playback control.
 
@@ -64,7 +64,7 @@ AudioEngine (ignit_audio, Kira)
   tracks / spatial tracks / buses / sends / effects
         |
         v
-cpal device (WASAPI / CoreAudio / ALSA / AAudio / WebAudio)
+cpal device (WASAPI / CoreAudio / ALSA / AAudio)
 ```
 
 The backend runs on its own audio thread. `AudioSystem` is a thin command
@@ -293,7 +293,6 @@ cargo run
 | macOS | CoreAudio; no extra setup. |
 | Android | cpal uses AAudio, which requires **API 26**. The CLI defaults `min_sdk` to 26. |
 | iOS | The backend activates an `AVAudioSession` with the `Ambient` category, which mixes with other audio and respects the silent switch. iOS is simulator-only in the current pipeline. |
-| Web | cpal has a WebAudio backend, but Ignit's WASM target is unverified. |
 
 ## Testing
 

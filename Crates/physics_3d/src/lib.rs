@@ -1,5 +1,8 @@
 //! # Ignit Physics 3D
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/physics/3d.html>
+//!
+//!
 //! The Rapier 3D backend for Ignit.
 //!
 //! This crate is the *only* place where `rapier3d` types are allowed to appear.

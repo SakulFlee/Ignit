@@ -1,5 +1,8 @@
 //! Entity-Component-System world, query, and scheduling toolkit.
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/concepts/ecs.html>
+//!
+//!
 //! [`World`] owns generational [`Entity`] handles, sparse-set component
 //! storage, typed resources, and a set of systems executed by a [`Schedule`].
 //! Components are plain `Debug + Send + Sync` values; bundles attach several

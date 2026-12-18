@@ -10,9 +10,6 @@
   separately exercised on a device in CI.
 - **iOS**: simulator builds use the same code. Physical-device builds and code
   signing remain out of scope for the engine.
-- **Web/WASM**: no WASM target is built in CI. `Crates/ecs/src/system/runner.rs`
-  rejects `wasm32`, so treat WASM physics as unverified. There is no parallel
-  physics path to gate; the frame system runs on the ECS schedule.
 
 ## Release checks
 

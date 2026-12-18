@@ -1,5 +1,8 @@
 //! # Ignit editor shell
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/editor/>
+//!
+//!
 //! `ignit_editor` is the shared, headless editor infrastructure behind Ignit's
 //! document editors. It deliberately knows nothing about Ignit's UI authoring
 //! model, the 3D scene format, or rendering: document-specific editors

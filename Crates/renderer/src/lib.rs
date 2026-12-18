@@ -1,4 +1,7 @@
 //! 3D scene rendering, post-processing, debug views, and standalone 2D/text/UI
+//!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/rendering/>
+//!
 //! pipelines.
 //!
 //! ## Main frame graph

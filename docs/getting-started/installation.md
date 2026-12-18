@@ -23,6 +23,21 @@ cargo install ignit-cli
 It creates projects from the official templates and drives desktop, Android,
 and iOS builds. See [Projects and the CLI](projects.md) for the command list.
 
+### Use the CLI container instead
+
+If you would rather not install the CLI and Rust toolchain locally, the
+published `ignit-cli` container bundles the CLI and the desktop build
+dependencies. Bind-mount your workspace and run the CLI inside it:
+
+```shell
+docker run --rm -it -v "$PWD:/workspace" \
+  registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest \
+  init my-game --template all-in-one
+```
+
+See [Containers](../ci/containers.md) for build commands, ownership, GPU
+passthrough, and Android cache notes.
+
 ## Create and run a project
 
 ```shell
@@ -83,6 +98,6 @@ ignit = { git = "https://gitlab.com/ignit-gfx/Ignit.git", branch = "main" }
 
 ## Next steps
 
-- [Your first app](first-app.md) walks through the module pattern and a complete
+- [Your first app](first-app.md) walks through the module pattern and a minimal
   scene.
 - [Core concepts](../concepts/ecs.md) explains the ideas behind the API.

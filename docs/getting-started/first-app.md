@@ -5,8 +5,8 @@ its `setup` receives the ECS world and the `wgpu` device and queue once at
 startup, spawns entities or inserts resources, and returns the systems that run
 every frame.
 
-This page shows the whole shape in one example: the entry point, a module, and
-a small scene with a camera, an environment, procedural meshes, and a light.
+This page shows the whole shape in one example: the entry point, a module, and a
+small scene with a camera, a cube, a floor, and a light.
 
 ## Entry point
 
@@ -40,28 +40,26 @@ pub fn entrypoint(
 up this way. `liftoff` owns the event loop and does not return until the app
 exits.
 
-## A complete scene
+## A minimal scene
 
-The example below spawns a camera, a generated sky, two procedural meshes, and
-a spot light. It has the same shape as `Examples/minimal-3d`, without the
-editor and debug modules. The `no_run` marker is only there because doctests
-have no GPU or window; the code is a normal application.
+The example below spawns a camera, a cube on a floor, and a point light. Most
+camera settings use `CameraDescriptor::default()`, and the engine's default
+generated sky provides ambient image-based lighting, so no environment setup is
+needed. The `no_run` marker is only there because doctests have no GPU or
+window; the code is a normal application.
 
 ```rust no_run
 use std::sync::Arc;
 
-use ignit::app::{App, AppSettings, Module, sys_camera_controller, sys_ortho_dolly};
-use ignit::cgmath::{InnerSpace, Point3, Rad, Vector3};
+use ignit::app::{App, AppSettings, Module, sys_camera_controller};
+use ignit::cgmath::{Point3, Rad, Vector3};
 use ignit::ecs::{System, World};
 use ignit::ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CursorGrabConfig, EnvironmentDescriptorResource,
-    LightDescriptor, LightDirty, ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation,
+    ActiveCamera, CameraDescriptor, CursorGrabConfig, LightDescriptor, LightDirty, ModelDescriptor,
+    ModelDirty, ModelInstances, Position, Rotation,
 };
 use ignit::procgeo::scene::{
     EntityDescriptor, SceneBuilder, SceneMaterial, SceneShape, TransformDef,
-};
-use ignit::resources::{
-    GeneratedSkyParameters, SamplingType, ShadowCaster, WorldEnvironmentDescriptor,
 };
 
 struct GameModule;
@@ -73,43 +71,19 @@ impl Module for GameModule {
         _device: &ignit::wgpu::Device,
         _queue: &ignit::wgpu::Queue,
     ) -> Vec<Box<dyn System>> {
-        // Camera. `ActiveCamera` selects which camera the renderer realizes.
-        let camera = ecs.spawn_entity();
-        ecs.attach_component(
-            &camera,
-            CameraDescriptor {
-                label: "Camera".into(),
-                aspect: 16.0 / 9.0,
-                fovy: Rad(std::f32::consts::FRAC_PI_4),
-                projection_mode: Default::default(),
-                ortho_height: 10.0,
-                near: 0.1,
-                far: 1000.0,
-                global_gamma: 2.2,
-            },
-        )
-        .unwrap();
-        ecs.attach_component(&camera, Position(Point3::new(0.0, 3.0, 5.0)))
-            .unwrap();
-        let mut rotation = Rotation::identity();
-        rotation.rotate_yaw(Rad(std::f32::consts::FRAC_PI_2));
-        rotation.rotate_pitch(Rad(-0.3));
-        ecs.attach_component(&camera, rotation).unwrap();
+        // Camera: defaults fill in FOV, projection, near/far, and gamma.
+        let mut look = Rotation::identity();
+        look.rotate_yaw(Rad(std::f32::consts::FRAC_PI_2));
+        look.rotate_pitch(Rad(-0.3));
+        let camera = ecs.spawn_bundle((
+            CameraDescriptor::default(),
+            Position(Point3::new(0.0, 3.0, 5.0)),
+            look,
+        ));
         ecs.insert_resource(ActiveCamera(camera));
         ecs.insert_resource(CursorGrabConfig(true));
 
-        // A generated sky doubles as the IBL source for the scene.
-        ecs.insert_resource(EnvironmentDescriptorResource(Some(
-            WorldEnvironmentDescriptor::Generated {
-                cube_face_size: 256,
-                sampling_type: SamplingType::GaussianBlur,
-                custom_specular_mip_level_count: Some(3),
-                parameters: Some(GeneratedSkyParameters::default()),
-                dynamic: true,
-            },
-        )));
-
-        // Build meshes and materials with procgeo, then attach them as models.
+        // Build a floor and a cube with procgeo and attach them as models.
         let mut scene = SceneBuilder::new();
         scene.add_material(
             "floor",
@@ -153,52 +127,27 @@ impl Module for GameModule {
         });
 
         for (mesh, material, transform) in scene.build() {
-            let entity = ecs.spawn_entity();
-            ecs.attach_component(
-                &entity,
+            let mut instances = ModelInstances::new();
+            instances.add_instance(transform);
+            ecs.spawn_bundle((
                 ModelDescriptor {
-                    label: "procgeo".into(),
+                    label: "model".into(),
                     mesh: Arc::new(mesh),
                     materials: vec![material],
                 },
-            )
-            .unwrap();
-            let mut instances = ModelInstances::new();
-            instances.add_instance(transform);
-            ecs.attach_component(&entity, instances).unwrap();
-            ecs.attach_component(&entity, ModelDirty(true)).unwrap();
+                instances,
+                ModelDirty(true),
+            ));
         }
 
-        // A spot light aimed at the cube.
-        let light_position = Point3::new(3.0, 5.0, 3.0);
-        let target = Point3::new(0.0, 0.5, 0.0);
-        let direction = (target - light_position).normalize();
-        let light = ecs.spawn_entity();
-        ecs.attach_component(
-            &light,
-            LightDescriptor::new_spot(
-                Vector3::new(1.0, 1.0, 1.0),
-                30.0,
-                Vector3::new(direction.x, direction.y, direction.z),
-                0.1,
-                0.44,
-            ),
-        )
-        .unwrap();
-        ecs.attach_component(&light, Position(light_position)).unwrap();
-        ecs.attach_component(&light, LightDirty(true)).unwrap();
-        ecs.attach_component(
-            &light,
-            ShadowCaster {
-                cascade_count: 0,
-                bias: 0.0002,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        // One point light. The default generated sky supplies ambient IBL.
+        ecs.spawn_bundle((
+            LightDescriptor::new_point(Vector3::new(1.0, 1.0, 1.0), 50.0),
+            Position(Point3::new(3.0, 5.0, 3.0)),
+            LightDirty(true),
+        ));
 
-        // Free-fly camera controls and orthographic dollying.
-        vec![sys_camera_controller(), sys_ortho_dolly()]
+        vec![sys_camera_controller()]
     }
 }
 
@@ -220,10 +169,11 @@ App::new()
 
 - `setup` runs once. It spawns entities and inserts resources; nothing renders
   until the first redraw.
-- **Descriptors** (`CameraDescriptor`, `ModelDescriptor`, `LightDescriptor`,
-  `WorldEnvironmentDescriptor`) are plain data. Realization systems turn them
-  into GPU resources. Mutate a descriptor and set the matching dirty flag to
-  re-realize it. See [Descriptors and realization](../concepts/descriptors.md).
+- **Descriptors** (`CameraDescriptor`, `ModelDescriptor`, `LightDescriptor`)
+  are plain data. Realization systems turn them into GPU resources; the engine
+  also realizes a default sky when no environment descriptor is set. Mutate a
+  descriptor and set the matching dirty flag to re-realize it. See
+  [Descriptors and realization](../concepts/descriptors.md).
 - Modules return systems. The runtime merges every module's systems into one
   conflict-batched game schedule, so registration order is the only ordering
   guarantee unless you use explicit ordering. See

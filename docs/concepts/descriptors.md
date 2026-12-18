@@ -55,19 +55,6 @@ where the engine supports one; for example, a block-compressed texture whose
 format the adapter cannot sample is replaced by a neutral texture, and the
 model still renders.
 
-## Things that are not descriptors
-
-Some data is deliberately direct:
-
-- **Transforms for 3D models** are stored in `ModelInstances`, not read from
-  `Position` on the entity. Add one instance per rendered mesh transform, set
-  the selected instance, and mark `ModelDirty` when it changes. Physics does
-  exactly this when it moves a body.
-- **2D drawing** consumes `Shape2D` and `Transform2D` directly through the 2D
-  renderer path rather than the 3D descriptor cache.
-- **UI** has its own retained node tree and layout phase; the UI renderer turns
-  the resulting draw list into GPU batches.
-
 ## Changing something at runtime
 
 Mutate the descriptor or the data it points at, then set the dirty flag. For

@@ -16,7 +16,7 @@ and your gameplay module are all modules.
 contract. For physics, `ignit_physics` defines the backend-agnostic types, and
 `ignit_physics_2d` / `ignit_physics_3d` bridge those types to Rapier. A
 different physics implementation can take the same place without changing game
-code. The fencing is the contract; the implementation crate is the swappable
+code. The contract is the stable side; the implementation crate is the swappable
 part.
 
 A replacement backend typically ships its own module — one that installs the
@@ -43,23 +43,23 @@ Backend implementation types — Rapier handles, Kira tracks, GPU handles from a
 third-party renderer — do not leak through the contract.
 
 ```mermaid
-flowchart TB
-    subgraph Contract["ECS-facing contract"]
-        In["Intent<br/>components, requests, events"]
-        Out["Results<br/>poses, events, dirty flags, diagnostics"]
+flowchart LR
+    subgraph contract [ECS-facing contract]
+        In["<b>Intent</b><br/>components · requests · events"]
+        Out["<b>Results</b><br/>poses · events · dirty flags · diagnostics"]
     end
 
-    Game["Gameplay systems"] --> In
-    In --> Module["Backend module + frame system"]
-    Module --> Impl["Implementation crate<br/>e.g. Rapier"]
+    Game["<b>Gameplay systems</b>"] --> In
+    In --> Module["<b>Backend module<br/>+ frame system</b>"]
+    Module --> Impl["<b>Implementation crate</b><br/>e.g. Rapier"]
     Impl --> Module
     Module --> Out
-    Out --> Consumers["Engine consumers<br/>realization, rendering, UI, audio"]
+    Out --> Consumers["<b>Engine consumers</b><br/>realization · rendering · UI · audio"]
 ```
 
-## Worked example: physics
+## Example: physics
 
-Physics is the clearest example of the bridge pattern:
+For example, physics is built as a bridge:
 
 1. `ignit_physics` holds shared types only: fixed-step timing, handle
    registries, pose history and ownership, collision layers, event and query
@@ -105,8 +105,49 @@ Other parts follow the same shape with varying degrees of separation:
 
 ## What is core, and what is not
 
+```mermaid
+flowchart TB
+    subgraph app [Your application]
+        Gameplay["<b>Gameplay modules</b><br/>your components and systems"]
+    end
+
+    Facade["<b>ignit facade</b><br/>re-exports · feature flags"]
+
+    subgraph optional [Optional and feature-gated]
+        Physics["<b>Physics backends</b><br/>ignit_physics_2d / 3d"]
+        Audio["<b>Audio backend</b><br/>Kira / cpal"]
+        Extra["<b>Editor and debug modules</b><br/>add only when needed"]
+    end
+
+    subgraph subsystems [Engine subsystems]
+        subgraph core [Core foundations]
+            ECS["<b>ignit_ecs</b>"]
+            Runtime["<b>ignit_app</b><br/>runtime · schedules · realization"]
+            Math["<b>math and shared types</b>"]
+        end
+        Renderer["<b>renderer</b><br/>wgpu · WGSL"]
+        UI["<b>UI stack</b>"]
+        Importer["<b>importer and assets</b>"]
+    end
+
+    Gameplay --> Facade
+    Facade --> ECS
+    Facade --> Runtime
+    Facade --> Renderer
+    Facade --> UI
+    Facade --> Importer
+    Facade -. "physics2d / physics3d" .-> Physics
+    Facade -. "audio feature" .-> Audio
+    Facade -. "add module" .-> Extra
+    Physics --> ECS
+    Audio --> ECS
+    Extra --> ECS
+    UI --> ECS
+    Renderer --> Runtime
+```
+
 There is no formal trait boundary for every subsystem. Realistically, the
-layers look like this:
+layers are:
 
 | Layer | Examples | How replaceable |
 |-------|----------|-----------------|
@@ -119,16 +160,18 @@ Removing an optional module costs nothing at runtime and often nothing at
 compile time when a feature flag gates it (for example, neither Rapier backend
 compiles unless `physics2d` or `physics3d` is enabled).
 
-## What replacement is not
+## Limits and practicalities
 
-This is a compile-time crate architecture, not a runtime plugin system or a
-stable ABI:
+Replacing a backend is a source-level crate swap, not a runtime plugin system or
+a stable ABI:
 
-- There is no dynamic loading of backends and no hot-swapping at runtime.
+- Backends are compiled into the application. There is no dynamic loading and no
+  hot-swapping at runtime.
 - Contracts are Rust types, traits, events, and conventions in this workspace,
-  not a frozen binary interface.
-- Replacing a subsystem requires a local checkout or fork and a local build;
-  the modularity makes that manageable, not zero-effort.
+  not a frozen binary interface. Not every subsystem has a single backend trait;
+  some boundaries are crate separation plus feature selection.
+- Replacing a subsystem requires a local checkout or fork and a local build. The
+  modularity keeps the change contained, but it is not zero-effort.
 - Some APIs name concrete types from the current backends. Expect to adjust
   feature wiring and the facade when substituting a backend.
 

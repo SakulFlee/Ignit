@@ -1,5 +1,8 @@
 //! Ignit UI renderer: batched quads, glyphs, textures, and scissor clipping.
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/ui/architecture.html>
+//!
+//!
 //! This crate turns an [`ignit_ui::UiDrawList`] produced by the retained UI
 //! phase into a single batched wgpu overlay pass. It contains three pieces:
 //!

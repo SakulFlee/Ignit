@@ -1,5 +1,8 @@
 //! # Ignit Physics
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/physics/>
+//!
+//!
 //! Backend-agnostic foundation shared by the 2D and 3D physics backends.
 //!
 //! This crate deliberately has **no Rapier dependency**. It defines the stable

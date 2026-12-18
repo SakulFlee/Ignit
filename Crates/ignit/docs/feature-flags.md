@@ -24,7 +24,8 @@ ignit = { version = "1.8", features = ["physics3d"] }
 
 With neither feature, Rapier is not compiled and the `physics_2d` / `physics_3d`
 modules are absent. Registering no physics module keeps the backend out of the
-frame entirely.
+frame entirely. See the [Physics guide](https://ignit-gfx.gitlab.io/Ignit/physics/)
+for the backends and component model.
 
 ## Audio
 
