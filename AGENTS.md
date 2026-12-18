@@ -298,7 +298,7 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 
 ### Documentation
 
-- The root `docs/` tree is the mdbook user guide (`book.toml`, `docs/SUMMARY.md`). It is published to GitLab Pages from the scheduled `main` pipeline in `.gitlab/docs.yml` at <https://ignit-gfx.gitlab.io/Ignit/>. Add new pages to `docs/SUMMARY.md`.
+- The root `docs/` tree is the mdbook user guide (`book.toml`, `docs/SUMMARY.md`). It is published to GitLab Pages by `.gitlab/docs.yml` when documentation paths change on `main` (and from a manual scheduled `main` pipeline) at <https://ignit-gfx.gitlab.io/Ignit/>. Add new pages to `docs/SUMMARY.md`.
 - Rustdoc is the detailed API reference and is published to docs.rs for `ignit` and every `ignit_*` crate. The `ignit` facade's `feature_flags` module is the only long-form guide carried in the crate; user-facing guides and deep dives live in the book so prose is not duplicated.
 - Every crate inherits `[lints] workspace = true`, including `Examples/`. The root `[workspace.lints.rustdoc]` denies broken intra-doc links, links to private items, bare URLs, invalid HTML tags, and redundant explicit link targets. The root `[workspace.lints.rust]` denies `missing_docs` workspace-wide. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` is part of the pre-commit gate and the `lint:doc` CI job.
 - Document public items in their own module. Use a short intra-doc link such as ``[`Type`]`` and add an explicit target only when the label does not resolve; never link to a private item from public documentation.

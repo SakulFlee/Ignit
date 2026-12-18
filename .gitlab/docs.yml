@@ -1,7 +1,6 @@
-# mdbook build check for merge requests and the scheduled Pages deployment.
-# The pages job is limited to the scheduled main pipeline: this repository does
-# not create branch-push pipelines, and an MR pipeline must never overwrite the
-# published site.
+# mdbook build check for merge requests and the GitLab Pages deployment.
+# The pages job runs only for docs changes pushed to main (or a manual scheduled
+# main pipeline). MR pipelines must never publish or overwrite the live site.
 
 docs:build:
   stage: lint
@@ -38,4 +37,11 @@ pages:
   pages:
     publish: book
   rules:
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - docs/**/*
+        - book.toml
+        - .ci/run-mdbook.sh
+        - .ci/check-docs-summary.sh
+        - .gitlab/docs.yml
     - if: $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

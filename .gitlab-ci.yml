@@ -7,6 +7,14 @@ workflow:
     - if: $CI_PIPELINE_SOURCE == "web"
     - if: $CI_PIPELINE_SOURCE == "api" && $RELEASE_VERSION != ""
     - if: $CI_PIPELINE_SOURCE == "schedule"
+    # Documentation-only pipelines on main: publish the book when docs change.
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - docs/**/*
+        - book.toml
+        - .ci/run-mdbook.sh
+        - .ci/check-docs-summary.sh
+        - .gitlab/docs.yml
 
 stages:
   - lint
