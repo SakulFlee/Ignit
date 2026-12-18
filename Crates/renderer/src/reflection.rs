@@ -51,6 +51,13 @@ const MAX_STEPS: u32 = 64;
 /// Bisection steps used to refine a hit or a surface crossing.
 const REFINE_STEPS: u32 = 8;
 
+/// Padded row stride in bytes for copying one `Depth32Float` row to a buffer.
+///
+/// WebGPU requires every copy row to be aligned to 256 bytes.
+fn backface_row_bytes(width: u32) -> u32 {
+    width.max(1).saturating_mul(4).div_ceil(256) * 256
+}
+
 /// Uniform data shared by the trace and composite passes.
 ///
 /// The layout mirrors `ReflectionParams` in both reflection WGSL files.
@@ -78,7 +85,10 @@ pub(crate) struct ReflectionParams {
     /// Number of active planar reflector planes, capped at
     /// [`MAX_PLANAR_REFLECTORS`].
     pub planar_count: u32,
-    pub _planar_pad: [u32; 3],
+    /// Row stride, in `f32` elements, of the padded back-face depth readback
+    /// buffer.
+    pub backface_stride: u32,
+    pub _planar_pad: [u32; 2],
     /// `xyz` is a point on the plane, `w` is `1` when active.
     pub planar_planes: [[f32; 4]; MAX_PLANAR_REFLECTORS],
     /// `xyz` is the plane normal, `w` is the plane tolerance.
@@ -129,7 +139,8 @@ impl ReflectionParams {
             glare_enabled: 0,
             planar_glare_enabled: 0,
             planar_count: count as u32,
-            _planar_pad: [0; 3],
+            backface_stride: backface_row_bytes(width) / 4,
+            _planar_pad: [0; 2],
             planar_planes,
             planar_normals,
         }
@@ -180,6 +191,19 @@ fn sampler_entry(binding: u32) -> BindGroupLayoutEntry {
         binding,
         visibility: ShaderStages::FRAGMENT,
         ty: BindingType::Sampler(SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+fn storage_buffer_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     }
 }
@@ -241,6 +265,7 @@ struct TraceBindGroup {
     glare: TextureView,
     planar_glare: TextureView,
     probe: TextureView,
+    backface_buffer: Buffer,
     bind_group: BindGroup,
 }
 
@@ -257,6 +282,7 @@ pub(crate) struct ReflectionRenderer {
     composite_pipeline: RenderPipeline,
     composite_layout: BindGroupLayout,
     params: Buffer,
+    backface_buffer: Option<Buffer>,
     trace_cache: Option<TraceBindGroup>,
     composite_cache: Option<CompositeBindGroup>,
 }
@@ -292,6 +318,7 @@ impl ReflectionRenderer {
                 planar_texture_entry(9),
                 array_texture_entry(10),
                 sampler_entry(11),
+                storage_buffer_entry(12),
             ],
         });
 
@@ -380,6 +407,7 @@ impl ReflectionRenderer {
             composite_pipeline,
             composite_layout,
             params,
+            backface_buffer: None,
             trace_cache: None,
             composite_cache: None,
         }
@@ -413,8 +441,53 @@ impl ReflectionRenderer {
         planar_glare: &TextureView,
         probe: &TextureView,
         probe_sampler: &Sampler,
+        backface_depth: &wgpu::Texture,
+        resolution: [u32; 2],
         target: &TextureView,
     ) {
+        let width = resolution[0].max(1);
+        let height = resolution[1].max(1);
+        let row_bytes = backface_row_bytes(width);
+        let buffer_size = u64::from(row_bytes) * u64::from(height);
+        let recreate = self
+            .backface_buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.size() != buffer_size);
+        if recreate {
+            self.backface_buffer = Some(device.create_buffer(&BufferDescriptor {
+                label: Some("Ignit::ReflectionBackfaceDepthBuffer"),
+                size: buffer_size,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let backface_buffer = self
+            .backface_buffer
+            .as_ref()
+            .expect("reflection back-face depth buffer was allocated")
+            .clone();
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: backface_depth,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::DepthOnly,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &backface_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
         let cache_hit = self.trace_cache.as_ref().is_some_and(|cache| {
             cache.scene_color == *scene_color
                 && cache.depth == *depth
@@ -426,6 +499,7 @@ impl ReflectionRenderer {
                 && cache.glare == *glare
                 && cache.planar_glare == *planar_glare
                 && cache.probe == *probe
+                && cache.backface_buffer == backface_buffer
         });
 
         if !cache_hit {
@@ -481,6 +555,10 @@ impl ReflectionRenderer {
                         binding: 11,
                         resource: wgpu::BindingResource::Sampler(probe_sampler),
                     },
+                    BindGroupEntry {
+                        binding: 12,
+                        resource: backface_buffer.as_entire_binding(),
+                    },
                 ],
             });
             self.trace_cache = Some(TraceBindGroup {
@@ -492,6 +570,7 @@ impl ReflectionRenderer {
                 glare: glare.clone(),
                 planar_glare: planar_glare.clone(),
                 probe: probe.clone(),
+                backface_buffer,
                 bind_group,
             });
         }
@@ -623,6 +702,7 @@ mod tests {
         assert_eq!(offset_of!(ReflectionParams, glare_enabled), 56);
         assert_eq!(offset_of!(ReflectionParams, planar_glare_enabled), 60);
         assert_eq!(offset_of!(ReflectionParams, planar_count), 64);
+        assert_eq!(offset_of!(ReflectionParams, backface_stride), 68);
         assert_eq!(offset_of!(ReflectionParams, planar_planes), 80);
         assert_eq!(offset_of!(ReflectionParams, planar_normals), 144);
     }
@@ -632,6 +712,17 @@ mod tests {
         let params = ReflectionParams::new([1920, 1080], 0.1, 1000.0, true, 1.0, &[]);
         assert_eq!(params.full_size, [1920.0, 1080.0]);
         assert_eq!(params.trace_size, [1920.0, 1080.0]);
+        assert_eq!(params.backface_stride, 1920);
+    }
+
+    #[test]
+    fn backface_stride_aligns_rows_to_256_bytes() {
+        assert_eq!(backface_row_bytes(1), 256);
+        assert_eq!(backface_row_bytes(64), 256);
+        assert_eq!(backface_row_bytes(65), 512);
+
+        let params = ReflectionParams::new([100, 50], 0.1, 100.0, true, 1.0, &[]);
+        assert_eq!(params.backface_stride, 128);
     }
 
     #[test]

@@ -64,6 +64,7 @@ pub struct MaterialShader {
     program: Arc<ShaderProgram>,
     pipeline: Arc<RenderPipeline>,
     gbuffer_pipeline: Option<Arc<RenderPipeline>>,
+    backface_depth_pipeline: Option<Arc<RenderPipeline>>,
     bind_group: Option<BindGroup>,
     variables: Option<Variables>,
 }
@@ -114,11 +115,18 @@ impl MaterialShader {
         let pipeline = pipeline_cache.forward_pipeline(&program, color_format, device);
         let gbuffer_pipeline = gbuffer_color_formats
             .and_then(|formats| pipeline_cache.gbuffer_pipeline(&program, formats, device));
+        // Only opaque deferred geometry has a well-defined closed back surface.
+        // Masked cutouts would leave their full mesh in the depth pass, and
+        // blended materials never deferred in the first place.
+        let backface_depth_pipeline = (gbuffer_pipeline.is_some()
+            && program.alpha_mode() == AlphaMode::Opaque)
+            .then(|| pipeline_cache.backface_depth_pipeline(&program, device));
 
         Ok(Self {
             program,
             pipeline,
             gbuffer_pipeline,
+            backface_depth_pipeline,
             bind_group,
             variables,
         })
@@ -133,6 +141,14 @@ impl MaterialShader {
     /// fragment entrypoint and G-buffer formats were supplied.
     pub fn gbuffer_pipeline(&self) -> Option<&RenderPipeline> {
         self.gbuffer_pipeline.as_deref()
+    }
+
+    /// Depth-only back-face pipeline used by the reflection trace to derive
+    /// surface thickness from the opposite side of closed geometry.
+    ///
+    /// Only opaque deferred-capable materials have this pipeline.
+    pub fn backface_depth_pipeline(&self) -> Option<&RenderPipeline> {
+        self.backface_depth_pipeline.as_deref()
     }
 
     /// Returns the shared compiled program backing this material.

@@ -296,6 +296,52 @@ impl ShaderProgram {
         }))
     }
 
+    /// Builds a depth-only pipeline that renders back faces.
+    ///
+    /// The reflection trace uses this pass to learn how far each visible
+    /// surface extends behind the front depth buffer, so a foreground object
+    /// can be recognized as a volume instead of a thin depth shell. The
+    /// vertex entrypoint is reused with `fragment: None`; triangle culling is
+    /// inverted relative to the visible surface pipeline.
+    pub fn create_backface_depth_pipeline(&self, device: &Device) -> RenderPipeline {
+        let cull_mode = match self.cull_mode {
+            Some(Face::Front) => Some(Face::Back),
+            Some(Face::Back) => Some(Face::Front),
+            None => None,
+        };
+
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: self.name.as_deref(),
+            layout: Some(&self.pipeline_layout),
+            vertex: VertexState {
+                module: &self.module,
+                entry_point: Some(self.entrypoint_vertex),
+                buffers: &self.vertex_buffer_layouts,
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            primitive: PrimitiveState {
+                topology: self.primitive_topology,
+                strip_index_format: None,
+                front_face: self.front_face_order,
+                cull_mode,
+                unclipped_depth: false,
+                polygon_mode: self.polygon_mode,
+                conservative: false,
+            },
+            cache: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+        })
+    }
+
     /// Builds the forward pipeline for the given surface color format.
     pub fn create_forward_pipeline(
         &self,
