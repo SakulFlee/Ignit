@@ -106,8 +106,12 @@ The main frame graph then adds two passes before bloom and tonemapping:
 
 The raymarch intersects the cloud slab along each view ray, clamps the exit
 distance to the scene depth, and marches front-to-back with a per-pixel,
-per-frame jittered start. At each sample it evaluates a 4-octave 2D fBm warped
-slightly with height and shaped by a base/top vertical profile. Lighting combines
+per-frame jittered start. At each sample it evaluates a 4-octave 2D footprint
+fBm warped slightly with height and shaped by a base/top vertical profile. A
+precomputed 256×256 tileable R8 height field, sampled with repeat/linear
+filtering and advected with the same offset and drift as the footprint, varies
+each column's local cloud top between 35% and 100% of `thickness`, so cloud
+tops rise and fall instead of forming a flat slab. Lighting combines
 a short secondary march toward the sun (Beer-Lambert self-shadowing with 1–4
 samples depending on quality), a normalized Henyey-Greenstein phase term, the
 day/twilight sky palette as ambient fill, and the layer's lit/shadow colours
@@ -150,6 +154,8 @@ to accumulate in history rather than resetting it every frame.
 
 The pass is full-resolution and evaluates up to four fBm octaves per view
 sample plus a cheaper two-octave density in light and shadow marches. The
+height field is a single hardware-filtered texture fetch rather than extra
+procedural octaves, so height variation stays cheap. The
 temporal blend hides the low-step jitter in stills and slow camera motion; use
 `Low` or `Mobile` on integrated GPUs, or drop the render scale. The analytic
 skybox also evaluates two 4-octave fBm samples per pixel and generates its IBL
@@ -208,9 +214,10 @@ the sun fixed while the deck keeps drifting.
   IBL, do not affect planar reflections or the reflection probe (those bind an
   unshadowed fallback), and custom shaders that bypass the PBR world bindings
   are unaffected.
-- The volumetric slab uses the same 2D plane-projected fBm advected through
-  height, not a full 3D noise volume; it supports fly-through and thickness but
-  not vertical cloud tops with independent 3D silhouettes.
+- The volumetric slab uses a 2D plane-projected footprint fBm plus a tiling 2D
+  height field for local top variation, not a full 3D density volume; it
+  supports fly-through, thickness and rolling cloud tops, but not full 3D
+  overhangs or cauliflower erosion.
 - Aerosol/haze, god rays, and multi-scattering diffusion are not modeled; the
   in-scattering is single-scattered with an ambient sky fill.
 - `material_shader_analytic.wgsl` predates the node-based analytic skybox and is
