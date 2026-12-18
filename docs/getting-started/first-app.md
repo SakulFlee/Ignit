@@ -1,49 +1,20 @@
-# Getting started
+# Your first app
 
-Ignit is a cross-platform real-time 3D rendering engine and framework written in
-Rust. It renders PBR scenes with `wgpu` and WGSL, and ships an ECS, a retained UI
-stack, opt-in Rapier physics, a glTF importer, and an editor.
+An Ignit application is an `App` plus a set of `Module`s. A module is a plugin:
+its `setup` receives the ECS world and the `wgpu` device and queue once at
+startup, spawns entities or inserts resources, and returns the systems that run
+every frame.
 
-Supported platforms are Windows, Linux, and macOS; Android runs but needs
-periodic upkeep, and iOS is simulator-only for now.
+This page shows the whole shape in one example: the entry point, a module, and
+a small scene with a camera, an environment, procedural meshes, and a light.
 
-## Create a project
+## Entry point
 
-The `ignit` CLI scaffolds projects from the official templates and drives
-desktop, Android, and iOS builds:
+Applications normally use the `#[ignit::main]` attribute. Apply it to a
+function that receives the result of building the `winit` event loop; the macro
+generates the desktop `run()` plus the Android and iOS entry points:
 
-```shell
-cargo install ignit-cli
-ignit init my-game --template all-in-one
-cd my-game
-ignit run
-```
-
-`ignit init` supports `minimal-3d`, `minimal-2d`, `all-in-one`, and `ui`. The
-same code lives in `Examples/` in the repository, so every template is a
-runnable workspace example and a reference for the API in this guide.
-
-To depend on the engine directly:
-
-```toml
-[dependencies]
-ignit = "1.7"
-```
-
-Physics backends are opt-in. Enable `physics2d`, `physics3d`, or both; neither
-Rapier backend is compiled unless you ask for it. See [Feature flags].
-
-## Anatomy of an application
-
-An Ignit application combines `Module`s with `App`. A module is a plugin: its
-`setup` receives the ECS world and the `wgpu` device/queue once at startup and
-returns the systems that run every frame.
-
-The `#[ignit::main]` attribute takes over the platform entry points. Apply it to
-a function that receives the result of building the `winit` event loop, and the
-macro generates the desktop `run()` plus the Android and iOS entry points:
-
-```text
+```rust
 #[ignit::main]
 pub fn entrypoint(
     event_loop: Result<
@@ -52,23 +23,31 @@ pub fn entrypoint(
     >,
 ) {
     let event_loop = event_loop.expect("event loop");
-    // build the App and call liftoff
+    let settings = ignit::app::AppSettings {
+        name: "My Game".into(),
+        ..Default::default()
+    };
+
+    ignit::app::App::new()
+        .add_module(MyGame)
+        .liftoff(event_loop, settings)
+        .expect("run");
 }
 ```
 
-`src/main.rs` then only contains `fn main() { my_game::run(); }`. In an
-application crate that depends on the facade this is the recommended entry
-point; the `ignit` crate cannot use its own attribute in a doctest, so the
-example below builds the event loop explicitly. Both forms are equivalent.
+`src/main.rs` then only contains `fn main() { my_game::run(); }`, where
+`my_game` is the crate containing `entrypoint`. The generated templates are set
+up this way. `liftoff` owns the event loop and does not return until the app
+exits.
 
 ## A complete scene
 
-The example below spawns a camera, a generated sky, two procedural meshes, and a
-spot light. It is the same shape as `Examples/minimal-3d`, minus the editor and
-debug modules. The `no_run` attribute is only there because doctests have no GPU
-or window.
+The example below spawns a camera, a generated sky, two procedural meshes, and
+a spot light. It has the same shape as `Examples/minimal-3d`, without the
+editor and debug modules. The `no_run` marker is only there because doctests
+have no GPU or window; the code is a normal application.
 
-```no_run
+```rust no_run
 use std::sync::Arc;
 
 use ignit::app::{App, AppSettings, Module, sys_camera_controller, sys_ortho_dolly};
@@ -241,27 +220,25 @@ App::new()
 
 - `setup` runs once. It spawns entities and inserts resources; nothing renders
   until the first redraw.
-- Descriptors (`CameraDescriptor`, `ModelDescriptor`, `LightDescriptor`,
-  `WorldEnvironmentDescriptor`) become GPU resources through realization
-  systems. Mutate the descriptor and set the matching dirty flag to re-realize.
+- **Descriptors** (`CameraDescriptor`, `ModelDescriptor`, `LightDescriptor`,
+  `WorldEnvironmentDescriptor`) are plain data. Realization systems turn them
+  into GPU resources. Mutate a descriptor and set the matching dirty flag to
+  re-realize it. See [Descriptors and realization](../concepts/descriptors.md).
 - Modules return systems. The runtime merges every module's systems into one
   conflict-batched game schedule, so registration order is the only ordering
-  guarantee unless you use explicit sets.
-- `liftoff` owns the event loop and never returns until the app exits.
+  guarantee unless you use explicit ordering. See
+  [Schedules and the frame](../concepts/schedules.md).
+- Everything lives in the ECS: the camera, the scene, the light, and the systems
+  that update them. See [The ECS is the engine](../concepts/ecs.md).
 
-## Next
+## Where to go next
 
-- [Modules and schedules] — plugins, systems, commands, and frame order.
-- [Rendering and assets] — descriptors, render settings, overlays, and import.
-- [Physics] — the opt-in 2D and 3D backends.
-- [UI] — the retained UI stack and documents.
-- [Feature flags] — Cargo features and defaults.
-
-Runnable references: `Examples/minimal-3d`, `Examples/minimal-2d`,
-`Examples/all-in-one`, `Examples/ui`, and `Examples/editor`.
-
-[Modules and schedules]: crate::guide::modules_and_schedules
-[Rendering and assets]: crate::guide::rendering_and_assets
-[Physics]: crate::guide::physics
-[UI]: crate::guide::ui
-[Feature flags]: crate::guide::feature_flags
+- [The ECS is the engine](../concepts/ecs.md) — the data model behind every
+  engine feature.
+- [Descriptors and realization](../concepts/descriptors.md) — why descriptors
+  are not rendered directly.
+- [Core, modules, and replaceable backends](../concepts/architecture.md) — how
+  the engine is assembled and what you can replace.
+- [Rendering overview](../rendering/README.md), [Physics overview](../physics/README.md),
+  [Audio overview](../audio/README.md), and [UI overview](../ui/README.md) —
+  feature guides.

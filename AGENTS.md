@@ -69,7 +69,7 @@ It renders PBR scenes (glTF import, image-based lighting, shadows) with **WGPU**
 - **Mirrors:** [GitHub](https://github.com/SakulFlee/Ignit) is the legacy mirror. The former [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) mirror is discontinued. Do not open pull requests on the mirrors; port any existing proposal to a GitLab merge request first.
 - **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); the `forgejo` remote is retained for read-only history. SSH is the supported push path.
 - **Scope:** 53 engine crates in `Crates/` plus 5 example apps in `Examples/` — 58 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
-- **Release state:** `v1.7.0` is the newest tag; the workspace version is `1.8.0` for the pending v1.8 release. `docs/editor/README.md` and `docs/ui/README.md` describe the v1.8 editor work.
+- **Release state:** `v1.7.0` is the newest tag; the workspace version is `1.8.0` for the pending v1.8 release. `docs/editor/` and `docs/ui/` describe the v1.8 editor work.
 - **Branching:** `main` is protected (Maintainers push/merge). Every change goes through a merge request.
 - New projects and platform builds go through the `ignit` CLI (`Crates/cli`); it is a primary user-facing part of the project.
 - Edition: 2024. Workspace resolver: v2. Pinned toolchain: Rust 1.100.1; MSRV 1.95.
@@ -256,7 +256,7 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
   tracks pre-route to every preset send because Kira cannot add routes later.
 - Linux needs ALSA (`libasound2-dev`); Android uses AAudio and needs API 26
   (the CLI default `min_sdk`); iOS activates an `AVAudioSession`.
-- HRTF (#1599) is not implemented yet. `docs/audio/README.md` is the deep dive.
+- HRTF (#1599) is not implemented yet. `docs/audio/architecture.md` is the deep dive.
 
 ### Shaders and rendering
 
@@ -298,7 +298,8 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 
 ### Documentation
 
-- Rustdoc is the API reference and is published to docs.rs for `ignit` and every `ignit_*` crate. The root `docs/` tree holds deep-dive design notes; user-facing guides live with the crate they document.
+- The root `docs/` tree is the mdbook user guide (`book.toml`, `docs/SUMMARY.md`). It is published to GitLab Pages from the scheduled `main` pipeline in `.gitlab/docs.yml` at <https://ignit-gfx.gitlab.io/Ignit/>. Add new pages to `docs/SUMMARY.md`.
+- Rustdoc is the detailed API reference and is published to docs.rs for `ignit` and every `ignit_*` crate. The `ignit` facade's `feature_flags` module is the only long-form guide carried in the crate; user-facing guides and deep dives live in the book so prose is not duplicated.
 - Every crate inherits `[lints] workspace = true`, including `Examples/`. The root `[workspace.lints.rustdoc]` denies broken intra-doc links, links to private items, bare URLs, invalid HTML tags, and redundant explicit link targets. The root `[workspace.lints.rust]` denies `missing_docs` workspace-wide. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` is part of the pre-commit gate and the `lint:doc` CI job.
 - Document public items in their own module. Use a short intra-doc link such as ``[`Type`]`` and add an explicit target only when the label does not resolve; never link to a private item from public documentation.
 - Doc examples must compile. Use a plain `rust` fence when the example runs without a GPU or window, `no_run` when it needs a device, event loop, or filesystem, and `text` for pseudo-code. Do not leave Rust examples as `ignore`.
@@ -568,7 +569,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
 | `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
 | `Crates/audio/src/debug.rs` | Listener/emitter/zone overlay through `AudioDebugLineSegments`; categories live in Quick Settings and the Rendering panel. |
-| `docs/audio/README.md` | Audio architecture, backend decision, platforms, and testing. |
+| `docs/audio/architecture.md` | Audio architecture, backend decision, platforms, and testing. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |
 | `Crates/ecs/src/query/query.rs` | Query API. |
@@ -578,6 +579,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/shader_core/src/lib.rs` | `ShaderDescriptor` and pipeline plumbing. |
 | `Crates/texture/src/dds.rs` | DDS header parsing and block-compressed format mapping. |
 | `Crates/texture/src/compressed.rs` | Shared block layout, mip-chain length, and compressed upload helpers. |
+| `docs/editor/architecture.md` | Unified editor app, panels, viewport, scene documents, controls, limitations. |
 | `docs/rendering/compressed-textures.md` | DDS formats, mip/row-pitch rules, adapter fallback, and KTX2 evaluation. |
 | `Crates/shader_compute/src/lib.rs` | Compute shader descriptors, bind groups, and pipeline cache. |
 | `Crates/animation/src/skeleton.rs` | Skeleton hierarchy and skinning-matrix evaluation. |
@@ -676,4 +678,4 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 - `core.1479326` is a tracked 0-byte file (see gotchas).
 - 48 of 52 registered worktrees are stale/prunable (`git worktree prune` cleans the metadata; confirm before running).
 - 169 local branches, 157 merged; 12 unmerged, including `fix/693-parallel-system-execution` and `feat/procgeo-model-resolution`. GitLab has 173 branches, partly a different historical set. `main` and all 21 tags agree between hosts.
-- `docs/editor/README.md` and `docs/ui/README.md` describe the v1.8 editor work that ships in this release.
+- `docs/editor/` and `docs/ui/` describe the v1.8 editor work that ships in this release.

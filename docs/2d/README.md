@@ -1,0 +1,46 @@
+# 2D overview
+
+Ignit renders 2D worlds with their own camera, batching renderer, and physics
+backend. The 2D path is separate from the 3D descriptor pipeline: shapes and
+text are extracted from the ECS and drawn by `Renderer2D` in screen space, then
+composited with UI and text overlays.
+
+## The pieces
+
+- **`ignit::twod` (`ignit_2d`)** — `Camera2D`, `Transform2D`, `Shape2D`,
+  `ColliderShape`, clipping, and quad batching. `Vertex2D` is shared with 2D
+  text and billboards.
+- **`ignit::renderer::Renderer2D`** — draws the extracted 2D shapes and text.
+- **`Scene2DModule`** — installs the 2D runtime pieces.
+- **`ignit_physics_2d`** — optional Rapier 2D backend with `PhysicsModule2D`.
+- **`ignit_text`** — SDF glyph atlases and text meshes for 2D and billboards.
+- **`ignit_billboard`** — camera-facing labels realized as normal models.
+
+## Coordinates
+
+World-2D uses **metres** and **+Y up**, matching the 3D world and physics. UI
+and screen space remain **+Y down** in pixels. Do not flip axes by hand:
+`Camera2D::world_to_screen` and `screen_to_world` convert between them, and
+`UpdateCursorWorld2DSystem` converts the cursor for physics and gameplay. See
+[World-anchored UI](world-anchored-ui.md) for the current projection helpers and
+the deferred general anchor API.
+
+## Physics
+
+See [Physics overview](../physics/README.md) and [2D physics](../physics/2d.md)
+for bodies, colliders, characters, queries, events, and the `minimal-2d`
+reference. Colliders can be derived from `Shape2D`, so the visual shape and
+physical shape cannot drift.
+
+## Text and labels
+
+`ignit_text` builds glyph meshes using the shared `Vertex2D` layout, so world
+text uses the same renderer and shaders as shapes. Billboards reuse that text
+path for camera-facing labels. Changing the vertex format is a cross-crate
+change; see [Vertex layout](vertex-layout.md) before touching it.
+
+## Debug overlays
+
+`PhysicsDebug2D` draws colliders, contacts, sensors, and body axes through
+`Renderer2D`. Its settings live in Quick Settings and the debug UI Rendering
+panel. It is an ordinary module you register only when needed.

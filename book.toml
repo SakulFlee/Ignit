@@ -1,0 +1,17 @@
+[book]
+title = "Ignit"
+description = "User guide for the Ignit real-time 3D rendering engine and framework"
+authors = ["The Ignit contributors"]
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "book"
+
+[output.html]
+git-repository-url = "https://gitlab.com/ignit-gfx/Ignit"
+edit-url-template = "https://gitlab.com/ignit-gfx/Ignit/-/edit/main/{path}"
+additional-js = ["docs/theme/mermaid.min.js", "docs/theme/mermaid-init.js"]
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"

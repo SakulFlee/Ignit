@@ -2,12 +2,15 @@
 //!
 //! Ignit is a cross-platform real-time 3D rendering engine and framework written
 //! in Rust. It renders PBR scenes with [wgpu] and WGSL and provides an ECS, a
-//! retained UI stack, opt-in Rapier physics, a glTF importer, and an editor.
+//! retained UI stack, opt-in Rapier physics, spatial audio, a glTF importer,
+//! and an editor.
 //!
 //! This crate is the facade: it re-exports the engine crates under stable names
 //! (`app`, `ecs`, `renderer`, `ui`, `physics_2d`, …) and exposes the entry
-//! point. The [guide] documents how the pieces fit together; the runnable
-//! templates live in `Examples/` in the repository.
+//! point. The user guide, including the core concepts and deep dives, lives at
+//! <https://ignit-gfx.gitlab.io/Ignit/>. The runnable templates live in
+//! `Examples/` in the repository. This API reference is the detailed reference
+//! for the re-exported items.
 //!
 //! ## Install
 //!
@@ -22,12 +25,12 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ignit = "1.7"
+//! ignit = "1.8"
 //! ```
 //!
 //! Physics is opt-in: enable `physics2d`, `physics3d`, or both. Audio is
 //! enabled by default through the `audio` feature. See
-//! [Feature flags](guide::feature_flags).
+//! [Feature flags](feature_flags).
 //!
 //! ## Quick start
 //!
@@ -63,17 +66,8 @@
 //! # }
 //! ```
 //!
-//! The full scene example is in [Getting started](guide::getting_started).
-//!
-//! ## Guide
-//!
-//! - [Getting started](guide::getting_started)
-//! - [Modules and schedules](guide::modules_and_schedules)
-//! - [Rendering and assets](guide::rendering_and_assets)
-//! - [Physics](guide::physics)
-//! - [Audio](guide::audio)
-//! - [UI](guide::ui)
-//! - [Feature flags](guide::feature_flags)
+//! For a complete scene and the surrounding concepts, read the user guide at
+//! <https://ignit-gfx.gitlab.io/Ignit/>.
 //!
 //! ## Crate map
 //!
@@ -88,39 +82,12 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-/// Long-form engine guide.
+/// Cargo feature flags, defaults, and docs.rs behavior.
 ///
-/// The chapters are included from `Crates/ignit/docs/` so they ship with the
-/// crate and render on docs.rs.
-pub mod guide {
-    /// Creating a project, the module pattern, and a complete scene.
-    #[doc = include_str!("../docs/getting-started.md")]
-    pub mod getting_started {}
-
-    /// Modules, systems, commands, intervals, and frame order.
-    #[doc = include_str!("../docs/modules-and-schedules.md")]
-    pub mod modules_and_schedules {}
-
-    /// Descriptors, render settings, overlays, and the asset pipeline.
-    #[doc = include_str!("../docs/rendering-and-assets.md")]
-    pub mod rendering_and_assets {}
-
-    /// The opt-in 2D and 3D physics backends.
-    #[doc = include_str!("../docs/physics.md")]
-    pub mod physics {}
-
-    /// Clips, mixer buses, listener tracking, and spatial emitters.
-    #[doc = include_str!("../docs/audio.md")]
-    pub mod audio {}
-
-    /// The retained UI stack, documents, docking, and editors.
-    #[doc = include_str!("../docs/ui.md")]
-    pub mod ui {}
-
-    /// Cargo features, defaults, and docs.rs behavior.
-    #[doc = include_str!("../docs/feature-flags.md")]
-    pub mod feature_flags {}
-}
+/// The feature definitions live in this crate's `Cargo.toml`; this module
+/// collects the reference table for docs.rs readers.
+#[doc = include_str!("../docs/feature-flags.md")]
+pub mod feature_flags {}
 
 pub use ignit_2d as twod;
 pub use ignit_animation as animation;
