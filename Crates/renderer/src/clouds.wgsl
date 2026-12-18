@@ -14,6 +14,11 @@ const CLOUD_FAR: f32 = 120000.0;
 // core reaches an optical depth of a few units, enough for opaque clouds.
 const EXTINCTION: f32 = 0.0075;
 const HISTORY_DEPTH_TOLERANCE: f32 = 0.05;
+// The tiling height field is sampled in cloud-space, offset and scaled so its
+// broad variation decorrelates from the footprint noise.
+const HEIGHT_FIELD_SCALE: f32 = 0.7;
+const HEIGHT_FIELD_OFFSET: vec2<f32> = vec2<f32>(0.37, 0.61);
+const MIN_LOCAL_THICKNESS: f32 = 0.35;
 
 struct CloudParams {
     inverse_view_projection: mat4x4<f32>,
@@ -50,6 +55,8 @@ struct CloudParams {
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
 @group(0) @binding(2) var history_cloud: texture_2d<f32>;
 @group(0) @binding(3) var history_depth: texture_2d<f32>;
+@group(0) @binding(4) var cloud_height_texture: texture_2d<f32>;
+@group(0) @binding(5) var cloud_height_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -118,15 +125,37 @@ fn cloud_density(p: vec3<f32>, octaves: u32) -> f32 {
         return 0.0;
     }
     let base_height = params.layer_b.x;
-    let thickness = max(params.layer_b.y, 1.0);
-    let height = (p.y - base_height) / thickness;
-    if (height <= 0.0 || height >= 1.0) {
+    let global_thickness = max(params.layer_b.y, 1.0);
+    if (p.y <= base_height || p.y >= base_height + global_thickness) {
         return 0.0;
     }
 
     let scale = max(params.layer_a.w, 1.0e-6);
     let detail = clamp(params.layer_b.z, 0.0, 1.0);
     let uv = p.xz * scale + params.layer_c.xy + params.layer_c.zw;
+
+    // A cheap tiling height field varies the local cloud top per XZ column.
+    // It gives the slab a rolling silhouette without paying for 3D fBm at
+    // every raymarch and light sample.
+    let height_noise = clamp(
+        textureSampleLevel(
+            cloud_height_texture,
+            cloud_height_sampler,
+            uv * HEIGHT_FIELD_SCALE + HEIGHT_FIELD_OFFSET,
+            0.0,
+        ).r,
+        0.0,
+        1.0,
+    );
+    let local_thickness = max(
+        global_thickness * mix(MIN_LOCAL_THICKNESS, 1.0, height_noise),
+        1.0,
+    );
+    let height = (p.y - base_height) / local_thickness;
+    if (height <= 0.0 || height >= 1.0) {
+        return 0.0;
+    }
+
     // Slight vertical warp breaks the flat column look without an expensive
     // 3D noise field.
     let warped = uv + vec2<f32>(

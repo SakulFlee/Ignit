@@ -1592,7 +1592,7 @@ impl Renderer {
             &fallbacks.world_bind_group_layout,
         );
         let volumetric = VolumetricRenderer::new(device, queue, &fallbacks.world_bind_group_layout);
-        let clouds = CloudRenderer::new(device, scene_color_format);
+        let clouds = CloudRenderer::new(device, queue, scene_color_format);
         let reflection = ReflectionRenderer::new(
             device,
             scene_color_format,

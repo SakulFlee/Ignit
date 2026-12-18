@@ -7,15 +7,16 @@ use std::hash::{Hash, Hasher};
 use cgmath::{Matrix4, Point3, SquareMatrix, Vector2};
 use ignit_ecs_bridge::CloudQuality;
 use wgpu::{
-    BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    AddressMode, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindGroupLayoutEntry as LayoutEntry, BindingResource, BindingType,
     BlendState, BufferBindingType, BufferDescriptor, BufferUsages, Color, ColorTargetState,
-    ColorWrites, CommandEncoder, Device, Extent3d, FragmentState, LoadOp, Operations,
-    PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderModuleDescriptor,
-    ShaderSource, ShaderStages, StoreOp, Texture, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDimension,
-    VertexState,
+    ColorWrites, CommandEncoder, Device, Extent3d, FilterMode, FragmentState, LoadOp, Operations,
+    Origin3d, PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp,
+    TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+    TextureViewDimension, VertexState,
 };
 
 use crate::scene::VolumetricClouds;
@@ -25,8 +26,72 @@ const CLOUD_DEPTH_FORMAT: TextureFormat = TextureFormat::R32Float;
 const CLOUD_SHADOW_FORMAT: TextureFormat = TextureFormat::R8Unorm;
 const CLOUD_PARAMS_BYTES: usize = 432;
 const HISTORY_CURRENT_WEIGHT: f32 = 0.1;
+const HEIGHT_MAP_SIZE: u32 = 256;
+const HEIGHT_MAP_OCTAVES: [(u32, f32); 3] = [(2, 0.55), (4, 0.3), (8, 0.15)];
 const CLOUD_PASS_WGSL: &str = include_str!("clouds.wgsl");
 const CLOUD_COMPOSITE_WGSL: &str = include_str!("cloud_composite.wgsl");
+
+/// Builds a deterministic, tileable 2D height field in `0..=255`.
+///
+/// Each octave uses a periodic value-noise lattice with a power-of-two cell
+/// count so the texture wraps seamlessly in both axes. The result is
+/// normalized to the full `R8Unorm` range before upload.
+fn generate_height_map(size: u32) -> Vec<u8> {
+    let size = size.max(2);
+    let mut values = vec![0.0f32; (size * size) as usize];
+    for (octave, &(frequency, amplitude)) in HEIGHT_MAP_OCTAVES.iter().enumerate() {
+        let cells = frequency.max(2);
+        let seed = 0x9E37_79B9u32 ^ (octave as u32).wrapping_mul(0x85EB_CA6B);
+        let lattice_len = (cells * cells) as usize;
+        let mut lattice = vec![0.0f32; lattice_len];
+        for y in 0..cells {
+            for x in 0..cells {
+                let index = (y * cells + x) as usize;
+                lattice[index] = lattice_hash(x, y, seed);
+            }
+        }
+        for y in 0..size {
+            let gy = (y as f32 + 0.5) / size as f32 * cells as f32;
+            let y0 = gy.floor() as u32;
+            let fy = gy - gy.floor();
+            let sy = fy * fy * (3.0 - 2.0 * fy);
+            let y0 = y0 % cells;
+            let y1 = (y0 + 1) % cells;
+            for x in 0..size {
+                let gx = (x as f32 + 0.5) / size as f32 * cells as f32;
+                let x0 = gx.floor() as u32;
+                let fx = gx - gx.floor();
+                let sx = fx * fx * (3.0 - 2.0 * fx);
+                let x0 = x0 % cells;
+                let x1 = (x0 + 1) % cells;
+                let a = lattice[(y0 * cells + x0) as usize];
+                let b = lattice[(y0 * cells + x1) as usize];
+                let c = lattice[(y1 * cells + x0) as usize];
+                let d = lattice[(y1 * cells + x1) as usize];
+                let value = (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+                values[(y * size + x) as usize] += value * amplitude;
+            }
+        }
+    }
+
+    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let range = (max - min).max(1.0e-5);
+    values
+        .into_iter()
+        .map(|value| (((value - min) / range).clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect()
+}
+
+fn lattice_hash(x: u32, y: u32, seed: u32) -> f32 {
+    let mut h = x
+        .wrapping_mul(374_761_393)
+        .wrapping_add(y.wrapping_mul(668_265_263))
+        .wrapping_add(seed.wrapping_mul(1_274_126_177));
+    h = (h ^ (h >> 13)).wrapping_mul(1_103_515_245);
+    h ^= h >> 16;
+    (h & 0x00FF_FFFF) as f32 / 16_777_215.0
+}
 
 struct CloudTargets {
     _cloud_textures: [Texture; 2],
@@ -84,6 +149,9 @@ pub struct CloudRenderer {
     composite_pipeline: RenderPipeline,
     composite_layout: BindGroupLayout,
     params_buffer: wgpu::Buffer,
+    _height_texture: Texture,
+    height_view: TextureView,
+    height_sampler: Sampler,
     targets: Option<CloudTargets>,
     width: u32,
     height: u32,
@@ -98,7 +166,7 @@ pub struct CloudRenderer {
 }
 
 impl CloudRenderer {
-    pub fn new(device: &Device, target_format: TextureFormat) -> Self {
+    pub fn new(device: &Device, queue: &Queue, target_format: TextureFormat) -> Self {
         let cloud_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Ignit::CloudsShader"),
             source: ShaderSource::Wgsl(CLOUD_PASS_WGSL.into()),
@@ -149,6 +217,22 @@ impl CloudRenderer {
                         view_dimension: TextureViewDimension::D2,
                         multisampled: false,
                     },
+                    count: None,
+                },
+                LayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                LayoutEntry {
+                    binding: 5,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -238,12 +322,61 @@ impl CloudRenderer {
             mapped_at_creation: false,
         });
 
+        let height_texture = device.create_texture(&TextureDescriptor {
+            label: Some("Ignit::CloudHeightNoise"),
+            size: Extent3d {
+                width: HEIGHT_MAP_SIZE,
+                height: HEIGHT_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::R8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let height_view = height_texture.create_view(&Default::default());
+        let height_pixels = generate_height_map(HEIGHT_MAP_SIZE);
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &height_texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            &height_pixels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(HEIGHT_MAP_SIZE),
+                rows_per_image: Some(HEIGHT_MAP_SIZE),
+            },
+            Extent3d {
+                width: HEIGHT_MAP_SIZE,
+                height: HEIGHT_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        let height_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("Ignit::CloudHeightSampler"),
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            address_mode_w: AddressMode::Repeat,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+
         Self {
             cloud_pipeline,
             cloud_layout,
             composite_pipeline,
             composite_layout,
             params_buffer,
+            _height_texture: height_texture,
+            height_view,
+            height_sampler,
             targets: None,
             width: 0,
             height: 0,
@@ -399,6 +532,14 @@ impl CloudRenderer {
                 BindGroupEntry {
                     binding: 3,
                     resource: BindingResource::TextureView(&targets.depth_views[previous]),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: BindingResource::TextureView(&self.height_view),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: BindingResource::Sampler(&self.height_sampler),
                 },
             ],
         });
@@ -716,6 +857,35 @@ mod tests {
             Vector2::new(640, 360),
         );
         assert_eq!(f32_at(&second, 388), 0.0);
+    }
+
+    #[test]
+    fn cloud_height_map_is_deterministic_tileable_and_varied() {
+        let size = 64usize;
+        let map = generate_height_map(size as u32);
+        assert_eq!(map.len(), size * size);
+        assert_eq!(map, generate_height_map(size as u32));
+
+        let min = *map.iter().min().expect("height map min");
+        let max = *map.iter().max().expect("height map max");
+        assert_eq!(min, 0);
+        assert_eq!(max, 255);
+
+        let mut max_neighbor_delta = 0u8;
+        for y in 0..size {
+            for x in 0..size {
+                let here = map[y * size + x];
+                let right = map[y * size + (x + 1) % size];
+                let down = map[((y + 1) % size) * size + x];
+                max_neighbor_delta = max_neighbor_delta
+                    .max(here.abs_diff(right))
+                    .max(here.abs_diff(down));
+            }
+        }
+        assert!(
+            max_neighbor_delta <= 40,
+            "height map should wrap without a seam (max neighbor delta {max_neighbor_delta})"
+        );
     }
 
     #[test]
