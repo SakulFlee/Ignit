@@ -61,9 +61,11 @@ cargo run -p template_ui
 cargo run -p ignit_editor_demo
 ```
 
+For a guided walkthrough, start with [Your first app](https://ignit-gfx.gitlab.io/Ignit/getting-started/first-app.html) and [Core concepts](https://ignit-gfx.gitlab.io/Ignit/concepts/ecs.html) in the user guide.
+
 ## Documentation
 
-- **[User guide](https://ignit-gfx.gitlab.io/Ignit/)** — concepts, guides, deep dives, and reference.
+- **[User guide](https://ignit-gfx.gitlab.io/Ignit/)** — [getting started](https://ignit-gfx.gitlab.io/Ignit/getting-started/installation.html), [core concepts](https://ignit-gfx.gitlab.io/Ignit/concepts/ecs.html), feature guides, deep dives, and reference.
 - **[API reference](https://docs.rs/ignit)** — detailed documentation for `ignit` and every published crate.
 - **Examples** — `minimal-3d`, `all-in-one`, `minimal-2d`, `ui`, and `editor` in `Examples/`.
 - **Contributing** — [AGENTS.md](https://gitlab.com/ignit-gfx/Ignit/-/blob/main/AGENTS.md) covers architecture, tooling, and the pull-request checklist.
@@ -75,7 +77,6 @@ cargo run -p ignit_editor_demo
 - ✅ **macOS**: Full support
 - ⚠️ **Android**: Works, with periodic upkeep needed
 - ⚠️ **iOS**: Simulator builds and launch work; rendering and device signing are unverified
-- ⚠️ **Web**: Not currently supported
 
 ## Contributing
 

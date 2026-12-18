@@ -304,7 +304,17 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - Document public items in their own module. Use a short intra-doc link such as ``[`Type`]`` and add an explicit target only when the label does not resolve; never link to a private item from public documentation.
 - Doc examples must compile. Use a plain `rust` fence when the example runs without a GPU or window, `no_run` when it needs a device, event loop, or filesystem, and `text` for pseudo-code. Do not leave Rust examples as `ignore`.
 - Feature-gated items in crates with `[package.metadata.docs.rs] all-features = true` use `#[cfg_attr(docsrs, doc(cfg(feature = "…")))]` so docs.rs shows the required feature.
-- New public modules and items must ship with doc comments. Do not add crate-level `#![warn(missing_docs)]`, `#[allow(missing_docs)]`, or `#[doc(hidden)]` to dodge the workspace lint; keep existing hidden items only when they are genuinely internal.
+- New public modules and items must ship with doc comments. Do not add crate-level `#![warn(missing_docs)]`, `#[allow(missing_docs)]`, or `#[doc(hidden)]` to avoid the workspace lint; keep existing hidden items only when they are genuinely internal.
+
+### Keeping the three documentation layers in sync
+
+Documentation lives in three layers. Keep each fact in the layer that owns it and cross-link instead of duplicating prose:
+
+- **API and technical definitions → rustdoc / docs.rs.** Update the owning crate's item and module docs when changing public types, fields, methods, traits, feature flags, or behaviour contracts. `Crates/ignit/src/lib.rs` also links the facade's re-exports to the relevant book chapters.
+- **User guide and concepts → mdbook (`docs/`).** Update the book when changing how users build, configure, or understand the engine: concepts, workflows, feature overviews, CLI usage, or deep-dive architecture. Do not copy API definitions into the book; mention the type by name and link its docs.rs page. Add new pages to `docs/SUMMARY.md` and run `bash .ci/run-mdbook.sh build` plus `bash .ci/check-docs-summary.sh`.
+- **Overview → `README.md` (and generated crate READMEs).** README is deliberately short. Update it mainly when the feature overview, platform summary, quick start, showcase screenshots, or a new example/template/room changes. Do not add reference material or detailed guides there; link the book or docs.rs instead. After editing `README.md`, run `bash .ci/generate-crate-readmes.sh` and commit the updated `Crates/ignit/README.md` and `Crates/cli/README.md`.
+
+When a change affects more than one layer, update all affected layers in the same merge request and check the cross-links in both directions.
 
 ---
 

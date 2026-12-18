@@ -1,4 +1,7 @@
 //! Unified editor application: one process and one shell for UI and scene
+//!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/editor/architecture.html>
+//!
 //! documents.
 //!
 //! The document-specific crates keep their own standalone editor modules. This

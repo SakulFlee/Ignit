@@ -1,5 +1,8 @@
 //! # Ignit Audio
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/audio/>
+//!
+//!
 //! Backend-agnostic audio state for Ignit plus an optional Kira/cpal backend.
 //!
 //! The foundation types ([`AudioBusId`], [`AudioClipHandle`], [`AudioEvent`],

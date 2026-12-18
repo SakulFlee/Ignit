@@ -1,5 +1,8 @@
 //! # Ignit UI core
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/ui/>
+//!
+//!
 //! ECS-native retained UI: documents, Taffy layout, themes, focus, input
 //! routing, and a renderer-agnostic draw list. The text and renderer crates
 //! consume [`UiDrawList`] and implement [`UiTextMeasure`].

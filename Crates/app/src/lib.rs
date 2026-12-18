@@ -1,4 +1,7 @@
 //! Application runtime, schedules, render settings, overlays, and resource
+//!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/concepts/schedules.html>
+//!
 //! realization for Ignit.
 //!
 //! `ignit_app` drives an ECS world from a winit event loop. Applications

@@ -1,5 +1,8 @@
 //! # Ignit Physics 2D
 //!
+//! User guide: <https://ignit-gfx.gitlab.io/Ignit/physics/2d.html>
+//!
+//!
 //! The Rapier 2D backend for Ignit.
 //!
 //! This crate is the *only* place where `rapier2d` types are allowed to appear.

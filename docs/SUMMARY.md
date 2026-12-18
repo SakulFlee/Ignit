@@ -63,11 +63,16 @@
 - [Replacing a subsystem backend](extending/replacing-a-backend.md)
 - [Custom overlays and render layers](extending/overlays.md)
 
+# CI and environments
+
+- [CI and headless builds](ci/README.md)
+- [Nix and NixOS](ci/nixos.md)
+- [Containers](ci/containers.md)
+
 # Reference
 
 - [CLI reference](reference/cli.md)
 - [Ignit.toml reference](reference/ignit-toml.md)
 - [Feature flags](reference/feature-flags.md)
 - [Asset conversion](reference/assets.md)
-- [Nix and containers](reference/nix-and-containers.md)
 - [Performance reporting](reference/performance.md)
