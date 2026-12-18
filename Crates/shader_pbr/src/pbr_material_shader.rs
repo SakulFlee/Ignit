@@ -66,6 +66,7 @@ pub const DEFERRED_LIGHTING_NODES: &[&str] = &[
     "calculate_light_brdf",
     "calculate_ambient_ibl",
     "calculate_light_contribution",
+    "cloud_shadow_factor",
     "sample_environment_specular",
     "star_hash",
     "sky_params",
@@ -116,6 +117,7 @@ pub const PBR_NODES: &[&str] = &[
     "sample_shadow_2d_pcf",
     "compute_shadow_for_light",
     "calculate_light_contribution",
+    "cloud_shadow_factor",
     "octahedral_normal",
 ];
 

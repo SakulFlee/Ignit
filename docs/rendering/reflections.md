@@ -37,7 +37,8 @@ drawn, so reflection rays sample blended transparency and forward materials:
 ```
 shadow -> prepare-world
     -> planar-reflection       (optional, layered full-resolution HDR mirror views)
-    -> sky -> gbuffer -> light-culling -> deferred-lighting
+    -> sky -> gbuffer -> backface-depth (opaque back faces for SSR thickness)
+    -> light-culling -> deferred-lighting
     -> models (forward opaque) -> transparent
     -> reflection-probe        (optional, camera-centered scene cube + mips)
     -> glare                   (optional, main + planar half-resolution targets)
@@ -69,6 +70,16 @@ While SSR is active it adds these targets:
 - `PlanarReflection`: one full-resolution HDR layer per active planar reflector,
   rendered from the camera mirrored across that plane. Layer 0 is the primary
   reflector; additional layers hold the other configured planes.
+- `ReflectionBackfaceDepth`: full-resolution `Depth32Float` target holding the
+  far face of closed opaque deferred geometry. It is cleared to the far plane,
+  drawn with the inverted material cull mode after the G-buffer, then copied
+  into a 256-byte-row-aligned storage buffer for the trace. A pixel with a
+  back-face sample spans the depth interval from its visible front depth to its
+  back-face depth. Single-sided geometry, non-deferred models, and masked or
+  blended materials have no entry here and keep the bounded surface-thickness
+  shell. Models whose instance bounds enclose the active camera (the
+  first-person player capsule) are skipped so their inward faces do not cover
+  every screen pixel with a nearer depth.
 
 The screen-space trace subtracts the stored `EnvironmentSpecular` value instead
 of re-evaluating the cubemap. That makes the replacement exact even when a bright
@@ -102,10 +113,13 @@ The reflection probe is captured from the active camera position before the
 trace. Its six faces are rendered with proper (non-mirrored) 90° cameras into
 a layered `texture_2d_array` target, then downsampled into mip levels. Each
 face is frustum-culled and compacted independently so a face only draws models
-inside its 90° cone. The trace maps a world reflection direction into the same
-face orientation and derives its mip level from the screen-space derivative of
-that direction rather than from the piecewise face UVs, so face seams and
-highly curved mirrors stay smooth instead of aliasing or blurring into spikes.
+inside its 90° cone. Probe faces use a 0.01 m near plane instead of the main
+camera's near plane, so a camera backed close to a wall still captures the wall
+in the face pointing at it instead of clipping through into the next room.
+The trace maps a world reflection direction into the same face orientation and
+derives its mip level from the screen-space derivative of that direction rather
+than from the piecewise face UVs, so face seams and highly curved mirrors stay
+smooth instead of aliasing or blurring into spikes.
 Because the probe renders forward sky and model passes, it also includes
 blended transparency and rooms that are off-screen behind the viewer.
 
@@ -260,18 +274,19 @@ current.
    `(delta, coverage)` result. Otherwise continue with the screen-space path.
 4. March one mirror ray in world space. Step length starts at roughly 2 % of
    the starting view depth and grows by 1.06 per step, up to 64 steps.
-5. Sample the depth buffer at each projected point and linearize it. A ray
-   counts as a hit when it enters the surface thickness shell; a front-to-back
-   crossing is bisected so a coarse step cannot miss it. Depth discontinuities
-   at foreground silhouettes are not treated as crossings, so a ray passing
-   behind an on-screen object cannot latch onto its edge. A ray moving toward
-   the camera can still enter a foreground object's thickness shell before the
-   visible front depth (mirror spheres reflecting the player capsule); shell
-   hits are accepted along that approach while away-facing rays keep the
-   silhouette rejection. Far-plane samples are treated as sky and use the
-   rendered skybox
-   from scene color when the ray stays on screen, which keeps sky reflections
-   at full resolution instead of the environment cube's mips.
+5. Sample the front depth buffer and the back-face depth for each projected
+   point and linearize both. When a back-face depth exists at the pixel, a ray
+   counts as a hit while its view depth lies between the visible front depth
+   and the back-face depth. That volume test reflects foreground objects on
+   their far side (a close sphere beside a polished cube face, or a player
+   capsule in a mirror sphere) without latching onto rays that merely pass
+   behind a nearby silhouette. Pixels without a back-face sample use the
+   bounded surface-thickness shell instead. A front-to-back crossing is
+   bisected so a coarse step cannot miss it, and rays moving toward the camera
+   may accept a foreground hit even when the previous sample was not in front
+   of the visible surface. Far-plane samples are treated as sky and use the
+   rendered skybox from scene color when the ray stays on screen, which keeps
+   sky reflections at full resolution instead of the environment cube's mips.
 6. Refine a hit with six bisection steps, then sample scene color bilinearly.
 7. Fade the contribution at the maximum trace distance (sky hits skip it). The
    reflection ends at the real hit boundary; the screen edge is a hard limit, so
@@ -322,6 +337,13 @@ scene color and adds the reflection delta 1:1.
   The reflector itself must be single-sided with its visible side facing the
   reflective side; otherwise the mirrored camera sees it and it occludes the
   reflection.
+- **Back-face thickness**: the volume test covers closed opaque deferred
+  geometry. Single-sided meshes (floor and wall planes, thin panels) and
+  non-deferred or masked materials have no back-face depth and fall back to the
+  fixed surface-thickness shell, so very thick foreground objects can still be
+  clipped against those surfaces. The pass adds one depth-only draw of opaque
+  deferred models and one full-resolution depth readback per frame when
+  reflections are enabled.
 - **Planar and probe cost**: each planar plane renders every model a second time
   at full render resolution into its own HDR layer and adds a half-resolution
   planar glare layer when light glare is on. The probe additionally renders six

@@ -3,6 +3,7 @@ fn calculate_light_index_contribution(
     world_position: vec3<f32>,
     view_depth: f32,
     light_index: u32,
+    cloud_shadow: f32,
 ) -> vec3<f32> {
     if (light_index >= light_count) {
         return vec3(0.0);
@@ -25,13 +26,21 @@ fn calculate_light_index_contribution(
     }
 
     let shadow = compute_shadow_for_light(world_position, view_depth, light_index, pbr.N);
-    return contrib.brdf * shadow;
+    // Cloud shadows attenuate the sun (directional lights) only. Point, spot
+    // and ambient lighting stay unchanged underneath an overcast deck.
+    let cloud = select(1.0, cloud_shadow, light.direction.w == LIGHT_TYPE_DIRECTIONAL);
+    return contrib.brdf * shadow * cloud;
 }
 
-fn calculate_light_contribution(pbr: PBRData, world_position: vec3<f32>, view_depth: f32) -> vec3<f32> {
+fn calculate_light_contribution(
+    pbr: PBRData,
+    world_position: vec3<f32>,
+    view_depth: f32,
+    cloud_shadow: f32,
+) -> vec3<f32> {
     var Lo = vec3(0.0);
     for (var i = u32(0); i < light_count; i++) {
-        Lo += calculate_light_index_contribution(pbr, world_position, view_depth, i);
+        Lo += calculate_light_index_contribution(pbr, world_position, view_depth, i, cloud_shadow);
     }
     return Lo;
 }

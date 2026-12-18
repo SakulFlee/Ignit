@@ -925,6 +925,7 @@ struct WorldBindGroupKey {
     sky_params: usize,
     star_map: usize,
     shadow_generation: Option<u64>,
+    cloud_shadow: usize,
 }
 
 struct CachedWorldBindGroup {
@@ -1918,7 +1919,12 @@ impl Renderer {
         }
     }
 
-    fn world_bind_group_key(&self, scene: &RenderScene, camera: usize) -> WorldBindGroupKey {
+    fn world_bind_group_key(
+        &self,
+        scene: &RenderScene,
+        camera: usize,
+        cloud_shadow: usize,
+    ) -> WorldBindGroupKey {
         let light_buffer = scene
             .light_buffer
             .as_ref()
@@ -1953,6 +1959,7 @@ impl Renderer {
             sky_params,
             star_map,
             shadow_generation,
+            cloud_shadow,
         }
     }
 
@@ -1971,17 +1978,29 @@ impl Renderer {
             .unwrap_or_else(|| {
                 self.fallbacks.camera.camera_buffer() as *const wgpu::Buffer as usize
             });
-        let key = self.world_bind_group_key(scene, camera);
+        let cloud_shadow_active = scene.clouds.is_some();
+        let cloud_shadow_key = if cloud_shadow_active {
+            self.clouds.shadow_generation() as usize + 1
+        } else {
+            0
+        };
+        let key = self.world_bind_group_key(scene, camera, cloud_shadow_key);
         if let Some(cached) = &self.world_bind_group_cache
             && cached.key == key
         {
             return cached.bind_group.clone();
         }
 
+        let cloud_shadow_buffer = if cloud_shadow_active {
+            self.clouds.shadow_buffer()
+        } else {
+            self.clouds.fallback_shadow_buffer()
+        };
         let bind_group = self.create_world_bind_group(
             scene,
             self.camera_buffer(scene),
             &self.clip_plane_disabled,
+            cloud_shadow_buffer,
             device,
         );
         self.world_bind_group_cache = Some(CachedWorldBindGroup {
@@ -2006,7 +2025,7 @@ impl Renderer {
         device: &Device,
     ) -> BindGroup {
         let camera = self.planar_cameras[plane].camera_buffer() as *const wgpu::Buffer as usize;
-        let key = self.world_bind_group_key(scene, camera);
+        let key = self.world_bind_group_key(scene, camera, 0);
         if let Some(cached) = &self.planar_world_bind_group_cache[plane]
             && cached.key == key
         {
@@ -2017,6 +2036,7 @@ impl Renderer {
             scene,
             self.planar_cameras[plane].camera_buffer(),
             &self.planar_clip_planes[plane],
+            self.clouds.fallback_shadow_buffer(),
             device,
         );
         self.planar_world_bind_group_cache[plane] = Some(CachedWorldBindGroup {
@@ -2038,7 +2058,7 @@ impl Renderer {
         device: &Device,
     ) -> BindGroup {
         let camera = probe.camera_buffer(face) as *const wgpu::Buffer as usize;
-        let key = self.world_bind_group_key(scene, camera);
+        let key = self.world_bind_group_key(scene, camera, 0);
         if let Some(cached) = &self.probe_bind_group_cache[face]
             && cached.key == key
         {
@@ -2049,6 +2069,7 @@ impl Renderer {
             scene,
             probe.camera_buffer(face),
             &self.clip_plane_disabled,
+            self.clouds.fallback_shadow_buffer(),
             device,
         );
         self.probe_bind_group_cache[face] = Some(CachedWorldBindGroup {
@@ -2201,6 +2222,7 @@ impl Renderer {
         scene: &RenderScene,
         camera_buffer: &wgpu::Buffer,
         clip_plane_buffer: &wgpu::Buffer,
+        cloud_shadow_buffer: &wgpu::Buffer,
         device: &Device,
     ) -> BindGroup {
         let light_buffer = scene
@@ -2362,6 +2384,12 @@ impl Renderer {
                     binding: 18,
                     resource: wgpu::BindingResource::Buffer(
                         clip_plane_buffer.as_entire_buffer_binding(),
+                    ),
+                },
+                BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::Buffer(
+                        cloud_shadow_buffer.as_entire_buffer_binding(),
                     ),
                 },
             ],
@@ -2969,6 +2997,30 @@ impl Renderer {
             })
             .unwrap_or_default();
         let planar_depth = has_planar.then(|| self.texture_pool.acquire(device, &depth_descriptor));
+        // Reflection tracing uses the back faces of closed deferred geometry to
+        // measure how thick a visible surface is behind the front depth. This
+        // separates a reflected foreground volume from rays that merely pass
+        // behind its silhouette.
+        let backface_depth = has_reflections.then(|| {
+            self.texture_pool.acquire(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("Ignit::ReflectionBackfaceDepth"),
+                    size: wgpu::Extent3d {
+                        width: self.resolution.x.max(1),
+                        height: self.resolution.y.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: TextureFormat::Depth32Float,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+            )
+        });
         let pre_cloud_color_view: &TextureView = scene_color_composite
             .as_ref()
             .map(|target| &target.view)
@@ -3336,6 +3388,18 @@ impl Renderer {
                                 camera_position,
                             );
                         }
+                        if let (Some(bind_group), Some(backface)) =
+                            (world_bind_group.as_ref(), backface_depth.as_ref())
+                        {
+                            self.render_backface_depth_models(
+                                &scene.models,
+                                bind_group,
+                                context.encoder,
+                                cull,
+                                camera_position,
+                                &backface.view,
+                            );
+                        }
                         timestamps.write_until(context.encoder, 3);
                     }
                     ScenePass::LightCulling => {
@@ -3402,11 +3466,13 @@ impl Renderer {
                             Some(gbuffer),
                             Some(raw),
                             Some(environment_specular),
+                            Some(backface),
                         ) = (
                             world_bind_group.as_ref(),
                             gbuffer.as_ref(),
                             reflection_raw.as_ref(),
                             environment_specular.as_ref(),
+                            backface_depth.as_ref(),
                         ) {
                             let (probe_view, probe_sampler) = {
                                 let probe = self
@@ -3428,6 +3494,8 @@ impl Renderer {
                                 trace_planar_glare,
                                 probe_view,
                                 probe_sampler,
+                                &backface.texture,
+                                [self.resolution.x, self.resolution.y],
                                 &raw.view,
                             );
                         }
@@ -4278,6 +4346,67 @@ impl Renderer {
                 cull,
                 model_index,
             );
+        }
+    }
+
+    /// Render the far side of closed deferred geometry into a depth-only
+    /// target for the reflection trace.
+    #[allow(clippy::too_many_arguments)]
+    fn render_backface_depth_models(
+        &self,
+        models: &[Arc<Model>],
+        world_bind_group: &BindGroup,
+        command_encoder: &mut CommandEncoder,
+        cull: Option<&CullResources>,
+        camera_position: Option<Point3<f32>>,
+        depth_view: &TextureView,
+    ) {
+        let mut render_pass = command_encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("Reflection Backface Depth RenderPass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.0),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        for (model_index, model) in models.iter().enumerate() {
+            // A model that encloses the camera (the first-person player
+            // capsule) would draw its inward faces in front of every visible
+            // surface. Those faces are culled from the main view and must not
+            // be mistaken for the far side of scene geometry.
+            let encloses_camera = camera_position.is_some_and(|camera| {
+                model.instance_bounds().iter().any(|bound| {
+                    let dx = bound[0] - camera.x;
+                    let dy = bound[1] - camera.y;
+                    let dz = bound[2] - camera.z;
+                    dx * dx + dy * dy + dz * dz <= bound[3] * bound[3]
+                })
+            });
+            if encloses_camera {
+                continue;
+            }
+            for material in model.materials() {
+                let Some(pipeline) = material.backface_depth_pipeline() else {
+                    continue;
+                };
+                render_pass.set_pipeline(pipeline);
+                bind_and_draw_model(
+                    &mut render_pass,
+                    model,
+                    material,
+                    world_bind_group,
+                    cull,
+                    model_index,
+                );
+            }
         }
     }
 

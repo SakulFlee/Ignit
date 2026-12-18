@@ -10,8 +10,9 @@ use wgpu::{
     AddressMode, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindGroupLayoutEntry as LayoutEntry, BindingResource, BindingType,
     BlendState, BufferBindingType, BufferDescriptor, BufferUsages, Color, ColorTargetState,
-    ColorWrites, CommandEncoder, Device, Extent3d, FilterMode, FragmentState, LoadOp, Operations,
-    Origin3d, PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
+    ColorWrites, CommandEncoder, ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor,
+    Device, Extent3d, FilterMode, FragmentState, LoadOp, Operations, Origin3d,
+    PipelineLayoutDescriptor, PrimitiveState, Queue, RenderPassColorAttachment,
     RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
     SamplerDescriptor, ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp,
     TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor,
@@ -30,6 +31,74 @@ const HEIGHT_MAP_SIZE: u32 = 256;
 const HEIGHT_MAP_OCTAVES: [(u32, f32); 3] = [(2, 0.55), (4, 0.3), (8, 0.15)];
 const CLOUD_PASS_WGSL: &str = include_str!("clouds.wgsl");
 const CLOUD_COMPOSITE_WGSL: &str = include_str!("cloud_composite.wgsl");
+const CLOUD_SHADOW_RESOLVE_WGSL: &str = include_str!("cloud_shadow_resolve.wgsl");
+
+fn create_shadow_texture(
+    device: &Device,
+    queue: &Queue,
+    label: &'static str,
+    width: u32,
+    height: u32,
+) -> (Texture, TextureView) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: CLOUD_SHADOW_FORMAT,
+        usage: TextureUsages::RENDER_ATTACHMENT
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&Default::default());
+    let white = vec![255u8; (width * height) as usize];
+    queue.write_texture(
+        TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: Origin3d::ZERO,
+            aspect: TextureAspect::All,
+        },
+        &white,
+        TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width),
+            rows_per_image: Some(height),
+        },
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    (texture, view)
+}
+
+fn create_shadow_buffer(device: &Device, queue: &Queue, width: u32, height: u32) -> wgpu::Buffer {
+    let width = width.max(1);
+    let height = height.max(1);
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("Ignit::CloudShadowBuffer"),
+        size: (2 + width * height) as u64 * 4,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut data = vec![1.0f32; (2 + width * height) as usize];
+    data[0] = width as f32;
+    data[1] = height as f32;
+    let bytes: Vec<u8> = data.iter().flat_map(|value| value.to_le_bytes()).collect();
+    queue.write_buffer(&buffer, 0, &bytes);
+    buffer
+}
 
 /// Builds a deterministic, tileable 2D height field in `0..=255`.
 ///
@@ -98,8 +167,6 @@ struct CloudTargets {
     cloud_views: [TextureView; 2],
     _depth_textures: [Texture; 2],
     depth_views: [TextureView; 2],
-    _shadow_texture: Texture,
-    shadow_view: TextureView,
 }
 
 impl CloudTargets {
@@ -128,15 +195,12 @@ impl CloudTargets {
         let (cloud1, view1) = create("Ignit::CloudHistory1", CLOUD_CLOUD_FORMAT);
         let (depth0, depth_view0) = create("Ignit::CloudDepthHistory0", CLOUD_DEPTH_FORMAT);
         let (depth1, depth_view1) = create("Ignit::CloudDepthHistory1", CLOUD_DEPTH_FORMAT);
-        let (shadow, shadow_view) = create("Ignit::CloudShadow", CLOUD_SHADOW_FORMAT);
 
         Self {
             _cloud_textures: [cloud0, cloud1],
             cloud_views: [view0, view1],
             _depth_textures: [depth0, depth1],
             depth_views: [depth_view0, depth_view1],
-            _shadow_texture: shadow,
-            shadow_view,
         }
     }
 }
@@ -148,10 +212,17 @@ pub struct CloudRenderer {
     cloud_layout: BindGroupLayout,
     composite_pipeline: RenderPipeline,
     composite_layout: BindGroupLayout,
+    resolve_pipeline: ComputePipeline,
+    resolve_layout: BindGroupLayout,
     params_buffer: wgpu::Buffer,
     _height_texture: Texture,
     height_view: TextureView,
     height_sampler: Sampler,
+    _shadow_texture: Texture,
+    shadow_view: TextureView,
+    shadow_buffer: wgpu::Buffer,
+    fallback_shadow_buffer: wgpu::Buffer,
+    shadow_generation: u64,
     targets: Option<CloudTargets>,
     width: u32,
     height: u32,
@@ -174,6 +245,10 @@ impl CloudRenderer {
         let composite_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Ignit::CloudCompositeShader"),
             source: ShaderSource::Wgsl(CLOUD_COMPOSITE_WGSL.into()),
+        });
+        let resolve_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Ignit::CloudShadowResolveShader"),
+            source: ShaderSource::Wgsl(CLOUD_SHADOW_RESOLVE_WGSL.into()),
         });
 
         let cloud_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -282,7 +357,7 @@ impl CloudRenderer {
 
         let composite_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Ignit::CloudCompositeLayout"),
-            entries: &[composite_entry(0), composite_entry(1), composite_entry(2)],
+            entries: &[composite_entry(0), composite_entry(1)],
         });
         let composite_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("Ignit::CloudCompositePipelineLayout"),
@@ -313,6 +388,45 @@ impl CloudRenderer {
             cache: None,
             multisample: Default::default(),
             multiview_mask: None,
+        });
+
+        let resolve_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Ignit::CloudShadowResolveLayout"),
+            entries: &[
+                LayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                LayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let resolve_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("Ignit::CloudShadowResolvePipelineLayout"),
+            bind_group_layouts: &[Some(&resolve_layout)],
+            immediate_size: 0,
+        });
+        let resolve_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("Ignit::CloudShadowResolvePipeline"),
+            layout: Some(&resolve_pipeline_layout),
+            module: &resolve_shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
         });
 
         let params_buffer = device.create_buffer(&BufferDescriptor {
@@ -368,15 +482,27 @@ impl CloudRenderer {
             ..Default::default()
         });
 
+        let (shadow_texture, shadow_view) =
+            create_shadow_texture(device, queue, "Ignit::CloudShadowFallback", 1, 1);
+        let shadow_buffer = create_shadow_buffer(device, queue, 1, 1);
+        let fallback_shadow_buffer = create_shadow_buffer(device, queue, 1, 1);
+
         Self {
             cloud_pipeline,
             cloud_layout,
             composite_pipeline,
             composite_layout,
+            resolve_pipeline,
+            resolve_layout,
             params_buffer,
             _height_texture: height_texture,
             height_view,
             height_sampler,
+            _shadow_texture: shadow_texture,
+            shadow_view,
+            shadow_buffer,
+            fallback_shadow_buffer,
+            shadow_generation: 0,
             targets: None,
             width: 0,
             height: 0,
@@ -400,7 +526,7 @@ impl CloudRenderer {
         self.settings_key = None;
     }
 
-    fn ensure_targets(&mut self, device: &Device, resolution: Vector2<u32>) {
+    fn ensure_targets(&mut self, device: &Device, queue: &Queue, resolution: Vector2<u32>) {
         let width = resolution.x.max(1);
         let height = resolution.y.max(1);
         if self.width == width && self.height == height && self.targets.is_some() {
@@ -409,7 +535,29 @@ impl CloudRenderer {
         self.width = width;
         self.height = height;
         self.targets = Some(CloudTargets::new(device, width, height));
+        let (shadow_texture, shadow_view) =
+            create_shadow_texture(device, queue, "Ignit::CloudShadow", width, height);
+        self._shadow_texture = shadow_texture;
+        self.shadow_view = shadow_view;
+        self.shadow_buffer = create_shadow_buffer(device, queue, width, height);
+        self.shadow_generation = self.shadow_generation.wrapping_add(1);
         self.reset_history();
+    }
+
+    /// Storage buffer holding the current screen-space cloud shadow data.
+    pub fn shadow_buffer(&self) -> &wgpu::Buffer {
+        &self.shadow_buffer
+    }
+
+    /// Permanent 1×1 unshadowed buffer for views that cannot use the main
+    /// screen-space cloud shadow map (planar reflections and cube probe).
+    pub fn fallback_shadow_buffer(&self) -> &wgpu::Buffer {
+        &self.fallback_shadow_buffer
+    }
+
+    /// Bumped when the screen-space shadow target is reallocated.
+    pub fn shadow_generation(&self) -> u64 {
+        self.shadow_generation
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -422,7 +570,7 @@ impl CloudRenderer {
         view_projection: Option<Matrix4<f32>>,
         camera_position: Option<Point3<f32>>,
     ) {
-        self.ensure_targets(device, resolution);
+        self.ensure_targets(device, queue, resolution);
         self.temporal_enabled = config.temporal_history;
 
         let key = cloud_settings_key(&config.layer, config.quality);
@@ -576,7 +724,7 @@ impl CloudRenderer {
                     depth_slice: None,
                 }),
                 Some(RenderPassColorAttachment {
-                    view: &targets.shadow_view,
+                    view: &self.shadow_view,
                     resolve_target: None,
                     ops: Operations {
                         load: LoadOp::Clear(Color {
@@ -598,6 +746,33 @@ impl CloudRenderer {
         pass.set_pipeline(&self.cloud_pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
+        drop(pass);
+
+        let resolve_bind_group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Ignit::CloudShadowResolveBindGroup"),
+            layout: &self.resolve_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&self.shadow_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: self.shadow_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let mut resolve_pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Cloud Shadow Resolve"),
+            ..Default::default()
+        });
+        resolve_pass.set_pipeline(&self.resolve_pipeline);
+        resolve_pass.set_bind_group(0, &resolve_bind_group, &[]);
+        resolve_pass.dispatch_workgroups(
+            self.width.max(1).div_ceil(8),
+            self.height.max(1).div_ceil(8),
+            1,
+        );
     }
 
     pub fn record_composite(
@@ -621,10 +796,6 @@ impl CloudRenderer {
                 BindGroupEntry {
                     binding: 1,
                     resource: BindingResource::TextureView(&targets.cloud_views[self.current]),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&targets.shadow_view),
                 },
             ],
         });
@@ -893,6 +1064,7 @@ mod tests {
         for (name, source) in [
             ("clouds", CLOUD_PASS_WGSL),
             ("cloud composite", CLOUD_COMPOSITE_WGSL),
+            ("cloud shadow resolve", CLOUD_SHADOW_RESOLVE_WGSL),
         ] {
             let module = wgpu::naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|error| panic!("{name} WGSL failed to parse: {error:?}"));

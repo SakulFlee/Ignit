@@ -27,6 +27,21 @@ use ignit_camera::{Camera, CameraDescriptor, CameraProjection};
 pub(crate) const REFLECTION_PROBE_RESOLUTION: u32 = 512;
 const PROBE_MIP_LEVELS: u32 = 7;
 
+/// Near plane distance for the six reflection-probe face cameras.
+///
+/// The probe is captured from the active camera position, which can sit very
+/// close to a wall when a third-person camera is backed up against it. Keeping
+/// the main camera's near distance would clip that wall out of the probe faces
+/// that look toward it, letting the probe see into the next room through the
+/// wall. A tighter near plane keeps the wall visible in those faces while the
+/// probe still renders the same far scene.
+const REFLECTION_PROBE_NEAR_PLANE: f32 = 0.01;
+
+/// Clamps a requested probe near plane to the tight probe limit.
+fn probe_near_plane(near: f32) -> f32 {
+    near.clamp(0.001, REFLECTION_PROBE_NEAR_PLANE)
+}
+
 /// Face camera forward directions and up hints.
 ///
 /// These are proper rotations (no mirrored projection), so normal material
@@ -284,7 +299,7 @@ impl ReflectionProbe {
         far: f32,
         queue: &Queue,
     ) {
-        let near = near.max(0.01);
+        let near = probe_near_plane(near);
         let far = far.max(near + 1.0);
         let projection = CameraProjection::Perspective {
             fovy: 90.0,
@@ -330,6 +345,14 @@ impl ReflectionProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_near_plane_stays_tight_for_close_walls() {
+        assert_eq!(probe_near_plane(0.1), REFLECTION_PROBE_NEAR_PLANE);
+        assert_eq!(probe_near_plane(2.0), REFLECTION_PROBE_NEAR_PLANE);
+        assert_eq!(probe_near_plane(0.001), 0.001);
+        assert_eq!(probe_near_plane(0.0), 0.001);
+    }
 
     #[test]
     fn probe_pipeline_mips_and_cameras_create_on_noop_backend() {

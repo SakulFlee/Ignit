@@ -1,10 +1,10 @@
-// Composite the raymarched cloud result over HDR scene color and apply the
-// cloud-shadow transmittance to geometry. Writes a fresh target so scene color
-// stays readable while the cloud pass result is sampled.
+// Composite the raymarched cloud result over HDR scene color. Writes a fresh
+// target so scene color stays readable while the cloud pass result is sampled.
+// Cloud shadows are applied to directional lighting during the shading passes,
+// so this composite only blends the cloud radiance and transmittance.
 
 @group(0) @binding(0) var scene_color: texture_2d<f32>;
 @group(0) @binding(1) var cloud_result: texture_2d<f32>;
-@group(0) @binding(2) var cloud_shadow_texture: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -28,9 +28,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let pixel = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), size - vec2<i32>(1));
     let scene = textureLoad(scene_color, pixel, 0);
     let cloud = textureLoad(cloud_result, pixel, 0);
-    let shadow = textureLoad(cloud_shadow_texture, pixel, 0).r;
 
     // cloud.rgb is premultiplied in-scattering, cloud.a is transmittance.
-    let colour = scene.rgb * shadow * cloud.a + cloud.rgb;
+    let colour = scene.rgb * cloud.a + cloud.rgb;
     return vec4<f32>(max(colour, vec3<f32>(0.0)), 1.0);
 }
