@@ -113,10 +113,13 @@ The reflection probe is captured from the active camera position before the
 trace. Its six faces are rendered with proper (non-mirrored) 90° cameras into
 a layered `texture_2d_array` target, then downsampled into mip levels. Each
 face is frustum-culled and compacted independently so a face only draws models
-inside its 90° cone. The trace maps a world reflection direction into the same
-face orientation and derives its mip level from the screen-space derivative of
-that direction rather than from the piecewise face UVs, so face seams and
-highly curved mirrors stay smooth instead of aliasing or blurring into spikes.
+inside its 90° cone. Probe faces use a 0.01 m near plane instead of the main
+camera's near plane, so a camera backed close to a wall still captures the wall
+in the face pointing at it instead of clipping through into the next room.
+The trace maps a world reflection direction into the same face orientation and
+derives its mip level from the screen-space derivative of that direction rather
+than from the piecewise face UVs, so face seams and highly curved mirrors stay
+smooth instead of aliasing or blurring into spikes.
 Because the probe renders forward sky and model passes, it also includes
 blended transparency and rooms that are off-screen behind the viewer.
 
