@@ -16,7 +16,12 @@ fn entrypoint_fragment(in: FragmentData) -> @location(0) vec4<f32> {
     ambient = max(ambient, vec3(0.005));
     output += ambient;
 
-    let light_reflectance = calculate_light_contribution(pbr, in.world_position, view_depth);
+    let light_reflectance = calculate_light_contribution(
+        pbr,
+        in.world_position,
+        view_depth,
+        cloud_shadow_factor(in.position.xy),
+    );
     output += light_reflectance;
     output += pbr.emissive;
 

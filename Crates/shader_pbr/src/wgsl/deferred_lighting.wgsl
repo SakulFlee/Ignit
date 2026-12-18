@@ -164,6 +164,7 @@ fn deferred_lighting(in: VertexOutput) -> DeferredOutput {
 
     let view_pos = camera.view_projection_matrix * vec4<f32>(world_position, 1.0);
     let view_depth = -view_pos.z;
+    let cloud_shadow = cloud_shadow_factor(in.position.xy);
 
     let tile_size = max(tile_params.tile_size, 1u);
     let tile = vec2<u32>(
@@ -176,7 +177,7 @@ fn deferred_lighting(in: VertexOutput) -> DeferredOutput {
     var direct_light = vec3(0.0);
     if (stored_light_count == 0xFFFFFFFFu) {
         // The tile had more overlapping lights than fit in the fixed list.
-        direct_light = calculate_light_contribution(pbr, world_position, view_depth);
+        direct_light = calculate_light_contribution(pbr, world_position, view_depth, cloud_shadow);
     } else {
         let tile_light_count = min(stored_light_count, tile_params.max_lights_per_tile);
         let tile_light_base = tile_index * tile_params.max_lights_per_tile;
@@ -187,6 +188,7 @@ fn deferred_lighting(in: VertexOutput) -> DeferredOutput {
                 world_position,
                 view_depth,
                 light_index,
+                cloud_shadow,
             );
         }
     }

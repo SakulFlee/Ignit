@@ -187,6 +187,10 @@ pub fn pbr_library() -> NodeLibrary {
             "spot_bias_scale",
         ]),
     );
+    lib.add(ShaderNode::new(
+        "cloud_shadow_factor",
+        include_str!("wgsl/cloud_shadow_factor.wgsl"),
+    ));
     lib.add(
         ShaderNode::new(
             "calculate_light_contribution",
@@ -196,6 +200,7 @@ pub fn pbr_library() -> NodeLibrary {
             "pbr_data_struct",
             "calculate_light_brdf",
             "compute_shadow_for_light",
+            "cloud_shadow_factor",
         ]),
     );
 
