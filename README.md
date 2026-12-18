@@ -14,9 +14,18 @@ It combines physically based rendering with a modular, ECS-first architecture so
 
 ## Showcase
 
-![All-in-one showcase: marble reflections, PBR materials, glTF helmet, and procedural gallery](Images/AiO-Showcase.png)
+Captured from the `all-in-one` example, covering the gallery rooms, the animated
+gallery and physics room, and the unified editor overlay.
 
-![Unified editor overlay with outliner, viewport, and inspector](Images/AiO-Editor.png)
+| | |
+| - | - |
+| **Overview · marble hallway, reflections, and player**<br>![Overview](Images/AiO-Overview.webp) | **Unified editor · outliner, viewport, and inspector**<br>![Editor](Images/AiO-Editor.webp) |
+| **R1 · Object showcase**<br>![R1 Objects](Images/AiO-R1-Objects.webp) | **R2 · Helmet gallery**<br>![R2 Helmet Gallery](Images/AiO-R2-Helmet-Gallery.webp) |
+| **R3 · Matte materials**<br>![R3 Matte Materials](Images/AiO-R3-Matte-Materials.webp) | **R4 · Metallic materials and planar mirror**<br>![R4 Metallic Materials](Images/AiO-R4-Metallic-Materials.webp) |
+| **R5 · Colored helmet showcase**<br>![R5 Colored Helmet](Images/AiO-R5-Colored-Helmet.webp) | **R6 · Transparency**<br>![R6 Transparency](Images/AiO-R6-Transparency.webp) |
+| **R7 · Anti-aliasing staircase**<br>![R7 Anti-Aliasing](Images/AiO-R7-Anti-Aliasing.webp) | **R8 · Custom shader**<br>![R8 Custom Shader](Images/AiO-R8-Custom-Shader.webp) |
+| **R9 · Animation gallery (animated)**<br>![R9 Animation Gallery](Images/AiO-R9-Animation.webp) | **R10 · BC1 DDS textures**<br>![R10 DDS Textures](Images/AiO-R10-DDS-Textures.webp) |
+| **R11 · Spatial audio room**<br>![R11 Audio Room](Images/AiO-R11-Audio.webp) | **Physics room (animated)**<br>![Physics Room](Images/AiO-Physics.webp) |
 
 ## Features
 
