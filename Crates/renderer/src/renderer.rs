@@ -925,6 +925,7 @@ struct WorldBindGroupKey {
     sky_params: usize,
     star_map: usize,
     shadow_generation: Option<u64>,
+    cloud_shadow: usize,
 }
 
 struct CachedWorldBindGroup {
@@ -1592,7 +1593,7 @@ impl Renderer {
             &fallbacks.world_bind_group_layout,
         );
         let volumetric = VolumetricRenderer::new(device, queue, &fallbacks.world_bind_group_layout);
-        let clouds = CloudRenderer::new(device, scene_color_format);
+        let clouds = CloudRenderer::new(device, queue, scene_color_format);
         let reflection = ReflectionRenderer::new(
             device,
             scene_color_format,
@@ -1918,7 +1919,12 @@ impl Renderer {
         }
     }
 
-    fn world_bind_group_key(&self, scene: &RenderScene, camera: usize) -> WorldBindGroupKey {
+    fn world_bind_group_key(
+        &self,
+        scene: &RenderScene,
+        camera: usize,
+        cloud_shadow: usize,
+    ) -> WorldBindGroupKey {
         let light_buffer = scene
             .light_buffer
             .as_ref()
@@ -1953,6 +1959,7 @@ impl Renderer {
             sky_params,
             star_map,
             shadow_generation,
+            cloud_shadow,
         }
     }
 
@@ -1971,17 +1978,29 @@ impl Renderer {
             .unwrap_or_else(|| {
                 self.fallbacks.camera.camera_buffer() as *const wgpu::Buffer as usize
             });
-        let key = self.world_bind_group_key(scene, camera);
+        let cloud_shadow_active = scene.clouds.is_some();
+        let cloud_shadow_key = if cloud_shadow_active {
+            self.clouds.shadow_generation() as usize + 1
+        } else {
+            0
+        };
+        let key = self.world_bind_group_key(scene, camera, cloud_shadow_key);
         if let Some(cached) = &self.world_bind_group_cache
             && cached.key == key
         {
             return cached.bind_group.clone();
         }
 
+        let cloud_shadow_buffer = if cloud_shadow_active {
+            self.clouds.shadow_buffer()
+        } else {
+            self.clouds.fallback_shadow_buffer()
+        };
         let bind_group = self.create_world_bind_group(
             scene,
             self.camera_buffer(scene),
             &self.clip_plane_disabled,
+            cloud_shadow_buffer,
             device,
         );
         self.world_bind_group_cache = Some(CachedWorldBindGroup {
@@ -2006,7 +2025,7 @@ impl Renderer {
         device: &Device,
     ) -> BindGroup {
         let camera = self.planar_cameras[plane].camera_buffer() as *const wgpu::Buffer as usize;
-        let key = self.world_bind_group_key(scene, camera);
+        let key = self.world_bind_group_key(scene, camera, 0);
         if let Some(cached) = &self.planar_world_bind_group_cache[plane]
             && cached.key == key
         {
@@ -2017,6 +2036,7 @@ impl Renderer {
             scene,
             self.planar_cameras[plane].camera_buffer(),
             &self.planar_clip_planes[plane],
+            self.clouds.fallback_shadow_buffer(),
             device,
         );
         self.planar_world_bind_group_cache[plane] = Some(CachedWorldBindGroup {
@@ -2038,7 +2058,7 @@ impl Renderer {
         device: &Device,
     ) -> BindGroup {
         let camera = probe.camera_buffer(face) as *const wgpu::Buffer as usize;
-        let key = self.world_bind_group_key(scene, camera);
+        let key = self.world_bind_group_key(scene, camera, 0);
         if let Some(cached) = &self.probe_bind_group_cache[face]
             && cached.key == key
         {
@@ -2049,6 +2069,7 @@ impl Renderer {
             scene,
             probe.camera_buffer(face),
             &self.clip_plane_disabled,
+            self.clouds.fallback_shadow_buffer(),
             device,
         );
         self.probe_bind_group_cache[face] = Some(CachedWorldBindGroup {
@@ -2201,6 +2222,7 @@ impl Renderer {
         scene: &RenderScene,
         camera_buffer: &wgpu::Buffer,
         clip_plane_buffer: &wgpu::Buffer,
+        cloud_shadow_buffer: &wgpu::Buffer,
         device: &Device,
     ) -> BindGroup {
         let light_buffer = scene
@@ -2362,6 +2384,12 @@ impl Renderer {
                     binding: 18,
                     resource: wgpu::BindingResource::Buffer(
                         clip_plane_buffer.as_entire_buffer_binding(),
+                    ),
+                },
+                BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::Buffer(
+                        cloud_shadow_buffer.as_entire_buffer_binding(),
                     ),
                 },
             ],

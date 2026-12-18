@@ -117,9 +117,14 @@ length, so the slab thickness and feature scale have physical meaning.
 Cloud shadows are evaluated in the same pass for pixels with geometry depth:
 the surface world position is reconstructed from depth and a 4-sample ray is
 marched toward the sun through the slab. `shadow_strength` blends the resulting
-attenuation with `1.0`, and the composite multiplies visible scene color by
-that factor. This is a screen-space shadow on the final visible scene; it does
-not rewrite material lighting, IBL, or reflection probes.
+attenuation with `1.0`. A small compute resolve copies the per-pixel shadow
+transmittance into a storage buffer that is bound by the world bind group and
+sampled by PBR forward and deferred lighting at the pixel being shaded. The
+factor multiplies **only directional-light contributions**, so overcast clouds
+dim the sun while point lights, spot lights, and ambient/IBL lighting keep
+working. The buffer is consumed on the following frame, giving a one-frame lag
+that is imperceptible for cloud drift. Planar reflection, reflection-probe, and
+inactive-cloud views bind a 1×1 unshadowed fallback buffer.
 
 ### Temporal reprojection
 
@@ -176,7 +181,7 @@ normal six-frame edit debounce.
 | `sun_strength` | Direct sun contribution on the lit side. |
 | `quality` | Raymarch step tier (`Low`, `Medium`, `High`, `Mobile`). |
 | `temporal_history` | Blend raymarched clouds with reprojected history when valid. |
-| `shadow_strength` | Strength of cloud shadows on visible scene geometry, `0..=1`. |
+| `shadow_strength` | Strength of cloud shadows on directional sunlight, `0..=1`. |
 
 ## Motion
 
@@ -198,9 +203,11 @@ the sun fixed while the deck keeps drifting.
   exclusive: in `Volume` mode the generated sky is clear and the main-view
   cloud pass draws the clouds. The reflection probe, planar reflection passes,
   and sky-box reflections do not yet raymarch clouds.
-- Cloud shadows darken the visible scene color in the composite pass. They do
-  not feed material direct-light shading or reflections, and transparent
-  surfaces use the underlying opaque depth for their shadow sample.
+- Cloud shadows attenuate directional lights only, using the previous frame's
+  screen-space shadow buffer. They do not darken point/spot lights or ambient
+  IBL, do not affect planar reflections or the reflection probe (those bind an
+  unshadowed fallback), and custom shaders that bypass the PBR world bindings
+  are unaffected.
 - The volumetric slab uses the same 2D plane-projected fBm advected through
   height, not a full 3D noise volume; it supports fly-through and thickness but
   not vertical cloud tops with independent 3D silhouettes.
