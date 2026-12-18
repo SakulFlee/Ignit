@@ -14,6 +14,7 @@ stages:
   - build
   - release
   - publish
+  - deploy
 
 variables:
   CARGO_TERM_COLOR: always
@@ -28,6 +29,7 @@ include:
   - local: .gitlab/test.yml
   - local: .gitlab/release.yml
   - local: .gitlab/publish.yml
+  - local: .gitlab/docs.yml
 
 # Shared Linux job template. The lean CI image is rebuilt automatically for
 # same-project MRs that change the image inputs (see .gitlab/image.yml); fork

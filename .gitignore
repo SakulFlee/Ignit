@@ -10,10 +10,14 @@ target/
 /release-notes.md
 /.xwin-cache/
 /.sccache/
+/.cache/
 
 # Logs
 *.log
 Logs/
+
+# mdbook output
+/book/
 
 # Python tooling
 __pycache__/

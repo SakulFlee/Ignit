@@ -1,156 +1,53 @@
-# Ignit editor stack
+# Editor overview
 
-The v1.8 editor work is split into a headless shell and document-specific
-plugins.
+Ignit's editor is a set of crates rather than one monolith: a headless shell
+for documents, selection, properties, panels, and undo; a WYSIWYG editor for UI
+documents; a procedural scene editor; and one application that combines both
+into a shared workspace. It is built on the same ECS-native UI stack as games.
 
-| Crate/app | Responsibility |
-|---|---|
+| Crate / app | Responsibility |
+|-------------|----------------|
 | `ignit_editor` | Documents, selection, property descriptors, panel registry, project layout, snapshot undo/redo |
 | `ignit_ui_editor` | WYSIWYG `.ui.*` editing: outliner, canvas, inspector, themes, docking |
 | `ignit_scene_editor` | Procedural scene editing: outliner, 3D viewport picking, transforms, shapes, materials, lights, camera, environment |
-| `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
+| `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 
-The scene editor uses the docked 3D viewport from `UiViewportRect`. The active
-camera aspect and renderer viewport are updated by the engine runtime; this
-keeps AA, bloom, glare, volumetrics, and resize behaviour on the normal render
-path. The viewport tab can be closed, tabbed with panels, or floated: the
-floating window renders the scene into an offscreen target that the UI samples,
-while 3D debug overlays keep compositing into that target.
+## Trying it
 
-UI documents and scenes can be RON, JSON, TOML, or YAML. The editor detects the
-format from the file extension and saves in that same format; new documents and
-unknown extensions default to RON. The project file, dock layout, and theme
-paths follow the same rule. Opaque `dock_layout` and `editor_state` strings
-inside a project keep their own encoding.
+The unified editor is the standalone `Examples/editor` app and is also available
+as an in-game overlay in the templates. In the templates the editor starts
+hidden and toggles with `F1`; `F2`–`F7` toggle the optional debug panel windows.
+The standalone example starts visible.
 
-`ignit_editor_app` composes the document-specific crates into one application.
-It opens both document types in one `EditorShell`, keeps a
-shared outliner and inspector, and switches the centre view between the 3D
-scene and the UI preview canvas. Undo/redo is scoped to the active document by
-the shell.
-
-`EditorAppSettings::toggle_key` turns the editor into an in-game overlay, like
-the debug UI. The templates add it after `DebugUiModule` and start it hidden on
-`F1`; `F2`–`F7` toggle the optional debug panel windows. Hiding the editor
-restores the game's active camera, its authored aspect, the cursor grab state,
-the adaptive render scale, and the full-window render viewport.
-
-When the editor starts visible (the standalone `Examples/editor`), it reparents
-the five debug panel windows into its own root and keeps them as optional dock
-tabs. The debug panels keep the same state and systems, so the editor and the
-standalone debug overlay share their content. The debug overlay's own top bar
-and toggle are disabled when the editor owns the panels.
-
-On Android and iOS the hidden editor installs a touch `Editor` button in the
-top-right corner, so the overlay does not depend on a function key.
-
-The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus.
-`View` toggles the viewport, floats it, and opens the optional Outliner,
-Inspector, and debug panel windows; F2-F7 remain shortcuts for the debug panels.
-`Help` opens in-editor Shortcuts and About dialogs. The menu model and submenu
-handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
-on hover, while top-level menus switch only when clicked.
-
-Scene/UI load failures, save failures, and save-all failures also post a
-`UiNotifications` card and write to the Console log, so a broken asset path is
-visible without opening a separate diagnostics panel.
-
-## Scene document additions
-
-`ignit_procgeo::scene` now carries optional stable entity IDs and first-class
-`lights`, `camera`, `environment`, and `models` sections. Existing scene RON
-remains valid because these fields are serde-defaulted.
-
-The `models` section imports glTF assets from the asset root managed by
-`FileManager` (`Assets/Models/...`). The transform is composed under the
-asset's own node hierarchy, so authored node offsets and rotations are kept:
-
-```ron
-models: [
-    Model(
-        label: Some("Helmet"),
-        path: "Models/DamagedHelmet.glb",
-        transform: Transform(
-            position: (10.0, 2.2, 0.0),
-            rotation: (1.0, 0.0, 0.0, 0.0),
-            scale: (1.0, 1.0, 1.0),
-        ),
-    ),
-]
+```shell
+cargo run -p ignit_editor_demo
 ```
 
-Entries that reference the same path share one import and become multiple
-instances. The scene editor preserves `models` entries on load and save but
-does not yet preview, list, or edit them; that support is a follow-up.
+The editor opens UI documents (`.ui.ron`, `.ui.json`, `.ui.toml`, `.ui.yaml`)
+and procedural scenes. Both are edited in one window with shared outliner and
+inspector panels; undo/redo is scoped per document.
 
-## Scene camera
+## What it does
 
-Orbit mode is left-drag pan + right-drag orbit + wheel zoom + `F`
-focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
-`View → Free-flight Camera`) switches to free-flight:
+- **UI editing** — outliner, preview canvas, inspector, theme editor, and
+  docking, using `spawn_document` so the preview materializes documents the same
+  way a running game does.
+- **Scene editing** — outliner, transform/shape/material/light/camera/environment
+  editing, and picking in a docked or floating 3D viewport. The viewport uses
+  the normal render path, so AA, bloom, volumetrics, and resize behaviour match
+  the game.
+- **Docking and layout** — the scene viewport and panels are ordinary dock
+  items; layouts persist in the document's format of choice.
+- **Overlay mode** — when the editor is an in-game overlay, hiding it restores
+  the game's camera, aspect, cursor grab, adaptive render scale, and full-window
+  viewport. On Android and iOS a touch button toggles it where no function key
+  exists.
+- **Menus and shortcuts** — File, Edit, Scene, View, and Help menus; viewport
+  float/close/reopen; camera orbit and free-flight controls.
 
-- WASD moves along the view, `Q`/`E` descends and rises, and Shift boosts.
-- Entering free-flight grabs and hides the cursor; mouse movement looks.
-  Holding the right button also looks, which covers platforms without cursor
-  constraints. `Esc` returns to orbit and restores the previous grab state.
-- The wheel scales the movement speed while flying.
-- `F` frames the selection without leaving free-flight. The orbit pivot and
-  distance follow it, so toggling back to orbit pivots around the framed
-  object with no camera jump.
+## Deep dive
 
-`SceneViewport::controls` (`ViewportCameraControls`) holds the movement speed,
-boost multiplier, look sensitivity, pitch limit, and wheel step, so hosts can
-tune them in code.
-
-The preview camera carries `ignit_ecs_bridge::EditorCamera`. The game camera
-controller skips marked cameras, so WASD and mouse look never move the scene
-viewport camera twice while an in-game editor overlay owns the pointer.
-
-## Current limitations
-
-- The floating viewport body is rectangular; the scene image is not masked to
-  the window's rounded corners. 2D and owned-submission overlays stay on the
-  surface rather than inside the offscreen scene texture.
-- Picking selects entities with a rotated/scaled ray-AABB test against their
-  shape extents, not the rendered triangles.
-- The selection gizmo is a screen-space marker, not a draggable translation
-  handle.
-- The unified editor does not yet implement file open dialogs; it opens the
-  scene and UI paths supplied in `EditorAppSettings`.
-- Free-flight selection needs a visible pointer: while the cursor is grabbed,
-  clicks do not pick a scene entity.
-
-
-## Quick settings
-
-Debug overlay settings live in the searchable quick settings menu, opened and
-closed with the physical backquote key (`` ` ``) or the controller `L1+R1`
-chord. The menu is modal: while open it owns keyboard, pointer, wheel, and
-gamepad input so gameplay and editor shortcuts do not fire through it.
-
-- Type to fuzzy-filter by label, section, or tags (for example `Sphere bounds`
-  or `Model wireframes`).
-- `Up`/`Down` (or the D-pad/left stick) selects a row; `Enter`/`A` toggles a
-  boolean or advances a choice; `Left`/`Right` changes a choice.
-- Mouse hover selects a row, clicking a row toggles it or selects the clicked
-  radio option, and the wheel scrolls the list. Clicking outside the panel does
-  not close the menu. Selection follows the visible edge with minimal scrolling
-  instead of recentering on every hover.
-- `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it. The footer
-  keeps compact keyboard and controller hint lines visible.
-- Enabling a category setting (for example model bounds or physics colliders)
-  automatically enables that overlay's master switch.
-
-The panel centres in the current window and shrinks to fit smaller windows.
-Boolean rows use the normal toggle switch; choice rows use a horizontal radio
-group. The first pass registers every debug overlay setting, grouped into
-**Debug render overlay** (master, model bounds Off/Spheres/Boxes/Both, frustum,
-lights, wireframe, grid/axes, shadow frusta, selection, skeleton bones, skin
-weights),
-**Physics 3D**, **Physics 2D**, **Audio**, and **UI debug** (master plus
-categories). The Rendering panel mirrors the same subsections and toggles.
-
-Plain keys are unchanged: `F1` toggles the editor/debug UI and `F2`–`F7` and
-`F10` toggle panels. The older modifier+F debug-overlay shortcut families and
-the culling-frustum freeze shortcut are removed.
+[Editor architecture](architecture.md) covers the crate split, viewport and
+offscreen rendering, document formats, menu and dock behaviour, scene document
+fields, camera controls, quick settings, and current limitations.
