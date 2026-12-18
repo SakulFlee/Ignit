@@ -27,7 +27,7 @@ struct ReflectionParams {
     glare_enabled: u32,
     planar_glare_enabled: u32,
     planar_count: u32,
-    _planar_pad0: u32,
+    backface_stride: u32,
     _planar_pad1: u32,
     _planar_pad2: u32,
     planar_planes: array<vec4<f32>, 4>,
@@ -54,6 +54,7 @@ struct ReflectionParams {
 @group(1) @binding(9) var planar_glare_texture: texture_2d_array<f32>;
 @group(1) @binding(10) var reflection_probe_texture: texture_2d_array<f32>;
 @group(1) @binding(11) var reflection_probe_sampler: sampler;
+@group(1) @binding(12) var<storage, read> backface_depths: array<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -335,8 +336,26 @@ fn trace_point(position: vec3<f32>) -> RaySample {
 
     let surface_depth = linearize_depth(sampled);
     out.surface_depth = surface_depth;
+    // Closed deferred geometry writes its back faces into a separate depth
+    // buffer. When one exists at this pixel, the visible surface occupies the
+    // interval from the front depth to the back-face depth, so a ray point is
+    // inside the object whenever its depth falls within that interval. This
+    // catches reflections of foreground objects on their far side without
+    // latching onto rays that pass completely behind a nearby silhouette.
+    // Single-sided geometry has no back-face sample and keeps the bounded
+    // surface-thickness shell.
+    let backface_index = u32(pixel.y) * params.backface_stride + u32(pixel.x);
+    let backface_sample = select(1.0, backface_depths[backface_index], backface_index < arrayLength(&backface_depths));
+    let backface_depth = linearize_depth(backface_sample);
+    let has_backface = backface_sample < 1.0
+        && backface_depth > surface_depth + 1.0e-4;
+    let depth_limit = select(
+        surface_depth + params.thickness,
+        backface_depth,
+        has_backface,
+    );
     out.hit = ray_depth > surface_depth + 1.0e-4
-        && ray_depth - surface_depth <= params.thickness;
+        && ray_depth <= depth_limit + 1.0e-4;
     return out;
 }
 

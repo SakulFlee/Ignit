@@ -19,6 +19,8 @@ pub enum PassKind {
     Forward,
     /// Deferred G-buffer pipeline.
     Gbuffer,
+    /// Depth-only back-face pipeline for reflection thickness.
+    BackfaceDepth,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -98,6 +100,32 @@ impl PipelineCache {
                 })
                 .clone(),
         )
+    }
+
+    /// Returns the cached depth-only back-face pipeline for `program`,
+    /// creating it if necessary.
+    pub fn backface_depth_pipeline(
+        &mut self,
+        program: &Arc<ShaderProgram>,
+        device: &Device,
+    ) -> Arc<RenderPipeline> {
+        self.programs.insert(program.id(), Arc::downgrade(program));
+        self.prune();
+
+        let key = PipelineKey {
+            program: program.id(),
+            pass: PassKind::BackfaceDepth,
+            color_formats: Vec::new(),
+            depth_format: Some(TextureFormat::Depth32Float),
+        };
+
+        self.pipelines
+            .entry(key)
+            .or_insert_with(|| {
+                crate::PIPELINES_CREATED.fetch_add(1, Ordering::Relaxed);
+                Arc::new(program.create_backface_depth_pipeline(device))
+            })
+            .clone()
     }
 
     /// Drop programs that no material references and their pipelines.
