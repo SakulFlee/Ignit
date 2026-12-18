@@ -47,41 +47,40 @@ the docs.rs build.
 
 ```mermaid
 flowchart TB
-    subgraph application [Application]
-        App["<b>App + modules</b><br/>gameplay components · resources · systems"]
+    subgraph application [Your application]
+        App["<b>Your game</b><br/>gameplay modules · components<br/>resources · systems"]
     end
 
-    Facade["<b>ignit facade</b><br/>stable re-exports · feature flags"]
-
-    subgraph foundations [Engine foundations]
-        ECS["<b>ignit_ecs</b><br/>World · entities · resources · schedules"]
-        Runtime["<b>ignit_app</b><br/>runtime · modules · realization · overlays"]
-        Renderer["<b>ignit_renderer</b><br/>wgpu · WGSL scene passes"]
+    subgraph public_api [Public facade]
+        Facade["<b>ignit</b><br/>one crate to depend on<br/>stable re-exports · Cargo feature flags"]
     end
 
-    subgraph optional [Optional and feature-gated]
-        Physics["<b>ignit_physics_2d / 3d</b><br/>Ignit's Rapier bridge"]
-        Audio["<b>ignit_audio</b><br/>Ignit's Kira/cpal bridge"]
-        Modules["<b>UI · editor · debug · importer</b><br/>optional crates and modules"]
+    subgraph engine [Ignit engine]
+        subgraph core [Core foundations]
+            ECS["<b>ignit_ecs</b><br/>World · entities · components<br/>resources · events · schedules"]
+            Runtime["<b>ignit_app</b><br/>runtime · modules · realization<br/>overlays"]
+            Renderer["<b>ignit_renderer</b><br/>scene passes · wgpu · WGSL"]
+        end
+        subgraph optional [Optional and feature-gated]
+            Physics["<b>Physics 2D / 3D</b><br/>ignit_physics_2d / 3d<br/>Rapier bridge"]
+            Audio["<b>Audio</b><br/>ignit_audio<br/>Kira / cpal bridge"]
+            Modules["<b>UI · editor · debug · importer</b><br/>optional crates and modules"]
+        end
     end
 
-    App --> Facade
-    Facade --> ECS
-    Facade --> Runtime
-    Facade --> Renderer
-    Facade -. "physics2d / physics3d feature" .-> Physics
-    Facade -. "audio feature (default)" .-> Audio
-    Facade -. "add modules" .-> Modules
-    Physics --> ECS
-    Audio --> ECS
-    Modules --> ECS
-    Runtime --> ECS
-    Renderer --> Runtime
+    application --> public_api
+    public_api --> engine
 ```
 
-The optional crates are still part of Ignit: they are the engine's bridges to
-external libraries and its opt-in functionality, exposed through the same
-facade and integrated through the same ECS data model. The rest of the book
-unpacks this picture: descriptors declare what should exist, realization turns
-that into engine and GPU resources, and modules connect the parts you choose
-to use.
+The facade is the normal dependency for an application: it re-exports the core
+and optional crates and lets Cargo feature flags control which optional
+backends are compiled. Inside the engine, every crate — core or optional —
+integrates through `ignit_ecs`: components, resources, and events are the shared
+data model. The optional crates are still Ignit crates; they are the bridges
+that keep external libraries such as Rapier and Kira, and optional facilities
+such as the UI, editor, debug overlays, and importer, behind engine data
+contracts.
+
+The rest of the book unpacks this picture: descriptors declare what should
+exist, realization turns that into engine and GPU resources, and modules connect
+the parts you choose to use.
