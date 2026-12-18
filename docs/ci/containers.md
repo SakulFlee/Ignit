@@ -12,7 +12,7 @@ docker pull registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest
 docker pull ghcr.io/sakulflee/ignit-cli:latest
 ```
 
-Images are tagged with the release version (for example `1.8.0`) and `latest`.
+Images are tagged with the release version (for example `1.9.0`) and `latest`.
 The examples below use the GitLab image; substitute the GitHub image if you
 prefer:
 

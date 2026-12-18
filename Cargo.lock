@@ -1948,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "ignit"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "android_logger",
  "cgmath",
@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "ignit-cli"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_2d"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "bytemuck",
  "cgmath",
@@ -2081,7 +2081,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_animation"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_math",
@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_app"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "android_logger",
  "bytemuck",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_audio"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "glam 0.34.3",
@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_billboard"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_app",
@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_camera"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_math",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_core"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "android_logger",
  "cgmath",
@@ -2198,14 +2198,14 @@ dependencies = [
 
 [[package]]
 name = "ignit_cull"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "wgpu",
 ]
 
 [[package]]
 name = "ignit_debug_render"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit-winit",
@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_debug_ui"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit-winit",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_ecs"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "criterion",
  "rand 0.10.5",
@@ -2264,7 +2264,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_ecs_bridge"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "hashbrown 0.17.2",
@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_editor"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_serialization",
  "serde",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_editor_app"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit-winit",
@@ -2320,14 +2320,14 @@ dependencies = [
 
 [[package]]
 name = "ignit_editor_demo"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit",
 ]
 
 [[package]]
 name = "ignit_file_manager"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "dirs",
  "log",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_ibl_brdf"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_texture",
@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_importer_gltf"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "base64 0.23.1",
  "cgmath",
@@ -2377,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_input"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "gilrs",
@@ -2388,7 +2388,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_instance"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_math",
@@ -2397,14 +2397,14 @@ dependencies = [
 
 [[package]]
 name = "ignit_light"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
 ]
 
 [[package]]
 name = "ignit_macros"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_material_shader"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_core",
  "ignit_instance",
@@ -2427,14 +2427,14 @@ dependencies = [
 
 [[package]]
 name = "ignit_math"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
 ]
 
 [[package]]
 name = "ignit_mesh"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_core",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_model"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "hashbrown 0.17.2",
@@ -2461,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_physics"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "hashbrown 0.17.2",
@@ -2469,7 +2469,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_physics_2d"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "bytemuck",
  "cgmath",
@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_physics_3d"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "hashbrown 0.17.2",
@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_procgeo"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_file_manager",
@@ -2528,14 +2528,14 @@ dependencies = [
 
 [[package]]
 name = "ignit_render_graph"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "wgpu",
 ]
 
 [[package]]
 name = "ignit_renderer"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "bytemuck",
  "cgmath",
@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_resources"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_animation",
  "ignit_camera",
@@ -2589,7 +2589,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_scene_editor"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_app",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_serialization"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ron",
  "serde",
@@ -2622,14 +2622,14 @@ dependencies = [
 
 [[package]]
 name = "ignit_shader_2d"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_shader_preprocessor",
 ]
 
 [[package]]
 name = "ignit_shader_compute"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_shader_core",
  "ignit_shader_preprocessor",
@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_shader_core"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_shader_preprocessor",
  "ignit_texture",
@@ -2648,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_shader_debug"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_material_shader",
  "ignit_shader_core",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_shader_engine"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_shader_math",
  "ignit_shader_preprocessor",
@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_shader_math"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_shader_preprocessor",
  "log",
@@ -2678,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_shader_pbr"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_material_shader",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_shader_preprocessor"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit_file_manager",
  "log",
@@ -2701,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_shadow"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_camera",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_text"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "fontdue",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_texture"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_core",
@@ -2740,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_touch_ui"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit-winit",
@@ -2754,7 +2754,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_ui"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "bitflags 2.13.2",
  "ignit_ecs",
@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_ui_editor"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_app",
@@ -2785,7 +2785,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_ui_render"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "bytemuck",
  "cgmath",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_ui_text"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "arboard",
  "cosmic-text",
@@ -2815,7 +2815,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_vertex"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "wgpu",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "ignit_world_environment"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_file_manager",
@@ -5505,7 +5505,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "template_all_in_one"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit",
  "png",
@@ -5513,21 +5513,21 @@ dependencies = [
 
 [[package]]
 name = "template_minimal_2d"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit",
 ]
 
 [[package]]
 name = "template_minimal_3d"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit",
 ]
 
 [[package]]
 name = "template_ui"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "ignit",
 ]

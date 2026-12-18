@@ -41,7 +41,7 @@ test runners where you do not want the backend compiled at all, use
 
 ```toml
 [dependencies]
-ignit = { version = "1.8", default-features = false, features = [
+ignit = { version = "1.9", default-features = false, features = [
     "gamepad_input",
     "gamepad_input_poll",
     "auto_request_redraw",

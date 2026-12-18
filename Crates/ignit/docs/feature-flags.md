@@ -18,7 +18,7 @@ Enable a backend explicitly:
 
 ```toml
 [dependencies]
-ignit = { version = "1.8", features = ["physics3d"] }
+ignit = { version = "1.9", features = ["physics3d"] }
 # or "physics2d", or both
 ```
 
