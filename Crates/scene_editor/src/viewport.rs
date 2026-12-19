@@ -528,7 +528,7 @@ impl SceneViewport {
                 .position(|entry| entry.id == id && entry.path == model.path)
             {
                 let mut entry = previous.remove(position);
-                for part in &mut entry.parts {
+                for part in &entry.parts {
                     apply_asset_transform(world, part, &placement);
                 }
                 entry.transform = model.transform.clone();
@@ -584,7 +584,7 @@ impl SceneViewport {
                     local_min,
                     local_max,
                 };
-                apply_asset_transform(world, &mut part, &placement);
+                apply_asset_transform(world, &part, &placement);
                 parts.push(part);
             }
             next.push(PreviewAssetModel {
