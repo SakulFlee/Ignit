@@ -99,6 +99,8 @@ pub fn build(package_name: Option<&str>, release: bool, features: &CargoFeatures
     let mut cargo_ndk_args = vec![
         "-o".to_string(),
         jni_libs_str.clone(),
+        "--platform".to_string(),
+        android_config.min_sdk().to_string(),
         "build".to_string(),
         "--lib".to_string(),
         "--package".to_string(),
