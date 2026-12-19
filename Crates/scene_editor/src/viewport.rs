@@ -4,6 +4,8 @@
 //! type. It owns the preview entities for the active scene document and keeps
 //! an editor camera independent from the scene's own authoring camera.
 
+use std::collections::HashSet;
+
 use cgmath::{InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
@@ -158,6 +160,9 @@ struct PreviewModel {
     descriptor: ignit_procgeo::scene::EntityDescriptor,
     material: Option<ignit_procgeo::scene::SceneMaterial>,
     entity: Entity,
+    /// True when the viewport spawned the entity itself, false when it adopted
+    /// an existing scene entity from the host world.
+    owned: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -336,6 +341,7 @@ impl SceneViewport {
 
         let built = scene.build();
         let mut previous = std::mem::take(&mut self.preview.models);
+        let mut claimed: HashSet<Entity> = previous.iter().map(|model| model.entity).collect();
         let mut next = Vec::with_capacity(scene.entities.len());
         for (entity, (mesh, material, transform)) in scene.entities.iter().zip(built) {
             let material_spec = scene.materials.get(&entity.material).cloned();
@@ -348,18 +354,48 @@ impl SceneViewport {
                 // move its instance. This avoids entity churn while dragging a
                 // position field and keeps picking/selection stable.
                 let mut model = previous.remove(index);
-                let mut instances = ModelInstances::new();
-                instances.add_instance(transform);
-                let _ = world.attach_component(&model.entity, instances);
-                let _ = world.attach_component(&model.entity, ModelDirty(true));
+                update_preview_instance(world, model.entity, transform);
                 model.descriptor = entity.clone();
                 next.push(model);
                 continue;
             }
             if let Some(index) = previous.iter().position(|model| model.id == entity.id) {
-                world.despawn_entity(&previous.remove(index).entity);
+                let old = previous.remove(index);
+                claimed.remove(&old.entity);
+                world.despawn_entity(&old.entity);
+            }
+            let mesh = std::sync::Arc::new(mesh);
+            // In an in-game editor overlay, the host game usually already
+            // spawned the same scene. Adopt that entity instead of spawning a
+            // duplicate preview, so moves and edits stay visible in-game.
+            let adopted = find_existing_model(world, &mesh, &material, &transform, &claimed);
+            if let Some(world_entity) = adopted {
+                claimed.insert(world_entity);
+                let label = entity
+                    .label
+                    .clone()
+                    .or_else(|| entity.id.clone())
+                    .unwrap_or_else(|| "scene entity".to_string());
+                let _ = world.attach_component(
+                    &world_entity,
+                    ModelDescriptor {
+                        label,
+                        mesh: std::sync::Arc::clone(&mesh),
+                        materials: vec![material],
+                    },
+                );
+                update_preview_instance(world, world_entity, transform);
+                next.push(PreviewModel {
+                    id: entity.id.clone(),
+                    descriptor: entity.clone(),
+                    material: material_spec,
+                    entity: world_entity,
+                    owned: false,
+                });
+                continue;
             }
             let world_entity = world.spawn_entity();
+            claimed.insert(world_entity);
             let label = entity
                 .label
                 .clone()
@@ -369,19 +405,17 @@ impl SceneViewport {
                 &world_entity,
                 ModelDescriptor {
                     label,
-                    mesh: std::sync::Arc::new(mesh),
+                    mesh,
                     materials: vec![material],
                 },
             );
-            let mut instances = ModelInstances::new();
-            instances.add_instance(transform);
-            let _ = world.attach_component(&world_entity, instances);
-            let _ = world.attach_component(&world_entity, ModelDirty(true));
+            update_preview_instance(world, world_entity, transform);
             next.push(PreviewModel {
                 id: entity.id.clone(),
                 descriptor: entity.clone(),
                 material: material_spec,
                 entity: world_entity,
+                owned: true,
             });
         }
         for model in previous {
@@ -609,7 +643,9 @@ impl SceneViewport {
 
     fn despawn_models(&mut self, world: &mut World) {
         for model in self.preview.models.drain(..) {
-            world.despawn_entity(&model.entity);
+            if model.owned {
+                world.despawn_entity(&model.entity);
+            }
         }
     }
 
@@ -828,6 +864,62 @@ impl SceneViewport {
         handle.set_layout(world, target);
         set_marker_visible(world, &handle, true);
     }
+}
+
+fn update_preview_instance(world: &mut World, entity: Entity, transform: ignit_math::Transform) {
+    let mut instances = ModelInstances::new();
+    instances.add_instance(transform);
+    let _ = world.attach_component(&entity, instances);
+    let _ = world.attach_component(&entity, ModelDirty(true));
+}
+
+fn find_existing_model(
+    world: &World,
+    mesh: &std::sync::Arc<ignit_mesh::MeshDescriptor>,
+    material: &std::sync::Arc<ignit_material_shader::MaterialShaderDescriptor>,
+    transform: &ignit_math::Transform,
+    claimed: &HashSet<Entity>,
+) -> Option<Entity> {
+    let descriptors = world.get_component_store::<ModelDescriptor>()?;
+    let instances = world.get_component_store::<ModelInstances>()?;
+    for entity in world.entities() {
+        if claimed.contains(&entity) {
+            continue;
+        }
+        let Some(descriptor) = descriptors.get_component(entity.index) else {
+            continue;
+        };
+        if descriptor.mesh.as_ref() != mesh.as_ref() {
+            continue;
+        }
+        if descriptor.materials.len() != 1 || descriptor.materials[0].as_ref() != material.as_ref()
+        {
+            continue;
+        }
+        let Some(instances) = instances.get_component(entity.index) else {
+            continue;
+        };
+        if instances
+            .0
+            .values()
+            .any(|instance| transforms_match(instance, transform))
+        {
+            return Some(entity);
+        }
+    }
+    None
+}
+
+fn transforms_match(a: &ignit_math::Transform, b: &ignit_math::Transform) -> bool {
+    let a = a.to_matrix();
+    let b = b.to_matrix();
+    let close = |x: cgmath::Vector4<f32>, y: cgmath::Vector4<f32>| {
+        (x.x - y.x).abs() < 1.0e-4
+            && (x.y - y.y).abs() < 1.0e-4
+            && (x.z - y.z).abs() < 1.0e-4
+            && (x.w - y.w).abs() < 1.0e-4
+    };
+    close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z) && close(a.w, b.w)
 }
 
 fn select_at(world: &mut World, viewport: &UiRect, point: UiPoint) -> ViewportPick {
@@ -1442,6 +1534,72 @@ mod tests {
                 .unwrap()
                 .dense,
             lights.as_slice()
+        );
+    }
+
+    #[test]
+    fn sync_adopts_existing_scene_entities_instead_of_cloning_them() {
+        let mut world = World::new();
+        let scene = test_scene("a");
+        let built = scene.build();
+        let (mesh, material, transform) = built.into_iter().next().expect("built entity");
+        let existing = world.spawn_entity();
+        world
+            .attach_component(
+                &existing,
+                ModelDescriptor {
+                    label: "a".into(),
+                    mesh: std::sync::Arc::new(mesh),
+                    materials: vec![material],
+                },
+            )
+            .unwrap();
+        let mut instances = ModelInstances::new();
+        instances.add_instance(transform);
+        world.attach_component(&existing, instances).unwrap();
+        let mut viewport = SceneViewport::default();
+
+        viewport.sync(&mut world, &scene, 1);
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense
+                .len(),
+            1,
+            "the existing game entity is adopted instead of duplicated"
+        );
+        assert_eq!(viewport.preview.models[0].entity, existing);
+        assert!(!viewport.preview.models[0].owned);
+
+        let mut moved = scene.clone();
+        moved.entities[0].transform.position[0] = 5.0;
+        viewport.sync(&mut world, &moved, 2);
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense
+                .len(),
+            1
+        );
+        let x = world
+            .get_component_store::<ModelInstances>()
+            .unwrap()
+            .get_component(existing.index)
+            .and_then(|instances| instances.0.values().next())
+            .map(|transform| transform.position.x)
+            .expect("instance");
+        assert!((x - 5.0).abs() < 1.0e-5);
+
+        viewport.hide_content(&mut world);
+        assert!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .get_component(existing.index)
+                .is_some(),
+            "adopted entities stay in the game world when the editor hides"
         );
     }
 
