@@ -1666,6 +1666,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             state.scene_view.hide_content(world);
             hide_marker(world);
             if revision != state.ui_revision
+                && state.ui_drag.is_none()
                 && let Some(document) = active_ui(world)
             {
                 sync_ui_preview(world, state, &document, revision);
@@ -1888,9 +1889,14 @@ fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInpu
     if let Some(drag) = state.ui_drag.clone()
         && input.primary_down
     {
-        let updates = drag.updates(input.pointer, zoom);
-        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-            for (property, value) in updates {
+        let (id, updates) = match &drag {
+            CanvasDrag::Move { id, .. } | CanvasDrag::Resize { id, .. } => {
+                (id.clone(), drag.updates(input.pointer, zoom))
+            }
+        };
+        for (property, value) in updates {
+            canvas::apply_preview_layout_property(world, &id, property, &value);
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
                 let _ = shell.set_property_live(property, value);
             }
         }
