@@ -570,9 +570,12 @@ fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize)
             .map(|leaf| leaf.path.clone());
         let added = match anchor {
             Some(path) => layout.add_tab(&path, window.clone()).is_ok(),
-            None => layout
-                .dock_into_viewport(window.clone(), UiDockSide::Bottom)
-                .is_ok(),
+            None => {
+                layout
+                    .dock_into_viewport(window.clone(), UiDockSide::Bottom)
+                    .is_ok()
+                    || layout.dock_root(window.clone(), UiDockSide::Right).is_ok()
+            }
         };
         if !added {
             return;
@@ -814,6 +817,7 @@ fn editor_menus() -> Vec<UiMenu> {
             items: vec![
                 UiMenuItem::action("Viewport", "view.viewport"),
                 UiMenuItem::action("Float Viewport", "view.viewport_float"),
+                UiMenuItem::action("Reset Layout", "view.reset_layout"),
                 UiMenuItem::action("Outliner", "view.outliner"),
                 UiMenuItem::action("Inspector", "view.inspector"),
                 UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
@@ -1311,6 +1315,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         }
         "view.viewport" => toggle_viewport(world, state),
         "view.viewport_float" => toggle_floating_viewport(world, state),
+        "view.reset_layout" => reset_layout(world, state),
         "view.outliner" => focus_dock_window(world, OUTLINER),
         "view.inspector" => focus_dock_window(world, INSPECTOR),
         "view.fly" => {
@@ -1363,6 +1368,19 @@ fn toggle_floating_viewport(world: &mut World, state: &mut EditorAppState) {
     } else {
         "Docked Viewport".to_string()
     };
+}
+
+fn reset_layout(world: &mut World, state: &mut EditorAppState) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    dock.set_layout(default_layout());
+    drop(dock);
+    close_orphaned_windows(world, state.debug_docked);
+    if state.debug_docked {
+        sync_docked_panel_flags(world);
+    }
+    state.status = "Reset layout".to_string();
 }
 
 fn focus_dock_window(world: &mut World, window: &str) {
@@ -2666,6 +2684,69 @@ mod tests {
         ));
         assert!(view.items.iter().any(|item| item.label == "Float Viewport"
             && item.action.as_deref() == Some("view.viewport_float")));
+    }
+
+    #[test]
+    fn debug_panels_open_while_the_viewport_is_floating() {
+        use ignit_debug_ui::state::{DebugUiState, PanelId};
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.floating_viewport = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut state = EditorAppState::default();
+
+        toggle_floating_viewport(&mut world, &mut state);
+        assert!(
+            world
+                .get_resource::<UiDockState>()
+                .unwrap()
+                .viewport_floating()
+        );
+
+        show_debug_panel(&mut world, &mut state, 0);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(
+            dock.layout
+                .contains(&UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0])),
+            "a floating viewport must not block opening debug panels"
+        );
+        drop(dock);
+        let debug = world.get_resource::<DebugUiState>().unwrap();
+        assert!(debug.next_panels[PanelId::Performance.index()]);
+    }
+
+    #[test]
+    fn resetting_the_layout_restores_the_default_workspace() {
+        use ignit_debug_ui::state::DebugUiState;
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.floating_viewport = true;
+        dock.layout = UiDockLayout::new(UiDockNode::empty());
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut state = EditorAppState::default();
+
+        handle_menu_action(&mut world, &mut state, "view.reset_layout");
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(dock.layout.has_viewport());
+        assert!(dock.layout.contains(&UiId::from(OUTLINER)));
+        assert!(dock.layout.contains(&UiId::from(INSPECTOR)));
+        assert_eq!(dock.layout.viewport_mode, ignit_ui::UiViewportMode::Docked);
     }
 
     #[test]
