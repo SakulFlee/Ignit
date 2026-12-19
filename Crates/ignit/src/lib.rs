@@ -25,7 +25,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! ignit = "1.8"
+//! ignit = "1.9"
 //! ```
 //!
 //! Physics is opt-in: enable `physics2d`, `physics3d`, or both. Audio is

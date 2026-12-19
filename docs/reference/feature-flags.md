@@ -18,7 +18,7 @@ Enable a physics backend explicitly:
 
 ```toml
 [dependencies]
-ignit = { version = "1.8", features = ["physics3d"] }
+ignit = { version = "1.9", features = ["physics3d"] }
 # or "physics2d", or both
 ```
 
@@ -31,7 +31,7 @@ server build without a device:
 
 ```toml
 [dependencies]
-ignit = { version = "1.8", default-features = false, features = [
+ignit = { version = "1.9", default-features = false, features = [
     "gamepad_input",
     "gamepad_input_poll",
     "auto_request_redraw",

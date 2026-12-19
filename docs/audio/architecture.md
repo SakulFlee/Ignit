@@ -6,7 +6,7 @@ decoding, mixing, spatialization, and the output device.
 
 ```toml
 [dependencies]
-ignit = "1.8"
+ignit = "1.9"
 ```
 
 The facade's `audio` feature is enabled by default. Disable default features to
@@ -14,7 +14,7 @@ build without a device:
 
 ```toml
 [dependencies]
-ignit = { version = "1.8", default-features = false, features = [
+ignit = { version = "1.9", default-features = false, features = [
     "gamepad_input",
     "gamepad_input_poll",
     "auto_request_redraw",

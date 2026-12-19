@@ -76,14 +76,14 @@ Rust application:
 
 ```toml
 [dependencies]
-ignit = "1.8"
+ignit = "1.9"
 ```
 
 Physics is off by default; enable the backends you need:
 
 ```toml
 [dependencies]
-ignit = { version = "1.8", features = ["physics3d"] }
+ignit = { version = "1.9", features = ["physics3d"] }
 ```
 
 Audio is enabled by default. See [Feature flags](../reference/feature-flags.md)

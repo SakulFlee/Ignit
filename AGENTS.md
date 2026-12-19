@@ -69,7 +69,7 @@ It renders PBR scenes (glTF import, image-based lighting, shadows) with **WGPU**
 - **Mirrors:** [GitHub](https://github.com/SakulFlee/Ignit) is the legacy mirror. The former [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) mirror is discontinued. Do not open pull requests on the mirrors; port any existing proposal to a GitLab merge request first.
 - **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); the `forgejo` remote is retained for read-only history. SSH is the supported push path.
 - **Scope:** 53 engine crates in `Crates/` plus 5 example apps in `Examples/` — 58 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
-- **Release state:** `v1.7.0` is the newest tag; the workspace version is `1.8.0` for the pending v1.8 release. `docs/editor/` and `docs/ui/` describe the v1.8 editor work.
+- **Release state:** `v1.8.0` is the newest tag; the workspace version is `1.9.0` for the pending v1.9 release. `docs/editor/` and `docs/ui/` describe the v1.8 editor work, and the mdbook user guide tracks `main`.
 - **Branching:** `main` is protected (Maintainers push/merge). Every change goes through a merge request.
 - New projects and platform builds go through the `ignit` CLI (`Crates/cli`); it is a primary user-facing part of the project.
 - Edition: 2024. Workspace resolver: v2. Pinned toolchain: Rust 1.100.1; MSRV 1.95.
@@ -87,7 +87,7 @@ The engine was rewritten several times; this explains some naming:
 | Orbital (Rust/WGPU/WGSL) | Rust + WGPU/WGSL | Previous Rust iteration, renamed to Ignit |
 | **Ignit (Rust/WGPU/WGSL)** | **Current** | Cross-platform shaders via WGPU/WGSL |
 
-History is effectively single-author: 5,748 commits, newest release `v1.7.0`.
+History is effectively single-author: 5,748 commits, newest release `v1.8.0`.
 
 ### Third-party fork repositories
 
@@ -675,7 +675,7 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 
 ### Migration gaps
 
-- The GitLab pipeline is new. Run a full web or API dry-run release (`RELEASE_VERSION=v1.8.0-rc1`) before cutting the next tag; it exercises every platform job without creating a release or publishing crates.
+- The GitLab pipeline is new. Run a full web or API dry-run release (`RELEASE_VERSION=v1.9.0-rc1`) before cutting the next tag; it exercises every platform job without creating a release or publishing crates.
 - Forgejo URLs remain only in historical notes; the repository metadata, README, crate READMEs, GitHub pull-request template, and CLI engine-source menu all point at GitLab.
 - Windows ARM64 is new and cross-compiled with `cargo-xwin`; verify the produced executables on Windows ARM64 hardware. Windows x86_64 is cross-compiled with mingw (`x86_64-pc-windows-gnu`), matching the historical GNU artifacts.
 - Release target caches are large (several GB per target). Watch the project cache storage and eviction; a lockfile change starts a fresh set.
@@ -688,4 +688,4 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 - `core.1479326` is a tracked 0-byte file (see gotchas).
 - 48 of 52 registered worktrees are stale/prunable (`git worktree prune` cleans the metadata; confirm before running).
 - 169 local branches, 157 merged; 12 unmerged, including `fix/693-parallel-system-execution` and `feat/procgeo-model-resolution`. GitLab has 173 branches, partly a different historical set. `main` and all 21 tags agree between hosts.
-- `docs/editor/` and `docs/ui/` describe the v1.8 editor work that ships in this release.
+- `docs/editor/` and `docs/ui/` describe the v1.8 editor work that shipped in that release.

@@ -10,16 +10,16 @@ repository.workspace = true
 
 [dependencies]
 cgmath = { workspace = true }
-ignit_ecs = { path = "../ecs", version = "1.8.0" }
+ignit_ecs = { path = "../ecs", version = "1.9.0" }
 thiserror = { workspace = true }
 
 glam = { workspace = true, optional = true }
 hrtf = { workspace = true, optional = true }
 hashbrown = { workspace = true, optional = true }
-ignit_app = { path = "../app", version = "1.8.0", optional = true }
-ignit_debug_render = { path = "../debug_render", version = "1.8.0", optional = true }
-ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.8.0", optional = true }
-ignit_file_manager = { path = "../file_manager", version = "1.8.0", optional = true }
+ignit_app = { path = "../app", version = "1.9.0", optional = true }
+ignit_debug_render = { path = "../debug_render", version = "1.9.0", optional = true }
+ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0", optional = true }
+ignit_file_manager = { path = "../file_manager", version = "1.9.0", optional = true }
 kira = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }

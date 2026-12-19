@@ -26,29 +26,29 @@ default = []
 
 [dependencies]
 bytemuck = { workspace = true }
-ignit_core = { path = "../core", version = "1.8.0" }
-ignit_2d = { path = "../2d", version = "1.8.0" }
-ignit_animation = { path = "../animation", version = "1.8.0" }
-ignit_camera = { path = "../camera", version = "1.8.0" }
-ignit_cull = { path = "../cull", version = "1.8.0" }
-ignit_ecs = { path = "../ecs", version = "1.8.0" }
-ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.8.0" }
-ignit_file_manager = { path = "../file_manager", version = "1.8.0" }
-ignit_ibl_brdf = { path = "../ibl_brdf", version = "1.8.0" }
-ignit_input = { path = "../input", version = "1.8.0" }
-ignit_instance = { path = "../instance", version = "1.8.0" }
-ignit_light = { path = "../light", version = "1.8.0" }
-ignit_material_shader = { path = "../material_shader", version = "1.8.0" }
-ignit_model = { path = "../model", version = "1.8.0" }
-ignit_renderer = { path = "../renderer", version = "1.8.0" }
-ignit_shader_core = { path = "../shader_core", version = "1.8.0" }
-ignit_shader_engine = { path = "../shader_engine", version = "1.8.0" }
-ignit_shader_math = { path = "../shader_math", version = "1.8.0" }
-ignit_shader_preprocessor = { path = "../shader_preprocessor", version = "1.8.0" }
-ignit_shader_pbr = { path = "../shader_pbr", version = "1.8.0" }
-ignit_shadow = { path = "../shadow", version = "1.8.0" }
-ignit_texture = { path = "../texture", version = "1.8.0" }
-ignit_world_environment = { path = "../world_environment", version = "1.8.0" }
+ignit_core = { path = "../core", version = "1.9.0" }
+ignit_2d = { path = "../2d", version = "1.9.0" }
+ignit_animation = { path = "../animation", version = "1.9.0" }
+ignit_camera = { path = "../camera", version = "1.9.0" }
+ignit_cull = { path = "../cull", version = "1.9.0" }
+ignit_ecs = { path = "../ecs", version = "1.9.0" }
+ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0" }
+ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
+ignit_ibl_brdf = { path = "../ibl_brdf", version = "1.9.0" }
+ignit_input = { path = "../input", version = "1.9.0" }
+ignit_instance = { path = "../instance", version = "1.9.0" }
+ignit_light = { path = "../light", version = "1.9.0" }
+ignit_material_shader = { path = "../material_shader", version = "1.9.0" }
+ignit_model = { path = "../model", version = "1.9.0" }
+ignit_renderer = { path = "../renderer", version = "1.9.0" }
+ignit_shader_core = { path = "../shader_core", version = "1.9.0" }
+ignit_shader_engine = { path = "../shader_engine", version = "1.9.0" }
+ignit_shader_math = { path = "../shader_math", version = "1.9.0" }
+ignit_shader_preprocessor = { path = "../shader_preprocessor", version = "1.9.0" }
+ignit_shader_pbr = { path = "../shader_pbr", version = "1.9.0" }
+ignit_shadow = { path = "../shadow", version = "1.9.0" }
+ignit_texture = { path = "../texture", version = "1.9.0" }
+ignit_world_environment = { path = "../world_environment", version = "1.9.0" }
 cgmath = { workspace = true }
 libc = "0.2"
 libloading = "0.9"
@@ -69,8 +69,8 @@ winit = { workspace = true, features = ["android-native-activity"] }
 objc2-game-controller = { workspace = true }
 
 [dev-dependencies]
-ignit_math = { path = "../math", version = "1.8.0" }
-ignit_mesh = { path = "../mesh", version = "1.8.0" }
+ignit_math = { path = "../math", version = "1.9.0" }
+ignit_mesh = { path = "../mesh", version = "1.9.0" }
 wgpu = { workspace = true, features = ["noop"] }
 
 [package.metadata.docs.rs]

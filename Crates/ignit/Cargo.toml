@@ -40,14 +40,14 @@ physics3d = ["dep:ignit_physics_3d"]
 
 
 [dependencies]
-ignit_core = { path = "../core", version = "1.8.0" }
-ignit_file_manager = { path = "../file_manager", version = "1.8.0" }
-ignit_macros = { path = "../macros", version = "1.8.0" }
-ignit_input = { path = "../input", version = "1.8.0" }
-ignit_shader_preprocessor = { path = "../shader_preprocessor", version = "1.8.0" }
-ignit_shader_compute = { path = "../shader_compute", version = "1.8.0" }
-ignit_resources = { path = "../resources", version = "1.8.0" }
-ignit_importer_gltf = { path = "../importer_gltf", version = "1.8.0" }
+ignit_core = { path = "../core", version = "1.9.0" }
+ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
+ignit_macros = { path = "../macros", version = "1.9.0" }
+ignit_input = { path = "../input", version = "1.9.0" }
+ignit_shader_preprocessor = { path = "../shader_preprocessor", version = "1.9.0" }
+ignit_shader_compute = { path = "../shader_compute", version = "1.9.0" }
+ignit_resources = { path = "../resources", version = "1.9.0" }
+ignit_importer_gltf = { path = "../importer_gltf", version = "1.9.0" }
 wgpu = { workspace = true }
 cgmath = { workspace = true }
 gltf = { workspace = true }
@@ -60,34 +60,34 @@ ulid = { workspace = true }
 winit = { workspace = true }
 rayon = { workspace = true }
 
-ignit_renderer = { path = "../renderer", version = "1.8.0" }
-ignit_animation = { path = "../animation", version = "1.8.0" }
-ignit_app = { path = "../app", version = "1.8.0" }
-ignit_audio = { path = "../audio", version = "1.8.0", default-features = false }
-ignit_billboard = { path = "../billboard", version = "1.8.0" }
-ignit_ecs = { path = "../ecs", version = "1.8.0" }
-ignit_camera = { path = "../camera", version = "1.8.0" }
-ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.8.0" }
-ignit_editor = { path = "../editor", version = "1.8.0" }
-ignit_editor_app = { path = "../editor_app", version = "1.8.0" }
-ignit_procgeo = { path = "../procgeo", version = "1.8.0" }
-ignit_scene_editor = { path = "../scene_editor", version = "1.8.0" }
-ignit_serialization = { path = "../serialization", version = "1.8.0" }
-ignit_debug_render = { path = "../debug_render", version = "1.8.0" }
-ignit_debug_ui = { path = "../debug_ui", version = "1.8.0" }
-ignit_touch_ui = { path = "../touch_ui", version = "1.8.0" }
-ignit_2d = { path = "../2d", version = "1.8.0" }
-ignit_text = { path = "../text", version = "1.8.0" }
-ignit_ui = { path = "../ui", version = "1.8.0" }
-ignit_ui_editor = { path = "../ui_editor", version = "1.8.0" }
-ignit_ui_text = { path = "../ui_text", version = "1.8.0" }
-ignit_ui_render = { path = "../ui_render", version = "1.8.0" }
+ignit_renderer = { path = "../renderer", version = "1.9.0" }
+ignit_animation = { path = "../animation", version = "1.9.0" }
+ignit_app = { path = "../app", version = "1.9.0" }
+ignit_audio = { path = "../audio", version = "1.9.0", default-features = false }
+ignit_billboard = { path = "../billboard", version = "1.9.0" }
+ignit_ecs = { path = "../ecs", version = "1.9.0" }
+ignit_camera = { path = "../camera", version = "1.9.0" }
+ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0" }
+ignit_editor = { path = "../editor", version = "1.9.0" }
+ignit_editor_app = { path = "../editor_app", version = "1.9.0" }
+ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
+ignit_scene_editor = { path = "../scene_editor", version = "1.9.0" }
+ignit_serialization = { path = "../serialization", version = "1.9.0" }
+ignit_debug_render = { path = "../debug_render", version = "1.9.0" }
+ignit_debug_ui = { path = "../debug_ui", version = "1.9.0" }
+ignit_touch_ui = { path = "../touch_ui", version = "1.9.0" }
+ignit_2d = { path = "../2d", version = "1.9.0" }
+ignit_text = { path = "../text", version = "1.9.0" }
+ignit_ui = { path = "../ui", version = "1.9.0" }
+ignit_ui_editor = { path = "../ui_editor", version = "1.9.0" }
+ignit_ui_text = { path = "../ui_text", version = "1.9.0" }
+ignit_ui_render = { path = "../ui_render", version = "1.9.0" }
 
 # Physics: the common foundation is always available, the Rapier backends are
 # opt-in so a 2D-only or 3D-only game does not build the other dimension.
-ignit_physics = { path = "../physics", version = "1.8.0" }
-ignit_physics_2d = { path = "../physics_2d", version = "1.8.0", optional = true }
-ignit_physics_3d = { path = "../physics_3d", version = "1.8.0", optional = true }
+ignit_physics = { path = "../physics", version = "1.9.0" }
+ignit_physics_2d = { path = "../physics_2d", version = "1.9.0", optional = true }
+ignit_physics_3d = { path = "../physics_3d", version = "1.9.0", optional = true }
 
 gilrs = { workspace = true, optional = true }
 
