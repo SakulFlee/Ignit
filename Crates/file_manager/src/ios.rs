@@ -62,6 +62,7 @@ pub struct IosAssetSource {
 }
 
 impl IosAssetSource {
+    /// Creates an asset source rooted at the main app bundle's resources.
     pub fn new() -> Self {
         Self {
             inner: DirStorage::new(bundle_resource_path()),
@@ -103,6 +104,8 @@ pub struct IosStorage {
 }
 
 impl IosStorage {
+    /// Creates storage rooted at the app's Documents directory, with the
+    /// Caches directory used for cache entries.
     pub fn new() -> Self {
         let docs = documents_path();
         let cache = caches_path();
