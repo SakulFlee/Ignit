@@ -18,6 +18,7 @@ pub struct AndroidAssetSource {
 }
 
 impl AndroidAssetSource {
+    /// Creates an asset source backed by the Android `AssetManager`.
     pub fn new(asset_manager: AssetManager) -> Self {
         Self { asset_manager }
     }
@@ -90,6 +91,7 @@ pub struct AndroidStorage {
 }
 
 impl AndroidStorage {
+    /// Creates storage rooted at the app's private data directory.
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             // Cached files live in a `cache/` subdirectory of the app's
