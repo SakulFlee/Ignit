@@ -578,7 +578,7 @@ impl SceneViewport {
                     Vector3::new(-0.05, -0.05, -0.05),
                     Vector3::new(0.05, 0.05, 0.05),
                 ));
-                let mut part = PreviewAssetPart {
+                let part = PreviewAssetPart {
                     entity,
                     local_transforms,
                     local_min,
