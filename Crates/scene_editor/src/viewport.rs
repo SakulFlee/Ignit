@@ -705,7 +705,7 @@ impl SceneViewport {
         }
         drag.moved = true;
         let mode = drag.mode;
-        let moved = match mode {
+        match mode {
             SceneDragMode::Move => {
                 let Some((origin, direction)) = viewport_ray(world, viewport, input.pointer) else {
                     return false;
@@ -736,8 +736,7 @@ impl SceneViewport {
                 );
                 apply_scene_drag_scale(world, drag, scale)
             }
-        };
-        moved
+        }
     }
 
     /// Handles zoom, orbit, free-flight, and picking for the viewport.
