@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
+use ignit_debug_render::{DebugRenderSettings, DebugToggleState};
 use ignit_ecs::{Entity, IntoSystem, System, World};
 use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
@@ -239,6 +240,7 @@ impl Module for DebugUiModule {
             last_refresh: Instant::now() - REFRESH,
             last_graph_refresh: Instant::now() - GRAPH_REFRESH,
             last_visible: None,
+            saved_debug_settings: None,
         })]
     }
 }
@@ -248,6 +250,38 @@ struct DebugUiSystem {
     last_refresh: Instant,
     last_graph_refresh: Instant,
     last_visible: Option<bool>,
+    /// Debug-render settings that were active before the overlay opened.
+    saved_debug_settings: Option<DebugRenderSettings>,
+}
+
+/// Keeps debug-render visualization changes scoped to the open debug UI.
+///
+/// Toggles such as wireframes are intended for inspection while the overlay or
+/// editor is open. Remember the game's previous settings when the UI becomes
+/// visible and restore them when it hides, so returning to gameplay does not
+/// leave debug rendering active.
+fn sync_debug_render_visibility(
+    world: &mut World,
+    visible: bool,
+    last_visible: &mut Option<bool>,
+    saved_debug_settings: &mut Option<DebugRenderSettings>,
+) -> bool {
+    if *last_visible == Some(visible) {
+        return false;
+    }
+    *last_visible = Some(visible);
+    if visible {
+        if saved_debug_settings.is_none() {
+            *saved_debug_settings = world
+                .get_resource::<DebugToggleState>()
+                .map(|state| state.settings);
+        }
+    } else if let Some(saved) = saved_debug_settings.take()
+        && let Some(mut toggle) = world.get_resource_mut::<DebugToggleState>()
+    {
+        toggle.settings = saved;
+    }
+    true
 }
 
 fn is_mobile() -> bool {
@@ -278,12 +312,17 @@ impl UiSystem for DebugUiSystem {
             .get_resource::<DebugUiState>()
             .map(|state| (state.next_visible, state.root_managed))
             .unwrap_or((false, false));
+        let visible_changed = sync_debug_render_visibility(
+            world,
+            visible,
+            &mut self.last_visible,
+            &mut self.saved_debug_settings,
+        );
         if !root_managed {
             // Without a host, this module owns the overlay root. The editor
             // adopts the panels into its dock and hides the root itself, but
             // still needs the panel refreshes below.
-            if self.last_visible != Some(visible) {
-                self.last_visible = Some(visible);
+            if visible_changed {
                 set_visible(world, self.state.root, visible);
                 set_visible(world, self.state.mobile, !visible && is_mobile());
                 debug!("debug UI {}", if visible { "shown" } else { "hidden" });
@@ -295,7 +334,12 @@ impl UiSystem for DebugUiSystem {
                 if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
                     state.toggle_next_visibility();
                 }
-                self.last_visible = Some(true);
+                sync_debug_render_visibility(
+                    world,
+                    true,
+                    &mut self.last_visible,
+                    &mut self.saved_debug_settings,
+                );
                 set_visible(world, self.state.root, true);
                 set_visible(world, self.state.mobile, false);
                 debug!("debug UI shown");
@@ -3374,6 +3418,53 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_debug_ui_restores_game_debug_settings() {
+        let mut world = World::new();
+        let mut settings = DebugRenderSettings::default();
+        settings.enabled = true;
+        settings.wireframe = true;
+        world.insert_resource(DebugToggleState {
+            key: None,
+            modifiers: Default::default(),
+            was_pressed: false,
+            settings,
+        });
+        let mut last_visible = Some(false);
+        let mut saved = None;
+
+        assert!(sync_debug_render_visibility(
+            &mut world,
+            true,
+            &mut last_visible,
+            &mut saved,
+        ));
+        {
+            let mut toggle = world.get_resource_mut::<DebugToggleState>().unwrap();
+            toggle.settings.wireframe = false;
+            toggle.settings.grid_axes = true;
+            toggle.settings.enabled = false;
+        }
+        assert!(sync_debug_render_visibility(
+            &mut world,
+            false,
+            &mut last_visible,
+            &mut saved,
+        ));
+
+        let restored = world.get_resource::<DebugToggleState>().unwrap().settings;
+        assert!(restored.enabled);
+        assert!(restored.wireframe);
+        assert!(!restored.grid_axes);
+        assert!(saved.is_none());
+        assert!(!sync_debug_render_visibility(
+            &mut world,
+            false,
+            &mut last_visible,
+            &mut saved,
+        ));
+    }
+
+    #[test]
     fn mobile_toggle_root_is_built_hidden() {
         let mut world = World::new();
         let _ = build_document(&mut world).expect("document");
@@ -3422,6 +3513,7 @@ mod tests {
             last_refresh: Instant::now() - REFRESH,
             last_graph_refresh: Instant::now() - GRAPH_REFRESH,
             last_visible: Some(false),
+            saved_debug_settings: None,
         };
         system.run(&mut world);
 
