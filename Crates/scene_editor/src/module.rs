@@ -210,6 +210,14 @@ impl Module for SceneEditorModule {
     fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
         vec![Box::new(SceneEditorSystem)]
     }
+
+    fn register_overlays(
+        &self,
+        ecs: &mut World,
+        layer_renderers: &mut Vec<Box<dyn ignit_app::LayerRenderer>>,
+    ) {
+        crate::gizmo::register_scene_gizmo_overlay(ecs, layer_renderers);
+    }
 }
 
 struct SceneEditorSystem;

@@ -5,6 +5,7 @@ use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
 use ignit_math::Transform;
 use ignit_model::ModelDescriptor;
 use ignit_procgeo::scene::TransformDef;
+use ignit_shader_pbr::{PbrMaterialSnapshot, inspect_pbr_material};
 
 /// One imported mesh part in a model asset.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +25,7 @@ pub struct ModelPreviewPart {
 }
 
 /// One material slot reported by the importer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaterialPreview {
     /// Imported model descriptor index.
     pub part: usize,
@@ -32,6 +33,8 @@ pub struct MaterialPreview {
     pub slot: usize,
     /// Material name when the shader descriptor provides one.
     pub name: Option<String>,
+    /// Effective imported PBR channel values and texture bindings.
+    pub pbr: Option<PbrMaterialSnapshot>,
 }
 
 /// Inspectable summary of a glTF asset for the model preview panel.
@@ -101,6 +104,7 @@ impl ModelPreviewData {
                     part: part_index,
                     slot,
                     name: material.name.clone(),
+                    pbr: inspect_pbr_material(material),
                 });
             }
         }
@@ -156,9 +160,25 @@ impl ModelPreviewData {
     }
 }
 
+/// Whether an asset path exists either on disk or through the global file
+/// manager.
+fn model_path_exists(path: &str) -> bool {
+    std::path::Path::new(path).exists()
+        || ignit_file_manager::FileManager::global().is_ok_and(|manager| manager.asset_exists(path))
+}
+
 /// Imports a glTF asset and returns a model-preview summary.
+///
+/// Missing files, decoder errors, and results without usable geometry are
+/// reported as errors instead of returning an empty preview.
 pub fn inspect_model(path: impl Into<String>) -> Result<ModelPreviewData, String> {
     let path = path.into();
+    if path.trim().is_empty() {
+        return Err("model path is empty".to_string());
+    }
+    if !model_path_exists(&path) {
+        return Err(format!("model file not found: {path}"));
+    }
     let result = GltfImporter::import(GltfImportTask {
         file: path.clone(),
         import: GltfImport::WholeFile,
@@ -168,8 +188,23 @@ pub fn inspect_model(path: impl Into<String>) -> Result<ModelPreviewData, String
         .iter()
         .map(|error| error.to_string())
         .collect::<Vec<_>>();
-    if result.models.is_empty() && !errors.is_empty() {
-        return Err(errors.join("; "));
+    if result.models.is_empty() {
+        return Err(if errors.is_empty() {
+            format!("model contains no meshes: {path}")
+        } else {
+            errors.join("; ")
+        });
+    }
+    if !result
+        .models
+        .iter()
+        .any(|model| !model.mesh.vertices.is_empty() && !model.mesh.indices.is_empty())
+    {
+        return Err(if errors.is_empty() {
+            format!("model contains no usable geometry: {path}")
+        } else {
+            errors.join("; ")
+        });
     }
     Ok(ModelPreviewData::from_descriptors(
         path,
@@ -261,6 +296,16 @@ mod tests {
             Vector3::new(1.0, 1.0, 1.0),
         ));
         model
+    }
+
+    #[test]
+    fn inspect_model_rejects_empty_and_missing_paths() {
+        assert!(inspect_model("").unwrap_err().contains("empty"));
+        assert!(
+            inspect_model("Models/definitely-missing-model-for-test.glb")
+                .unwrap_err()
+                .contains("not found")
+        );
     }
 
     #[test]

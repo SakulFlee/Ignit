@@ -23,6 +23,7 @@ ignit_editor = { path = "../editor", version = "1.9.0" }
 ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
 ignit_scene_editor = { path = "../scene_editor", version = "1.9.0" }
+ignit_shader_pbr = { path = "../shader_pbr", version = "1.9.0" }
 ignit_ui = { path = "../ui", version = "1.9.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.9.0" }
 

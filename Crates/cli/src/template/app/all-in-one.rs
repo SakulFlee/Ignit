@@ -2581,6 +2581,15 @@ impl Module for ProcgeoSceneModule {
                     file_path: import.path,
                     task: GltfImport::WholeFile,
                     placements: import.placements,
+                    material_overrides: import
+                        .material_overrides
+                        .into_iter()
+                        .map(|entry| ignit::importer::ImportMaterialOverride {
+                            part: entry.part,
+                            slot: entry.slot,
+                            material: entry.material,
+                        })
+                        .collect(),
                 });
             }
             info!("Queued {count} scene model imports");

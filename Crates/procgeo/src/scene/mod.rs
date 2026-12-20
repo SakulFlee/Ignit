@@ -288,20 +288,21 @@ impl From<Transform> for TransformDef {
     }
 }
 
-/// Material replacement for one imported model part and material slot.
+/// Sparse PBR material override for one imported model part and material slot.
 ///
 /// The importer creates one model descriptor per glTF primitive. `part` indexes
 /// those descriptors in import order and `slot` indexes the part's material
-/// list. The editor preview uses overrides to show material edits without
-/// rewriting the source glTF file.
+/// list. Untouched channels stay inherited from the imported glTF material, so
+/// overrides are saved directly in scene documents without rewriting the source
+/// glTF file.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SceneModelMaterialOverride {
     /// Imported part index in the glTF result.
     pub part: u32,
     /// Material slot inside that imported part.
     pub slot: u32,
-    /// Replacement material definition.
-    pub material: SceneMaterial,
+    /// Sparse per-channel PBR override.
+    pub material: ignit_shader_pbr::PbrMaterialOverride,
 }
 
 /// A glTF asset imported into the scene.
@@ -330,13 +331,17 @@ pub struct SceneModel {
 /// One glTF file and the placements it should be instanced at.
 ///
 /// Produced by [`SceneBuilder::model_imports`] so references to the same asset
-/// are decoded once and then instanced at each placement.
+/// are decoded once and then instanced at each placement. Models with
+/// different material overrides use separate imports so each placement keeps
+/// its authored material edits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneModelImport {
     /// Asset path shared by all placements.
     pub path: String,
     /// Scene-space transforms for every referenced instance of the asset.
     pub placements: Vec<Transform>,
+    /// Sparse material overrides applied after import.
+    pub material_overrides: Vec<SceneModelMaterialOverride>,
 }
 
 /// Procedural mesh shape stored on a scene entity.
@@ -593,12 +598,15 @@ impl SceneBuilder {
 
         for model in &self.models {
             let placement = Transform::from(model.transform.clone());
-            if let Some(existing) = imports.iter_mut().find(|entry| entry.path == model.path) {
+            if let Some(existing) = imports.iter_mut().find(|entry| {
+                entry.path == model.path && entry.material_overrides == model.material_overrides
+            }) {
                 existing.placements.push(placement);
             } else {
                 imports.push(SceneModelImport {
                     path: model.path.clone(),
                     placements: vec![placement],
+                    material_overrides: model.material_overrides.clone(),
                 });
             }
         }

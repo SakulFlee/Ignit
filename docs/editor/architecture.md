@@ -48,10 +48,13 @@ On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
 The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus,
-alongside Move/Rotate/Scale tool buttons, a Preview button, and the document
-tabs. `View` toggles the viewport, floats it, opens the dockable Model Preview,
-and opens the optional Outliner, Inspector, and debug panel windows; F2-F7
-remain shortcuts for the debug panels.
+alongside a Preview button and the document tabs. The active viewport has a
+centered sticky Move/Rotate/Scale toolbar and a transform shortcut HUD overlay;
+both stay inside the docked or floating viewport rectangle. `View` toggles the
+viewport, floats it, opens the dockable Model Preview, and opens the optional
+Outliner, Inspector, and debug panel windows; F2-F7 remain shortcuts for the
+debug panels. The default Scene dock column is 38% wide so the side-by-side
+outliner and inspector fields fit comfortably.
 `Help` opens in-editor Shortcuts and About dialogs. The menu model and submenu
 handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
 on hover, while top-level menus switch only when clicked.
@@ -87,9 +90,13 @@ models: [
 Entries that reference the same path share one import and become multiple
 instances. The scene editor previews, lists, picks, and edits model placements.
 A model can also carry `material_overrides`, keyed by imported part and
-material slot; the preview applies these replacements while the editor is open
-and restores adopted host materials when the editor hides or the override is
-cleared. The field is omitted when empty, so existing scenes are unchanged.
+material slot. Each override is a sparse per-channel PBR patch (base colour,
+metallic, roughness, normal, occlusion, emissive, and alpha) whose omitted
+channels stay inherited from the imported glTF material. Untouched imported
+textures, factors, and material properties are preserved. Overrides are part of
+the scene document format, so they are saved with the scene in RON, JSON, TOML,
+or YAML and are applied by the editor preview and model import tasks; the field
+is omitted when empty, so existing scenes are unchanged.
 
 ## Model preview
 
@@ -105,34 +112,68 @@ The unified editor exposes this through the dockable **Model Preview** panel
 model in the Scene panel shows its path, geometry counts, size, bounds,
 placement, and import warnings. The panel can:
 
-- apply a target-size fit and place the model as one undo step, or reset its
-  transform;
-- toggle the model wireframe debug overlay;
+- edit live placement adjustments: position XYZ, rotation XYZ in degrees, and
+  target size; `Fit Size` preserves placement and rotation, `Place at View
+  Target` moves the model to the orbit pivot or free-flight target, and `Reset`
+  restores the identity transform;
+- toggle the model wireframe debug overlay; enabling it turns on the debug
+  render master switch and restores the previous master/wireframe state when
+  disabled or when the editor hides;
 - isolate the selected model and focus the viewport camera on it;
-- import a glTF path as a new scene model placement;
-- select an imported material part/slot and edit albedo, metallic, and
-  roughness overrides, or clear the override to restore the imported material.
+- import a glTF/GLB model from the asset list discovered under `Models/`
+  (`FileManager::list_asset_dir`), with refresh. The selected asset is inspected
+  before adding; missing files, decoder errors, and empty geometry are rejected
+  with a notification instead of creating an empty placement. A successful
+  import is placed at the view target and selected for adjustment;
+- select an imported material part/slot and inspect its effective PBR channels.
+  Each channel can switch between Value and Texture; colour/scalar values are
+  editable directly, and texture mode shows the inherited imported texture or
+  lets the user choose another asset texture. `Reset Material` clears the sparse
+  override and restores the imported material.
 
 ## Scene transforms and camera
 
-Selecting an entity or model draws a direct transform gizmo with X/Y/Z axis
-handles, center/plane handles, and a selection marker. The active tool is
-chosen with the top-bar buttons, `Scene` menu, or `1`/`2`/`3` for Move,
-Rotate, and Scale. Dragging a gizmo axis constrains the edit to that axis;
-dragging a plane handle edits the remaining plane, and dragging the center
-performs a free transform.
+Selecting an entity or model draws a GPU line/ring transform gizmo with X/Y/Z
+axis handles, plane/center handles, and a selection marker. The gizmo uses
+screen-constant sizing, highlights hovered and actively dragged handles, and
+redraws per tool: Move uses arrow/plane/center handles, Rotate uses three
+orthogonal rings plus a view-facing outer ring, and Scale uses axis markers with
+plane/center handles. The active tool is chosen with the centered viewport
+toolbar, `Scene` menu, or `1`/`2`/`3`; the selected toolbar button is highlighted.
+
+Dragging maps pointer motion to world transforms with screen-stable math:
+free move and plane drags use the camera-facing basis at the object's start
+depth, axis drags map pixels along the projected axis with a vertical depth
+fallback when the axis points at the camera, rotation tracks the pointer angle
+around the projected pivot (with axis sign), and scale uses linear projected
+motion. Dragging a gizmo axis constrains the edit to that axis; dragging a plane
+handle edits the remaining plane, and dragging the center performs a free
+transform.
 
 `G`/`R`/`S` with a scene selection starts a modal Grab, Rotate, or Scale
 operation. While it is active, `X`/`Y`/`Z` constrain to an axis,
 `Shift+X`/`Shift+Y`/`Shift+Z` constrain to a plane, typing digits (with `.`
 or `-`) applies an exact numeric value, `Enter` or a primary click confirms,
 `Backspace` edits the numeric entry, and `Esc` or a secondary click cancels
-and restores the pre-transform snapshot. The live preview and Inspector stay
-in sync during the gesture, and the whole operation is one undo entry.
+and restores the pre-transform snapshot. A compact HUD above the viewport shows
+the active command (for example `GX5`, `RY90°`, `S2`): incomplete/invalid input
+is red, a valid active command is white, committed commands turn green, and
+cancelled or completed commands disappear after a short timeout. The live
+preview and Inspector stay in sync during the gesture, and the whole operation
+is one undo entry.
+
+Single-clicking picks in the viewport and selects the matching outliner row;
+double-clicking an object in the viewport or a Scene panel row selects and
+frames it, matching the `F` focus shortcut.
 
 `P` (or `Scene → Isolate Selection`) toggles isolation for the selected scene
 node, hiding other preview geometry while the viewport camera frames it.
 Selecting another scene node while isolation is active follows the selection.
+
+Numeric fields in the Inspector and Model Preview support mouse-wheel stepping
+and click-drag adjustment like an invisible horizontal slider; a plain click
+still focuses the field for text entry. Bounds and steps come from the
+property/channel metadata, and drags stay in one undo group until release.
 
 Orbit mode is left-drag pan on empty space + right-drag orbit + wheel zoom +
 `F` focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
@@ -164,9 +205,9 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   shape extents, not the rendered triangles.
 - The transform gizmo axes are world-aligned; local-space gizmo orientation
   and baked/skinned imported meshes are not specially handled by dragging.
-  Material overrides are stored on the scene document and applied by the
-  editor preview, but the bundled example runtime does not yet consume them
-  when spawning game models outside the editor.
+- Material overrides edit standard PBR channel layouts. Imported embedded
+  textures remain inherited unless replaced by an asset texture file; arbitrary
+  custom material shaders are left untouched.
 - The unified editor does not yet implement file open dialogs; it opens the
   scene and UI paths supplied in `EditorAppSettings`.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,

@@ -10,8 +10,8 @@
 //!   that opens a scene document in a docked UI with an outliner, inspector,
 //!   diagnostics panel, and a central 3D viewport.
 //! - [`preview`] inspects glTF models for the model preview and material editor:
-//!   geometry statistics, world bounds, material slots, and a fit transform for
-//!   import adjustments.
+//!   geometry statistics, world bounds, effective PBR material values/textures,
+//!   import validation, and a fit transform for import adjustments.
 //! - [`SceneViewport`] is the reusable 3D preview and camera controller shared
 //!   with the unified editor application. It spawns preview entities for the
 //!   active scene, provides orbit and free-flight cameras, draws a direct
@@ -50,14 +50,16 @@
 //! ```
 
 pub mod document;
+pub mod gizmo;
 pub mod module;
 pub mod preview;
 pub mod viewport;
 
 pub use document::SceneEditorDocument;
+pub use gizmo::{SceneGizmoLines, register_scene_gizmo_overlay};
 pub use module::{SceneEditorModule, SceneEditorSettings, SceneEditorState};
 pub use preview::{MaterialPreview, ModelPreviewData, ModelPreviewPart, inspect_model};
 pub use viewport::{
-    FlyCamera, OrbitCamera, SceneTransformTool, SceneViewport, ViewportCameraControls,
+    FlyCamera, HudTone, OrbitCamera, SceneTransformTool, SceneViewport, ViewportCameraControls,
     ViewportCameraMode, ViewportPick,
 };

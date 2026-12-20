@@ -2313,6 +2313,7 @@ dependencies = [
  "ignit_file_manager",
  "ignit_procgeo",
  "ignit_scene_editor",
+ "ignit_shader_pbr",
  "ignit_ui",
  "ignit_ui_editor",
  "log",
@@ -2594,6 +2595,7 @@ version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit_app",
+ "ignit_debug_render",
  "ignit_ecs",
  "ignit_ecs_bridge",
  "ignit_editor",
@@ -2606,6 +2608,7 @@ dependencies = [
  "ignit_model",
  "ignit_procgeo",
  "ignit_serialization",
+ "ignit_shader_pbr",
  "ignit_ui",
  "ignit_ui_editor",
  "ignit_vertex",
@@ -2695,6 +2698,7 @@ dependencies = [
  "ignit_shader_preprocessor",
  "ignit_texture",
  "log",
+ "serde",
  "wgpu",
 ]
 

@@ -14,7 +14,7 @@ use crate::draw::{UiDrawCommand, UiDrawList};
 use crate::events::UiEvent;
 use crate::focus::{self, UiFocusState};
 use crate::forest::UiForest;
-use crate::geometry::UiRect;
+use crate::geometry::{UiPoint, UiRect};
 use crate::id::UiId;
 use crate::input::UiInputState;
 use crate::layout::{UiDimension, UiLayout, UiPosition};
@@ -189,6 +189,16 @@ pub enum UiWidgetSpec {
         /// Rejects characters that cannot appear in a number.
         #[serde(default)]
         numeric: bool,
+        /// Optional wheel/drag step; enables Blender-style numeric field drag
+        /// and mouse-wheel stepping.
+        #[serde(default)]
+        drag_step: Option<f32>,
+        /// Optional inclusive lower bound for wheel/drag changes.
+        #[serde(default)]
+        drag_min: Option<f32>,
+        /// Optional inclusive upper bound for wheel/drag changes.
+        #[serde(default)]
+        drag_max: Option<f32>,
     },
     /// Determinate progress bar.
     ProgressBar {
@@ -316,6 +326,8 @@ pub struct UiWidget {
     pub hovered_option: Option<usize>,
     /// Whether a text selection drag is in progress.
     pub text_drag: bool,
+    /// Whether a numeric field drag has passed its click threshold.
+    pub numeric_drag_moved: bool,
     /// Whether a floating-window resize drag is in progress.
     pub resizing: bool,
     /// Edge or corner currently being dragged, when [`Self::resizing`].
@@ -365,6 +377,7 @@ impl UiWidget {
             goal_x: None,
             hovered_option: None,
             text_drag: false,
+            numeric_drag_moved: false,
             resizing: false,
             resize_handle: None,
             resize_start: None,
@@ -376,6 +389,18 @@ impl UiWidget {
             dropdown_up: false,
             dropdown_visible: 0,
         }
+    }
+}
+
+fn format_numeric_text(value: f32) -> String {
+    if (value - value.round()).abs() < 1.0e-4 {
+        format!("{value:.0}")
+    } else {
+        let formatted = format!("{value:.3}");
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
     }
 }
 
@@ -459,6 +484,81 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
                 if input.primary_released {
                     widget.dragging = false;
+                }
+            }
+            UiWidgetSpec::TextBox {
+                value,
+                numeric: true,
+                drag_step: Some(step),
+                drag_min,
+                drag_max,
+                ..
+            } if ((input.primary_pressed || input.wheel != UiPoint::ZERO)
+                && pointer_target == Some(entity))
+                || widget.dragging =>
+            {
+                let step = (*step).abs().max(1.0e-6);
+                let clamp = |value: f32| {
+                    let mut value = value;
+                    if let Some(minimum) = *drag_min {
+                        value = value.max(minimum);
+                    }
+                    if let Some(maximum) = *drag_max {
+                        value = value.min(maximum);
+                    }
+                    value
+                };
+                let mut changed_value: Option<String> = None;
+                if input.wheel != UiPoint::ZERO
+                    && !widget.dragging
+                    && let Ok(current) = value.trim().parse::<f32>()
+                {
+                    let direction = if input.wheel.y > 0.0 { -1.0 } else { 1.0 };
+                    let multiplier = if input.modifiers.shift { 10.0 } else { 1.0 };
+                    let next = clamp(current + direction * step * multiplier);
+                    let formatted = format_numeric_text(next);
+                    if formatted != *value {
+                        *value = formatted.clone();
+                        changed_value = Some(formatted);
+                    }
+                }
+                if input.primary_pressed && pointer_target == Some(entity) {
+                    let current = value.trim().parse::<f32>().unwrap_or(0.0);
+                    widget.dragging = true;
+                    widget.drag_start = Some((input.pointer.x, input.pointer.y));
+                    widget.drag_base = (current, 0.0);
+                    widget.numeric_drag_moved = false;
+                    widget.text_drag = false;
+                }
+                if widget.dragging
+                    && (input.primary_down || input.primary_released)
+                    && let Some((start_x, _)) = widget.drag_start
+                {
+                    let dx = input.pointer.x - start_x;
+                    if dx.abs() > 3.0 {
+                        widget.numeric_drag_moved = true;
+                    }
+                    if widget.numeric_drag_moved {
+                        let next = clamp(widget.drag_base.0 + dx / 8.0 * step);
+                        let formatted = format_numeric_text(next);
+                        if formatted != *value {
+                            *value = formatted.clone();
+                            changed_value = Some(formatted);
+                        }
+                    }
+                }
+                if input.primary_released && widget.dragging {
+                    widget.dragging = false;
+                    widget.drag_start = None;
+                    widget.numeric_drag_moved = false;
+                }
+                if let Some(formatted) = changed_value {
+                    text_changes.push((entity, formatted.clone()));
+                    event = Some(UiEvent::ValueChanged {
+                        entity,
+                        id: id.clone(),
+                        value: formatted,
+                    });
                 }
             }
             UiWidgetSpec::TextBox {
@@ -1114,6 +1214,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 goal_x: widget.goal_x,
                 hovered_option: widget.hovered_option,
                 text_drag: widget.text_drag,
+                numeric_drag_moved: widget.numeric_drag_moved,
                 resizing: widget.resizing,
                 resize_handle: widget.resize_handle,
                 resize_start: widget.resize_start,

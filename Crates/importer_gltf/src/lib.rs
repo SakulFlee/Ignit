@@ -67,6 +67,17 @@ use ignit_model::ModelDescriptor;
 
 pub use gltf::{GltfImport, GltfImportResult, GltfImportTask, GltfImporter, ImportedCollider3D};
 
+/// Sparse material override applied to one imported part/slot after import.
+#[derive(Debug, Clone)]
+pub struct ImportMaterialOverride {
+    /// Imported model descriptor index.
+    pub part: u32,
+    /// Material slot inside that descriptor.
+    pub slot: u32,
+    /// Sparse PBR override.
+    pub material: ignit_shader_pbr::PbrMaterialOverride,
+}
+
 /// Work item queued on an [`Importer`] background thread pool.
 #[derive(Debug)]
 pub enum ImportTask {
@@ -88,6 +99,8 @@ pub enum ImportTask {
         task: GltfImport,
         /// Root transforms composed under each imported model's instances.
         placements: Vec<Transform>,
+        /// Sparse material overrides applied to imported part/slot pairs.
+        material_overrides: Vec<ImportMaterialOverride>,
     },
 }
 
@@ -269,12 +282,26 @@ impl Importer {
                         file_path,
                         task,
                         placements,
+                        material_overrides,
                     } => {
                         let mut result = GltfImporter::import(GltfImportTask {
                             file: file_path,
                             import: task,
                         });
                         result.apply_placements(&placements);
+                        for material_override in material_overrides {
+                            if let Some(model) =
+                                result.models.get_mut(material_override.part as usize)
+                                && let Some(material) =
+                                    model.materials.get_mut(material_override.slot as usize)
+                            {
+                                *material =
+                                    Arc::new(ignit_shader_pbr::apply_pbr_material_override(
+                                        material.as_ref(),
+                                        &material_override.material,
+                                    ));
+                            }
+                        }
                         result
                     }
                 };

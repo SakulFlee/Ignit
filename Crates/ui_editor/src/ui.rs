@@ -160,6 +160,51 @@ pub fn text_field(
             placeholder: String::new(),
             multiline: false,
             numeric,
+            drag_step: numeric.then_some(1.0),
+            drag_min: None,
+            drag_max: None,
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
+            size: 13.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ..Default::default()
+        }))
+}
+
+/// Builds a numeric field with wheel and drag step metadata.
+pub fn number_field(
+    id: impl Into<String>,
+    value: impl Into<String>,
+    width: f32,
+    step: f32,
+    min: Option<f32>,
+    max: Option<f32>,
+) -> UiDocumentNode {
+    let value = value.into();
+    let id: String = id.into();
+    let mut layout = UiLayout::default()
+        .width(width)
+        .height(28.0)
+        .padding_edges(UiEdges {
+            left: UiLengthPercentage::Length(8.0),
+            right: UiLengthPercentage::Length(8.0),
+            top: UiLengthPercentage::Zero,
+            bottom: UiLengthPercentage::Length(0.0),
+        })
+        .shrink(1.0);
+    layout.min_width = UiDimension::Length(64.0);
+    UiDocumentNode::new(id)
+        .layout(layout)
+        .text(value.clone())
+        .widget(UiWidgetSpec::TextBox {
+            value,
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(step.max(1.0e-6)),
+            drag_min: min,
+            drag_max: max,
         })
         .focusable()
         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {

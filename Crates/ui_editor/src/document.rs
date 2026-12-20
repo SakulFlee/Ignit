@@ -288,6 +288,9 @@ impl UiEditorDocument {
                 placeholder: "Type here".to_string(),
                 multiline: false,
                 numeric: false,
+                drag_step: None,
+                drag_min: None,
+                drag_max: None,
             }),
             "progress" | "ProgressBar" => Some(UiWidgetSpec::ProgressBar { value: 0.5 }),
             "dropdown" | "Dropdown" => Some(UiWidgetSpec::Dropdown {
@@ -1156,6 +1159,7 @@ fn widget_properties(
             placeholder,
             multiline,
             numeric,
+            ..
         } => vec![
             (
                 "widget.value",

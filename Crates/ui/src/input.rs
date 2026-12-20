@@ -362,6 +362,22 @@ fn scroll_ancestor(world: &World, entity: Entity) -> Option<Entity> {
     None
 }
 
+fn is_numeric_drag_field(world: &World, entity: Entity) -> bool {
+    world
+        .get_component_store::<crate::widgets::UiWidget>()
+        .is_some_and(|store| {
+            store.get_component(entity.index).is_some_and(|widget| {
+                matches!(
+                    &widget.spec,
+                    crate::widgets::UiWidgetSpec::TextBox {
+                        drag_step: Some(_),
+                        ..
+                    }
+                )
+            })
+        })
+}
+
 /// Routes pointer/click/scroll input and emits UI events.
 pub fn process_pointer(
     world: &mut World,
@@ -424,6 +440,7 @@ pub fn process_pointer(
 
         if input.wheel != UiPoint::ZERO
             && !open_dropdown_at(world, hit.entity)
+            && !is_numeric_drag_field(world, hit.entity)
             && let Some(scroll_entity) = scroll_ancestor(world, hit.entity)
             && let Some(mut scroll) = world
                 .get_component_store_mut::<UiScroll>()

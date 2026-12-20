@@ -180,7 +180,7 @@ impl SceneEditorDocument {
         &mut self,
         part: u32,
         slot: u32,
-        material: Option<SceneMaterial>,
+        material: Option<ignit_shader_pbr::PbrMaterialOverride>,
     ) -> Result<(), String> {
         let Some(index) = self.selected_model() else {
             return Err("no model selected".to_string());
@@ -224,11 +224,17 @@ impl SceneEditorDocument {
         Ok(())
     }
 
-    /// Adds a glTF model placement by asset path and selects it.
+    /// Adds a glTF model placement with an explicit placement transform and
+    /// selects it.
     ///
-    /// Returns the new model's generated ID. The path is stored as authored;
-    /// preview import reports any file or decoding errors separately.
-    pub fn add_model_from_path(&mut self, path: &str) -> Result<String, String> {
+    /// Returns the new model's generated ID. Callers normally validate the
+    /// asset with [`crate::preview::inspect_model`] first and report import
+    /// errors before mutating the document.
+    pub fn add_model_placement(
+        &mut self,
+        path: &str,
+        transform: TransformDef,
+    ) -> Result<String, String> {
         let path = path.trim();
         if path.is_empty() {
             return Err("model path cannot be empty".to_string());
@@ -244,13 +250,19 @@ impl SceneEditorDocument {
             id: Some(id.clone()),
             label: Some(label),
             path: path.to_string(),
-            transform: TransformDef::default(),
+            transform,
             material_overrides: Vec::new(),
         });
         self.selection = Selection::single(id.clone());
         self.touch();
         self.refresh_diagnostics();
         Ok(id)
+    }
+
+    /// Adds a glTF model placement by asset path using the identity transform
+    /// and selects it.
+    pub fn add_model_from_path(&mut self, path: &str) -> Result<String, String> {
+        self.add_model_placement(path, TransformDef::default())
     }
 
     /// The entity descriptor at `index`, if it exists.
@@ -1871,10 +1883,23 @@ mod tests {
             .set_selected_model_material_override(
                 0,
                 0,
-                Some(SceneMaterial::Color {
-                    albedo: [0.2, 0.4, 0.6, 1.0],
-                    metallic: 0.5,
-                    roughness: 0.25,
+                Some(ignit_shader_pbr::PbrMaterialOverride {
+                    base_color: Some(ignit_shader_pbr::PbrColorChannelOverride {
+                        mode: ignit_shader_pbr::PbrChannelMode::Value,
+                        value: [0.2, 0.4, 0.6, 1.0],
+                        texture: None,
+                    }),
+                    metallic: Some(ignit_shader_pbr::PbrScalarChannelOverride {
+                        mode: ignit_shader_pbr::PbrChannelMode::Value,
+                        value: 0.5,
+                        texture: None,
+                    }),
+                    roughness: Some(ignit_shader_pbr::PbrScalarChannelOverride {
+                        mode: ignit_shader_pbr::PbrChannelMode::Value,
+                        value: 0.25,
+                        texture: None,
+                    }),
+                    ..Default::default()
                 }),
             )
             .unwrap();

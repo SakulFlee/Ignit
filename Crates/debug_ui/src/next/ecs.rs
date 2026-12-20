@@ -143,6 +143,9 @@ fn filter_row() -> UiDocumentNode {
                     placeholder: "filter (ID, label or component)".into(),
                     multiline: false,
                     numeric: false,
+                    drag_step: None,
+                    drag_min: None,
+                    drag_max: None,
                 })
                 .focusable()
                 .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -359,6 +362,9 @@ fn detail_list() -> UiDocumentNode {
                                     placeholder: "value".into(),
                                     multiline: false,
                                     numeric: true,
+                                    drag_step: None,
+                                    drag_min: None,
+                                    drag_max: None,
                                 })
                                 .focusable()
                                 .style(field_input_style()),
