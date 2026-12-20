@@ -83,8 +83,16 @@ models: [
 ```
 
 Entries that reference the same path share one import and become multiple
-instances. The scene editor preserves `models` entries on load and save but
-does not yet preview, list, or edit them; that support is a follow-up.
+instances. The scene editor previews, lists, picks, and edits model placements.
+
+## Model preview
+
+`ignit_scene_editor::preview` provides the headless model/material inspection
+data used by model preview windows. `inspect_model` imports a glTF asset and
+reports mesh parts, vertex/triangle counts, material slots, world bounds, and
+non-fatal errors. `ModelPreviewData::suggested_transform` produces a placement
+transform that fits an asset to a target size with its base on the ground,
+covering import-size and offset corrections without modifying the source file.
 
 ## Scene transforms and camera
 
