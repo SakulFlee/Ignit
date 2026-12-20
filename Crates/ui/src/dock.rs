@@ -4303,6 +4303,48 @@ mod tests {
     }
 
     #[test]
+    fn docking_a_panel_after_the_viewport_floats_keeps_both_recoverable() {
+        let mut state = UiDockState::new(UiDockLayout::viewport());
+        state.floating_viewport = true;
+        state.float_viewport(UiRect::new(100.0, 80.0, 640.0, 480.0));
+        assert!(!state.layout.has_viewport());
+        assert!(state.layout.root == UiDockNode::Empty);
+
+        state
+            .layout
+            .dock_root("outliner".into(), UiDockSide::Left)
+            .unwrap();
+        assert!(state.layout.contains(&"outliner".into()));
+
+        state.dock_viewport();
+        assert!(state.layout.has_viewport());
+        assert!(state.layout.contains(&"outliner".into()));
+    }
+
+    #[test]
+    fn dropping_into_the_root_works_after_the_viewport_floats() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let mut state = UiDockState::new(UiDockLayout::viewport());
+        state.floating_viewport = true;
+        state.float_viewport(UiRect::new(100.0, 80.0, 640.0, 480.0));
+        world.insert_resource(state);
+
+        apply_drop(
+            &mut world,
+            &"inspector".into(),
+            DropTarget::Root(UiDockSide::Right),
+            bounds(),
+            UiPoint::new(1270.0, 300.0),
+        );
+
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(state.layout.contains(&"inspector".into()));
+        assert!(state.viewport_floating());
+        assert!(!state.layout.has_viewport());
+    }
+
+    #[test]
     fn floating_viewport_mode_round_trips_through_ron() {
         let mut layout = UiDockLayout::default();
         let rect = UiRect::new(80.0, 60.0, 640.0, 480.0);
