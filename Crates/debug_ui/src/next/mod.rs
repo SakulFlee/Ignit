@@ -2610,6 +2610,7 @@ mod tests {
         let mut world = World::new();
         let mut state = DebugUiState::new(KeyCode::F1);
         state.next_visible = true;
+        state.next_panels[PanelId::Performance.index()] = true;
         world.insert_resource(state);
         let _ = build_document(&mut world).expect("document");
 

@@ -90,6 +90,8 @@ SceneBuilder(
         // the physics gallery.
         Entity(label: Some("R11 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (30.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R11 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        // Procedural terrain exhibit in R11 (heightfield shape).
+        Entity(label: Some("R11 Terrain"), shape: Terrain(width: 6.0, depth: 4.0, height: 1.6, subdivisions: 32, seed: 7), material: "terrain", transform: Transform(position: (30.0, 0.8, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Physics gallery (second row, x: 25 to 35) ──
         // A fresh room beyond R10; the shells are authored directly in the
@@ -99,6 +101,7 @@ SceneBuilder(
     ],
     materials: {
         "wall":       Color(albedo: (0.7, 0.7, 0.72, 1.0), metallic: 0.0, roughness: 0.95),
+        "terrain":    Color(albedo: (0.18, 0.42, 0.16, 1.0), metallic: 0.0, roughness: 0.9),
         // Polished marble for the single gallery floor, using the generated
         // albedo and roughness maps under Assets/Textures. Regenerate them
         // with the `generate_marble` example; the CI check keeps them in sync.

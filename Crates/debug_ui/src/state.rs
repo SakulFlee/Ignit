@@ -522,7 +522,7 @@ impl DebugUiState {
     /// A fresh state with every panel visible and nothing selected.
     ///
     /// The overlay itself starts hidden, and its overlay panel set starts with
-    /// only the Performance panel enabled.
+    /// every panel closed.
     ///
     /// ```
     /// use ignit_debug_ui::state::{DebugUiState, PanelId};
@@ -557,7 +557,7 @@ impl DebugUiState {
             toggle_key,
             toggle_was_pressed: false,
             next_visible: false,
-            next_panels: [true, false, false, false, false, false, false],
+            next_panels: [false; PANEL_COUNT],
             next_toggle_key: toggle_key,
             next_toggle_was_pressed: false,
             shortcut_was_pressed: [false; 9],
@@ -959,6 +959,7 @@ mod tests {
     fn overlay_toggles_independently() {
         let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
         state.next_toggle_key = winit::keyboard::KeyCode::F2;
+        state.next_panels[PanelId::Performance.index()] = true;
 
         state.toggle_visibility();
         state.toggle_next_visibility();
@@ -977,11 +978,11 @@ mod tests {
     }
 
     #[test]
-    fn the_new_overlay_starts_with_only_the_performance_panel() {
+    fn the_new_overlay_starts_with_no_panels_open() {
         let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
         state.next_visible = true;
 
-        assert!(state.is_next_panel_visible(PanelId::Performance));
+        assert!(!state.is_next_panel_visible(PanelId::Performance));
         assert!(!state.is_next_panel_visible(PanelId::Ecs));
         assert!(!state.is_next_panel_visible(PanelId::Console));
         assert!(!state.is_next_panel_visible(PanelId::Rendering));

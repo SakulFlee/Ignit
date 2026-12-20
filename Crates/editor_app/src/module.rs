@@ -27,7 +27,6 @@ use winit::keyboard::KeyCode;
 const ROOT: &str = "editor_app_root";
 const TOPBAR: &str = "editor_app_topbar";
 const OUTLINER: &str = "editor_app_outliner";
-const INSPECTOR: &str = "editor_app_inspector";
 const OUTLINER_BODY: &str = "editor_app_outliner_body";
 const INSPECTOR_BODY: &str = "editor_app_inspector_body";
 const OUTLINER_LIST: &str = "editor_app_outliner_list";
@@ -735,7 +734,7 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
 }
 
 fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
-    let mut keep: HashSet<UiId> = [OUTLINER, INSPECTOR].into_iter().map(UiId::from).collect();
+    let mut keep: HashSet<UiId> = std::iter::once(UiId::from(OUTLINER)).collect();
     if debug_docked {
         keep.extend(EDITOR_DEBUG_PANELS.iter().map(|id| UiId::from(*id)));
     }
@@ -782,13 +781,8 @@ fn mode_layout_path(base: &str, standalone: bool) -> String {
 fn default_layout() -> UiDockLayout {
     UiDockLayout::new(UiDockNode::split_with(
         UiDockAxis::Horizontal,
-        0.24,
-        UiDockNode::split_with(
-            UiDockAxis::Vertical,
-            0.45,
-            UiDockNode::tabs([OUTLINER]),
-            UiDockNode::tabs([INSPECTOR]),
-        ),
+        0.3,
+        UiDockNode::tabs([OUTLINER]),
         UiDockNode::viewport(),
     ))
 }
@@ -828,8 +822,7 @@ fn editor_menus() -> Vec<UiMenu> {
                 UiMenuItem::action("Viewport", "view.viewport"),
                 UiMenuItem::action("Float Viewport", "view.viewport_float"),
                 UiMenuItem::action("Reset Layout", "view.reset_layout"),
-                UiMenuItem::action("Outliner", "view.outliner"),
-                UiMenuItem::action("Inspector", "view.inspector"),
+                UiMenuItem::action("Scene Panel", "view.outliner"),
                 UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
                 UiMenuItem::submenu(
                     "Debug Panels",
@@ -947,17 +940,27 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 })),
         );
 
+    let outliner_children = UiDocumentNode::new(OUTLINER_LIST)
+        .layout(UiLayout::column().width_full().gap(0.0).shrink(0.0));
+    let inspector_children = UiDocumentNode::new(INSPECTOR_LIST)
+        .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0));
     let outliner_body = UiDocumentNode::new(OUTLINER_BODY)
-        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .gap(8.0)
+                .align_items(ignit_ui::UiAlign::Start)
+                .shrink(0.0),
+        )
         .child(
-            UiDocumentNode::new(OUTLINER_LIST)
-                .layout(UiLayout::column().width_full().gap(0.0).shrink(0.0)),
-        );
-    let inspector_body = UiDocumentNode::new(INSPECTOR_BODY)
-        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+            UiDocumentNode::new("editor_app_outliner_column")
+                .layout(UiLayout::column().grow().gap(2.0).shrink(1.0))
+                .child(outliner_children),
+        )
         .child(
-            UiDocumentNode::new(INSPECTOR_LIST)
-                .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
+            UiDocumentNode::new(INSPECTOR_BODY)
+                .layout(UiLayout::column().grow().gap(2.0).shrink(1.0))
+                .child(inspector_children),
         );
     let marker = UiDocumentNode::new(SELECTION_MARKER)
         .layout(
@@ -987,19 +990,11 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(topbar)
         .child(chrome::panel(
             OUTLINER,
-            "Outliner",
+            "Scene",
             OUTLINER_BODY,
             outliner_body,
-            320.0,
             420.0,
-        ))
-        .child(chrome::panel(
-            INSPECTOR,
-            "Inspector",
-            INSPECTOR_BODY,
-            inspector_body,
-            340.0,
-            520.0,
+            620.0,
         ))
         .child(help_dialog(
             HELP_SHORTCUTS,
@@ -1325,8 +1320,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.viewport" => toggle_viewport(world, state),
         "view.viewport_float" => toggle_floating_viewport(world, state),
         "view.reset_layout" => reset_layout(world, state),
-        "view.outliner" => focus_dock_window(world, OUTLINER),
-        "view.inspector" => focus_dock_window(world, INSPECTOR),
+        "view.outliner" | "view.inspector" => focus_dock_window(world, OUTLINER),
         "view.fly" => {
             if matches!(active_center(world), CenterDocument::Scene { .. }) {
                 state.scene_view.toggle_camera_mode(world);
@@ -2371,7 +2365,7 @@ mod tests {
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);
         let forest = world.get_resource::<UiForest>().unwrap();
-        for id in [OUTLINER, INSPECTOR] {
+        for id in [OUTLINER, OUTLINER_LIST, INSPECTOR_LIST] {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
         }
         let viewport = world.get_resource::<UiViewportRect>().unwrap();
@@ -2394,25 +2388,6 @@ mod tests {
         UiBuilder::new().root(root).build(&mut world).unwrap();
 
         close_orphaned_windows(&mut world, false);
-
-        let inspector = ui_entity(&world, INSPECTOR).expect("inspector");
-        let open = world
-            .get_component_store::<ignit_ui::UiWidget>()
-            .and_then(|store| {
-                store
-                    .get_component(inspector.index)
-                    .and_then(|widget| match &widget.spec {
-                        ignit_ui::UiWidgetSpec::FloatingWindow { open, .. } => Some(*open),
-                        _ => None,
-                    })
-            });
-        assert_eq!(open, Some(false), "an omitted window must stay closed");
-        let visible = world.get_component_store::<UiStyle>().and_then(|store| {
-            store
-                .get_component(inspector.index)
-                .and_then(|style| style.visible)
-        });
-        assert_eq!(visible, Some(false));
 
         let outliner = ui_entity(&world, OUTLINER).expect("outliner");
         let open = world
@@ -2475,7 +2450,9 @@ mod tests {
         dock.layout = UiDockLayout::new(UiDockNode::tabs([panel.clone()]));
         dock.host = Some(ROOT.into());
         world.insert_resource(dock);
-        world.insert_resource(ignit_debug_ui::state::DebugUiState::new(KeyCode::F1));
+        let mut debug = ignit_debug_ui::state::DebugUiState::new(KeyCode::F1);
+        debug.next_panels[0] = true;
+        world.insert_resource(debug);
         let mut state = EditorAppState::default();
 
         toggle_debug_panel(&mut world, &mut state, 0);
@@ -2755,7 +2732,6 @@ mod tests {
         let dock = world.get_resource::<UiDockState>().unwrap();
         assert!(dock.layout.has_viewport());
         assert!(dock.layout.contains(&UiId::from(OUTLINER)));
-        assert!(dock.layout.contains(&UiId::from(INSPECTOR)));
         assert_eq!(dock.layout.viewport_mode, ignit_ui::UiViewportMode::Docked);
     }
 
@@ -2827,26 +2803,19 @@ mod tests {
     }
 
     #[test]
-    fn default_layout_has_one_left_column_without_an_ecs_duplicate() {
+    fn default_layout_has_one_left_scene_panel_without_an_ecs_duplicate() {
         let layout = default_layout();
         let regions = layout.regions(UiRect::new(0.0, 0.0, 1440.0, 900.0));
-        let leaf = |id: &str| {
-            regions
-                .leaves
-                .iter()
-                .find(|leaf| leaf.tabs.iter().any(|window| window.as_str() == id))
-                .expect("panel leaf")
-        };
-        let outliner = leaf(OUTLINER);
-        let inspector = leaf(INSPECTOR);
+        let outliner = regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.tabs.iter().any(|window| window.as_str() == OUTLINER))
+            .expect("scene panel leaf");
         let viewport = regions.viewport.expect("viewport");
-        assert!((outliner.rect.x - inspector.rect.x).abs() < 0.01);
-        assert!((outliner.rect.width - inspector.rect.width).abs() < 0.01);
-        assert!(inspector.rect.y > outliner.rect.y);
         assert!(outliner.rect.x + outliner.rect.width <= viewport.x + 0.01);
         assert!(
             !EDITOR_DEBUG_PANELS.contains(&ignit_debug_ui::EDITOR_PANEL_IDS[4]),
-            "the ECS debug panel duplicates Outliner + Inspector"
+            "the ECS debug panel duplicates the scene panel"
         );
         let menus = editor_menus();
         let view = menus
@@ -2858,10 +2827,7 @@ mod tests {
             .iter()
             .find(|item| item.label == "Debug Panels")
             .expect("Debug Panels submenu");
-        assert!(
-            !debug.children.iter().any(|item| item.label == "ECS"),
-            "editor should not expose the duplicate ECS panel"
-        );
+        assert!(!debug.children.iter().any(|item| item.label == "ECS"));
     }
 
     #[test]
@@ -2872,7 +2838,7 @@ mod tests {
             .iter()
             .find(|menu| menu.title == "View")
             .expect("View menu");
-        assert!(view.items.iter().any(|item| item.label == "Outliner"));
+        assert!(view.items.iter().any(|item| item.label == "Scene Panel"));
         assert!(
             view.items
                 .iter()
@@ -2954,7 +2920,7 @@ mod tests {
                     UiDockNode::viewport(),
                     UiDockNode::tabs(ignit_debug_ui::EDITOR_PANEL_IDS),
                 ),
-                UiDockNode::tabs([INSPECTOR]),
+                UiDockNode::leaf("other"),
             ),
         ));
         dock.host = Some(ROOT.into());

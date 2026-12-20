@@ -3551,6 +3551,19 @@ fn apply_drop(
                     }
                 }
             }
+            DropTarget::Split(path, side) => {
+                let window = viewport_id();
+                if state.layout.dock_window(window, &path, side).is_err() {
+                    if state.floating_viewport {
+                        state.float_viewport(floating_viewport_rect(bounds, point));
+                    } else {
+                        state.open_viewport();
+                    }
+                } else {
+                    state.layout.viewport_mode = UiViewportMode::Docked;
+                    state.layout_dirty = true;
+                }
+            }
         }
         return;
     }
@@ -3577,6 +3590,21 @@ fn apply_drop(
                 } else {
                     state.layout_dirty = true;
                 }
+            }
+        }
+        DropTarget::Split(path, side) => {
+            let mut split = false;
+            if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+                match state.layout.dock_window(window.clone(), &path, side) {
+                    Ok(()) => {
+                        state.layout_dirty = true;
+                        split = true;
+                    }
+                    Err(error) => log::warn!("Splitting with '{window}' failed: {error}"),
+                }
+            }
+            if !split {
+                clamp_floating_window(world, window, bounds);
             }
         }
         DropTarget::Leaf(path) => {
@@ -3616,6 +3644,8 @@ enum DropTarget {
     Root(UiDockSide),
     /// Add the window as a tab in this leaf.
     Leaf(Vec<usize>),
+    /// Split this leaf on the given side.
+    Split(Vec<usize>, UiDockSide),
 }
 
 /// Painted rectangle for the active drag.
@@ -3654,7 +3684,22 @@ fn drop_target(
         .iter()
         .find(|leaf| !leaf.viewport_active && leaf.rect.contains(point))
     {
-        return DropTarget::Leaf(leaf.path.clone());
+        let band = (leaf.rect.width.min(leaf.rect.height) * 0.2).clamp(16.0, 48.0);
+        let side = if point.x <= leaf.rect.x + band {
+            Some(UiDockSide::Left)
+        } else if point.x >= leaf.rect.x + leaf.rect.width - band {
+            Some(UiDockSide::Right)
+        } else if point.y <= leaf.rect.y + band {
+            Some(UiDockSide::Top)
+        } else if point.y >= leaf.rect.y + leaf.rect.height - band {
+            Some(UiDockSide::Bottom)
+        } else {
+            None
+        };
+        return match side {
+            Some(side) => DropTarget::Split(leaf.path.clone(), side),
+            None => DropTarget::Leaf(leaf.path.clone()),
+        };
     }
     if let Some(viewport) = regions.viewport
         && viewport.contains(point)
@@ -3726,6 +3771,11 @@ fn drop_rect(target: &DropTarget, regions: &UiDockRegions, bounds: UiRect) -> Op
             .iter()
             .find(|leaf| &leaf.path == path)
             .map(|leaf| leaf.rect),
+        DropTarget::Split(path, side) => regions
+            .leaves
+            .iter()
+            .find(|leaf| &leaf.path == path)
+            .map(|leaf| half_rect(leaf.rect, *side)),
         DropTarget::Root(side) => Some(half_rect(bounds, *side)),
         DropTarget::Viewport(side) => regions.viewport.map(|viewport| half_rect(viewport, *side)),
     }
@@ -3952,6 +4002,51 @@ mod tests {
                 UiPoint::new(bounds().x + bounds().width - 40.0, y)
             ),
             DropTarget::Viewport(UiDockSide::Right)
+        );
+    }
+
+    #[test]
+    fn panel_edges_split_a_leaf_into_another_column() {
+        let mut layout = UiDockLayout::new(UiDockNode::split_with(
+            UiDockAxis::Horizontal,
+            0.3,
+            UiDockNode::leaf("scene"),
+            UiDockNode::viewport(),
+        ));
+        let regions = layout.regions(bounds());
+        let scene = regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.tabs.first().is_some_and(|id| id.as_str() == "scene"))
+            .expect("scene leaf");
+        assert_eq!(
+            tree_target(
+                &regions,
+                UiPoint::new(scene.rect.x + scene.rect.width - 4.0, scene.rect.y + 80.0)
+            ),
+            DropTarget::Split(scene.path.clone(), UiDockSide::Right)
+        );
+        assert_eq!(
+            tree_target(
+                &regions,
+                UiPoint::new(
+                    scene.rect.x + scene.rect.width * 0.5,
+                    scene.rect.y + scene.rect.height * 0.5
+                )
+            ),
+            DropTarget::Leaf(scene.path.clone())
+        );
+        layout
+            .dock_window("inspector".into(), &scene.path, UiDockSide::Right)
+            .unwrap();
+        let regions = layout.regions(bounds());
+        assert_eq!(
+            regions
+                .leaves
+                .iter()
+                .filter(|leaf| !leaf.is_viewport)
+                .count(),
+            2
         );
     }
 
