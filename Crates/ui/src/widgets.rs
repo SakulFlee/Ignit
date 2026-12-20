@@ -891,7 +891,10 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
             }
             UiWidgetSpec::Dropdown { options, open, .. } => {
-                if *open && input.primary_pressed && !rect.rect.contains(input.pointer) {
+                if *open
+                    && input.primary_pressed
+                    && (pointer_target != Some(entity) || !rect.rect.contains(input.pointer))
+                {
                     *open = false;
                     let header = widget.dropdown_header.max(20.0);
                     set_dropdown_layout(world, entity, header, 0, false);

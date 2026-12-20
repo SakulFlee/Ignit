@@ -948,18 +948,21 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .layout(
             UiLayout::row()
                 .width_full()
+                .height_full()
                 .gap(8.0)
                 .align_items(ignit_ui::UiAlign::Start)
-                .shrink(0.0),
+                .shrink(1.0),
         )
         .child(
             UiDocumentNode::new("editor_app_outliner_column")
-                .layout(UiLayout::column().grow().gap(2.0).shrink(1.0))
+                .layout(UiLayout::column().height_full().grow().gap(2.0).shrink(1.0))
+                .scroll()
                 .child(outliner_children),
         )
         .child(
             UiDocumentNode::new(INSPECTOR_BODY)
-                .layout(UiLayout::column().grow().gap(2.0).shrink(1.0))
+                .layout(UiLayout::column().height_full().grow().gap(2.0).shrink(1.0))
+                .scroll()
                 .child(inspector_children),
         );
     let marker = UiDocumentNode::new(SELECTION_MARKER)
@@ -988,14 +991,42 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .style(UiStyle::default())
         .child(marker)
         .child(topbar)
-        .child(chrome::panel(
-            OUTLINER,
-            "Scene",
-            OUTLINER_BODY,
-            outliner_body,
-            420.0,
-            620.0,
-        ))
+        .child(
+            UiDocumentNode::new(OUTLINER)
+                .layout(
+                    UiLayout::default()
+                        .width(420.0)
+                        .height(620.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: ignit_ui::UiDimension::Length(0.0),
+                            right: ignit_ui::UiDimension::Auto,
+                            top: ignit_ui::UiDimension::Length(0.0),
+                            bottom: ignit_ui::UiDimension::Auto,
+                        }),
+                )
+                .widget(ignit_ui::UiWidgetSpec::FloatingWindow {
+                    title: "Scene".to_string(),
+                    open: true,
+                })
+                .style(UiStyle::default().class("panel"))
+                .child(
+                    UiDocumentNode::new(format!("{OUTLINER_BODY}_frame"))
+                        .layout(
+                            UiLayout::column()
+                                .width_full()
+                                .height_full()
+                                .padding_edges(UiEdges {
+                                    left: ignit_ui::UiLengthPercentage::Length(8.0),
+                                    right: ignit_ui::UiLengthPercentage::Length(8.0),
+                                    top: ignit_ui::UiLengthPercentage::Length(36.0),
+                                    bottom: ignit_ui::UiLengthPercentage::Length(8.0),
+                                })
+                                .gap(4.0),
+                        )
+                        .child(outliner_body),
+                ),
+        )
         .child(help_dialog(
             HELP_SHORTCUTS,
             "Keyboard shortcuts",

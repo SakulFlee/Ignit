@@ -194,7 +194,11 @@ struct PreviewModel {
 #[derive(Clone, Debug)]
 struct PreviewAssetPart {
     entity: Entity,
+    owned: bool,
     local_transforms: Vec<MathTransform>,
+    /// Existing game instances adopted for this placement, keyed by ULID with
+    /// the template-local transform that maps to each instance.
+    adopted: Vec<(ulid::Ulid, MathTransform)>,
     local_min: Vector3<f32>,
     local_max: Vector3<f32>,
 }
@@ -582,6 +586,19 @@ impl SceneViewport {
     /// entities and update their instance transforms in place.
     fn sync_asset_models(&mut self, world: &mut World, scene: &SceneBuilder) {
         let mut previous = std::mem::take(&mut self.preview.asset_models);
+        let mut claimed_entities: HashSet<Entity> = self
+            .preview
+            .models
+            .iter()
+            .map(|model| model.entity)
+            .collect();
+        claimed_entities.extend(
+            previous
+                .iter()
+                .flat_map(|model| model.parts.iter().filter(|part| part.owned))
+                .map(|part| part.entity),
+        );
+        let mut claimed_instances: HashSet<(Entity, ulid::Ulid)> = HashSet::new();
         let mut next = Vec::with_capacity(scene.models.len());
         for (index, model) in scene.models.iter().enumerate() {
             let id = model.id.clone().or(Some(format!("model_{index}")));
@@ -600,7 +617,9 @@ impl SceneViewport {
             }
             if let Some(position) = previous.iter().position(|entry| entry.id == id) {
                 for part in previous.remove(position).parts {
-                    world.despawn_entity(&part.entity);
+                    if part.owned {
+                        world.despawn_entity(&part.entity);
+                    }
                 }
             }
             let templates = if let Some(templates) = self.imported_models.get(&model.path) {
@@ -623,7 +642,36 @@ impl SceneViewport {
             };
             let mut parts = Vec::with_capacity(templates.len());
             for template in templates.iter() {
+                let local_transforms = template.transforms.values().copied().collect::<Vec<_>>();
+                let (local_min, local_max) = mesh_bounds(&template.mesh.vertices).unwrap_or((
+                    Vector3::new(-0.05, -0.05, -0.05),
+                    Vector3::new(0.05, 0.05, 0.05),
+                ));
+                let adopted = find_existing_asset_instances(
+                    world,
+                    &template.mesh,
+                    &local_transforms,
+                    &placement,
+                    &claimed_entities,
+                    &claimed_instances,
+                );
+                if let Some((entity, instances)) = adopted {
+                    for (ulid, _) in &instances {
+                        claimed_instances.insert((entity, *ulid));
+                    }
+                    let part = PreviewAssetPart {
+                        entity,
+                        owned: false,
+                        local_transforms,
+                        adopted: instances,
+                        local_min,
+                        local_max,
+                    };
+                    parts.push(part);
+                    continue;
+                }
                 let entity = world.spawn_entity();
+                claimed_entities.insert(entity);
                 let label = model
                     .label
                     .clone()
@@ -636,14 +684,11 @@ impl SceneViewport {
                         materials: template.materials.clone(),
                     },
                 );
-                let local_transforms = template.transforms.values().copied().collect::<Vec<_>>();
-                let (local_min, local_max) = mesh_bounds(&template.mesh.vertices).unwrap_or((
-                    Vector3::new(-0.05, -0.05, -0.05),
-                    Vector3::new(0.05, 0.05, 0.05),
-                ));
                 let part = PreviewAssetPart {
                     entity,
+                    owned: true,
                     local_transforms,
+                    adopted: Vec::new(),
                     local_min,
                     local_max,
                 };
@@ -659,7 +704,9 @@ impl SceneViewport {
         }
         for leftover in previous {
             for part in leftover.parts {
-                world.despawn_entity(&part.entity);
+                if part.owned {
+                    world.despawn_entity(&part.entity);
+                }
             }
         }
         self.preview.asset_models = next;
@@ -842,7 +889,9 @@ impl SceneViewport {
         }
         for model in self.preview.asset_models.drain(..) {
             for part in model.parts {
-                world.despawn_entity(&part.entity);
+                if part.owned {
+                    world.despawn_entity(&part.entity);
+                }
             }
         }
         world.insert_resource(SceneModelPickBounds::default());
@@ -1215,10 +1264,7 @@ fn find_existing_model(
         if descriptor.mesh.as_ref() != mesh.as_ref() {
             continue;
         }
-        if descriptor.materials.len() != 1 || descriptor.materials[0].as_ref() != material.as_ref()
-        {
-            continue;
-        }
+        let _ = material;
         let Some(instances) = instances.get_component(entity.index) else {
             continue;
         };
@@ -1573,13 +1619,77 @@ fn pick_model_bounds(
 }
 
 fn apply_asset_transform(world: &mut World, part: &PreviewAssetPart, placement: &MathTransform) {
-    let mut instances = ModelInstances::new();
-    for local in &part.local_transforms {
-        let transform = MathTransform::from_matrix(placement.to_matrix() * local.to_matrix());
-        instances.add_instance(transform);
+    if part.owned {
+        let mut instances = ModelInstances::new();
+        for local in &part.local_transforms {
+            let transform = MathTransform::from_matrix(placement.to_matrix() * local.to_matrix());
+            instances.add_instance(transform);
+        }
+        let _ = world.attach_component(&part.entity, instances);
+    } else if !part.adopted.is_empty() {
+        let Some(mut instances) = world
+            .get_component_store::<ModelInstances>()
+            .and_then(|store| store.get_component(part.entity.index).cloned())
+        else {
+            return;
+        };
+        for (ulid, local) in &part.adopted {
+            let transform = MathTransform::from_matrix(placement.to_matrix() * local.to_matrix());
+            instances.0.insert(*ulid, transform);
+        }
+        let _ = world.attach_component(&part.entity, instances);
+    } else {
+        return;
     }
-    let _ = world.attach_component(&part.entity, instances);
     let _ = world.attach_component(&part.entity, ModelDirty(true));
+}
+
+fn find_existing_asset_instances(
+    world: &World,
+    mesh: &Arc<ignit_mesh::MeshDescriptor>,
+    local_transforms: &[MathTransform],
+    placement: &MathTransform,
+    claimed_entities: &HashSet<Entity>,
+    claimed_instances: &HashSet<(Entity, ulid::Ulid)>,
+) -> Option<(Entity, Vec<(ulid::Ulid, MathTransform)>)> {
+    if local_transforms.is_empty() {
+        return None;
+    }
+    let descriptors = world.get_component_store::<ModelDescriptor>()?;
+    let instances = world.get_component_store::<ModelInstances>()?;
+    for entity in world.entities() {
+        if claimed_entities.contains(&entity) {
+            continue;
+        }
+        let Some(descriptor) = descriptors.get_component(entity.index) else {
+            continue;
+        };
+        if descriptor.mesh.as_ref() != mesh.as_ref() {
+            continue;
+        }
+        let Some(instances) = instances.get_component(entity.index) else {
+            continue;
+        };
+        let mut matched = Vec::with_capacity(local_transforms.len());
+        let mut okay = true;
+        for local in local_transforms {
+            let expected = MathTransform::from_matrix(placement.to_matrix() * local.to_matrix());
+            let found = instances.0.iter().find(|(ulid, transform)| {
+                !claimed_instances.contains(&(entity, **ulid))
+                    && transforms_match(transform, &expected)
+            });
+            if let Some((ulid, _)) = found {
+                matched.push((*ulid, *local));
+            } else {
+                okay = false;
+                break;
+            }
+        }
+        if okay {
+            return Some((entity, matched));
+        }
+    }
+    None
 }
 
 fn mesh_bounds(vertices: &[ignit_vertex::Vertex]) -> Option<(Vector3<f32>, Vector3<f32>)> {
