@@ -404,6 +404,19 @@ pub enum SceneShape {
         /// Number of radial divisions (minimum 3).
         segments: u32,
     },
+    /// Procedural heightfield terrain centred on the origin.
+    Terrain {
+        /// Full extent along X in metres.
+        width: f32,
+        /// Full extent along Z in metres.
+        depth: f32,
+        /// Total vertical relief in metres.
+        height: f32,
+        /// Grid cell count per axis (minimum 2).
+        subdivisions: u32,
+        /// Deterministic height-noise seed.
+        seed: u32,
+    },
     /// Flat subdivided grid in the XZ plane facing +Y.
     Grid {
         /// Full extent along X in metres.
@@ -464,6 +477,13 @@ impl SceneShape {
                 rings,
             } => shapes::capsule(radius, height, segments, rings),
             SceneShape::Disk { radius, segments } => shapes::disk(radius, segments),
+            SceneShape::Terrain {
+                width,
+                depth,
+                height,
+                subdivisions,
+                seed,
+            } => shapes::terrain(width, depth, height, subdivisions, seed),
             SceneShape::Grid {
                 width,
                 depth,
@@ -927,6 +947,13 @@ SceneBuilder(
             SceneShape::Disk {
                 radius: 1.0,
                 segments: 8,
+            },
+            SceneShape::Terrain {
+                width: 10.0,
+                depth: 8.0,
+                height: 2.0,
+                subdivisions: 8,
+                seed: 7,
             },
             SceneShape::Grid {
                 width: 10.0,
