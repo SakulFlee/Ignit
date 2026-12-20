@@ -129,8 +129,8 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   surface rather than inside the offscreen scene texture.
 - Picking selects entities with a rotated/scaled ray-AABB test against their
   shape extents, not the rendered triangles.
-- The selection gizmo is a screen-space marker, not a draggable translation
-  handle.
+- The selection marker is not a multi-axis gizmo; direct dragging moves in the
+  camera-facing plane, with Ctrl and Shift modifiers for rotate and scale.
 - The unified editor does not yet implement file open dialogs; it opens the
   scene and UI paths supplied in `EditorAppSettings`.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,

@@ -408,6 +408,12 @@ impl SceneViewport {
         let built = scene.build();
         let mut previous = std::mem::take(&mut self.preview.models);
         let mut claimed: HashSet<Entity> = previous.iter().map(|model| model.entity).collect();
+        claimed.extend(
+            self.preview
+                .asset_models
+                .iter()
+                .flat_map(|model| model.parts.iter().map(|part| part.entity)),
+        );
         let mut next = Vec::with_capacity(scene.entities.len());
         for (entity, (mesh, material, transform)) in scene.entities.iter().zip(built) {
             let material_spec = scene.materials.get(&entity.material).cloned();
@@ -1272,9 +1278,12 @@ fn selected_transform(world: &World, id: &str) -> Option<SelectedTransform> {
         .active_document()?
         .as_any()
         .downcast_ref::<SceneEditorDocument>()?;
-    let index = document.selected_entity()?;
-    let entity = document.entity(index)?;
-    let t = &entity.transform;
+    let t = if let Some(index) = document.selected_entity() {
+        &document.entity(index)?.transform
+    } else {
+        let index = document.selected_model()?;
+        &document.scene().models.get(index)?.transform
+    };
     Some(SelectedTransform {
         position: Vector3::new(t.position[0], t.position[1], t.position[2]),
         rotation: Quaternion::new(t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]),

@@ -690,7 +690,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in ["x", "y", "z", "w"].iter().zip(t.rotation) {
+        for (axis, value) in [
+            ("x", t.rotation[1]),
+            ("y", t.rotation[2]),
+            ("z", t.rotation[3]),
+            ("w", t.rotation[0]),
+        ] {
             out.push(number(
                 format!("scene.rotation.{axis}"),
                 format!("R{axis}"),
