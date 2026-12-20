@@ -239,7 +239,6 @@ pub struct DebugRenderer {
     unit_sphere: Vec<[f32; 3]>,
     enabled: bool,
     bind_group: Option<BindGroup>,
-    last_camera_buffer_ptr: usize,
 }
 
 impl DebugRenderer {
@@ -409,7 +408,6 @@ impl DebugRenderer {
             unit_sphere: sphere_wireframe_unit(),
             enabled: true,
             bind_group: None,
-            last_camera_buffer_ptr: 0,
         }
     }
 
@@ -508,19 +506,19 @@ impl DebugRenderer {
     }
 
     fn ensure_camera_bind_group(&mut self, camera_buffer: &Buffer) {
-        let cb_ptr = camera_buffer as *const Buffer as usize;
-        if cb_ptr != self.last_camera_buffer_ptr {
-            let bg = self.device.create_bind_group(&BindGroupDescriptor {
-                label: Some("Debug Camera BindGroup"),
-                layout: &self.bind_group_layout,
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: camera_buffer.as_entire_binding(),
-                }],
-            });
-            self.bind_group = Some(bg);
-            self.last_camera_buffer_ptr = cb_ptr;
-        }
+        // The overlay context passes a cloned `Buffer` handle by reference, so
+        // its reference address is not stable across active-camera switches.
+        // Rebuild the lightweight bind group so debug geometry follows the
+        // current camera instead of keeping the previous camera's buffer.
+        let bg = self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Debug Camera BindGroup"),
+            layout: &self.bind_group_layout,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+        self.bind_group = Some(bg);
     }
 
     /// Draw every realized model's triangles as a wireframe.
