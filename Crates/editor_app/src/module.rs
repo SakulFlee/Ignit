@@ -4,14 +4,20 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ignit_app::{Module, RenderSettings, UiSystem};
+use ignit_debug_render::DebugToggleState;
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents};
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
     PropertyDescriptor, PropertyKind, Selection,
 };
-use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape};
-use ignit_scene_editor::{SceneEditorDocument, SceneViewport, ViewportPick};
+use ignit_procgeo::scene::{
+    EntityDescriptor, SceneBuilder, SceneMaterial, SceneShape, TransformDef,
+};
+use ignit_scene_editor::{
+    ModelPreviewData, SceneEditorDocument, SceneTransformTool, SceneViewport, ViewportPick,
+    inspect_model,
+};
 use ignit_ui::{
     FLOATING_VIEWPORT_BODY, UiBuilder, UiColor, UiDirty, UiDockAxis, UiDockLayout, UiDockNode,
     UiDockSide, UiDockState, UiDocument, UiDocumentNode, UiEdges, UiEvent, UiForest, UiFrameInput,
@@ -40,6 +46,14 @@ const TAB_PREFIX: &str = "editor_app_tab_";
 const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
+const MODEL_PREVIEW: &str = "editor_app_model_preview";
+const MODEL_PREVIEW_CONTENT: &str = "editor_app_model_preview_content";
+const MODEL_PREVIEW_SUMMARY: &str = "editor_app_preview_summary";
+const MODEL_PREVIEW_MATERIALS: &str = "editor_app_preview_materials";
+const PREVIEW_IMPORT_PATH: &str = "editor_app_preview_import_path";
+const PREVIEW_TARGET_EXTENT: &str = "editor_app_preview_target_extent";
+const PREVIEW_WIREFRAME: &str = "editor_app_preview_wireframe";
+const PREVIEW_MATERIAL_PREFIX: &str = "editor_app_preview_material_";
 const DEBUG_ROOT: &str = "debug_next_root";
 const MOBILE_ROOT: &str = "editor_app_mobile_root";
 const MOBILE_TOGGLE: &str = "editor_app_mobile_toggle";
@@ -127,6 +141,15 @@ pub struct EditorAppState {
     debug_docked: bool,
     restore_grab: Option<bool>,
     saved_render: Option<(f32, bool)>,
+    preview_path: Option<String>,
+    preview_error: Option<String>,
+    preview_data: Option<ModelPreviewData>,
+    preview_selected_material: usize,
+    preview_summary_signature: String,
+    preview_materials_signature: String,
+    preview_fields_key: String,
+    preview_import_path: String,
+    preview_target_extent: String,
 }
 
 impl Default for EditorAppState {
@@ -154,6 +177,15 @@ impl Default for EditorAppState {
             debug_docked: false,
             restore_grab: None,
             saved_render: None,
+            preview_path: None,
+            preview_error: None,
+            preview_data: None,
+            preview_selected_material: 0,
+            preview_summary_signature: String::new(),
+            preview_materials_signature: String::new(),
+            preview_fields_key: String::new(),
+            preview_import_path: "Models/Model.glb".to_string(),
+            preview_target_extent: "2.0".to_string(),
         }
     }
 }
@@ -359,7 +391,10 @@ impl UiSystem for EditorAppSystem {
 
         handle_shortcuts(world, &mut state, &input);
         ignit_ui::menu::update(world);
-        if input.key_pressed(UiKey::Escape) && !state.scene_view.is_flying() {
+        if input.key_pressed(UiKey::Escape)
+            && !state.scene_view.is_flying()
+            && !state.scene_view.is_transforming()
+        {
             set_modal_visible(world, HELP_SHORTCUTS, false);
             set_modal_visible(world, HELP_ABOUT, false);
         }
@@ -367,6 +402,7 @@ impl UiSystem for EditorAppSystem {
         let interacting = state.ui_drag.is_some() || state.ui_pan.is_some();
         handle_viewport(world, &mut state, &input);
         sync_center(world, &mut state);
+        sync_model_preview(world, &mut state);
         rebuild_outliner(world, &mut state);
         rebuild_inspector(world, &mut state);
         update_tabs(world, &mut state);
@@ -734,7 +770,9 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
 }
 
 fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
-    let mut keep: HashSet<UiId> = std::iter::once(UiId::from(OUTLINER)).collect();
+    let mut keep: HashSet<UiId> = [UiId::from(OUTLINER), UiId::from(MODEL_PREVIEW)]
+        .into_iter()
+        .collect();
     if debug_docked {
         keep.extend(EDITOR_DEBUG_PANELS.iter().map(|id| UiId::from(*id)));
     }
@@ -814,6 +852,10 @@ fn editor_menus() -> Vec<UiMenu> {
             items: vec![
                 UiMenuItem::action("Add Entity", "editor.add"),
                 UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
+                UiMenuItem::action("Isolate Selection", "scene.isolate").shortcut("P"),
+                UiMenuItem::action("Move Tool", "scene.tool.move").shortcut("1"),
+                UiMenuItem::action("Rotate Tool", "scene.tool.rotate").shortcut("2"),
+                UiMenuItem::action("Scale Tool", "scene.tool.scale").shortcut("3"),
             ],
         },
         UiMenu {
@@ -823,6 +865,7 @@ fn editor_menus() -> Vec<UiMenu> {
                 UiMenuItem::action("Float Viewport", "view.viewport_float"),
                 UiMenuItem::action("Reset Layout", "view.reset_layout"),
                 UiMenuItem::action("Scene Panel", "view.outliner"),
+                UiMenuItem::action("Model Preview", "view.model_preview"),
                 UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
                 UiMenuItem::submenu(
                     "Debug Panels",
@@ -921,6 +964,10 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(
             UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
         )
+        .child(chrome::button("editor_app_tool_move", "Move"))
+        .child(chrome::button("editor_app_tool_rotate", "Rotate"))
+        .child(chrome::button("editor_app_tool_scale", "Scale"))
+        .child(chrome::button("editor_app_open_model_preview", "Preview"))
         .child(chrome::button(format!("{TAB_PREFIX}0"), "Scene"))
         .child(chrome::button(format!("{TAB_PREFIX}1"), "UI"))
         .child(
@@ -1027,6 +1074,14 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                         .child(outliner_body),
                 ),
         )
+        .child(chrome::panel(
+            MODEL_PREVIEW,
+            "Model Preview",
+            MODEL_PREVIEW_CONTENT,
+            build_model_preview_content(),
+            380.0,
+            660.0,
+        ))
         .child(help_dialog(
             HELP_SHORTCUTS,
             "Keyboard shortcuts",
@@ -1048,11 +1103,20 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
                 ("Delete", "Delete the selected item"),
                 ("F", "Focus the selected scene entity"),
+                ("P", "Isolate the selected entity or model"),
                 (
-                    "G",
+                    "1 / 2 / 3",
+                    "Select the Move, Rotate, or Scale transform tool",
+                ),
+                (
+                    "G / R / S",
+                    "Grab, rotate, or scale the selected object; press X/Y/Z for an axis, Shift+X/Y/Z for a plane, type a number, then Enter",
+                ),
+                (
+                    "G (nothing selected)",
                     "Toggle the free-flight scene camera (WASD/QE, Shift boost)",
                 ),
-                ("Esc", "Leave free-flight, close menus and dialogs"),
+                ("Esc", "Cancel a transform, leave free-flight, close menus and dialogs"),
             ],
         ))
         .child(help_dialog(
@@ -1075,6 +1139,136 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
 
 fn is_mobile() -> bool {
     cfg!(any(target_os = "android", target_os = "ios"))
+}
+
+/// Builds the dockable model and material preview panel body.
+fn build_model_preview_content() -> UiDocumentNode {
+    let summary = UiDocumentNode::new(MODEL_PREVIEW_SUMMARY)
+        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0))
+        .text("Select a glTF model to inspect its asset and materials.")
+        .style(UiStyle::default().padding_text(UiTextStyle {
+            size: 12.0,
+            wrap: ignit_ui::UiTextWrap::Word,
+            ..Default::default()
+        }));
+    let materials = UiDocumentNode::new(MODEL_PREVIEW_MATERIALS)
+        .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0));
+    let material_rows = UiDocumentNode::new("editor_app_preview_material_rows")
+        .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0))
+        .child(chrome::property_row(
+            "editor_app_preview_row_albedo",
+            "Albedo",
+            chrome::text_field(
+                format!("{PREVIEW_MATERIAL_PREFIX}albedo"),
+                chrome::format_hex([0.8, 0.8, 0.8, 1.0]),
+                false,
+                170.0,
+            ),
+        ))
+        .child(chrome::property_row(
+            "editor_app_preview_row_metallic",
+            "Metallic",
+            chrome::text_field(
+                format!("{PREVIEW_MATERIAL_PREFIX}metallic"),
+                "0.0",
+                true,
+                170.0,
+            ),
+        ))
+        .child(chrome::property_row(
+            "editor_app_preview_row_roughness",
+            "Roughness",
+            chrome::text_field(
+                format!("{PREVIEW_MATERIAL_PREFIX}roughness"),
+                "0.5",
+                true,
+                170.0,
+            ),
+        ))
+        .child(chrome::button(
+            "editor_app_preview_material_clear",
+            "Clear Override",
+        ));
+
+    UiDocumentNode::new(MODEL_PREVIEW_CONTENT)
+        .layout(UiLayout::column().width_full().gap(8.0).shrink(0.0))
+        .child(
+            chrome::section("Asset", "editor_app_preview_asset_header").style(UiStyle::default()),
+        )
+        .child(summary)
+        .child(chrome::section(
+            "Materials",
+            "editor_app_preview_materials_header",
+        ))
+        .child(materials)
+        .child(chrome::section(
+            "Selected material override",
+            "editor_app_preview_material_header",
+        ))
+        .child(material_rows)
+        .child(chrome::section(
+            "Import adjustments",
+            "editor_app_preview_adjust_header",
+        ))
+        .child(chrome::property_row(
+            "editor_app_preview_row_extent",
+            "Target size",
+            chrome::text_field(PREVIEW_TARGET_EXTENT, "2.0", true, 120.0),
+        ))
+        .child(
+            UiDocumentNode::new("editor_app_preview_adjust_buttons")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(chrome::button("editor_app_preview_fit", "Fit & Place"))
+                .child(chrome::button(
+                    "editor_app_preview_reset_transform",
+                    "Reset Transform",
+                )),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_preview_toggles")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .gap(10.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(chrome::checkbox(PREVIEW_WIREFRAME, false, 24.0))
+                .child(
+                    UiDocumentNode::new("editor_app_preview_wireframe_label")
+                        .text("Wireframe debug")
+                        .layout(UiLayout::default().grow().shrink(0.0)),
+                )
+                .child(chrome::button("editor_app_preview_isolate", "Isolate"))
+                .child(chrome::button("editor_app_preview_reload", "Reload")),
+        )
+        .child(chrome::section(
+            "Import model",
+            "editor_app_preview_import_header",
+        ))
+        .child(
+            UiDocumentNode::new("editor_app_preview_import_row")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(chrome::text_field(
+                    PREVIEW_IMPORT_PATH,
+                    "Models/Model.glb",
+                    false,
+                    220.0,
+                ))
+                .child(chrome::button("editor_app_preview_import", "Import")),
+        )
 }
 
 /// Touch-friendly button shown while the editor overlay is hidden on mobile.
@@ -1203,6 +1397,9 @@ fn path_exists(path: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
+    if state.scene_view.is_transforming() {
+        return;
+    }
     let ctrl = input.modifiers.ctrl;
     if ctrl
         && (input.key_pressed(UiKey::Character('s')) || input.key_pressed(UiKey::Character('S')))
@@ -1234,6 +1431,12 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
         .get_resource::<UiInputCapture>()
         .is_some_and(|capture| capture.text);
     if !text_input
+        && !ctrl
+        && (input.key_pressed(UiKey::Character('p')) || input.key_pressed(UiKey::Character('P')))
+    {
+        toggle_preview_isolation(world, state);
+    }
+    if !text_input
         && (input.key_pressed(UiKey::Character('f')) || input.key_pressed(UiKey::Character('F')))
         && state.scene_view.focus_selection(world)
     {
@@ -1246,6 +1449,8 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
     let mut activate: Option<usize> = None;
     let mut toolbar = Vec::new();
     let mut properties = Vec::new();
+    let mut preview_properties = Vec::new();
+    let mut preview_wireframe = None;
     let mut actions = Vec::new();
     for event in events {
         match event {
@@ -1269,6 +1474,20 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
             UiEvent::ValueChanged { id, value, .. } | UiEvent::Submit { id, value, .. } => {
                 if let Some(property) = id.as_str().strip_prefix(INSPECTOR_PREFIX) {
                     properties.push((property.to_string(), value.clone()));
+                } else if let Some(property) = id.as_str().strip_prefix(PREVIEW_MATERIAL_PREFIX) {
+                    preview_properties.push((property.to_string(), value.clone()));
+                } else if id.as_str() == PREVIEW_WIREFRAME {
+                    preview_wireframe = value.parse::<bool>().ok();
+                } else if id.as_str() == PREVIEW_IMPORT_PATH {
+                    state.preview_import_path = value.clone();
+                    if matches!(event, UiEvent::Submit { .. }) {
+                        actions.push("preview.import".to_string());
+                    }
+                } else if id.as_str() == PREVIEW_TARGET_EXTENT {
+                    state.preview_target_extent = value.clone();
+                    if matches!(event, UiEvent::Submit { .. }) {
+                        actions.push("preview.fit".to_string());
+                    }
                 }
             }
             _ => {}
@@ -1300,6 +1519,11 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
             shell.select_one(node.clone());
             state.status = format!("Selected {node}");
         }
+        if state.scene_view.isolated().is_some() {
+            state.scene_view.set_isolated(Some(node.clone()));
+        }
+        state.preview_selected_material = 0;
+        state.preview_fields_key.clear();
         state.inspector_signature.clear();
     }
     for (property, raw) in properties {
@@ -1318,6 +1542,17 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
             }
             Err(error) => state.status = error,
         }
+    }
+    for (property, raw) in preview_properties {
+        apply_preview_material_property(world, state, &property, &raw);
+    }
+    if let Some(on) = preview_wireframe {
+        set_debug_wireframe(world, on);
+        state.status = if on {
+            "Model wireframe overlay on".to_string()
+        } else {
+            "Model wireframe overlay off".to_string()
+        };
     }
     for id in toolbar {
         handle_toolbar(world, state, &id);
@@ -1348,10 +1583,20 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
                 state.status = "Focused selection".to_string();
             }
         }
+        "scene.tool.move" => set_scene_tool(state, SceneTransformTool::Move),
+        "scene.tool.rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
+        "scene.tool.scale" => set_scene_tool(state, SceneTransformTool::Scale),
+        "scene.isolate" | "preview.isolate" => toggle_preview_isolation(world, state),
         "view.viewport" => toggle_viewport(world, state),
         "view.viewport_float" => toggle_floating_viewport(world, state),
         "view.reset_layout" => reset_layout(world, state),
         "view.outliner" | "view.inspector" => focus_dock_window(world, OUTLINER),
+        "view.model_preview" => show_model_preview(world, state),
+        "preview.fit" => fit_selected_model(world, state),
+        "preview.reset_transform" => reset_selected_model_transform(world, state),
+        "preview.reload" => reload_model_preview(state),
+        "preview.import" => import_model_from_preview(world, state),
+        "preview.clear_material" => clear_preview_material(world, state),
         "view.fly" => {
             if matches!(active_center(world), CenterDocument::Scene { .. }) {
                 state.scene_view.toggle_camera_mode(world);
@@ -1526,6 +1771,13 @@ fn close_active(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
+    if let Some(index) = id.strip_prefix("editor_app_preview_slot_")
+        && let Ok(index) = index.parse::<usize>()
+    {
+        state.preview_selected_material = index;
+        state.preview_fields_key.clear();
+        return;
+    }
     match id {
         "editor_app_save" => save_document(world, state),
         "editor_app_save_all" => save_all(world, state),
@@ -1535,6 +1787,16 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor_app_duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor_app_debug" => toggle_debug_panels(world, state),
+        "editor_app_tool_move" => set_scene_tool(state, SceneTransformTool::Move),
+        "editor_app_tool_rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
+        "editor_app_tool_scale" => set_scene_tool(state, SceneTransformTool::Scale),
+        "editor_app_open_model_preview" => show_model_preview(world, state),
+        "editor_app_preview_fit" => fit_selected_model(world, state),
+        "editor_app_preview_reset_transform" => reset_selected_model_transform(world, state),
+        "editor_app_preview_reload" => reload_model_preview(state),
+        "editor_app_preview_import" => import_model_from_preview(world, state),
+        "editor_app_preview_isolate" => toggle_preview_isolation(world, state),
+        "editor_app_preview_material_clear" => clear_preview_material(world, state),
         "editor_app_help_shortcuts_close" => {
             set_modal_visible(world, HELP_SHORTCUTS, false);
         }
@@ -1710,6 +1972,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
         CenterDocument::Ui { revision } => {
             set_floating_scene_visible(world, false);
             state.scene_view.hide_content(world);
+            state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
             if revision != state.ui_revision
                 && state.ui_drag.is_none()
@@ -1724,6 +1987,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             set_floating_scene_visible(world, false);
             clear_ui_preview(world, state);
             state.scene_view.clear(world);
+            state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
         }
     }
@@ -1835,8 +2099,15 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
             let mode = state.scene_view.mode;
             if let Some(pick) = state.scene_view.handle_input(world, input) {
                 state.inspector_signature.clear();
+                state.preview_selected_material = 0;
+                state.preview_fields_key.clear();
                 state.status = match pick {
-                    ViewportPick::Entity(id) => format!("Selected {id}"),
+                    ViewportPick::Entity(id) => {
+                        if state.scene_view.isolated().is_some() {
+                            state.scene_view.set_isolated(Some(id.clone()));
+                        }
+                        format!("Selected {id}")
+                    }
                     ViewportPick::Empty => "Cleared selection".to_string(),
                 };
             }
@@ -1958,6 +2229,497 @@ fn hide_marker(world: &mut World) {
         return;
     };
     handle.set_visible(world, false);
+}
+
+// ---------------------------------------------------------------------------
+// Model preview and material editing
+// ---------------------------------------------------------------------------
+
+fn selected_model_snapshot(world: &World) -> Option<ignit_procgeo::scene::SceneModel> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<SceneEditorDocument>()?;
+    document.selected_model_entry().cloned()
+}
+
+fn edit_scene_document(
+    world: &mut World,
+    label: &str,
+    edit: impl FnOnce(&mut SceneEditorDocument) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
+        return Err("editor shell missing".to_string());
+    };
+    shell.edit(label, |document| {
+        let scene = document
+            .as_any_mut()
+            .downcast_mut::<SceneEditorDocument>()
+            .ok_or_else(|| "active document is not a scene".to_string())?;
+        edit(scene)
+    })
+}
+
+fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
+    let model = selected_model_snapshot(world);
+    let path = model.as_ref().map(|model| model.path.clone());
+    if state.preview_path != path {
+        state.preview_path = path.clone();
+        state.preview_selected_material = 0;
+        state.preview_fields_key.clear();
+        state.preview_materials_signature.clear();
+        state.preview_summary_signature.clear();
+        state.preview_data = None;
+        state.preview_error = None;
+        if let Some(path) = path {
+            if path.trim().is_empty() {
+                state.preview_error = Some("model path is empty".to_string());
+            } else {
+                match inspect_model(path) {
+                    Ok(data) => state.preview_data = Some(data),
+                    Err(error) => state.preview_error = Some(error),
+                }
+            }
+        }
+    }
+
+    let wireframe = world
+        .get_resource::<DebugToggleState>()
+        .map(|toggle| toggle.settings.wireframe)
+        .unwrap_or(false);
+    set_checkbox(world, PREVIEW_WIREFRAME, wireframe);
+
+    let Some(model) = model else {
+        update_preview_summary(
+            world,
+            state,
+            "Select a glTF model to inspect its asset and materials.",
+        );
+        if !state.preview_materials_signature.is_empty() {
+            state.preview_materials_signature.clear();
+            if let Some(list) = ui_entity(world, MODEL_PREVIEW_MATERIALS) {
+                clear_children(world, list);
+            }
+        }
+        if !state.preview_fields_key.is_empty() {
+            state.preview_fields_key.clear();
+            write_preview_material_fields(world, [0.8, 0.8, 0.8, 1.0], 0.0, 0.5);
+        }
+        return;
+    };
+
+    let summary = if let Some(error) = &state.preview_error {
+        format!("Asset: {}\nError: {error}", model.path)
+    } else if let Some(data) = &state.preview_data {
+        let size = data.size();
+        let transform = &model.transform;
+        let warnings = if data.errors.is_empty() {
+            String::new()
+        } else {
+            format!("\nImport warnings: {}", data.errors.join("; "))
+        };
+        format!(
+            "Asset: {}\nParts: {} · Vertices: {}\nTriangles: {} · Materials: {}\nSize: {:.3} × {:.3} × {:.3}\nBounds: [{:.2}, {:.2}, {:.2}] → [{:.2}, {:.2}, {:.2}]\nPlacement: pos [{:.2}, {:.2}, {:.2}] · scale [{:.2}, {:.2}, {:.2}]\nOverrides: {}{}",
+            model.path,
+            data.parts.len(),
+            data.vertex_count,
+            data.triangle_count,
+            data.materials.len(),
+            size[0],
+            size[1],
+            size[2],
+            data.bounds_min[0],
+            data.bounds_min[1],
+            data.bounds_min[2],
+            data.bounds_max[0],
+            data.bounds_max[1],
+            data.bounds_max[2],
+            transform.position[0],
+            transform.position[1],
+            transform.position[2],
+            transform.scale[0],
+            transform.scale[1],
+            transform.scale[2],
+            model.material_overrides.len(),
+            warnings,
+        )
+    } else {
+        format!("Asset: {}\nLoading preview…", model.path)
+    };
+    update_preview_summary(world, state, &summary);
+
+    let data = state.preview_data.clone();
+    let material_signature = format!(
+        "{}|{}|{}|{:?}",
+        model.id.clone().unwrap_or_default(),
+        model.path,
+        state.preview_selected_material,
+        model.material_overrides
+    );
+    if state.preview_materials_signature != material_signature {
+        state.preview_materials_signature = material_signature;
+        if let Some(list) = ui_entity(world, MODEL_PREVIEW_MATERIALS) {
+            clear_children(world, list);
+            if let Some(data) = &data {
+                if data.materials.is_empty() {
+                    let empty = UiDocumentNode::new("editor_app_preview_no_materials")
+                        .text("No materials reported")
+                        .layout(UiLayout::column().width_full().shrink(0.0))
+                        .style(UiStyle::default().padding_text(UiTextStyle {
+                            size: 12.0,
+                            color: UiColor::token("text_muted"),
+                            ..Default::default()
+                        }));
+                    ignit_ui::spawn_subtree(world, &empty, list);
+                }
+                for (index, material) in data.materials.iter().enumerate() {
+                    let selected = index == state.preview_selected_material;
+                    let edited = model.material_overrides.iter().any(|entry| {
+                        entry.part == material.part as u32 && entry.slot == material.slot as u32
+                    });
+                    let name = material.name.as_deref().unwrap_or("Unnamed material");
+                    let label = format!(
+                        "{}P{}:{} {name}{}",
+                        if selected { "▸ " } else { "" },
+                        material.part,
+                        material.slot,
+                        if edited { " [override]" } else { "" },
+                    );
+                    let row = chrome::button(format!("editor_app_preview_slot_{index}"), label);
+                    ignit_ui::spawn_subtree(world, &row, list);
+                }
+            }
+        }
+    }
+
+    let selected_material = data
+        .as_ref()
+        .and_then(|data| data.materials.get(state.preview_selected_material))
+        .cloned();
+    let fields_key = match &selected_material {
+        Some(entry) => format!(
+            "{}|{}|{}|{}",
+            model.id.clone().unwrap_or_default(),
+            model.path,
+            entry.part,
+            entry.slot
+        ),
+        None => format!("{}|none", model.path),
+    };
+    if state.preview_fields_key != fields_key {
+        state.preview_fields_key = fields_key;
+        let material = selected_material.as_ref().and_then(|entry| {
+            model
+                .material_overrides
+                .iter()
+                .find(|override_entry| {
+                    override_entry.part == entry.part as u32
+                        && override_entry.slot == entry.slot as u32
+                })
+                .map(|override_entry| override_entry.material.clone())
+        });
+        let (albedo, metallic, roughness) = match material {
+            Some(SceneMaterial::Color {
+                albedo,
+                metallic,
+                roughness,
+            }) => (albedo, metallic, roughness),
+            _ => ([0.8, 0.8, 0.8, 1.0], 0.0, 0.5),
+        };
+        write_preview_material_fields(world, albedo, metallic, roughness);
+    }
+}
+
+fn write_preview_material_fields(
+    world: &mut World,
+    albedo: [f32; 4],
+    metallic: f32,
+    roughness: f32,
+) {
+    set_text_field_value(
+        world,
+        &format!("{PREVIEW_MATERIAL_PREFIX}albedo"),
+        &chrome::format_hex(albedo),
+    );
+    set_text_field_value(
+        world,
+        &format!("{PREVIEW_MATERIAL_PREFIX}metallic"),
+        &chrome::format_number(metallic as f64),
+    );
+    set_text_field_value(
+        world,
+        &format!("{PREVIEW_MATERIAL_PREFIX}roughness"),
+        &chrome::format_number(roughness as f64),
+    );
+}
+
+fn update_preview_summary(world: &mut World, state: &mut EditorAppState, summary: &str) {
+    if state.preview_summary_signature == summary {
+        return;
+    }
+    state.preview_summary_signature = summary.to_string();
+    set_label(world, MODEL_PREVIEW_SUMMARY, summary);
+}
+
+fn set_text_field_value(world: &mut World, id: &str, value: &str) {
+    let Some(entity) = ui_entity(world, id) else {
+        return;
+    };
+    let mut widget_changed = false;
+    if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>() {
+        let store = store.get_mut_store();
+        if let Some(widget) = store.get_component_mut(entity.index)
+            && let ignit_ui::UiWidgetSpec::TextBox { value: current, .. } = &mut widget.spec
+            && current != value
+        {
+            *current = value.to_string();
+            widget.cursor = value.len();
+            widget.anchor = value.len();
+            widget.scroll_x = 0.0;
+            widget_changed = true;
+        }
+    }
+    let text_changed = world
+        .get_component_store::<UiText>()
+        .and_then(|store| {
+            store
+                .get_component(entity.index)
+                .map(|text| text.value.clone())
+        })
+        .is_none_or(|current| current != value);
+    if text_changed {
+        let _ = world.attach_component(&entity, ignit_ui::UiText::new(value));
+    }
+    if widget_changed || text_changed {
+        mark_ui_dirty(
+            world,
+            entity,
+            UiDirty::TEXT | UiDirty::LAYOUT | UiDirty::PAINT,
+        );
+    }
+}
+
+fn set_checkbox(world: &mut World, id: &str, checked: bool) {
+    let Some(entity) = ui_entity(world, id) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>() {
+        let store = store.get_mut_store();
+        if let Some(widget) = store.get_component_mut(entity.index)
+            && let ignit_ui::UiWidgetSpec::Checkbox { checked: current } = &mut widget.spec
+            && *current != checked
+        {
+            *current = checked;
+            changed = true;
+        }
+    }
+    if changed {
+        mark_ui_dirty(world, entity, UiDirty::PAINT);
+    }
+}
+
+fn mark_ui_dirty(world: &mut World, entity: Entity, bits: UiDirty) {
+    if let Some(store) = world.get_component_store_mut::<UiDirty>()
+        && let Some(dirty) = store.get_mut_store().get_component_mut(entity.index)
+    {
+        *dirty |= bits;
+    }
+}
+
+fn set_debug_wireframe(world: &mut World, on: bool) {
+    if let Some(mut toggle) = world.get_resource_mut::<DebugToggleState>() {
+        toggle.settings.wireframe = on;
+    }
+    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
+        debug.dirty = true;
+    }
+}
+
+fn set_scene_tool(state: &mut EditorAppState, tool: SceneTransformTool) {
+    state.scene_view.tool = tool;
+    state.status = format!("{} tool", tool.label());
+}
+
+fn toggle_preview_isolation(world: &mut World, state: &mut EditorAppState) {
+    let isolated = state.scene_view.toggle_isolated_selection(world);
+    if let Some(id) = isolated {
+        let _ = state.scene_view.focus_selection(world);
+        state.status = format!("Isolating {id}");
+    } else if state.scene_view.isolated().is_none() {
+        state.status = "Isolation cleared".to_string();
+    }
+}
+
+fn show_model_preview(world: &mut World, state: &mut EditorAppState) {
+    focus_dock_window(world, MODEL_PREVIEW);
+    state.status = "Model Preview".to_string();
+}
+
+fn reload_model_preview(state: &mut EditorAppState) {
+    state.preview_path = None;
+    state.preview_error = None;
+    state.preview_data = None;
+    state.preview_summary_signature.clear();
+    state.preview_materials_signature.clear();
+    state.preview_fields_key.clear();
+    state.status = "Reloaded model preview".to_string();
+}
+
+fn fit_selected_model(world: &mut World, state: &mut EditorAppState) {
+    let Some(data) = state.preview_data.clone() else {
+        state.status = "Select a model with a loaded preview first".to_string();
+        return;
+    };
+    let target = state
+        .preview_target_extent
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|value| *value > 0.0)
+        .unwrap_or(2.0);
+    let transform = data.suggested_transform(target);
+    match edit_scene_document(world, "Fit model to preview", |document| {
+        document.set_selected_model_transform(transform)
+    }) {
+        Ok(()) => state.status = format!("Fitted model to {target} units"),
+        Err(error) => state.status = error,
+    }
+}
+
+fn reset_selected_model_transform(world: &mut World, state: &mut EditorAppState) {
+    match edit_scene_document(world, "Reset model transform", |document| {
+        document.set_selected_model_transform(TransformDef::default())
+    }) {
+        Ok(()) => state.status = "Reset model transform".to_string(),
+        Err(error) => state.status = error,
+    }
+}
+
+fn import_model_from_preview(world: &mut World, state: &mut EditorAppState) {
+    let path = state.preview_import_path.trim().to_string();
+    if path.is_empty() {
+        state.status = "Model path cannot be empty".to_string();
+        return;
+    }
+    match edit_scene_document(world, "Import model", |document| {
+        document.add_model_from_path(&path).map(|_| ())
+    }) {
+        Ok(()) => {
+            state.preview_path = None;
+            state.status = format!("Imported {path}");
+        }
+        Err(error) => state.status = error,
+    }
+}
+
+fn preview_material_kind(property: &str) -> Option<PropertyKind> {
+    match property {
+        "albedo" => Some(PropertyKind::Color),
+        "metallic" | "roughness" => Some(PropertyKind::bounded_number(0.0, 1.0, 0.05)),
+        _ => None,
+    }
+}
+
+fn apply_preview_material_property(
+    world: &mut World,
+    state: &mut EditorAppState,
+    property: &str,
+    raw: &str,
+) {
+    let Some(kind) = preview_material_kind(property) else {
+        return;
+    };
+    let value = match chrome::parse_property(&kind, raw) {
+        Ok(value) => value,
+        Err(error) => {
+            state.status = error;
+            return;
+        }
+    };
+    let Some(entry) = state
+        .preview_data
+        .as_ref()
+        .and_then(|data| data.materials.get(state.preview_selected_material))
+        .cloned()
+    else {
+        state.status = "Select a model material first".to_string();
+        return;
+    };
+    let existing = selected_model_snapshot(world).and_then(|model| {
+        model
+            .material_overrides
+            .into_iter()
+            .find(|override_entry| {
+                override_entry.part == entry.part as u32 && override_entry.slot == entry.slot as u32
+            })
+            .map(|override_entry| override_entry.material)
+    });
+    let mut material = match existing {
+        Some(material @ SceneMaterial::Color { .. }) => material,
+        _ => SceneMaterial::Color {
+            albedo: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+        },
+    };
+    if let SceneMaterial::Color {
+        albedo,
+        metallic,
+        roughness,
+    } = &mut material
+    {
+        match property {
+            "albedo" => {
+                if let Some(color) = value.color() {
+                    *albedo = color;
+                }
+            }
+            "metallic" => {
+                if let Some(number) = value.number() {
+                    *metallic = number.clamp(0.0, 1.0) as f32;
+                }
+            }
+            "roughness" => {
+                if let Some(number) = value.number() {
+                    *roughness = number.clamp(0.0, 1.0) as f32;
+                }
+            }
+            _ => {}
+        }
+    }
+    let part = entry.part as u32;
+    let slot = entry.slot as u32;
+    match edit_scene_document(world, "Edit model material", |document| {
+        document.set_selected_model_material_override(part, slot, Some(material))
+    }) {
+        Ok(()) => state.status = format!("Set model material {property}"),
+        Err(error) => state.status = error,
+    }
+}
+
+fn clear_preview_material(world: &mut World, state: &mut EditorAppState) {
+    let Some(entry) = state
+        .preview_data
+        .as_ref()
+        .and_then(|data| data.materials.get(state.preview_selected_material))
+        .cloned()
+    else {
+        state.status = "Select a model material first".to_string();
+        return;
+    };
+    let part = entry.part as u32;
+    let slot = entry.slot as u32;
+    match edit_scene_document(world, "Clear model material override", |document| {
+        document.set_selected_model_material_override(part, slot, None)
+    }) {
+        Ok(()) => {
+            state.preview_fields_key.clear();
+            state.status = "Cleared model material override".to_string();
+        }
+        Err(error) => state.status = error,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2159,9 +2921,10 @@ fn update_toolbar(world: &mut World, state: &EditorAppState) {
             )
         });
     let text = format!(
-        "{} {} · undo: {} · redo: {} · {}",
+        "{} {} · tool: {} · undo: {} · redo: {} · {}",
         title,
         if dirty { "●" } else { "" },
+        state.scene_view.tool.label(),
         undo,
         redo,
         state.status
@@ -2396,7 +3159,18 @@ mod tests {
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);
         let forest = world.get_resource::<UiForest>().unwrap();
-        for id in [OUTLINER, OUTLINER_LIST, INSPECTOR_LIST] {
+        for id in [
+            OUTLINER,
+            OUTLINER_LIST,
+            INSPECTOR_LIST,
+            MODEL_PREVIEW,
+            MODEL_PREVIEW_CONTENT,
+            MODEL_PREVIEW_SUMMARY,
+            MODEL_PREVIEW_MATERIALS,
+            PREVIEW_IMPORT_PATH,
+            PREVIEW_TARGET_EXTENT,
+            PREVIEW_WIREFRAME,
+        ] {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
         }
         let viewport = world.get_resource::<UiViewportRect>().unwrap();
@@ -2874,6 +3648,98 @@ mod tests {
             view.items
                 .iter()
                 .any(|item| item.label == "Debug Panels" && !item.children.is_empty())
+        );
+    }
+
+    #[test]
+    fn model_preview_menu_opens_the_dock_panel() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        let mut state = EditorAppState::default();
+
+        handle_menu_action(&mut world, &mut state, "view.model_preview");
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(dock.layout.contains(&UiId::from(MODEL_PREVIEW)));
+        assert_eq!(state.status, "Model Preview");
+    }
+
+    #[test]
+    fn preview_material_edits_and_fit_update_the_selected_model() {
+        let mut world = World::new();
+        let mut shell = EditorShell::new();
+        let mut document = starter_scene();
+        let id = document.add_model_from_path("Models/Test.glb").unwrap();
+        shell.open_document(Box::new(document), None);
+        shell.select_one(id);
+        world.insert_resource(shell);
+        let mut state = EditorAppState {
+            preview_data: Some(ModelPreviewData {
+                path: "Models/Test.glb".into(),
+                parts: Vec::new(),
+                vertex_count: 0,
+                triangle_count: 0,
+                materials: vec![ignit_scene_editor::MaterialPreview {
+                    part: 0,
+                    slot: 0,
+                    name: Some("Paint".into()),
+                }],
+                bounds_min: [0.0, 0.0, 0.0],
+                bounds_max: [2.0, 4.0, 6.0],
+                errors: Vec::new(),
+            }),
+            preview_selected_material: 0,
+            preview_target_extent: "4".into(),
+            ..Default::default()
+        };
+
+        fit_selected_model(&mut world, &mut state);
+        apply_preview_material_property(&mut world, &mut state, "albedo", "#FF8000FF");
+        apply_preview_material_property(&mut world, &mut state, "metallic", "0.75");
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        let model = document.selected_model_entry().unwrap();
+        let scale = 4.0 / 6.0;
+        assert!((model.transform.scale[0] - scale).abs() < 1.0e-5);
+        assert!((model.transform.position[0] - -scale).abs() < 1.0e-5);
+        assert!((model.transform.position[2] - -3.0 * scale).abs() < 1.0e-5);
+        assert_eq!(model.material_overrides.len(), 1);
+        match &model.material_overrides[0].material {
+            SceneMaterial::Color {
+                albedo, metallic, ..
+            } => {
+                assert!((albedo[0] - 1.0).abs() < 1.0e-5);
+                assert!((albedo[1] - 128.0 / 255.0).abs() < 1.0e-3);
+                assert!((metallic - 0.75).abs() < 1.0e-5);
+            }
+            other => panic!("expected colour override, got {other:?}"),
+        }
+        drop(shell);
+
+        clear_preview_material(&mut world, &mut state);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        assert!(
+            document
+                .selected_model_entry()
+                .unwrap()
+                .material_overrides
+                .is_empty()
         );
     }
 

@@ -169,6 +169,90 @@ impl SceneEditorDocument {
         self.selection.primary() == Some("__scene_environment") && self.scene.environment.is_some()
     }
 
+    /// The selected glTF model entry, if a model is selected.
+    pub fn selected_model_entry(&self) -> Option<&ignit_procgeo::scene::SceneModel> {
+        let index = self.selected_model()?;
+        self.scene.models.get(index)
+    }
+
+    /// Replaces or clears the material override for one imported model part.
+    pub fn set_selected_model_material_override(
+        &mut self,
+        part: u32,
+        slot: u32,
+        material: Option<SceneMaterial>,
+    ) -> Result<(), String> {
+        let Some(index) = self.selected_model() else {
+            return Err("no model selected".to_string());
+        };
+        let model = &mut self.scene.models[index];
+        let position = model
+            .material_overrides
+            .iter()
+            .position(|entry| entry.part == part && entry.slot == slot);
+        match (position, material) {
+            (Some(position), Some(material)) => {
+                model.material_overrides[position].material = material;
+            }
+            (Some(position), None) => {
+                model.material_overrides.remove(position);
+            }
+            (None, Some(material)) => {
+                model
+                    .material_overrides
+                    .push(ignit_procgeo::scene::SceneModelMaterialOverride {
+                        part,
+                        slot,
+                        material,
+                    });
+            }
+            (None, None) => return Ok(()),
+        }
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
+    /// Replaces the selected model's placement transform as one edit.
+    pub fn set_selected_model_transform(&mut self, transform: TransformDef) -> Result<(), String> {
+        let Some(index) = self.selected_model() else {
+            return Err("no model selected".to_string());
+        };
+        self.scene.models[index].transform = transform;
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
+    /// Adds a glTF model placement by asset path and selects it.
+    ///
+    /// Returns the new model's generated ID. The path is stored as authored;
+    /// preview import reports any file or decoding errors separately.
+    pub fn add_model_from_path(&mut self, path: &str) -> Result<String, String> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("model path cannot be empty".to_string());
+        }
+        let id = self.unique_id("model");
+        let label = Path::new(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or("Model")
+            .to_string();
+        self.scene.models.push(ignit_procgeo::scene::SceneModel {
+            id: Some(id.clone()),
+            label: Some(label),
+            path: path.to_string(),
+            transform: TransformDef::default(),
+            material_overrides: Vec::new(),
+        });
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(id)
+    }
+
     /// The entity descriptor at `index`, if it exists.
     pub fn entity(&self, index: usize) -> Option<&EntityDescriptor> {
         self.scene.entities.get(index)
@@ -1748,6 +1832,7 @@ mod tests {
             label: Some("Fox".into()),
             path: "Models/Fox.glb".into(),
             transform: TransformDef::default(),
+            material_overrides: Vec::new(),
         });
         let mut document = SceneEditorDocument::new(scene);
         assert!(document.outliner().iter().any(|item| item.id == "fox"));
@@ -1768,6 +1853,58 @@ mod tests {
         assert_eq!(document.scene().models.len(), 2);
         document.command(EditorCommand::RemoveSelection).unwrap();
         assert_eq!(document.scene().models.len(), 1);
+    }
+
+    #[test]
+    fn model_import_fit_and_material_overrides_round_trip() {
+        let mut document = scene();
+        let id = document.add_model_from_path("Models/Helmet.glb").unwrap();
+        assert_eq!(document.selection().primary(), Some(id.as_str()));
+        document
+            .set_selected_model_transform(TransformDef {
+                position: [1.0, 2.0, 3.0],
+                rotation: [1.0, 0.0, 0.0, 0.0],
+                scale: [0.5, 0.5, 0.5],
+            })
+            .unwrap();
+        document
+            .set_selected_model_material_override(
+                0,
+                0,
+                Some(SceneMaterial::Color {
+                    albedo: [0.2, 0.4, 0.6, 1.0],
+                    metallic: 0.5,
+                    roughness: 0.25,
+                }),
+            )
+            .unwrap();
+        assert!(
+            document
+                .selected_model_entry()
+                .unwrap()
+                .material_overrides
+                .iter()
+                .any(|entry| entry.part == 0 && entry.slot == 0)
+        );
+
+        let source = document.to_ron().unwrap();
+        let mut loaded = SceneEditorDocument::from_ron(&source).unwrap();
+        loaded.set_selection(Selection::single(id.clone()));
+        let model = loaded.selected_model_entry().unwrap();
+        assert_eq!(model.path, "Models/Helmet.glb");
+        assert_eq!(model.transform.position, [1.0, 2.0, 3.0]);
+        assert_eq!(model.material_overrides.len(), 1);
+
+        loaded
+            .set_selected_model_material_override(0, 0, None)
+            .unwrap();
+        assert!(
+            loaded
+                .selected_model_entry()
+                .unwrap()
+                .material_overrides
+                .is_empty()
+        );
     }
 
     #[test]

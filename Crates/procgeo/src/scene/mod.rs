@@ -288,6 +288,22 @@ impl From<Transform> for TransformDef {
     }
 }
 
+/// Material replacement for one imported model part and material slot.
+///
+/// The importer creates one model descriptor per glTF primitive. `part` indexes
+/// those descriptors in import order and `slot` indexes the part's material
+/// list. The editor preview uses overrides to show material edits without
+/// rewriting the source glTF file.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SceneModelMaterialOverride {
+    /// Imported part index in the glTF result.
+    pub part: u32,
+    /// Material slot inside that imported part.
+    pub slot: u32,
+    /// Replacement material definition.
+    pub material: SceneMaterial,
+}
+
 /// A glTF asset imported into the scene.
 ///
 /// `path` is relative to the asset root managed by the file manager, so a
@@ -306,6 +322,9 @@ pub struct SceneModel {
     pub path: String,
     /// Scene-space placement composed under the glTF file's node transforms.
     pub transform: TransformDef,
+    /// Per-part material replacements authored in the model preview.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_overrides: Vec<SceneModelMaterialOverride>,
 }
 
 /// One glTF file and the placements it should be instanced at.

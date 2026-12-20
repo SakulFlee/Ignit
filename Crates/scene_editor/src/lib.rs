@@ -14,8 +14,9 @@
 //!   import adjustments.
 //! - [`SceneViewport`] is the reusable 3D preview and camera controller shared
 //!   with the unified editor application. It spawns preview entities for the
-//!   active scene, provides orbit and free-flight cameras, and picks entities
-//!   under the pointer.
+//!   active scene, provides orbit and free-flight cameras, draws a direct
+//!   transform gizmo for [`SceneTransformTool`], supports modal G/R/S numeric
+//!   transforms and selection isolation, and picks entities under the pointer.
 //!
 //! # Standalone editor
 //!
@@ -57,5 +58,6 @@ pub use document::SceneEditorDocument;
 pub use module::{SceneEditorModule, SceneEditorSettings, SceneEditorState};
 pub use preview::{MaterialPreview, ModelPreviewData, ModelPreviewPart, inspect_model};
 pub use viewport::{
-    FlyCamera, OrbitCamera, SceneViewport, ViewportCameraControls, ViewportCameraMode, ViewportPick,
+    FlyCamera, OrbitCamera, SceneTransformTool, SceneViewport, ViewportCameraControls,
+    ViewportCameraMode, ViewportPick,
 };

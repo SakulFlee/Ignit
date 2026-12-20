@@ -47,9 +47,11 @@ and toggle are disabled when the editor owns the panels.
 On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
-The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus.
-`View` toggles the viewport, floats it, and opens the optional Outliner,
-Inspector, and debug panel windows; F2-F7 remain shortcuts for the debug panels.
+The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus,
+alongside Move/Rotate/Scale tool buttons, a Preview button, and the document
+tabs. `View` toggles the viewport, floats it, opens the dockable Model Preview,
+and opens the optional Outliner, Inspector, and debug panel windows; F2-F7
+remain shortcuts for the debug panels.
 `Help` opens in-editor Shortcuts and About dialogs. The menu model and submenu
 handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
 on hover, while top-level menus switch only when clicked.
@@ -84,22 +86,53 @@ models: [
 
 Entries that reference the same path share one import and become multiple
 instances. The scene editor previews, lists, picks, and edits model placements.
+A model can also carry `material_overrides`, keyed by imported part and
+material slot; the preview applies these replacements while the editor is open
+and restores adopted host materials when the editor hides or the override is
+cleared. The field is omitted when empty, so existing scenes are unchanged.
 
 ## Model preview
 
 `ignit_scene_editor::preview` provides the headless model/material inspection
-data used by model preview windows. `inspect_model` imports a glTF asset and
+data used by the Model Preview panel. `inspect_model` imports a glTF asset and
 reports mesh parts, vertex/triangle counts, material slots, world bounds, and
 non-fatal errors. `ModelPreviewData::suggested_transform` produces a placement
 transform that fits an asset to a target size with its base on the ground,
 covering import-size and offset corrections without modifying the source file.
 
+The unified editor exposes this through the dockable **Model Preview** panel
+(`View → Model Preview` or the top-bar `Preview` button). Selecting a glTF
+model in the Scene panel shows its path, geometry counts, size, bounds,
+placement, and import warnings. The panel can:
+
+- apply a target-size fit and place the model as one undo step, or reset its
+  transform;
+- toggle the model wireframe debug overlay;
+- isolate the selected model and focus the viewport camera on it;
+- import a glTF path as a new scene model placement;
+- select an imported material part/slot and edit albedo, metallic, and
+  roughness overrides, or clear the override to restore the imported material.
+
 ## Scene transforms and camera
 
-Left-dragging a picked object moves it in the camera-facing plane. Hold Ctrl
-while dragging to rotate it around world `+Y`, or Shift to scale it uniformly.
-The live preview and Inspector stay in sync during the drag, and the whole
-gesture is one undo entry.
+Selecting an entity or model draws a direct transform gizmo with X/Y/Z axis
+handles, center/plane handles, and a selection marker. The active tool is
+chosen with the top-bar buttons, `Scene` menu, or `1`/`2`/`3` for Move,
+Rotate, and Scale. Dragging a gizmo axis constrains the edit to that axis;
+dragging a plane handle edits the remaining plane, and dragging the center
+performs a free transform.
+
+`G`/`R`/`S` with a scene selection starts a modal Grab, Rotate, or Scale
+operation. While it is active, `X`/`Y`/`Z` constrain to an axis,
+`Shift+X`/`Shift+Y`/`Shift+Z` constrain to a plane, typing digits (with `.`
+or `-`) applies an exact numeric value, `Enter` or a primary click confirms,
+`Backspace` edits the numeric entry, and `Esc` or a secondary click cancels
+and restores the pre-transform snapshot. The live preview and Inspector stay
+in sync during the gesture, and the whole operation is one undo entry.
+
+`P` (or `Scene → Isolate Selection`) toggles isolation for the selected scene
+node, hiding other preview geometry while the viewport camera frames it.
+Selecting another scene node while isolation is active follows the selection.
 
 Orbit mode is left-drag pan on empty space + right-drag orbit + wheel zoom +
 `F` focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
@@ -129,8 +162,11 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   surface rather than inside the offscreen scene texture.
 - Picking selects entities with a rotated/scaled ray-AABB test against their
   shape extents, not the rendered triangles.
-- The selection marker is not a multi-axis gizmo; direct dragging moves in the
-  camera-facing plane, with Ctrl and Shift modifiers for rotate and scale.
+- The transform gizmo axes are world-aligned; local-space gizmo orientation
+  and baked/skinned imported meshes are not specially handled by dragging.
+  Material overrides are stored on the scene document and applied by the
+  editor preview, but the bundled example runtime does not yet consume them
+  when spawning game models outside the editor.
 - The unified editor does not yet implement file open dialogs; it opens the
   scene and UI paths supplied in `EditorAppSettings`.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,

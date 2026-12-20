@@ -26,10 +26,12 @@ pub struct ModelPreviewPart {
 /// One material slot reported by the importer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaterialPreview {
+    /// Imported model descriptor index.
+    pub part: usize,
+    /// Slot index in the imported part's material list.
+    pub slot: usize,
     /// Material name when the shader descriptor provides one.
     pub name: Option<String>,
-    /// Slot index in the imported model's material list.
-    pub slot: usize,
 }
 
 /// Inspectable summary of a glTF asset for the model preview panel.
@@ -66,7 +68,7 @@ impl ModelPreviewData {
         let mut triangle_count = 0;
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
-        for descriptor in descriptors {
+        for (part_index, descriptor) in descriptors.iter().enumerate() {
             let (local_min, local_max) = mesh_bounds(descriptor);
             let transform = descriptor
                 .transforms
@@ -96,8 +98,9 @@ impl ModelPreviewData {
             });
             for (slot, material) in descriptor.materials.iter().enumerate() {
                 materials.push(MaterialPreview {
-                    name: material.name.clone(),
+                    part: part_index,
                     slot,
+                    name: material.name.clone(),
                 });
             }
         }
