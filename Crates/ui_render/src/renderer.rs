@@ -7,9 +7,10 @@ use bytemuck::{Pod, Zeroable};
 use ignit_app::{LayerRenderer, OverlaySubmission, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{DebugViewAtlas, SceneTargetSurface};
+use ignit_texture::{Texture as LoadedTexture, TextureDescriptor as LoadedTextureDescriptor};
 use ignit_ui::{
     DEBUG_VIEW_ATLAS_TEXTURE, SCENE_VIEWPORT_TEXTURE, UiComputed, UiDebugSettings, UiDrawCommand,
-    UiDrawList, UiFocusState, UiInteraction, UiNode, UiPoint, UiRect, UiResolvedTextStyle,
+    UiDrawList, UiFocusState, UiImage, UiInteraction, UiNode, UiPoint, UiRect, UiResolvedTextStyle,
     UiTextStyle, UiView,
 };
 use ignit_ui_text::{GlyphAtlas, TextEngine};
@@ -1138,6 +1139,7 @@ pub struct UiLayerRenderer {
     scene_revision: u64,
     debug_atlas_texture: Option<u64>,
     debug_atlas_revision: u64,
+    asset_textures: HashMap<String, Option<(u64, LoadedTexture)>>,
 }
 
 impl UiLayerRenderer {
@@ -1163,6 +1165,7 @@ impl UiLayerRenderer {
             scene_revision: u64::MAX,
             debug_atlas_texture: None,
             debug_atlas_revision: u64::MAX,
+            asset_textures: HashMap::new(),
         }
     }
 }
@@ -1201,6 +1204,7 @@ impl LayerRenderer for UiLayerRenderer {
     fn render_main_submit(&mut self, ctx: RenderOverlayContext) -> Vec<wgpu::CommandBuffer> {
         self.sync_scene_texture(ctx.device, ctx.ecs);
         self.sync_debug_atlas(ctx.device, ctx.ecs);
+        self.sync_asset_textures(ctx.device, ctx.queue, ctx.ecs);
         let Some(draw) = ctx.ecs.get_resource::<UiDrawList>() else {
             return Vec::new();
         };
@@ -1269,6 +1273,60 @@ impl UiLayerRenderer {
                         .register_texture(device, DEBUG_VIEW_ATLAS_TEXTURE, view)
                 });
         self.debug_atlas_revision = revision;
+    }
+
+    /// Loads and registers image textures requested through `UiImage` keys
+    /// prefixed with `asset:` (for example `asset:Textures/albedo.png`).
+    ///
+    /// Entries are cached by key and dropped once no UI node requests them
+    /// anymore. Failed loads are cached as `None` so a missing texture does not
+    /// retry every frame while a node still references it.
+    fn sync_asset_textures(&mut self, device: &Device, queue: &Queue, world: &World) {
+        let mut requested: HashMap<String, String> = HashMap::new();
+        if let Some(images) = world.get_component_store::<UiImage>() {
+            for entity in world.entities() {
+                let Some(image) = images.get_component(entity.index) else {
+                    continue;
+                };
+                let Some(path) = image.texture.strip_prefix("asset:") else {
+                    continue;
+                };
+                if !path.is_empty() {
+                    requested.insert(image.texture.clone(), path.to_string());
+                }
+            }
+        }
+        let stale: Vec<String> = self
+            .asset_textures
+            .keys()
+            .filter(|key| !requested.contains_key(*key))
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(Some((id, _))) = self.asset_textures.remove(&key) {
+                self.renderer.unregister_texture(id);
+            }
+        }
+        for (key, path) in requested {
+            if self.asset_textures.contains_key(&key) {
+                continue;
+            }
+            let descriptor = LoadedTextureDescriptor::File {
+                path: path.as_str().into(),
+                usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            };
+            match LoadedTexture::from_descriptor_or_fallback(&descriptor, device, queue) {
+                Ok(texture) => {
+                    let view = texture.view().clone();
+                    let id = self.renderer.register_texture(device, key.clone(), view);
+                    self.asset_textures.insert(key, Some((id, texture)));
+                }
+                Err(error) => {
+                    log::warn!("UI asset texture '{path}' failed to load: {error}");
+                    self.asset_textures.insert(key, None);
+                }
+            }
+        }
     }
 
     /// Records the UI pass into `encoder`.

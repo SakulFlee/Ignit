@@ -224,6 +224,37 @@ impl SceneEditorDocument {
         Ok(())
     }
 
+    /// Replaces the selected model's non-destructive import adjustments as one
+    /// edit, leaving its scene placement transform untouched.
+    pub fn set_selected_model_import_adjustments(
+        &mut self,
+        adjustments: TransformDef,
+    ) -> Result<(), String> {
+        let Some(index) = self.selected_model() else {
+            return Err("no model selected".to_string());
+        };
+        self.scene.models[index].import_adjustments = adjustments;
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
+    /// Adds a validated glTF placement with explicit scene placement and
+    /// import adjustments.
+    pub fn add_model_imported(
+        &mut self,
+        path: &str,
+        transform: TransformDef,
+        import_adjustments: TransformDef,
+    ) -> Result<String, String> {
+        let id = self.add_model_placement(path, transform)?;
+        if let Some(index) = self.selected_model() {
+            self.scene.models[index].import_adjustments = import_adjustments;
+            self.touch();
+        }
+        Ok(id)
+    }
+
     /// Adds a glTF model placement with an explicit placement transform and
     /// selects it.
     ///
@@ -251,6 +282,7 @@ impl SceneEditorDocument {
             label: Some(label),
             path: path.to_string(),
             transform,
+            import_adjustments: TransformDef::default(),
             material_overrides: Vec::new(),
         });
         self.selection = Selection::single(id.clone());
@@ -1837,6 +1869,56 @@ mod tests {
     }
 
     #[test]
+    fn import_adjustments_are_edited_and_saved_separately_from_placement() {
+        let mut document = scene();
+        let placement = TransformDef {
+            position: [5.0, 0.0, 0.0],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let adjustments = TransformDef {
+            position: [1.0, 2.0, 3.0],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            scale: [2.0, 2.0, 2.0],
+        };
+        let id = document
+            .add_model_imported("Models/Test.glb", placement.clone(), adjustments.clone())
+            .unwrap();
+        assert_eq!(document.selection().primary(), Some(id.as_str()));
+        let model = document.selected_model_entry().unwrap();
+        assert_eq!(model.transform, placement);
+        assert_eq!(model.import_adjustments, adjustments);
+        let effective = model.effective_transform();
+        assert!((effective.position[0] - 6.0).abs() < 1.0e-5);
+        assert!((effective.position[1] - 2.0).abs() < 1.0e-5);
+        assert!((effective.position[2] - 3.0).abs() < 1.0e-5);
+        assert!((effective.scale[0] - 2.0).abs() < 1.0e-5);
+
+        document
+            .set_selected_model_import_adjustments(TransformDef::default())
+            .unwrap();
+        assert_eq!(
+            document.selected_model_entry().unwrap().transform,
+            placement
+        );
+        assert!(
+            document
+                .selected_model_entry()
+                .unwrap()
+                .import_adjustments
+                .is_identity()
+        );
+
+        document
+            .set_selected_model_import_adjustments(adjustments.clone())
+            .unwrap();
+        let source = document.to_ron().unwrap();
+        let parsed = SceneEditorDocument::from_ron(&source).unwrap();
+        assert_eq!(parsed.scene().models[0].transform, placement);
+        assert_eq!(parsed.scene().models[0].import_adjustments, adjustments);
+    }
+
+    #[test]
     fn models_appear_in_the_outliner_and_edit_like_scene_nodes() {
         let mut scene = scene().scene().clone();
         scene.models.push(ignit_procgeo::scene::SceneModel {
@@ -1844,6 +1926,7 @@ mod tests {
             label: Some("Fox".into()),
             path: "Models/Fox.glb".into(),
             transform: TransformDef::default(),
+            import_adjustments: TransformDef::default(),
             material_overrides: Vec::new(),
         });
         let mut document = SceneEditorDocument::new(scene);

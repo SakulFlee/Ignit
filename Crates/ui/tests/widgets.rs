@@ -296,6 +296,7 @@ fn text_box_edits_when_focused() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -352,6 +353,7 @@ fn only_text_fields_capture_game_text_input() {
                     drag_step: None,
                     drag_min: None,
                     drag_max: None,
+                    drag_integer: false,
                 })
                 .focusable(),
         );
@@ -408,6 +410,7 @@ fn numeric_text_box_rejects_non_numeric_input() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -439,13 +442,14 @@ fn numeric_field_wheel_steps_and_clamps_value() {
         &mut world,
         "number",
         UiWidgetSpec::TextBox {
-            value: "0.9".into(),
+            value: "0.95".into(),
             placeholder: String::new(),
             multiline: false,
             numeric: true,
             drag_step: Some(0.25),
             drag_min: Some(0.0),
             drag_max: Some(1.0),
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -484,6 +488,7 @@ fn numeric_field_drag_acts_like_an_invisible_slider() {
             drag_step: Some(0.5),
             drag_min: Some(-10.0),
             drag_max: Some(10.0),
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -498,13 +503,13 @@ fn numeric_field_drag_acts_like_an_invisible_slider() {
     });
     update(&mut world, &mut text);
     world.insert_resource(UiInputState {
-        pointer: UiPoint::new(pointer.x + 32.0, pointer.y),
+        pointer: UiPoint::new(pointer.x + 48.0, pointer.y),
         primary_down: true,
         ..Default::default()
     });
     update(&mut world, &mut text);
     world.insert_resource(UiInputState {
-        pointer: UiPoint::new(pointer.x + 32.0, pointer.y),
+        pointer: UiPoint::new(pointer.x + 48.0, pointer.y),
         primary_released: true,
         ..Default::default()
     });
@@ -518,8 +523,79 @@ fn numeric_field_drag_acts_like_an_invisible_slider() {
             _ => None,
         })
         .unwrap();
-    // 32 px / 8 px per step * 0.5 step = +2.0
-    assert_eq!(value, "2");
+    // 48 px / 24 px per step * 0.5 step = +1.0
+    assert_eq!(value, "1");
+}
+
+#[test]
+fn numeric_integer_field_rounds_wheel_and_drag_steps() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "integer",
+        UiWidgetSpec::TextBox {
+            value: "2".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(1.0),
+            drag_min: Some(0.0),
+            drag_max: Some(10.0),
+            drag_integer: true,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    let pointer = UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0);
+    world.insert_resource(UiInputState {
+        pointer,
+        wheel: UiPoint::new(0.0, -1.0),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let wheel_value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(wheel_value, "3");
+
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 12.0, pointer.y),
+        primary_down: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 12.0, pointer.y),
+        primary_released: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let drag_value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // 12 px / 24 px per step * 1.0 step = +0.5, rounded to the next integer.
+    assert_eq!(drag_value, "4");
 }
 
 #[test]
@@ -583,6 +659,7 @@ fn text_box_backspace_deletes_a_character() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -618,6 +695,7 @@ fn multiline_text_box_inserts_newlines_without_submitting() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -662,6 +740,7 @@ fn multiline_text_box_moves_between_lines() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -710,6 +789,7 @@ fn multiline_text_box_pages_up_and_down() {
                     drag_step: None,
                     drag_min: None,
                     drag_max: None,
+                    drag_integer: false,
                 })
                 .focusable(),
         );
@@ -784,6 +864,7 @@ fn multiline_text_box_scrolls_vertically() {
                     drag_step: None,
                     drag_min: None,
                     drag_max: None,
+                    drag_integer: false,
                 })
                 .focusable(),
         );
@@ -823,6 +904,7 @@ fn text_box_arrows_home_end_and_word_selection() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -907,6 +989,7 @@ fn text_box_drag_beyond_the_edge_scrolls() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -980,6 +1063,7 @@ fn text_box_mouse_selection_copy_and_paste() {
             drag_step: None,
             drag_min: None,
             drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = TenPixelMeasure;

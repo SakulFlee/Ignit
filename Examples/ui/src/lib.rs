@@ -321,6 +321,7 @@ fn build_showcase(world: &mut World) {
                             drag_step: None,
                             drag_min: None,
                             drag_max: None,
+                            drag_integer: false,
                         })
                         .focusable()
                         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -350,6 +351,7 @@ fn build_showcase(world: &mut World) {
                             drag_step: None,
                             drag_min: None,
                             drag_max: None,
+                            drag_integer: false,
                         })
                         .focusable()
                         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {

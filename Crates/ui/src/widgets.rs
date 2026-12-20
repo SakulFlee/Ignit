@@ -38,6 +38,8 @@ const FLOATING_WINDOW_RESIZE_EDGE: f32 = 6.0;
 /// Size of the square resize zone at each floating-window corner, in logical
 /// pixels.
 const FLOATING_WINDOW_RESIZE_CORNER: f32 = 14.0;
+/// Horizontal pointer travel in logical pixels for one numeric drag step.
+const NUMERIC_DRAG_PIXELS_PER_STEP: f32 = 24.0;
 
 /// One edge or corner of a floating window that can be dragged to resize it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +201,9 @@ pub enum UiWidgetSpec {
         /// Optional inclusive upper bound for wheel/drag changes.
         #[serde(default)]
         drag_max: Option<f32>,
+        /// Round wheel/drag changes to integer values.
+        #[serde(default)]
+        drag_integer: bool,
     },
     /// Determinate progress bar.
     ProgressBar {
@@ -492,6 +497,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 drag_step: Some(step),
                 drag_min,
                 drag_max,
+                drag_integer,
                 ..
             } if ((input.primary_pressed || input.wheel != UiPoint::ZERO)
                 && pointer_target == Some(entity))
@@ -514,8 +520,12 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                     && let Ok(current) = value.trim().parse::<f32>()
                 {
                     let direction = if input.wheel.y > 0.0 { -1.0 } else { 1.0 };
-                    let multiplier = if input.modifiers.shift { 10.0 } else { 1.0 };
-                    let next = clamp(current + direction * step * multiplier);
+                    let multiplier = if input.modifiers.shift { 4.0 } else { 1.0 };
+                    let next = if *drag_integer {
+                        clamp((current + direction * step * multiplier).round())
+                    } else {
+                        clamp(current + direction * step * 0.25 * multiplier)
+                    };
                     let formatted = format_numeric_text(next);
                     if formatted != *value {
                         *value = formatted.clone();
@@ -539,7 +549,12 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         widget.numeric_drag_moved = true;
                     }
                     if widget.numeric_drag_moved {
-                        let next = clamp(widget.drag_base.0 + dx / 8.0 * step);
+                        let delta = dx / NUMERIC_DRAG_PIXELS_PER_STEP * step;
+                        let next = if *drag_integer {
+                            clamp((widget.drag_base.0 + delta).round())
+                        } else {
+                            clamp(widget.drag_base.0 + delta)
+                        };
                         let formatted = format_numeric_text(next);
                         if formatted != *value {
                             *value = formatted.clone();

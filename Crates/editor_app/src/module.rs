@@ -5,12 +5,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
-use ignit_debug_render::DebugToggleState;
+use ignit_debug_render::{DebugToggleState, DebugWireframeEntities};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents};
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
-    PropertyDescriptor, PropertyKind, PropertyValue, Selection,
+    PropertyDescriptor, PropertyKind, Selection,
 };
 use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape, TransformDef};
 use ignit_scene_editor::{
@@ -24,9 +24,10 @@ use ignit_shader_pbr::{
 use ignit_ui::{
     FLOATING_VIEWPORT_BODY, UiBuilder, UiColor, UiDimension, UiDirty, UiDockAxis, UiDockLayout,
     UiDockNode, UiDockSide, UiDockState, UiDocument, UiDocumentNode, UiEdges, UiEvent, UiForest,
-    UiFrameInput, UiHandle, UiId, UiInputCapture, UiInputState, UiKey, UiLayout, UiMenu, UiMenuBar,
-    UiMenuItem, UiNotification, UiNotificationSeverity, UiNotifications, UiPoint, UiRect, UiSize,
-    UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect,
+    UiFrameInput, UiHandle, UiId, UiImage, UiImageStyle, UiInputCapture, UiInputState, UiKey,
+    UiLayout, UiMenu, UiMenuBar, UiMenuItem, UiNotification, UiNotificationSeverity,
+    UiNotifications, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes, UiView,
+    UiViewportRect,
 };
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
@@ -57,7 +58,7 @@ const MODEL_PREVIEW_SUMMARY: &str = "editor_app_preview_summary";
 const MODEL_PREVIEW_MATERIALS: &str = "editor_app_preview_materials";
 const MODEL_PREVIEW_MATERIAL_EDITOR: &str = "editor_app_preview_material_editor";
 const MODEL_PREVIEW_IMPORT_STATUS: &str = "editor_app_preview_import_status";
-const PREVIEW_TARGET_EXTENT: &str = "editor_app_preview_target_extent";
+const PREVIEW_TARGET_PREFIX: &str = "editor_app_preview_target_";
 const PREVIEW_WIREFRAME: &str = "editor_app_preview_wireframe";
 const PREVIEW_CHANNEL_PREFIX: &str = "editor_app_preview_channel_";
 const PREVIEW_ADJUST_PREFIX: &str = "editor_app_preview_adjust_";
@@ -66,16 +67,17 @@ const DEBUG_ROOT: &str = "debug_next_root";
 const MOBILE_ROOT: &str = "editor_app_mobile_root";
 const MOBILE_TOGGLE: &str = "editor_app_mobile_toggle";
 
-/// Debug panels hosted by the editor.
+/// Debug panels hosted by the editor in menu/shortcut order.
 ///
-/// The standalone ECS debug panel duplicates the document Outliner and
-/// Inspector, so the editor keeps a single document-backed hierarchy panel
-/// instead of adopting that runtime inspector as well.
-const EDITOR_DEBUG_PANELS: [&str; 6] = [
+/// The ECS panel complements the document-backed Outliner and Inspector: it
+/// lists every attached ECS component and read-only field preview, which is
+/// useful for checking realization and animation state directly.
+const EDITOR_DEBUG_PANELS: [&str; 7] = [
     ignit_debug_ui::EDITOR_PANEL_IDS[0],
     ignit_debug_ui::EDITOR_PANEL_IDS[1],
     ignit_debug_ui::EDITOR_PANEL_IDS[2],
     ignit_debug_ui::EDITOR_PANEL_IDS[3],
+    ignit_debug_ui::EDITOR_PANEL_IDS[4],
     ignit_debug_ui::EDITOR_PANEL_IDS[5],
     ignit_debug_ui::EDITOR_PANEL_IDS[6],
 ];
@@ -160,7 +162,7 @@ pub struct EditorAppState {
     preview_assets_loaded: bool,
     preview_import_index: usize,
     preview_import_assets_signature: String,
-    preview_target_extent: String,
+    preview_target_size: [String; 3],
     preview_wireframe_restore: Option<(bool, bool)>,
     last_viewport_click: Option<(String, Instant)>,
     last_outliner_click: Option<(String, Instant)>,
@@ -202,7 +204,7 @@ impl Default for EditorAppState {
             preview_assets_loaded: false,
             preview_import_index: 0,
             preview_import_assets_signature: String::new(),
-            preview_target_extent: "2.0".to_string(),
+            preview_target_size: ["2.0".to_string(), "2.0".to_string(), "2.0".to_string()],
             preview_wireframe_restore: None,
             last_viewport_click: None,
             last_outliner_click: None,
@@ -550,7 +552,7 @@ fn function_key_number(key: KeyCode) -> Option<u8> {
 }
 
 fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
-    const FUNCTIONS: [u8; 6] = [2, 3, 4, 5, 7, 10];
+    const FUNCTIONS: [u8; 7] = [2, 3, 4, 5, 6, 7, 10];
     if !input.modifiers.is_empty() {
         return;
     }
@@ -582,12 +584,6 @@ fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usiz
 }
 
 /// Debug-state slot for an index into [`EDITOR_DEBUG_PANELS`].
-///
-/// The editor orders its panels Performance, Console, Rendering, Animation,
-/// Pipeline, Audio, but `PanelId`'s slots are Performance, ECS, Console,
-/// Rendering, Animation, Pipeline. Using the editor index directly toggled a
-/// different window. The editor omits the runtime ECS panel because the
-/// document Outliner and Inspector already cover scene editing.
 fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
     use ignit_debug_ui::state::PanelId;
 
@@ -596,8 +592,9 @@ fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
         1 => Some(PanelId::Console),
         2 => Some(PanelId::Rendering),
         3 => Some(PanelId::Animation),
-        4 => Some(PanelId::Pipeline),
-        5 => Some(PanelId::Audio),
+        4 => Some(PanelId::Ecs),
+        5 => Some(PanelId::Pipeline),
+        6 => Some(PanelId::Audio),
         _ => None,
     }
 }
@@ -905,6 +902,7 @@ fn editor_menus() -> Vec<UiMenu> {
                         UiMenuItem::action("Console", "view.console").shortcut("F3"),
                         UiMenuItem::action("Rendering", "view.rendering").shortcut("F4"),
                         UiMenuItem::action("Animation", "view.animation").shortcut("F5"),
+                        UiMenuItem::action("ECS", "view.ecs").shortcut("F6"),
                         UiMenuItem::action("Pipeline", "view.pipeline").shortcut("F7"),
                         UiMenuItem::action("Audio", "view.audio").shortcut("F10"),
                     ],
@@ -972,6 +970,31 @@ fn help_dialog(id: &str, title: &str, lines: &[(&str, &str)]) -> UiDocumentNode 
         )
         .child(body)
         .child(chrome::button(format!("{id}_close"), "Close"))
+}
+
+fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::row()
+                .size(36.0, 28.0)
+                .justify(ignit_ui::UiJustify::Center)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Button {
+            label: symbol.to_string(),
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").radius(4.0))
+        .child(
+            UiDocumentNode::new(format!("{id}_label"))
+                .text(symbol)
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 17.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
+        )
 }
 
 fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
@@ -1065,7 +1088,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .layout(
             UiLayout::row()
                 .absolute()
-                .size(268.0, 40.0)
+                .size(132.0, 36.0)
                 .padding(4.0)
                 .gap(4.0)
                 .justify(ignit_ui::UiJustify::Center)
@@ -1073,9 +1096,9 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 .shrink(0.0),
         )
         .style(UiStyle::default().class("panel").radius(8.0).visible(false))
-        .child(chrome::button("editor_app_tool_move", "Move"))
-        .child(chrome::button("editor_app_tool_rotate", "Rotate"))
-        .child(chrome::button("editor_app_tool_scale", "Scale"));
+        .child(toolbar_symbol_button("editor_app_tool_move", "↔"))
+        .child(toolbar_symbol_button("editor_app_tool_rotate", "↻"))
+        .child(toolbar_symbol_button("editor_app_tool_scale", "↗"));
     let transform_hud = UiDocumentNode::new(TRANSFORM_HUD)
         .layout(
             UiLayout::row()
@@ -1148,8 +1171,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             "Model Preview",
             MODEL_PREVIEW_CONTENT,
             build_model_preview_content(),
-            380.0,
-            660.0,
+            500.0,
+            780.0,
         ))
         .child(help_dialog(
             HELP_SHORTCUTS,
@@ -1157,8 +1180,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             &[
                 ("F1", "Show or hide the editor"),
                 (
-                    "F2 – F5, F7, F10",
-                    "Toggle the Performance, Console, Rendering, Animation, Pipeline and Audio panels",
+                    "F2 – F7, F10",
+                    "Toggle the Performance, Console, Rendering, Animation, ECS, Pipeline and Audio panels",
                 ),
                 (
                     "`",
@@ -1213,7 +1236,7 @@ fn is_mobile() -> bool {
 fn channel_label(id: &str, text: &str) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .text(text)
-        .layout(UiLayout::default().width(74.0).shrink(0.0))
+        .layout(UiLayout::default().width(80.0).shrink(0.0))
         .style(UiStyle::default().padding_text(UiTextStyle {
             size: 12.0,
             wrap: ignit_ui::UiTextWrap::NoWrap,
@@ -1227,7 +1250,7 @@ fn channel_value_text(key: &str, value: &str) -> UiDocumentNode {
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
         value,
         false,
-        146.0,
+        238.0,
     )
 }
 
@@ -1235,7 +1258,7 @@ fn channel_value_number(key: &str, value: &str, step: f32, min: f32, max: f32) -
     chrome::number_field(
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
         value,
-        146.0,
+        238.0,
         step,
         Some(min),
         Some(max),
@@ -1247,8 +1270,21 @@ fn channel_texture_dropdown(key: &str) -> UiDocumentNode {
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture"),
         vec!["(Inherited)".to_string()],
         0,
-        146.0,
+        238.0,
     )
+}
+
+fn channel_texture_preview(key: &str) -> UiDocumentNode {
+    UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_preview"))
+        .layout(UiLayout::default().size(26.0, 26.0).shrink(0.0))
+        .style(
+            UiStyle::default()
+                .class("panel")
+                .radius(3.0)
+                .visible(false)
+                .image(UiImageStyle::default()),
+        )
+        .image(UiImage::new(""))
 }
 
 fn channel_row(
@@ -1274,7 +1310,7 @@ fn channel_row(
             format!("{PREVIEW_CHANNEL_PREFIX}{key}_mode"),
             mode_options,
             0,
-            78.0,
+            104.0,
         ))
         .child(input)
 }
@@ -1290,6 +1326,7 @@ fn channel_binary_input(key: &str, value_node: UiDocumentNode) -> UiDocumentNode
         )
         .child(value_node)
         .child(channel_texture_dropdown(key))
+        .child(channel_texture_preview(key))
 }
 
 fn channel_texture_input(key: &str, flat_label: Option<UiDocumentNode>) -> UiDocumentNode {
@@ -1303,14 +1340,16 @@ fn channel_texture_input(key: &str, flat_label: Option<UiDocumentNode>) -> UiDoc
     if let Some(label) = flat_label {
         input = input.child(label);
     }
-    input.child(channel_texture_dropdown(key))
+    input
+        .child(channel_texture_dropdown(key))
+        .child(channel_texture_preview(key))
 }
 
 fn build_material_editor() -> UiDocumentNode {
     let mode_value_texture = || vec!["Value".to_string(), "Texture".to_string()];
     let normal_flat = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}normal_flat"))
         .text("Geometry normal")
-        .layout(UiLayout::default().width(146.0).shrink(0.0))
+        .layout(UiLayout::default().width(238.0).shrink(0.0))
         .style(UiStyle::default().padding_text(UiTextStyle {
             size: 12.0,
             color: UiColor::token("text_muted"),
@@ -1386,7 +1425,7 @@ fn build_material_editor() -> UiDocumentNode {
             chrome::number_field(
                 format!("{PREVIEW_CHANNEL_PREFIX}alpha_factor"),
                 "1",
-                146.0,
+                238.0,
                 0.05,
                 Some(0.0),
                 Some(1.0),
@@ -1408,12 +1447,12 @@ fn build_material_editor() -> UiDocumentNode {
                 ))
                 .child(
                     UiDocumentNode::new("editor_app_preview_channel_alpha_cutoff_spacer")
-                        .layout(UiLayout::default().width(78.0).shrink(0.0)),
+                        .layout(UiLayout::default().width(104.0).shrink(0.0)),
                 )
                 .child(chrome::number_field(
                     format!("{PREVIEW_CHANNEL_PREFIX}alpha_cutoff"),
                     "0.5",
-                    146.0,
+                    238.0,
                     0.05,
                     Some(0.0),
                     Some(1.0),
@@ -1449,12 +1488,12 @@ fn build_model_preview_content() -> UiDocumentNode {
         )
         .child(channel_label(
             &format!("{PREVIEW_ADJUST_PREFIX}position_label"),
-            "Position",
+            "Import pos",
         ))
         .child(chrome::number_field(
             format!("{PREVIEW_ADJUST_PREFIX}pos_x"),
             "0",
-            78.0,
+            100.0,
             0.1,
             None,
             None,
@@ -1462,7 +1501,7 @@ fn build_model_preview_content() -> UiDocumentNode {
         .child(chrome::number_field(
             format!("{PREVIEW_ADJUST_PREFIX}pos_y"),
             "0",
-            78.0,
+            100.0,
             0.1,
             None,
             None,
@@ -1470,7 +1509,7 @@ fn build_model_preview_content() -> UiDocumentNode {
         .child(chrome::number_field(
             format!("{PREVIEW_ADJUST_PREFIX}pos_z"),
             "0",
-            78.0,
+            100.0,
             0.1,
             None,
             None,
@@ -1486,12 +1525,12 @@ fn build_model_preview_content() -> UiDocumentNode {
         )
         .child(channel_label(
             &format!("{PREVIEW_ADJUST_PREFIX}rotation_label"),
-            "Rotation°",
+            "Import rot°",
         ))
         .child(chrome::number_field(
             format!("{PREVIEW_ADJUST_PREFIX}rot_x"),
             "0",
-            78.0,
+            100.0,
             5.0,
             None,
             None,
@@ -1499,7 +1538,7 @@ fn build_model_preview_content() -> UiDocumentNode {
         .child(chrome::number_field(
             format!("{PREVIEW_ADJUST_PREFIX}rot_y"),
             "0",
-            78.0,
+            100.0,
             5.0,
             None,
             None,
@@ -1507,7 +1546,7 @@ fn build_model_preview_content() -> UiDocumentNode {
         .child(chrome::number_field(
             format!("{PREVIEW_ADJUST_PREFIX}rot_z"),
             "0",
-            78.0,
+            100.0,
             5.0,
             None,
             None,
@@ -1535,11 +1574,45 @@ fn build_model_preview_content() -> UiDocumentNode {
         ))
         .child(pos_row)
         .child(rot_row)
-        .child(chrome::property_row(
-            "editor_app_preview_row_extent",
-            "Target size",
-            chrome::number_field(PREVIEW_TARGET_EXTENT, "2.0", 120.0, 0.1, Some(0.01), None),
-        ))
+        .child(
+            UiDocumentNode::new(format!("{PREVIEW_TARGET_PREFIX}row"))
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(30.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(channel_label(
+                    &format!("{PREVIEW_TARGET_PREFIX}label"),
+                    "Target size",
+                ))
+                .child(chrome::number_field(
+                    format!("{PREVIEW_TARGET_PREFIX}x"),
+                    "2",
+                    100.0,
+                    0.1,
+                    Some(0.01),
+                    None,
+                ))
+                .child(chrome::number_field(
+                    format!("{PREVIEW_TARGET_PREFIX}y"),
+                    "2",
+                    100.0,
+                    0.1,
+                    Some(0.01),
+                    None,
+                ))
+                .child(chrome::number_field(
+                    format!("{PREVIEW_TARGET_PREFIX}z"),
+                    "2",
+                    100.0,
+                    0.1,
+                    Some(0.01),
+                    None,
+                )),
+        )
         .child(
             UiDocumentNode::new("editor_app_preview_adjust_buttons")
                 .layout(
@@ -1552,12 +1625,31 @@ fn build_model_preview_content() -> UiDocumentNode {
                 )
                 .child(chrome::button("editor_app_preview_fit", "Fit Size"))
                 .child(chrome::button(
+                    "editor_app_preview_reset_adjustments",
+                    "Reset Import Adjustments",
+                )),
+        )
+        .child(chrome::section(
+            "Scene placement",
+            "editor_app_preview_scene_header",
+        ))
+        .child(
+            UiDocumentNode::new("editor_app_preview_scene_buttons")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(30.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(chrome::button(
                     "editor_app_preview_place",
                     "Place at View Target",
                 ))
                 .child(chrome::button(
                     "editor_app_preview_reset_transform",
-                    "Reset",
+                    "Reset Scene Transform",
                 )),
         )
         .child(
@@ -1572,10 +1664,10 @@ fn build_model_preview_content() -> UiDocumentNode {
                 .child(chrome::checkbox(PREVIEW_WIREFRAME, false, 24.0))
                 .child(
                     UiDocumentNode::new("editor_app_preview_wireframe_label")
-                        .text("Wireframe debug")
+                        .text("Wireframe selected model")
                         .layout(UiLayout::default().grow().shrink(0.0)),
                 )
-                .child(chrome::button("editor_app_preview_isolate", "Isolate"))
+                .child(chrome::button("editor_app_preview_isolate", "Isolate View"))
                 .child(chrome::button("editor_app_preview_reload", "Reload")),
         )
         .child(chrome::section(
@@ -1596,7 +1688,7 @@ fn build_model_preview_content() -> UiDocumentNode {
                     PREVIEW_IMPORT_DROPDOWN,
                     vec!["(No models found)".to_string()],
                     0,
-                    186.0,
+                    300.0,
                 ))
                 .child(chrome::button(
                     "editor_app_preview_import_refresh",
@@ -1841,10 +1933,18 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
                         state.preview_import_index = index;
                         state.preview_import_assets_signature.clear();
                     }
-                } else if id.as_str() == PREVIEW_TARGET_EXTENT {
-                    state.preview_target_extent = value.clone();
-                    if submit && raw_is_valid_number(value) {
-                        actions.push("preview.fit".to_string());
+                } else if let Some(axis) = id.as_str().strip_prefix(PREVIEW_TARGET_PREFIX) {
+                    let index = match axis {
+                        "x" => Some(0),
+                        "y" => Some(1),
+                        "z" => Some(2),
+                        _ => None,
+                    };
+                    if let Some(index) = index {
+                        state.preview_target_size[index] = value.clone();
+                        if submit && raw_is_valid_number(value) {
+                            actions.push("preview.fit".to_string());
+                        }
                     }
                 }
             }
@@ -1972,6 +2072,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.model_preview" => show_model_preview(world, state),
         "preview.fit" => fit_selected_model(world, state),
         "preview.place" => place_selected_model_at_view_target(world, state),
+        "preview.reset_adjustments" => reset_selected_import_adjustments(world, state),
         "preview.reset_transform" => reset_selected_model_transform(world, state),
         "preview.reload" => {
             reload_model_preview(state);
@@ -1989,8 +2090,9 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.console" => toggle_debug_panel(world, state, 1),
         "view.rendering" => toggle_debug_panel(world, state, 2),
         "view.animation" => toggle_debug_panel(world, state, 3),
-        "view.pipeline" => toggle_debug_panel(world, state, 4),
-        "view.audio" => toggle_debug_panel(world, state, 5),
+        "view.ecs" => toggle_debug_panel(world, state, 4),
+        "view.pipeline" => toggle_debug_panel(world, state, 5),
+        "view.audio" => toggle_debug_panel(world, state, 6),
         "editor.help.shortcuts" => open_help(world, state, HELP_SHORTCUTS),
         "editor.help.about" => open_help(world, state, HELP_ABOUT),
         _ => {}
@@ -2175,6 +2277,7 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_open_model_preview" => show_model_preview(world, state),
         "editor_app_preview_fit" => fit_selected_model(world, state),
         "editor_app_preview_place" => place_selected_model_at_view_target(world, state),
+        "editor_app_preview_reset_adjustments" => reset_selected_import_adjustments(world, state),
         "editor_app_preview_reset_transform" => reset_selected_model_transform(world, state),
         "editor_app_preview_reload" => {
             reload_model_preview(state);
@@ -2663,6 +2766,30 @@ fn hide_marker(world: &mut World) {
 // Model preview and material editing
 // ---------------------------------------------------------------------------
 
+fn edit_scene_document_live(
+    world: &mut World,
+    edit: impl FnOnce(&mut SceneEditorDocument) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
+        return Err("editor shell missing".to_string());
+    };
+    shell.begin_edit();
+    let result = shell
+        .active_document_mut()
+        .ok_or_else(|| "no active document".to_string())
+        .and_then(|document| {
+            let scene = document
+                .as_any_mut()
+                .downcast_mut::<SceneEditorDocument>()
+                .ok_or_else(|| "active document is not a scene".to_string())?;
+            edit(scene)
+        });
+    if result.is_err() {
+        shell.cancel_edit();
+    }
+    result
+}
+
 fn selected_model_snapshot(world: &World) -> Option<ignit_procgeo::scene::SceneModel> {
     let shell = world.get_resource::<EditorShell>()?;
     let document = shell
@@ -2877,13 +3004,48 @@ fn inherited_texture_label(texture: Option<&PbrTextureInfo>) -> String {
     }
 }
 
+fn model_texture_files(snapshot: &PbrMaterialSnapshot) -> Vec<String> {
+    let mut paths = Vec::new();
+    for texture in [
+        snapshot.base_color_texture.as_ref(),
+        snapshot.metallic_texture.as_ref(),
+        snapshot.normal_texture.as_ref(),
+        snapshot.occlusion_texture.as_ref(),
+        snapshot.emissive_texture.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let PbrTextureInfo::File { path, .. } = texture
+            && !paths.contains(path)
+        {
+            paths.push(path.clone());
+        }
+    }
+    paths.sort();
+    paths
+}
+
+fn merged_texture_assets(state: &EditorAppState, model_textures: &[String]) -> Vec<String> {
+    let mut options = state.preview_texture_assets.clone();
+    for path in model_textures {
+        if !options.contains(path) {
+            options.push(path.clone());
+        }
+    }
+    options.sort();
+    options.dedup();
+    options
+}
+
 fn texture_options(
     state: &EditorAppState,
     current: Option<&str>,
     inherited: Option<&PbrTextureInfo>,
+    model_textures: &[String],
 ) -> (Vec<String>, usize) {
     let mut options = vec![inherited_texture_label(inherited)];
-    options.extend(state.preview_texture_assets.iter().cloned());
+    options.extend(merged_texture_assets(state, model_textures));
     if let Some(path) = current
         && !options.iter().any(|option| option == path)
     {
@@ -2895,37 +3057,65 @@ fn texture_options(
     (options, selected)
 }
 
-fn texture_from_index(state: &EditorAppState, raw: &str) -> Option<String> {
+fn texture_from_index(
+    state: &EditorAppState,
+    snapshot: &PbrMaterialSnapshot,
+    raw: &str,
+) -> Option<String> {
     let index = raw.trim().parse::<usize>().ok()?;
     if index == 0 {
         None
     } else {
-        state.preview_texture_assets.get(index - 1).cloned()
+        merged_texture_assets(state, &model_texture_files(snapshot))
+            .get(index - 1)
+            .cloned()
     }
 }
 
-fn edit_scene_document_live(
+fn update_channel_texture_preview(
     world: &mut World,
-    edit: impl FnOnce(&mut SceneEditorDocument) -> Result<(), String>,
-) -> Result<(), String> {
-    let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
-        return Err("editor shell missing".to_string());
+    key: &str,
+    mode: PbrChannelMode,
+    current: Option<&str>,
+    inherited: Option<&PbrTextureInfo>,
+) {
+    let id = format!("{PREVIEW_CHANNEL_PREFIX}{key}_preview");
+    let Some(entity) = ui_entity(world, &id) else {
+        return;
     };
-    shell.begin_edit();
-    let result = shell
-        .active_document_mut()
-        .ok_or_else(|| "no active document".to_string())
-        .and_then(|document| {
-            let scene = document
-                .as_any_mut()
-                .downcast_mut::<SceneEditorDocument>()
-                .ok_or_else(|| "active document is not a scene".to_string())?;
-            edit(scene)
+    let path = if mode == PbrChannelMode::Texture {
+        current.map(str::to_string).or_else(|| match inherited {
+            Some(PbrTextureInfo::File { path, .. }) => Some(path.clone()),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    if let Some(path) = path {
+        let texture_key = format!("asset:{path}");
+        let current_texture = world.get_component_store::<UiImage>().and_then(|store| {
+            store
+                .get_component(entity.index)
+                .map(|image| image.texture.clone())
         });
-    if result.is_err() {
-        shell.cancel_edit();
+        if current_texture.as_deref() != Some(texture_key.as_str()) {
+            let _ = world.attach_component(&entity, UiImage::new(texture_key));
+        }
+        set_node_visible(world, &id, true);
+    } else {
+        let has_existing = world
+            .get_component_store::<UiImage>()
+            .and_then(|store| {
+                store
+                    .get_component(entity.index)
+                    .map(|image| !image.texture.is_empty())
+            })
+            .unwrap_or(false);
+        if has_existing {
+            let _ = world.attach_component(&entity, UiImage::new(""));
+        }
+        set_node_visible(world, &id, false);
     }
-    result
 }
 
 fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
@@ -2989,11 +3179,31 @@ fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
         }
     }
 
-    let wireframe = world
-        .get_resource::<DebugToggleState>()
-        .map(|toggle| toggle.settings.wireframe)
-        .unwrap_or(false);
-    set_checkbox(world, PREVIEW_WIREFRAME, wireframe);
+    if state.preview_wireframe_restore.is_some() {
+        let wireframe_enabled = world
+            .get_resource::<DebugToggleState>()
+            .is_some_and(|toggle| toggle.settings.wireframe);
+        if !wireframe_enabled {
+            state.preview_wireframe_restore = None;
+            if let Some(mut filter) = world.get_resource_mut::<DebugWireframeEntities>() {
+                filter.0 = None;
+            }
+        } else {
+            let entities: HashSet<Entity> = state
+                .scene_view
+                .selected_model_preview_entities(world)
+                .into_iter()
+                .collect();
+            if let Some(mut filter) = world.get_resource_mut::<DebugWireframeEntities>() {
+                filter.0 = Some(entities);
+            }
+        }
+    }
+    set_checkbox(
+        world,
+        PREVIEW_WIREFRAME,
+        state.preview_wireframe_restore.is_some(),
+    );
 
     let Some(model) = model else {
         update_preview_summary(
@@ -3016,13 +3226,14 @@ fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
     } else if let Some(data) = &state.preview_data {
         let size = data.size();
         let transform = &model.transform;
+        let adjustments = &model.import_adjustments;
         let warnings = if data.errors.is_empty() {
             String::new()
         } else {
             format!("\nImport warnings: {}", data.errors.join("; "))
         };
         format!(
-            "Asset: {}\nParts: {} · Vertices: {}\nTriangles: {} · Materials: {}\nSize: {:.3} × {:.3} × {:.3}\nBounds: [{:.2}, {:.2}, {:.2}] → [{:.2}, {:.2}, {:.2}]\nPlacement: pos [{:.2}, {:.2}, {:.2}] · scale [{:.2}, {:.2}, {:.2}]\nOverrides: {}{}",
+            "Asset: {}\nParts: {} · Vertices: {}\nTriangles: {} · Materials: {}\nSize: {:.3} × {:.3} × {:.3}\nBounds: [{:.2}, {:.2}, {:.2}] → [{:.2}, {:.2}, {:.2}]\nImport adj: pos [{:.2}, {:.2}, {:.2}] · scale [{:.2}, {:.2}, {:.2}]\nScene: pos [{:.2}, {:.2}, {:.2}] · scale [{:.2}, {:.2}, {:.2}]\nOverrides: {}{}",
             model.path,
             data.parts.len(),
             data.vertex_count,
@@ -3037,6 +3248,12 @@ fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
             data.bounds_max[0],
             data.bounds_max[1],
             data.bounds_max[2],
+            adjustments.position[0],
+            adjustments.position[1],
+            adjustments.position[2],
+            adjustments.scale[0],
+            adjustments.scale[1],
+            adjustments.scale[2],
             transform.position[0],
             transform.position[1],
             transform.position[2],
@@ -3051,23 +3268,35 @@ fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
     };
     update_preview_summary(world, state, &summary);
 
-    // Import adjustment fields: keep live transform edits reflected unless the
-    // user is currently editing a specific field.
-    let position = model.transform.position;
-    let rotation = quaternion_to_euler_degrees(model.transform.rotation);
-    for (axis, value) in ["x", "y", "z"].iter().zip(position) {
+    // Import adjustment fields: edit only the non-destructive import
+    // adjustments, leaving the scene placement transform independent.
+    let adjustments = &model.import_adjustments;
+    for (axis, value) in ["x", "y", "z"].iter().zip(adjustments.position) {
         set_text_field_if_unfocused(
             world,
             &format!("{PREVIEW_ADJUST_PREFIX}pos_{axis}"),
             &chrome::format_number(value as f64),
         );
     }
+    let rotation = quaternion_to_euler_degrees(adjustments.rotation);
     for (axis, value) in ["x", "y", "z"].iter().zip(rotation) {
         set_text_field_if_unfocused(
             world,
             &format!("{PREVIEW_ADJUST_PREFIX}rot_{axis}"),
             &chrome::format_number(value as f64),
         );
+    }
+    if let Some(data) = &state.preview_data {
+        let raw_size = data.size();
+        for (index, axis) in ["x", "y", "z"].iter().enumerate() {
+            let current_size = raw_size[index] * adjustments.scale[index].abs();
+            let field_id = format!("{PREVIEW_TARGET_PREFIX}{axis}");
+            if !field_is_focused(world, &field_id) {
+                let formatted = chrome::format_number(current_size as f64);
+                set_text_field_value(world, &field_id, &formatted);
+                state.preview_target_size[index] = formatted;
+            }
+        }
     }
 
     let data = state.preview_data.clone();
@@ -3237,6 +3466,7 @@ fn update_preview_channel_controls(
     snapshot: &PbrMaterialSnapshot,
     existing: &PbrMaterialOverride,
 ) {
+    let model_textures = model_texture_files(snapshot);
     let color_channels = [
         (
             "base_color",
@@ -3272,7 +3502,12 @@ fn update_preview_channel_controls(
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
             value_visible,
         );
-        let (options, selected) = texture_options(state, channel.texture.as_deref(), inherited);
+        let (options, selected) = texture_options(
+            state,
+            channel.texture.as_deref(),
+            inherited,
+            &model_textures,
+        );
         set_dropdown_state(
             world,
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture"),
@@ -3283,6 +3518,13 @@ fn update_preview_channel_controls(
             world,
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture"),
             !value_visible,
+        );
+        update_channel_texture_preview(
+            world,
+            key,
+            channel.mode,
+            channel.texture.as_deref(),
+            inherited,
         );
     }
 
@@ -3338,7 +3580,12 @@ fn update_preview_channel_controls(
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
             value_visible,
         );
-        let (options, selected) = texture_options(state, channel.texture.as_deref(), inherited);
+        let (options, selected) = texture_options(
+            state,
+            channel.texture.as_deref(),
+            inherited,
+            &model_textures,
+        );
         set_dropdown_state(
             world,
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture"),
@@ -3349,6 +3596,13 @@ fn update_preview_channel_controls(
             world,
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture"),
             !value_visible,
+        );
+        update_channel_texture_preview(
+            world,
+            key,
+            channel.mode,
+            channel.texture.as_deref(),
+            inherited,
         );
     }
 
@@ -3364,6 +3618,7 @@ fn update_preview_channel_controls(
         state,
         normal.texture.as_deref(),
         snapshot.normal_texture.as_ref(),
+        &model_textures,
     );
     set_dropdown_state(
         world,
@@ -3380,6 +3635,13 @@ fn update_preview_channel_controls(
         world,
         &format!("{PREVIEW_CHANNEL_PREFIX}normal_texture"),
         normal_texture,
+    );
+    update_channel_texture_preview(
+        world,
+        "normal",
+        normal.mode,
+        normal.texture.as_deref(),
+        snapshot.normal_texture.as_ref(),
     );
 
     let alpha = effective_alpha(existing, snapshot);
@@ -3500,7 +3762,14 @@ fn apply_preview_channel_event(
     if matches!(action, "texture") && raw.trim().parse::<usize>().is_err() {
         return;
     }
-    let texture = texture_from_index(state, raw);
+    let snapshot = state
+        .preview_data
+        .as_ref()
+        .and_then(|data| data.materials.get(state.preview_selected_material))
+        .and_then(|material| material.pbr.clone());
+    let texture = snapshot
+        .as_ref()
+        .and_then(|snapshot| texture_from_index(state, snapshot, raw));
     edit_selected_material_override(world, state, |updated, snapshot| match (channel, action) {
         ("base_color", "mode") => {
             let mut value = effective_base_color(updated, snapshot);
@@ -3667,54 +3936,31 @@ fn apply_preview_adjust_event(
     let Ok(value) = raw.trim().parse::<f32>() else {
         return;
     };
+    let Some(model) = selected_model_snapshot(world) else {
+        return;
+    };
+    let mut adjustments = model.import_adjustments.clone();
     match field {
-        "pos_x" | "pos_y" | "pos_z" => {
-            let axis = field.trim_start_matches("pos_");
-            let result = world
-                .get_resource_mut::<EditorShell>()
-                .map(|mut shell| {
-                    shell.set_property_live(
-                        &format!("scene.position.{axis}"),
-                        PropertyValue::Number(value as f64),
-                    )
-                })
-                .unwrap_or_else(|| Err("editor shell missing".to_string()));
-            if let Err(error) = result {
-                state.status = error;
-            }
-        }
+        "pos_x" => adjustments.position[0] = value,
+        "pos_y" => adjustments.position[1] = value,
+        "pos_z" => adjustments.position[2] = value,
         "rot_x" | "rot_y" | "rot_z" => {
-            let Some(model) = selected_model_snapshot(world) else {
-                return;
-            };
-            let mut rotation = quaternion_to_euler_degrees(model.transform.rotation);
+            let mut rotation = quaternion_to_euler_degrees(adjustments.rotation);
             let index = match field {
                 "rot_x" => 0,
                 "rot_y" => 1,
                 _ => 2,
             };
             rotation[index] = value;
-            let quaternion = euler_degrees_to_quaternion(rotation);
-            let result = world
-                .get_resource_mut::<EditorShell>()
-                .map(|mut shell| {
-                    for (property, component) in [
-                        ("scene.rotation.x", quaternion[1]),
-                        ("scene.rotation.y", quaternion[2]),
-                        ("scene.rotation.z", quaternion[3]),
-                        ("scene.rotation.w", quaternion[0]),
-                    ] {
-                        shell
-                            .set_property_live(property, PropertyValue::Number(component as f64))?;
-                    }
-                    Ok(())
-                })
-                .unwrap_or_else(|| Err("editor shell missing".to_string()));
-            if let Err(error) = result {
-                state.status = error;
-            }
+            adjustments.rotation = euler_degrees_to_quaternion(rotation);
         }
-        _ => {}
+        _ => return,
+    }
+    match edit_scene_document_live(world, |document| {
+        document.set_selected_model_import_adjustments(adjustments)
+    }) {
+        Ok(()) => state.status = "Updated import adjustments".to_string(),
+        Err(error) => state.status = error,
     }
 }
 
@@ -3737,6 +3983,22 @@ fn set_debug_wireframe(world: &mut World, state: &mut EditorAppState, on: bool) 
         toggle.settings.wireframe = false;
     }
     drop(toggle);
+    let filter = if on {
+        Some(
+            state
+                .scene_view
+                .selected_model_preview_entities(world)
+                .into_iter()
+                .collect::<HashSet<Entity>>(),
+        )
+    } else {
+        None
+    };
+    if let Some(mut entities) = world.get_resource_mut::<DebugWireframeEntities>() {
+        entities.0 = filter;
+    } else {
+        world.insert_resource(DebugWireframeEntities(filter));
+    }
     if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
         debug.dirty = true;
     }
@@ -3772,31 +4034,47 @@ fn reload_model_preview(state: &mut EditorAppState) {
     state.status = "Reloaded model preview".to_string();
 }
 
+fn reset_selected_import_adjustments(world: &mut World, state: &mut EditorAppState) {
+    match edit_scene_document(world, "Reset import adjustments", |document| {
+        document.set_selected_model_import_adjustments(TransformDef::default())
+    }) {
+        Ok(()) => state.status = "Reset import adjustments".to_string(),
+        Err(error) => state.status = error,
+    }
+}
+
 fn fit_selected_model(world: &mut World, state: &mut EditorAppState) {
     let Some(data) = state.preview_data.clone() else {
         state.status = "Select a model with a loaded preview first".to_string();
         return;
     };
-    let target = state
-        .preview_target_extent
-        .trim()
-        .parse::<f32>()
-        .ok()
-        .filter(|value| *value > 0.0)
-        .unwrap_or(2.0);
     let Some(model) = selected_model_snapshot(world) else {
         state.status = "Select a model first".to_string();
         return;
     };
-    let size = data.size();
-    let extent = size[0].max(size[1]).max(size[2]).max(1.0e-6);
-    let scale = target / extent;
-    let mut transform = model.transform;
-    transform.scale = [scale, scale, scale];
-    match edit_scene_document(world, "Fit model size", |document| {
-        document.set_selected_model_transform(transform)
+    let raw_size = data.size();
+    let mut adjustments = model.import_adjustments;
+    let mut target = [0.0_f32; 3];
+    for index in 0..3 {
+        target[index] = state.preview_target_size[index]
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| *value > 0.0)
+            .unwrap_or(raw_size[index] * adjustments.scale[index].abs());
+        if raw_size[index].abs() > 1.0e-6 {
+            adjustments.scale[index] = target[index] / raw_size[index];
+        }
+    }
+    match edit_scene_document(world, "Fit model import size", |document| {
+        document.set_selected_model_import_adjustments(adjustments)
     }) {
-        Ok(()) => state.status = format!("Fitted model size to {target} units"),
+        Ok(()) => {
+            state.status = format!(
+                "Fitted import size to [{:.2}, {:.2}, {:.2}]",
+                target[0], target[1], target[2]
+            )
+        }
         Err(error) => state.status = error,
     }
 }
@@ -3855,18 +4133,16 @@ fn import_model_from_preview(world: &mut World, state: &mut EditorAppState) {
         }
     };
     let target = state.scene_view.placement_target();
-    let fit = data.suggested_transform(2.0);
+    let adjustments = data.suggested_transform(2.0);
     let transform = TransformDef {
-        position: [
-            target.x + fit.position[0],
-            target.y + fit.position[1],
-            target.z + fit.position[2],
-        ],
-        rotation: fit.rotation,
-        scale: fit.scale,
+        position: [target.x, target.y, target.z],
+        rotation: [1.0, 0.0, 0.0, 0.0],
+        scale: [1.0, 1.0, 1.0],
     };
     match edit_scene_document(world, "Import model", |document| {
-        document.add_model_placement(&path, transform).map(|_| ())
+        document
+            .add_model_imported(&path, transform, adjustments)
+            .map(|_| ())
     }) {
         Ok(()) => {
             state.preview_path = Some(path.clone());
@@ -4101,11 +4377,10 @@ fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
             min.map(|value| value as f32),
             max.map(|value| value as f32),
         ),
-        PropertyKind::Integer { min, max } => chrome::number_field(
+        PropertyKind::Integer { min, max } => chrome::integer_field(
             id,
             chrome::format_number(property.value.number().unwrap_or(0.0)),
             190.0,
-            1.0,
             min.map(|value| value as f32),
             max.map(|value| value as f32),
         ),
@@ -4244,10 +4519,10 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         }
     };
     let (toolbar_x, toolbar_y) = adjust(
-        viewport.x + (viewport.width - 268.0).max(0.0) * 0.5,
-        viewport.y + 10.0,
+        viewport.x + (viewport.width - 132.0).max(0.0) * 0.5,
+        viewport.y + 8.0,
     );
-    set_overlay_layout(world, TRANSFORM_TOOLBAR, toolbar_x, toolbar_y, 268.0, 40.0);
+    set_overlay_layout(world, TRANSFORM_TOOLBAR, toolbar_x, toolbar_y, 132.0, 36.0);
     set_node_visible(world, TRANSFORM_TOOLBAR, true);
     for (id, tool) in [
         ("editor_app_tool_move", SceneTransformTool::Move),
@@ -4270,7 +4545,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         set_hud_text_color(world, color);
         let (hud_x, hud_y) = adjust(
             viewport.x + (viewport.width - 340.0).max(0.0) * 0.5,
-            viewport.y + 56.0,
+            viewport.y + 50.0,
         );
         set_overlay_layout(world, TRANSFORM_HUD, hud_x, hud_y, 340.0, 30.0);
         set_node_visible(world, TRANSFORM_HUD, true);
@@ -4304,9 +4579,13 @@ fn set_overlay_layout(world: &mut World, id: &str, x: f32, y: f32, width: f32, h
     let Some(handle) = UiHandle::find(world, &UiId::from(id)) else {
         return;
     };
+    let layout = world
+        .get_component_store::<UiLayout>()
+        .and_then(|store| store.get_component(handle.entity.index).cloned())
+        .unwrap_or_else(UiLayout::row);
     handle.set_layout(
         world,
-        UiLayout::default()
+        layout
             .absolute()
             .inset(UiEdges {
                 left: UiDimension::Length(x),
@@ -4607,7 +4886,6 @@ mod tests {
             MODEL_PREVIEW_SUMMARY,
             MODEL_PREVIEW_MATERIALS,
             PREVIEW_IMPORT_DROPDOWN,
-            PREVIEW_TARGET_EXTENT,
             PREVIEW_WIREFRAME,
         ] {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
@@ -4762,12 +5040,13 @@ mod tests {
         let mut state = EditorAppState::default();
 
         // Editor shortcut order: F2 Performance, F3 Console, F4 Rendering,
-        // F5 Animation, F7 Pipeline, F10 Audio.
+        // F5 Animation, F6 ECS, F7 Pipeline, F10 Audio.
         let expected = [
             PanelId::Performance,
             PanelId::Console,
             PanelId::Rendering,
             PanelId::Animation,
+            PanelId::Ecs,
             PanelId::Pipeline,
             PanelId::Audio,
         ];
@@ -5047,7 +5326,7 @@ mod tests {
     }
 
     #[test]
-    fn default_layout_has_one_left_scene_panel_without_an_ecs_duplicate() {
+    fn default_layout_keeps_the_scene_panel_and_exposes_the_ecs_debug_panel() {
         let layout = default_layout();
         let regions = layout.regions(UiRect::new(0.0, 0.0, 1440.0, 900.0));
         let outliner = regions
@@ -5058,8 +5337,8 @@ mod tests {
         let viewport = regions.viewport.expect("viewport");
         assert!(outliner.rect.x + outliner.rect.width <= viewport.x + 0.01);
         assert!(
-            !EDITOR_DEBUG_PANELS.contains(&ignit_debug_ui::EDITOR_PANEL_IDS[4]),
-            "the ECS debug panel duplicates the scene panel"
+            EDITOR_DEBUG_PANELS.contains(&ignit_debug_ui::EDITOR_PANEL_IDS[4]),
+            "the ECS debug panel is available alongside the document panels"
         );
         let menus = editor_menus();
         let view = menus
@@ -5071,7 +5350,12 @@ mod tests {
             .iter()
             .find(|item| item.label == "Debug Panels")
             .expect("Debug Panels submenu");
-        assert!(!debug.children.iter().any(|item| item.label == "ECS"));
+        let ecs = debug
+            .children
+            .iter()
+            .find(|item| item.label == "ECS")
+            .expect("ECS panel entry");
+        assert_eq!(ecs.action.as_deref(), Some("view.ecs"));
     }
 
     #[test]
@@ -5108,10 +5392,22 @@ mod tests {
         let settings = world.get_resource::<DebugToggleState>().unwrap().settings;
         assert!(settings.enabled);
         assert!(settings.wireframe);
+        assert!(
+            world
+                .get_resource::<DebugWireframeEntities>()
+                .is_some_and(|filter| filter.0.is_some()),
+            "preview wireframe should install a per-model entity filter"
+        );
         assert!(set_debug_wireframe(&mut world, &mut state, false));
         let settings = world.get_resource::<DebugToggleState>().unwrap().settings;
         assert!(!settings.enabled);
         assert!(!settings.wireframe);
+        assert!(
+            world
+                .get_resource::<DebugWireframeEntities>()
+                .is_none_or(|filter| filter.0.is_none()),
+            "disabling preview wireframe should restore global wireframe rendering"
+        );
     }
 
     #[test]
@@ -5133,7 +5429,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_material_edits_and_fit_update_the_selected_model() {
+    fn preview_material_edits_and_fit_update_import_adjustments() {
         let mut world = World::new();
         let mut shell = EditorShell::new();
         let mut document = starter_scene();
@@ -5177,7 +5473,7 @@ mod tests {
                 errors: Vec::new(),
             }),
             preview_selected_material: 0,
-            preview_target_extent: "4".into(),
+            preview_target_size: ["4".into(), "3".into(), "6".into()],
             ..Default::default()
         };
 
@@ -5194,12 +5490,20 @@ mod tests {
             .downcast_ref::<SceneEditorDocument>()
             .unwrap();
         let model = document.selected_model_entry().unwrap();
-        let scale = 4.0 / 6.0;
-        assert!((model.transform.scale[0] - scale).abs() < 1.0e-5);
-        assert!((model.transform.position[0] - 3.5).abs() < 1.0e-5);
-        assert!((model.transform.position[1]).abs() < 1.0e-5);
-        assert!((model.transform.rotation[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
-        assert!((model.transform.rotation[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+        // Import adjustments scale each axis to its target size and keep the
+        // scene placement transform untouched.
+        assert!((model.import_adjustments.scale[0] - 2.0).abs() < 1.0e-5);
+        assert!((model.import_adjustments.scale[1] - 0.75).abs() < 1.0e-5);
+        assert!((model.import_adjustments.scale[2] - 1.0).abs() < 1.0e-5);
+        assert!((model.import_adjustments.position[0] - 3.5).abs() < 1.0e-5);
+        assert!((model.import_adjustments.position[1]).abs() < 1.0e-5);
+        assert!(
+            (model.import_adjustments.rotation[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4
+        );
+        assert!(
+            (model.import_adjustments.rotation[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4
+        );
+        assert!(model.transform.is_identity());
         assert_eq!(model.material_overrides.len(), 1);
         let override_material = &model.material_overrides[0].material;
         let base_color = override_material
@@ -5214,6 +5518,31 @@ mod tests {
             .as_ref()
             .expect("metallic override");
         assert!((metallic.value - 0.75).abs() < 1.0e-5);
+        drop(shell);
+
+        reset_selected_import_adjustments(&mut world, &mut state);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        assert!(
+            document
+                .selected_model_entry()
+                .unwrap()
+                .import_adjustments
+                .is_identity()
+        );
+        assert_eq!(
+            document
+                .selected_model_entry()
+                .unwrap()
+                .material_overrides
+                .len(),
+            1
+        );
         drop(shell);
 
         clear_preview_material(&mut world, &mut state);

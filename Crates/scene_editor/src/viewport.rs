@@ -13,9 +13,10 @@ use cgmath::{
 };
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CameraDirty, CameraStore, CursorGrabState, DeltaTime,
-    EditorCamera, EngineEvent, EngineEvents, LightDescriptor, LightDirty, ModelDescriptor,
-    ModelDirty, ModelInstances, Position, Rotation,
+    ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CameraStore,
+    CursorGrabState, DeltaTime, EditorCamera, EngineEvent, EngineEvents, LightDescriptor,
+    LightDirty, ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation, SkeletonComponent,
+    SkinComponent,
 };
 use ignit_editor::EditorShell;
 use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
@@ -241,6 +242,9 @@ struct SceneDrag {
     camera_up: Vector3<f32>,
     camera_forward: Vector3<f32>,
     world_per_pixel: f32,
+    reference_position: Point3<f32>,
+    plane_anchor: Point3<f32>,
+    plane_start_hit: Point3<f32>,
     base_position: Point3<f32>,
     base_rotation: Quaternion<f32>,
     base_scale: Vector3<f32>,
@@ -274,6 +278,12 @@ struct PreviewAssetPart {
     original_materials: Option<Vec<Arc<MaterialShaderDescriptor>>>,
     local_min: Vector3<f32>,
     local_max: Vector3<f32>,
+}
+
+#[derive(Clone, Debug)]
+struct ImportedAssetTemplates {
+    models: Vec<ImportedModel>,
+    animations: Vec<Arc<ignit_animation::AnimationClip>>,
 }
 
 #[derive(Clone, Debug)]
@@ -315,7 +325,7 @@ struct PreviewEntities {
 #[derive(Clone, Debug)]
 pub struct SceneViewport {
     preview: PreviewEntities,
-    imported_models: HashMap<String, Arc<Vec<ImportedModel>>>,
+    imported_models: HashMap<String, Arc<ImportedAssetTemplates>>,
     revision: u64,
     /// Orbit-mode camera and pivot.
     pub orbit: OrbitCamera,
@@ -784,7 +794,7 @@ impl SceneViewport {
             {
                 continue;
             }
-            let placement = MathTransform::from(model.transform.clone());
+            let placement = MathTransform::from(model.effective_transform());
             if let Some(position) = previous.iter().position(|entry| {
                 entry.id == id
                     && entry.path == model.path
@@ -794,7 +804,7 @@ impl SceneViewport {
                 for part in &entry.parts {
                     apply_asset_transform(world, part, &placement);
                 }
-                entry.transform = model.transform.clone();
+                entry.transform = model.effective_transform();
                 next.push(entry);
                 continue;
             }
@@ -807,8 +817,8 @@ impl SceneViewport {
                     }
                 }
             }
-            let templates = if let Some(templates) = self.imported_models.get(&model.path) {
-                Arc::clone(templates)
+            let asset = if let Some(asset) = self.imported_models.get(&model.path) {
+                Arc::clone(asset)
             } else {
                 let result = GltfImporter::import(GltfImportTask {
                     file: model.path.clone(),
@@ -820,11 +830,16 @@ impl SceneViewport {
                         model.path
                     );
                 }
-                let templates = Arc::new(result.models);
+                let asset = Arc::new(ImportedAssetTemplates {
+                    models: result.models,
+                    animations: result.animations,
+                });
                 self.imported_models
-                    .insert(model.path.clone(), Arc::clone(&templates));
-                templates
+                    .insert(model.path.clone(), Arc::clone(&asset));
+                asset
             };
+            let templates = &asset.models;
+            let animations = &asset.animations;
             let mut parts = Vec::with_capacity(templates.len());
             for (part_index, template) in templates.iter().enumerate() {
                 let local_transforms = template.transforms.values().copied().collect::<Vec<_>>();
@@ -898,6 +913,20 @@ impl SceneViewport {
                         materials,
                     },
                 );
+                if let Some(skin) = &template.skin {
+                    let _ = world.attach_component(&entity, SkinComponent(skin.clone()));
+                }
+                if let Some(skeleton_descriptor) = &template.skeleton {
+                    let skeleton = ignit_animation::Skeleton::from_descriptor(skeleton_descriptor);
+                    let _ = world.attach_component(&entity, SkeletonComponent(skeleton));
+                    if !animations.is_empty() {
+                        let _ = world.attach_component(&entity, AnimationClips(animations.clone()));
+                        if let Some(first) = animations.first() {
+                            let _ = world
+                                .attach_component(&entity, AnimationPlayer::new(first.clone()));
+                        }
+                    }
+                }
                 let part = PreviewAssetPart {
                     entity,
                     owned: true,
@@ -917,7 +946,7 @@ impl SceneViewport {
             next.push(PreviewAssetModel {
                 id,
                 path: model.path.clone(),
-                transform: model.transform.clone(),
+                transform: model.effective_transform(),
                 material_overrides: model.material_overrides.clone(),
                 parts,
             });
@@ -961,6 +990,24 @@ impl SceneViewport {
             models.push(ModelPickBounds { id, parts });
         }
         SceneModelPickBounds(models)
+    }
+
+    /// Returns the rendered preview entities belonging to the selected glTF
+    /// model, for per-model editor overlays such as wireframe rendering.
+    pub fn selected_model_preview_entities(&self, world: &World) -> Vec<Entity> {
+        let Some(shell) = world.get_resource::<EditorShell>() else {
+            return Vec::new();
+        };
+        let selection = shell.selection();
+        let Some(id) = selection.primary() else {
+            return Vec::new();
+        };
+        self.preview
+            .asset_models
+            .iter()
+            .find(|model| model.id.as_deref() == Some(id))
+            .map(|model| model.parts.iter().map(|part| part.entity).collect())
+            .unwrap_or_default()
     }
 
     /// Makes the preview camera the active camera again after a host hid it.
@@ -1158,11 +1205,12 @@ impl SceneViewport {
         let camera_up = rotation * Vector3::unit_y();
         let camera_forward = rotation * Vector3::unit_x();
         let base_position = base.position_point();
-        let screen_origin = project_world_point(world, &viewport, base_position);
+        let reference_position = selected_position(world).unwrap_or(base_position);
+        let screen_origin = project_world_point(world, &viewport, reference_position);
         let world_per_pixel = screen_plane_delta(
             world,
             &viewport,
-            base_position,
+            reference_position,
             camera_right,
             camera_up,
             0.0,
@@ -1171,6 +1219,14 @@ impl SceneViewport {
         .map(|delta| delta.magnitude())
         .unwrap_or(0.01)
         .max(1.0e-5);
+        let plane_start_hit = match constraint {
+            DragConstraint::Plane(index) => viewport_ray(world, &viewport, input.pointer)
+                .and_then(|(origin, direction)| {
+                    ray_plane(origin, direction, reference_position, axis_vector(index))
+                })
+                .unwrap_or(reference_position),
+            _ => reference_position,
+        };
         self.scene_drag = Some(SceneDrag {
             id: id.to_string(),
             mode,
@@ -1183,6 +1239,9 @@ impl SceneViewport {
             camera_up,
             camera_forward,
             world_per_pixel,
+            reference_position,
+            plane_anchor: reference_position,
+            plane_start_hit,
             base_position,
             base_rotation: base.rotation,
             base_scale: base.scale,
@@ -1214,6 +1273,7 @@ impl SceneViewport {
         let mode = drag.mode;
         let constraint = drag.constraint;
         let base_position = drag.base_position;
+        let reference_position = drag.reference_position;
         match mode {
             SceneDragMode::Move => {
                 let delta = if let Some(value) = numeric {
@@ -1225,7 +1285,7 @@ impl SceneViewport {
                     let screen_delta = screen_plane_delta(
                         world,
                         viewport,
-                        base_position,
+                        reference_position,
                         drag.camera_right,
                         drag.camera_up,
                         dx,
@@ -1240,7 +1300,7 @@ impl SceneViewport {
                         DragConstraint::Axis(index) => {
                             let axis = axis_vector(index);
                             let screen_axis =
-                                screen_axis_per_world(world, viewport, base_position, axis);
+                                screen_axis_per_world(world, viewport, reference_position, axis);
                             if let Some((sx, sy)) = screen_axis
                                 && sx * sx + sy * sy >= 9.0
                             {
@@ -1259,7 +1319,12 @@ impl SceneViewport {
                         }
                         DragConstraint::Plane(index) => {
                             let normal = axis_vector(index);
-                            screen_delta - normal * normal.dot(screen_delta)
+                            viewport_ray(world, viewport, input.pointer)
+                                .and_then(|(origin, direction)| {
+                                    ray_plane(origin, direction, drag.plane_anchor, normal)
+                                })
+                                .map(|hit| hit - drag.plane_start_hit)
+                                .unwrap_or_else(|| screen_delta - normal * normal.dot(screen_delta))
                         }
                     }
                 };
@@ -1306,7 +1371,8 @@ impl SceneViewport {
                         DragConstraint::Free => (1.0 + (dx - dy) * 0.01).max(0.02),
                         DragConstraint::Axis(index) => {
                             let axis = axis_vector(index);
-                            let dir = screen_axis_direction(world, viewport, base_position, axis);
+                            let dir =
+                                screen_axis_direction(world, viewport, reference_position, axis);
                             (1.0 + (dx * dir.x + dy * dir.y) * 0.01).max(0.02)
                         }
                         DragConstraint::Plane(index) => {
@@ -1320,7 +1386,7 @@ impl SceneViewport {
                                 let dir = screen_axis_direction(
                                     world,
                                     viewport,
-                                    base_position,
+                                    reference_position,
                                     axis_vector(axis_index),
                                 );
                                 total += dx * dir.x + dy * dir.y;
@@ -1393,6 +1459,7 @@ impl SceneViewport {
         let mut confirm = false;
         let mut cancel = false;
         if let Some(drag) = self.scene_drag.as_mut().filter(|drag| drag.modal) {
+            let previous_constraint = drag.constraint;
             for key in &input.keys_pressed {
                 match key {
                     UiKey::Character('x') | UiKey::Character('X') => {
@@ -1434,6 +1501,16 @@ impl SceneViewport {
             }
             if input.secondary_pressed {
                 cancel = true;
+            }
+            if drag.constraint != previous_constraint
+                && let DragConstraint::Plane(index) = drag.constraint
+            {
+                let normal = axis_vector(index);
+                drag.plane_start_hit = viewport_ray(world, viewport, drag.start_pointer)
+                    .and_then(|(origin, direction)| {
+                        ray_plane(origin, direction, drag.plane_anchor, normal)
+                    })
+                    .unwrap_or(drag.plane_anchor);
             }
         }
         if cancel {
@@ -1923,7 +2000,7 @@ fn camera_position(world: &World) -> Option<Point3<f32>> {
 }
 
 fn gizmo_length(camera_position: Point3<f32>, origin: Point3<f32>) -> f32 {
-    ((camera_position - origin).magnitude() * 0.18).clamp(0.35, 80.0)
+    ((camera_position - origin).magnitude() * 0.24).clamp(0.5, 100.0)
 }
 
 fn perpendicular_basis(normal: Vector3<f32>) -> (Vector3<f32>, Vector3<f32>) {
@@ -1987,13 +2064,46 @@ fn projected_polyline_distance(
     best.is_finite().then_some(best)
 }
 
-fn plane_handle_world(origin: Point3<f32>, length: f32, normal_index: u8) -> Point3<f32> {
+fn plane_handle_corners(origin: Point3<f32>, length: f32, normal_index: u8) -> [Point3<f32>; 4] {
     let (u, v) = match normal_index {
         0 => (Vector3::unit_y(), Vector3::unit_z()),
         1 => (Vector3::unit_x(), Vector3::unit_z()),
         _ => (Vector3::unit_x(), Vector3::unit_y()),
     };
-    origin + (u + v) * (length * 0.35)
+    let near = length * 0.18;
+    let far = length * 0.48;
+    [
+        origin + u * near + v * near,
+        origin + u * far + v * near,
+        origin + u * far + v * far,
+        origin + u * near + v * far,
+    ]
+}
+
+fn screen_quad_contains(
+    world: &World,
+    viewport: &UiRect,
+    pointer: UiPoint,
+    corners: [Point3<f32>; 4],
+    margin: f32,
+) -> bool {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for corner in corners {
+        let Some(point) = project_world_point(world, viewport, corner) else {
+            return false;
+        };
+        min_x = min_x.min(point.x);
+        min_y = min_y.min(point.y);
+        max_x = max_x.max(point.x);
+        max_y = max_y.max(point.y);
+    }
+    pointer.x >= min_x - margin
+        && pointer.x <= max_x + margin
+        && pointer.y >= min_y - margin
+        && pointer.y <= max_y + margin
 }
 
 fn gizmo_hit(
@@ -2052,11 +2162,8 @@ fn gizmo_hit(
         }
         SceneTransformTool::Move | SceneTransformTool::Scale => {
             for normal_index in 0..3u8 {
-                let point = plane_handle_world(origin, length, normal_index);
-                if let Some(screen) = project_world_point(world, viewport, point)
-                    && (pointer.x - screen.x).powi(2) + (pointer.y - screen.y).powi(2)
-                        <= 12.0 * 12.0
-                {
+                let corners = plane_handle_corners(origin, length, normal_index);
+                if screen_quad_contains(world, viewport, pointer, corners, 7.0) {
                     return Some(DragConstraint::Plane(normal_index));
                 }
             }
@@ -2164,13 +2271,13 @@ fn publish_gizmo_lines(
                     } else {
                         perp = perp.normalize();
                     }
-                    let base = endpoint - axis * (length * 0.14);
-                    let wing = length * 0.06;
+                    let base = endpoint - axis * (length * 0.18);
+                    let wing = length * 0.075;
                     push_gizmo_line(&mut lines, endpoint, base + perp * wing, color);
                     push_gizmo_line(&mut lines, endpoint, base - perp * wing, color);
                 } else {
                     let (u, v) = perpendicular_basis(axis);
-                    let size = length * 0.055;
+                    let size = length * 0.07;
                     let c0 = endpoint + (u + v) * size;
                     let c1 = endpoint + (-u + v) * size;
                     let c2 = endpoint + (-u - v) * size;
@@ -2189,17 +2296,7 @@ fn publish_gizmo_lines(
                     _ => [0.25, 0.35, 0.65],
                 };
                 let color = color_for(constraint, base_color);
-                let (u, v) = match normal_index {
-                    0 => (Vector3::unit_y(), Vector3::unit_z()),
-                    1 => (Vector3::unit_x(), Vector3::unit_z()),
-                    _ => (Vector3::unit_x(), Vector3::unit_y()),
-                };
-                let near = length * 0.22;
-                let far = length * 0.38;
-                let c0 = origin + u * near + v * near;
-                let c1 = origin + u * far + v * near;
-                let c2 = origin + u * far + v * far;
-                let c3 = origin + u * near + v * far;
+                let [c0, c1, c2, c3] = plane_handle_corners(origin, length, normal_index);
                 push_gizmo_line(&mut lines, c0, c1, color);
                 push_gizmo_line(&mut lines, c1, c2, color);
                 push_gizmo_line(&mut lines, c2, c3, color);
@@ -2207,7 +2304,7 @@ fn publish_gizmo_lines(
             }
             let color = color_for(DragConstraint::Free, [0.95, 0.9, 0.35]);
             let (u, v) = perpendicular_basis(view);
-            let size = length * 0.055;
+            let size = length * 0.07;
             let c0 = origin + (u + v) * size;
             let c1 = origin + (-u + v) * size;
             let c2 = origin + (-u - v) * size;
@@ -2409,7 +2506,6 @@ fn commit_scene_drag(world: &mut World, drag: &SceneDrag) {
     }
 }
 
-#[cfg(test)]
 fn ray_plane(
     origin: Point3<f32>,
     direction: Vector3<f32>,
@@ -2573,12 +2669,13 @@ fn viewport_ray(
 
 fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
     let (origin, direction) = viewport_ray(world, viewport, pointer)?;
+    let camera_position = camera_position(world);
     let shell = world.get_resource::<EditorShell>()?;
     let document = shell
         .active_document()?
         .as_any()
         .downcast_ref::<SceneEditorDocument>()?;
-    let mut best = None;
+    let mut best: Option<(f32, String)> = None;
     for (index, entity) in document.scene().entities.iter().enumerate() {
         let position = Point3::new(
             entity.transform.position[0],
@@ -2592,47 +2689,113 @@ fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<Str
             entity.transform.rotation[2],
         );
         let scale = Vector3::new(
-            entity.transform.scale[0].abs().max(1.0e-4),
-            entity.transform.scale[1].abs().max(1.0e-4),
-            entity.transform.scale[2].abs().max(1.0e-4),
+            entity.transform.scale[0],
+            entity.transform.scale[1],
+            entity.transform.scale[2],
+        );
+        let abs_scale = Vector3::new(
+            scale.x.abs().max(1.0e-4),
+            scale.y.abs().max(1.0e-4),
+            scale.z.abs().max(1.0e-4),
         );
         let inverse = rotation.conjugate();
         let local_origin = inverse * (origin - position);
         let local_direction = inverse * direction;
         let local_origin = Vector3::new(
-            local_origin.x / scale.x,
-            local_origin.y / scale.y,
-            local_origin.z / scale.z,
+            local_origin.x / abs_scale.x,
+            local_origin.y / abs_scale.y,
+            local_origin.z / abs_scale.z,
         );
         let local_direction = Vector3::new(
-            local_direction.x / scale.x,
-            local_direction.y / scale.y,
-            local_direction.z / scale.z,
+            local_direction.x / abs_scale.x,
+            local_direction.y / abs_scale.y,
+            local_direction.z / abs_scale.z,
         );
         let half = shape_extents(&entity.shape);
-        if let Some(along) = ray_aabb(local_origin, local_direction, -half, half)
+        let id = entity
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("entity_{index}"));
+        let mut candidate_along = ray_aabb(local_origin, local_direction, -half, half);
+        if candidate_along.is_none() {
+            let corners = local_box_corners(-half, half)
+                .map(|corner| position + rotation * scaled(corner, scale));
+            if projected_box_contains(world, viewport, pointer, corners, 3.0) {
+                candidate_along = Some(
+                    camera_position
+                        .map(|camera| (position - camera).magnitude())
+                        .unwrap_or(f32::INFINITY),
+                );
+            }
+        }
+        if let Some(along) = candidate_along
             && best
                 .as_ref()
                 .is_none_or(|(best_along, _)| along < *best_along)
         {
-            best = Some((
-                along,
-                entity
-                    .id
-                    .clone()
-                    .unwrap_or_else(|| format!("entity_{index}")),
-            ));
+            best = Some((along, id));
         }
     }
-    if let Some(bounds) = world.get_resource::<SceneModelPickBounds>()
-        && let Some((along, id)) = pick_model_bounds(&bounds, origin, direction)
-        && best
-            .as_ref()
-            .is_none_or(|(best_along, _)| along < *best_along)
-    {
-        best = Some((along, id));
+    if let Some(bounds) = world.get_resource::<SceneModelPickBounds>() {
+        let ray_best = pick_model_bounds(&bounds, origin, direction);
+        let screen_best =
+            pick_model_screen_bounds(world, viewport, pointer, camera_position, &bounds);
+        let model_best = match (ray_best, screen_best) {
+            (Some(ray), Some(screen)) => Some(if ray.0 <= screen.0 { ray } else { screen }),
+            (Some(ray), None) => Some(ray),
+            (None, Some(screen)) => Some(screen),
+            (None, None) => None,
+        };
+        if let Some((along, id)) = model_best
+            && best
+                .as_ref()
+                .is_none_or(|(best_along, _)| along < *best_along)
+        {
+            best = Some((along, id));
+        }
     }
     best.map(|(_, id)| id)
+}
+
+fn local_box_corners(min: Vector3<f32>, max: Vector3<f32>) -> [Vector3<f32>; 8] {
+    [
+        Vector3::new(min.x, min.y, min.z),
+        Vector3::new(max.x, min.y, min.z),
+        Vector3::new(min.x, max.y, min.z),
+        Vector3::new(max.x, max.y, min.z),
+        Vector3::new(min.x, min.y, max.z),
+        Vector3::new(max.x, min.y, max.z),
+        Vector3::new(min.x, max.y, max.z),
+        Vector3::new(max.x, max.y, max.z),
+    ]
+}
+
+fn projected_box_contains(
+    world: &World,
+    viewport: &UiRect,
+    pointer: UiPoint,
+    corners: [Point3<f32>; 8],
+    margin: f32,
+) -> bool {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut projected = 0;
+    for corner in corners {
+        if let Some(point) = project_world_point(world, viewport, corner) {
+            projected += 1;
+            min_x = min_x.min(point.x);
+            min_y = min_y.min(point.y);
+            max_x = max_x.max(point.x);
+            max_y = max_y.max(point.y);
+        }
+    }
+    projected > 0
+        && pointer.x >= min_x - margin
+        && pointer.x <= max_x + margin
+        && pointer.y >= min_y - margin
+        && pointer.y <= max_y + margin
 }
 
 fn pick_model_bounds(
@@ -2678,6 +2841,41 @@ fn pick_model_bounds(
                     .is_none_or(|(best_along, _)| along < *best_along)
                 {
                     best = Some((along, model.id.clone()));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn pick_model_screen_bounds(
+    world: &World,
+    viewport: &UiRect,
+    pointer: UiPoint,
+    camera_position: Option<Point3<f32>>,
+    bounds: &SceneModelPickBounds,
+) -> Option<(f32, String)> {
+    let mut best: Option<(f32, String)> = None;
+    for model in &bounds.0 {
+        for part in &model.parts {
+            for transform in &part.transforms {
+                let center = transform.position;
+                let corners = local_box_corners(part.local_min, part.local_max).map(|corner| {
+                    let world_point = center + transform.rotation * scaled(corner, transform.scale);
+                    Point3::new(world_point.x, world_point.y, world_point.z)
+                });
+                if projected_box_contains(world, viewport, pointer, corners, 4.0) {
+                    let depth = camera_position
+                        .map(|camera| {
+                            (Point3::new(center.x, center.y, center.z) - camera).magnitude()
+                        })
+                        .unwrap_or(f32::INFINITY);
+                    if best
+                        .as_ref()
+                        .is_none_or(|(best_depth, _)| depth < *best_depth)
+                    {
+                        best = Some((depth, model.id.clone()));
+                    }
                 }
             }
         }
@@ -2965,11 +3163,12 @@ fn selected_focus(world: &World) -> Option<(Point3<f32>, f32)> {
         if let Some((center, radius)) = model_focus(world, model.id.as_deref()) {
             return Some((center, radius.max(0.25)));
         }
+        let effective = model.effective_transform();
         return Some((
             Point3::new(
-                model.transform.position[0],
-                model.transform.position[1],
-                model.transform.position[2],
+                effective.position[0],
+                effective.position[1],
+                effective.position[2],
             ),
             1.0,
         ));
@@ -3004,10 +3203,11 @@ fn selected_position(world: &World) -> Option<Point3<f32>> {
         if let Some((center, _)) = model_focus(world, model.id.as_deref()) {
             return Some(center);
         }
+        let effective = model.effective_transform();
         return Some(Point3::new(
-            model.transform.position[0],
-            model.transform.position[1],
-            model.transform.position[2],
+            effective.position[0],
+            effective.position[1],
+            effective.position[2],
         ));
     }
     if let Some(index) = document.selected_light() {
@@ -3564,6 +3764,9 @@ mod tests {
             camera_up: Vector3::unit_y(),
             camera_forward: Vector3::unit_z(),
             world_per_pixel: 0.01,
+            reference_position: Point3::new(0.0, 0.0, 0.0),
+            plane_anchor: Point3::new(0.0, 0.0, 0.0),
+            plane_start_hit: Point3::new(0.0, 0.0, 0.0),
             base_position: Point3::new(0.0, 0.0, 0.0),
             base_rotation: Quaternion::new(1.0, 0.0, 0.0, 0.0),
             base_scale: Vector3::new(1.0, 1.0, 1.0),
@@ -3780,6 +3983,9 @@ mod tests {
             camera_up: Vector3::unit_y(),
             camera_forward: Vector3::unit_z(),
             world_per_pixel: 0.01,
+            reference_position: Point3::new(0.0, 0.0, 0.0),
+            plane_anchor: Point3::new(0.0, 0.0, 0.0),
+            plane_start_hit: Point3::new(0.0, 0.0, 0.0),
             base_position: Point3::new(0.0, 0.0, 0.0),
             base_rotation: Quaternion::new(1.0, 0.0, 0.0, 0.0),
             base_scale: Vector3::new(1.0, 1.0, 1.0),

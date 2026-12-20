@@ -258,6 +258,16 @@ pub struct TransformDef {
     pub scale: [f32; 3],
 }
 
+impl TransformDef {
+    /// Whether this transform is the identity (no translation, rotation, or
+    /// scaling).
+    pub fn is_identity(&self) -> bool {
+        self.position == [0.0; 3]
+            && self.rotation == [1.0, 0.0, 0.0, 0.0]
+            && self.scale == [1.0, 1.0, 1.0]
+    }
+}
+
 impl Default for TransformDef {
     fn default() -> Self {
         Self {
@@ -323,9 +333,34 @@ pub struct SceneModel {
     pub path: String,
     /// Scene-space placement composed under the glTF file's node transforms.
     pub transform: TransformDef,
+    /// Non-destructive corrections applied to the imported glTF asset before
+    /// the scene placement transform. The effective model placement is
+    /// `transform * import_adjustments`.
+    #[serde(default, skip_serializing_if = "TransformDef::is_identity")]
+    pub import_adjustments: TransformDef,
     /// Per-part material replacements authored in the model preview.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub material_overrides: Vec<SceneModelMaterialOverride>,
+}
+
+impl SceneModel {
+    /// Returns the effective placement transform after composing the scene
+    /// placement with the import adjustments.
+    ///
+    /// Returns the stored transforms directly when either side is the
+    /// identity so existing scenes keep exact negative scales and avoid matrix
+    /// decomposition noise.
+    pub fn effective_transform(&self) -> TransformDef {
+        if self.import_adjustments.is_identity() {
+            return self.transform.clone();
+        }
+        if self.transform.is_identity() {
+            return self.import_adjustments.clone();
+        }
+        let scene: Transform = self.transform.clone().into();
+        let adjustments: Transform = self.import_adjustments.clone().into();
+        Transform::from_matrix(scene.to_matrix() * adjustments.to_matrix()).into()
+    }
 }
 
 /// One glTF file and the placements it should be instanced at.
@@ -597,7 +632,7 @@ impl SceneBuilder {
         let mut imports: Vec<SceneModelImport> = Vec::new();
 
         for model in &self.models {
-            let placement = Transform::from(model.transform.clone());
+            let placement = Transform::from(model.effective_transform());
             if let Some(existing) = imports.iter_mut().find(|entry| {
                 entry.path == model.path && entry.material_overrides == model.material_overrides
             }) {
@@ -802,6 +837,51 @@ SceneBuilder(
             .find(|import| import.path == "Models/Fox.glb")
             .expect("fox import");
         assert_eq!(fox.placements[0].scale, Vector3::new(0.03, 0.03, 0.03));
+    }
+
+    #[test]
+    fn model_import_adjustments_compose_with_scene_placement() {
+        let input = r#"
+SceneBuilder(
+    entities: [],
+    materials: {},
+    models: [
+        Model(
+            label: Some("Adjusted"),
+            path: "Models/Adjusted.glb",
+            transform: Transform(position: (10.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (2.0, 2.0, 2.0)),
+            import_adjustments: Transform(position: (1.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (0.5, 0.5, 0.5)),
+        ),
+    ],
+)
+"#;
+        let scene = SceneBuilder::from_ron(input).expect("adjusted model scene must parse");
+        let effective = scene.models[0].effective_transform();
+        assert!((effective.position[0] - 12.0).abs() < 1.0e-5);
+        assert!((effective.scale[0] - 1.0).abs() < 1.0e-5);
+        let imports = scene.model_imports();
+        assert_eq!(imports.len(), 1);
+        assert!((imports[0].placements[0].position.x - 12.0).abs() < 1.0e-5);
+        assert!((imports[0].placements[0].scale.x - 1.0).abs() < 1.0e-5);
+
+        let source = scene.to_ron().unwrap();
+        assert!(source.contains("import_adjustments"));
+        let round_trip = SceneBuilder::from_ron(&source).unwrap();
+        assert_eq!(
+            round_trip.models[0].import_adjustments.position,
+            [1.0, 0.0, 0.0]
+        );
+
+        let legacy = SceneBuilder::from_ron(
+            r#"SceneBuilder(entities: [], materials: {}, models: [Model(label: None, path: "Models/Legacy.glb", transform: Transform(position: (1.0, 2.0, 3.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, -1.0, 1.0)))])"#,
+        )
+        .expect("legacy model scene must parse");
+        assert!(legacy.models[0].import_adjustments.is_identity());
+        assert!(!legacy.to_ron().unwrap().contains("import_adjustments"));
+        assert_eq!(
+            legacy.models[0].effective_transform().scale,
+            [1.0, -1.0, 1.0]
+        );
     }
 
     #[test]

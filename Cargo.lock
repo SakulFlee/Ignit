@@ -2594,6 +2594,7 @@ name = "ignit_scene_editor"
 version = "1.9.0"
 dependencies = [
  "cgmath",
+ "ignit_animation",
  "ignit_app",
  "ignit_debug_render",
  "ignit_ecs",
@@ -2804,6 +2805,7 @@ dependencies = [
  "ignit_app",
  "ignit_ecs",
  "ignit_ecs_bridge",
+ "ignit_texture",
  "ignit_ui",
  "ignit_ui_text",
  "log",

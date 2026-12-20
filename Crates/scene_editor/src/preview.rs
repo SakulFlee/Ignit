@@ -133,11 +133,12 @@ impl ModelPreviewData {
         ]
     }
 
-    /// Suggests a placement transform that uniformly scales the asset to
-    /// `target_extent` units, centres it on X/Z, and rests it on `Y = 0`.
+    /// Suggests an import-adjustment transform that uniformly scales the asset
+    /// to `target_extent` units, centres it on X/Z, and rests it on `Y = 0`.
     ///
-    /// This provides the default import-size and location-offset correction in
-    /// the model preview window without rewriting the glTF file.
+    /// This provides the default non-destructive import-size and
+    /// location-offset correction stored in `SceneModel::import_adjustments`
+    /// by the model preview window without rewriting the glTF file.
     pub fn suggested_transform(&self, target_extent: f32) -> TransformDef {
         let size = self.size();
         let extent = size[0].max(size[1]).max(size[2]).max(1.0e-6);

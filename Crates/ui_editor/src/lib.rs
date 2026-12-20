@@ -74,9 +74,9 @@ pub use ui::UiEditorPanels;
 /// Shared chrome builders used by document-specific editor panels.
 pub mod chrome {
     pub use crate::ui::{
-        button, checkbox, dropdown, format_hex, format_number, list_row, number_field,
-        outliner_row, panel, parse_hex, parse_property, property_row, section, text_field,
-        widget_safe,
+        button, checkbox, dropdown, format_hex, format_number, integer_field, list_row,
+        number_field, outliner_row, panel, parse_hex, parse_property, property_row, section,
+        text_field, widget_safe,
     };
 }
 
