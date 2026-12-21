@@ -1700,9 +1700,9 @@ dependencies = [
 
 [[package]]
 name = "glam"
-version = "0.34.3"
+version = "0.34.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
 dependencies = [
  "mint",
 ]
@@ -2137,7 +2137,7 @@ name = "ignit_audio"
 version = "1.9.0"
 dependencies = [
  "cgmath",
- "glam 0.34.3",
+ "glam 0.34.4",
  "hashbrown 0.17.2",
  "hrtf",
  "ignit-winit",
@@ -3096,7 +3096,7 @@ checksum = "92df3bfdb0c2f061c5899695d1c1c8616b427005970f4b7fb129f587435b4644"
 dependencies = [
  "atomic-arena",
  "cpal",
- "glam 0.34.3",
+ "glam 0.34.4",
  "mint",
  "pastey 0.2.3",
  "rtrb",
