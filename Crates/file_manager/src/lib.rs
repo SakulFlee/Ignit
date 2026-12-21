@@ -18,6 +18,15 @@
 //! the platform-specific `init_android_global` / `init_ios_global` helpers
 //! (wired up by the `#[ignit::main]` attribute).
 //!
+//! [`FileManager::asset_catalog`] builds the platform-agnostic runtime
+//! [`AssetCatalog`]: logical forward-slash paths relative to the asset root,
+//! optional URLs/sizes/hashes/metadata, and optional modification times.
+//! Backends without directory listing can return a prebuilt catalog from
+//! [`AssetSource::catalog`] or load a deterministic JSON
+//! [`AssetCatalogManifest`] for static/web targets. Logical paths stay
+//! separate from physical URLs and exclude the authoring-only `Sources/`
+//! tree.
+//!
 //! ```
 //! use std::path::PathBuf;
 //! use ignit_file_manager::{DirStorage, Storage};
@@ -29,10 +38,16 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod catalog;
 mod dir;
 mod error;
 #[cfg(target_os = "ios")]
 mod ios;
+
+pub use catalog::{
+    ASSET_CATALOG_FORMAT_VERSION, AssetCatalog, AssetCatalogCapabilities, AssetCatalogEntry,
+    AssetCatalogError, AssetCatalogManifest,
+};
 
 #[cfg(target_os = "android")]
 pub use android::{AndroidAssetSource, AndroidStorage};
@@ -65,6 +80,13 @@ pub trait AssetSource: Send + Sync {
     ///
     /// Mobile backends return `None`; hot reload is desktop-only in v1.7.
     fn modified(&self, _path: &str) -> Option<std::time::SystemTime> {
+        None
+    }
+    /// Optional prebuilt catalog for backends without runtime directory
+    /// listing, such as a static web build using a generated manifest.
+    ///
+    /// Backends that return `None` are scanned through [`Self::list_dir`].
+    fn catalog(&self) -> Option<AssetCatalog> {
         None
     }
 }
@@ -183,6 +205,19 @@ impl FileManager {
     /// Lists files under an asset directory (recursively, relative paths).
     pub fn list_asset_dir(&self, dir: &str) -> Result<Vec<String>, FsError> {
         self.assets.list_dir(dir)
+    }
+
+    /// Builds the platform-agnostic runtime asset catalog.
+    ///
+    /// Uses the backend's prebuilt catalog when it provides one (for example
+    /// a manifest-backed web source) and otherwise scans the asset source.
+    /// Logical paths are relative to the runtime asset root and exclude the
+    /// authoring-only `Sources/` tree.
+    pub fn asset_catalog(&self) -> Result<AssetCatalog, AssetCatalogError> {
+        if let Some(catalog) = self.assets.catalog() {
+            return Ok(catalog);
+        }
+        AssetCatalog::from_source(&*self.assets)
     }
 
     /// Whether an asset exists.

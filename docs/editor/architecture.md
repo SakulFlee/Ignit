@@ -42,18 +42,27 @@ Console, Rendering, Animation, ECS, Pipeline, and Audio). Hiding the editor
 restores the game's active camera, its authored aspect, the cursor grab state,
 the adaptive render scale, and the full-window render viewport.
 
-The default workspace splits the left dock column into the Scene window above
-and the dockable **Project Explorer** below; `View → Project Explorer` focuses
-or reopens it. Project Explorer is backed by a recursive crawl of the runtime
-`Assets/` tree through `FileManager::list_asset_dir("")`, so desktop, Android
-(APK assets), and iOS (bundle resources) share the same source of truth. The
-cached index is refreshed manually with **Refresh** or automatically when the
-path list or available desktop file mtimes change; the two-second poll keeps
-the previous entries between checks. Authoring-only `Assets/Sources/` is
-excluded from the index, matching Android's `ignitStageAssets` exclusion and
-iOS's `rsync --exclude 'Sources'`; arbitrary runtime folders such as
-`Props/Robots/Drone.glb` or `Art/Env/Sky/cliff.dds` are listed recursively and
-copied by those packaging steps without conversion.
+The default workspace docks the Scene window on the left, the 3D viewport in
+the centre, and the full-width **Project Explorer** along the bottom;
+`View → Project Explorer` focuses or reopens it. Project Explorer is backed by the platform-agnostic
+`ignit_file_manager::AssetCatalog` via `FileManager::asset_catalog()`, so
+desktop, Android, iOS, and future manifest-backed web sources share one
+logical runtime view. Scanned backends build the catalog recursively from the
+runtime `Assets/` tree; manifest-backed backends supply the same logical paths
+with optional URLs, sizes, content hashes, and type metadata. Logical paths
+(forward-slash, relative to `Assets/`, no `Assets/` prefix) are kept separate
+from storage URLs and are the only paths stored in scene references, texture
+slots, saves, and drag payloads. Catalog validation rejects unsafe paths,
+duplicates, and case-only collisions, and authoring-only `Assets/Sources/` is
+excluded, matching Android's `ignitStageAssets` exclusion and iOS's
+`rsync --exclude 'Sources'`. The cached index is refreshed manually with
+**Refresh** or automatically when catalog paths or available metadata/mtimes
+change; the two-second poll keeps the previous entries between checks, and
+backends that report no mtimes still refresh from catalog changes.
+`AssetCatalogCapabilities` gates future asset mutations and keeps static web
+targets read-only. Arbitrary runtime folders such as
+`Props/Robots/Drone.glb` or `Art/Env/Sky/cliff.dds` are indexed recursively
+and copied by the packaging steps without conversion.
 
 When the editor starts visible (the standalone `Examples/editor`), it reparents
 the seven debug panel windows into its own root and keeps them as optional dock
@@ -65,18 +74,22 @@ On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
 The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus,
-alongside a Preview button and the document tabs. The active viewport has a
-centered sticky horizontal toolbar with Move/Rotate/Scale icon buttons and a
-separate group of World/Local/View orientation icon buttons (`⊕`/`❖`/`○`)
-spaced away from the transform tools, plus a transform shortcut HUD overlay;
-these stay inside the docked or floating viewport rectangle. `View` toggles the
-viewport, floats it, opens the dockable Model Preview, and opens the optional
-Outliner, Inspector, and debug panel windows; F2–F7 and F10 remain shortcuts
-for the debug panels, with ECS on F6. The Scene window has a search field and
-Clear button above Add/Import Model, scrolls its full row list (including
-models trailing after procedural entities), and removes the floating title-bar
-padding when docked under a tab strip. The default Scene dock column is 38%
-wide so the outliner fields fit comfortably.
+alongside a Preview button and the document tabs. The active viewport has two
+centered sticky panels separated by a visible gap: a Move/Rotate/Scale icon box
+and a separate World/Local/View orientation box (`⊕`/`❖`/`○`), plus a
+transform shortcut HUD overlay; these stay inside the docked or floating
+viewport rectangle. Hovering any of those six buttons shows a tooltip with its
+action and shortcut; orientation shortcuts are `4` (World), `5` (Local), and
+`6` (View). `View` toggles the viewport, floats it, opens the dockable Model
+Preview, and opens the optional Outliner, Inspector, and debug panel windows;
+F2–F7 and F10 remain shortcuts for the debug panels, with ECS on F6. The Scene
+window has a search field and Clear button above Add/Import Model and scrolls
+its full row list (including models trailing after procedural entities).
+Window title/tab-strip clearance is handled globally by the layout engine:
+floating-window content automatically starts below the title bar unless the
+window is in a docked tab group, where the dock strip already owns that space.
+The default Scene dock column is 32% wide so the outliner and viewport share
+the top row comfortably.
 `Help` opens in-editor Shortcuts and About dialogs. The menu model and submenu
 handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
 on hover, while top-level menus switch only when clicked.
@@ -86,9 +99,12 @@ active scene viewport, shows a short placeholder when nothing is selected, and
 lists the selected object's grouped properties. Transform vectors render as
 labeled inline **Position**, **Rotation**, and **Scale** rows with X/Y/Z fields;
 rotation is edited in Euler X/Y/Z degrees and converted to the stored
-quaternion. The panel scrolls vertically and follows the viewport when it is
-docked or floating. UI documents hide this overlay and use the docked
-Inspector column instead.
+quaternion. The panel widens enough for full transform rows and expands to its
+actual content height; it only clamps and scrolls when the content would
+exceed the viewport. Metallic and roughness properties are bounded to
+`0.0..=1.0` both in their editor metadata and on typed input. The panel follows
+the viewport when it is docked or floating. UI documents hide this overlay and
+use the docked Inspector column instead.
 
 Scene/UI load failures, save failures, and save-all failures also post a
 `UiNotifications` card and write to the Console log, so a broken asset path is
@@ -254,13 +270,21 @@ opened.
 
 ## Project Explorer and asset drag-and-drop
 
-The Project Explorer window browses the recursive `Assets/` tree with folder
-rows, clickable `Assets / …` breadcrumbs, an **Up** button, a recursive search
-field with **Clear**, a **Refresh** button, and a status count. It classifies
-rows by extension (`GLTF`, `TEX`, `SCN`, `UI`, `AUD`, `MAT`, `FILE`) and shows
-a picker bar with **Cancel** while a texture slot or model import field is
-waiting for an asset choice. Folder navigation, filtering, and selection are
-rebuilt incrementally from the cached index.
+The Project Explorer uses a split layout: a narrow folder hierarchy tree on
+the left, and a wide wrapping asset-card grid on the right. The toolbar keeps
+clickable `Assets / …` breadcrumbs, an **Up** button, a recursive search field
+with **Clear**, a **Refresh** button, and a status count, plus a picker bar
+with **Cancel** while a texture slot or model import field is waiting for an
+asset choice. Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`,
+`AUD`, `MAT`, `FILE`); texture cards render live image previews, while other
+assets use a type badge. Selecting a folder filters the grid to its subtree;
+searching scans the whole catalog. Folder navigation, filtering, selection, and
+existence checks are rebuilt incrementally from the cached catalog. Starting a
+drag selects the dragged asset visually so it cannot be confused with a
+previously clicked item. Previews and glTF imports resolve the selected logical
+path through `FileManager` asset APIs rather than reading host files directly;
+preloaded manifest-backed backends can therefore answer synchronous reads on
+the UI thread without blocking filesystem or network work.
 
 Asset usage supports editor-level pointer drag-and-drop built on the shared UI
 hit-testing and press/release events (no separate UI payload stack is needed):
@@ -295,8 +319,9 @@ plus a view-facing outer ring, and Scale uses axis markers with plane/center
 handles.
 
 The gizmo and constrained transforms use the three orientation icon buttons
-(`⊕` World, `❖` Local, `○` View) grouped apart from Move/Rotate/Scale in the
-centered viewport toolbar, and the `Scene → Transform Orientation` submenu:
+(`⊕` World, `❖` Local, `○` View) in their own centered viewport panel apart
+from Move/Rotate/Scale, the `Scene → Transform Orientation` submenu, and the
+`4`/`5`/`6` shortcuts:
 
 - **World** aligns handles with world X/Y/Z;
 - **Local** aligns them with the selected model or entity's rotation, so a
@@ -311,7 +336,11 @@ onto local scale components and drops shear and rotation change.
 
 The active tool is chosen with the centered viewport toolbar (compact `↔`, `↻`,
 `↗` buttons), `Scene` menu, or `1`/`2`/`3`; the selected tool and orientation
-buttons are highlighted.
+buttons are highlighted. Hover tooltips describe each button and its shortcut.
+Shape or material edits update the same realized preview entity in place rather
+than spawning a replacement, so editing a shape never leaves the old object
+behind. Hiding the editor clears the gizmo line buffer and selection marker so
+they cannot leak into the running game.
 
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
@@ -397,6 +426,8 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Per-selection editor wireframe was removed from Model Preview; wireframe
   rendering remains available as the global debug-render setting in Quick
   Settings and the Rendering panel.
+- Project Explorer asset cards render live previews for texture files; glTF
+  and other assets currently use type badges rather than rendered thumbnails.
 - The transform gizmo supports World, Local, and View orientations. Picking
   uses mesh triangles in their stored geometry, so baked/skinned imported
   meshes are not deformed by animation during picking; scaling along a

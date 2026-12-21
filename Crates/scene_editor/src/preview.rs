@@ -346,11 +346,12 @@ fn normalize_rgba8(pixels: &[u8], pixel_count: usize, format: TextureFormat) -> 
     Some(out)
 }
 
-/// Whether an asset path exists either on disk or through the global file
-/// manager.
+/// Whether a logical asset path exists through the global asset API.
+///
+/// The file manager handles desktop, Android, iOS, and manifest-backed web
+/// asset sources instead of reading the host filesystem directly.
 fn model_path_exists(path: &str) -> bool {
-    std::path::Path::new(path).exists()
-        || ignit_file_manager::FileManager::global().is_ok_and(|manager| manager.asset_exists(path))
+    ignit_file_manager::FileManager::global().is_ok_and(|manager| manager.asset_exists(path))
 }
 
 /// Imports a glTF asset and returns a model-preview summary.

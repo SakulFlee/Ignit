@@ -420,14 +420,26 @@ impl UiLayoutEngine {
         if !visible {
             taffy_style.display = taffy::Display::None;
         }
-        let is_modal = world
+        let widget = world
             .get_component_store::<crate::widgets::UiWidget>()
-            .and_then(|store| {
-                store.get_component(entity.index).map(|widget| {
-                    matches!(&widget.spec, crate::widgets::UiWidgetSpec::Modal { .. })
-                })
-            })
-            .unwrap_or(false);
+            .and_then(|store| store.get_component(entity.index).cloned());
+        let is_floating_window = widget.as_ref().is_some_and(|widget| {
+            matches!(
+                widget.spec,
+                crate::widgets::UiWidgetSpec::FloatingWindow { .. }
+            )
+        });
+        if is_floating_window {
+            let tabbed = world
+                .get_component_store::<crate::dock::UiDockTabbed>()
+                .is_some_and(|store| store.get_component(entity.index).is_some());
+            if !tabbed {
+                taffy_style.padding.top = length(crate::widgets::FLOATING_WINDOW_TITLE_HEIGHT);
+            }
+        }
+        let is_modal = widget.as_ref().is_some_and(|widget| {
+            matches!(&widget.spec, crate::widgets::UiWidgetSpec::Modal { .. })
+        });
         if is_modal {
             let mut root = entity;
             let nodes = world.get_component_store::<UiNode>();

@@ -777,11 +777,36 @@ impl SceneViewport {
                 continue;
             }
             if let Some(index) = previous.iter().position(|model| model.id == entity.id) {
+                // Shape or material edits update the same realized entity in
+                // place. Spawning a replacement here leaves adopted host
+                // entities behind and makes one object look like two.
                 let old = previous.remove(index);
-                claimed.remove(&old.entity);
-                if old.owned {
-                    world.despawn_entity(&old.entity);
-                }
+                let mesh = std::sync::Arc::new(entity.shape.generate());
+                let material = scene.entity_material_shader(entity);
+                let label = entity
+                    .label
+                    .clone()
+                    .or_else(|| entity.id.clone())
+                    .unwrap_or_else(|| "scene entity".to_string());
+                let _ = world.attach_component(
+                    &old.entity,
+                    ModelDescriptor {
+                        label,
+                        mesh,
+                        materials: vec![material],
+                    },
+                );
+                let _ = world.attach_component(&old.entity, ModelDirty(true));
+                update_preview_instance(world, old.entity, old.instance, transform);
+                next.push(PreviewModel {
+                    id: entity.id.clone(),
+                    descriptor: entity.clone(),
+                    material: material_spec,
+                    entity: old.entity,
+                    instance: old.instance,
+                    owned: old.owned,
+                });
+                continue;
             }
             let mesh = std::sync::Arc::new(entity.shape.generate());
             let material = scene.entity_material_shader(entity);
@@ -1319,6 +1344,7 @@ impl SceneViewport {
         self.exit_free_flight(world);
         self.despawn_models(world);
         self.despawn_lights(world);
+        self.hide_transform_gizmo(world);
         self.revision = u64::MAX;
     }
 
@@ -3759,6 +3785,57 @@ mod tests {
                 .dense,
             lights.as_slice()
         );
+    }
+
+    #[test]
+    fn sync_updates_shape_edits_in_place_without_orphaning_preview_entities() {
+        let mut world = World::new();
+        let mut viewport = SceneViewport::default();
+        let scene = test_scene("a");
+        viewport.sync(&mut world, &scene, 1);
+        let before_entity = viewport.preview.models[0].entity;
+        let before_mesh = world
+            .get_component_store::<ModelDescriptor>()
+            .and_then(|store| store.get_component(before_entity.index).cloned())
+            .expect("preview model")
+            .mesh;
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense
+                .len(),
+            1
+        );
+
+        let mut resized = scene.clone();
+        resized.entities[0].shape = SceneShape::UvSphere {
+            radius: 0.75,
+            segments: 24,
+            rings: 12,
+        };
+        viewport.sync(&mut world, &resized, 2);
+        assert_eq!(viewport.preview.models.len(), 1);
+        assert_eq!(viewport.preview.models[0].entity, before_entity);
+        let descriptor_count = world
+            .get_component_store::<ModelDescriptor>()
+            .unwrap()
+            .dense
+            .len();
+        assert_eq!(
+            descriptor_count, 1,
+            "shape edits must not leave the old preview entity behind"
+        );
+        let after_mesh = world
+            .get_component_store::<ModelDescriptor>()
+            .and_then(|store| store.get_component(before_entity.index).cloned())
+            .expect("reused preview model")
+            .mesh;
+        assert!(
+            !std::sync::Arc::ptr_eq(&before_mesh, &after_mesh),
+            "the reused entity carries the newly generated mesh"
+        );
+        assert_ne!(before_mesh.vertices.len(), after_mesh.vertices.len());
     }
 
     #[test]

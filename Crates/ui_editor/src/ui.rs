@@ -338,8 +338,8 @@ pub fn button(id: impl Into<String>, label: impl Into<String>) -> UiDocumentNode
 /// Builds an absolutely positioned floating window panel wrapping `body`.
 ///
 /// `body_id` is used to derive the frame child ID (`{body_id}_frame`). The
-/// frame reserves space for the floating-window title bar and scrolls
-/// vertically around `body`.
+/// layout engine reserves the floating-window title bar automatically; the
+/// frame adds a small inner gutter and scrolls vertically around `body`.
 pub fn panel(
     id: &str,
     title: &str,
@@ -375,7 +375,7 @@ pub fn panel(
                         .padding_edges(UiEdges {
                             left: UiLengthPercentage::Length(8.0),
                             right: UiLengthPercentage::Length(8.0),
-                            top: UiLengthPercentage::Length(36.0),
+                            top: UiLengthPercentage::Length(4.0),
                             bottom: UiLengthPercentage::Length(8.0),
                         })
                         .gap(4.0),

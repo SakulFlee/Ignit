@@ -2,10 +2,11 @@
 
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
-    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiCursorIcon, UiDimension, UiDockLayout,
-    UiDockNode, UiDockState, UiDocumentNode, UiDrawCommand, UiDrawList, UiEdges, UiFocusState,
-    UiForest, UiInputCapture, UiInputState, UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText,
-    UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget, UiWidgetSpec, init, update,
+    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiCursorIcon, UiDimension, UiDirty,
+    UiDockLayout, UiDockNode, UiDockState, UiDockTabbed, UiDocumentNode, UiDrawCommand, UiDrawList,
+    UiEdges, UiFocusState, UiForest, UiInputCapture, UiInputState, UiLayout, UiPoint, UiRect,
+    UiSize, UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget,
+    UiWidgetSpec, init, update,
 };
 
 struct TenPixelMeasure;
@@ -1244,6 +1245,61 @@ fn text_box_mouse_selection_copy_and_paste() {
         .value
         .clone();
     assert_eq!(value, "hXYZworld");
+}
+
+#[test]
+fn layout_reserves_floating_window_title_chrome_unless_tabbed() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("chrome_root")
+        .layout(UiLayout::column().size(400.0, 300.0))
+        .child(
+            UiDocumentNode::new("chrome_window")
+                .layout(
+                    UiLayout::column()
+                        .size(200.0, 150.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: UiDimension::Length(20.0),
+                            right: UiDimension::Auto,
+                            top: UiDimension::Length(30.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Chrome".into(),
+                    open: true,
+                })
+                .child(
+                    UiDocumentNode::new("chrome_content")
+                        .layout(UiLayout::column().width_full().height_full()),
+                ),
+        );
+    root.view = Some(UiView::new(400.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let window = computed(&world, "chrome_window").rect;
+    let content = computed(&world, "chrome_content").rect;
+    assert!(
+        (content.y - (window.y + ignit_ui::FLOATING_WINDOW_TITLE_HEIGHT)).abs() < 0.5,
+        "normal-flow content starts below the title bar: {window:?} vs {content:?}"
+    );
+
+    let window_entity = world
+        .get_resource::<UiForest>()
+        .unwrap()
+        .find(&"chrome_window".into())
+        .unwrap();
+    let _ = world.attach_component(&window_entity, UiDockTabbed);
+    let _ = world.attach_component(&window_entity, UiDirty::LAYOUT);
+    update(&mut world, &mut text);
+    let window = computed(&world, "chrome_window").rect;
+    let content = computed(&world, "chrome_content").rect;
+    assert!(
+        (content.y - window.y).abs() < 0.5,
+        "tabbed dock content starts at the window top: {window:?} vs {content:?}"
+    );
 }
 
 #[test]

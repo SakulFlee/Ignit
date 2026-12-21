@@ -1,15 +1,15 @@
 //! Project Explorer asset indexing, filtering, and drop planning.
 //!
-//! The index is built from [`FileManager::list_asset_dir`] so desktop, Android,
-//! and iOS share one recursive source of truth. Runtime assets under arbitrary
+//! The index wraps the platform-agnostic [`AssetCatalog`] from
+//! `ignit_file_manager`, so desktop, Android, iOS, and manifest-backed web
+//! sources share one logical runtime view. Runtime assets under arbitrary
 //! folders are included; the authoring-only `Sources/` tree is excluded.
 
-use std::collections::{BTreeSet, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ignit_file_manager::FileManager;
+use ignit_file_manager::{AssetCatalog, FileManager};
 
 /// A classified runtime asset kind used by the Project Explorer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -174,9 +174,21 @@ impl ProjectExplorerItem {
     }
 }
 
+/// One folder in the Project Explorer hierarchy tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetFolder {
+    /// Folder path relative to the `Assets/` root; empty for the root.
+    pub path: String,
+    /// Display name (`Assets` for the root).
+    pub name: String,
+    /// Nesting depth starting at 0 for the root.
+    pub depth: usize,
+}
+
 /// Cached recursive asset index for the Project Explorer.
 #[derive(Clone, Debug, Default)]
 pub struct ProjectAssetIndex {
+    catalog: AssetCatalog,
     entries: Vec<AssetEntry>,
     signature: String,
     error: Option<String>,
@@ -184,9 +196,14 @@ pub struct ProjectAssetIndex {
 }
 
 impl ProjectAssetIndex {
-    /// Indexed runtime entries, sorted by path.
+    /// Indexed runtime entries, sorted by logical path.
     pub fn entries(&self) -> &[AssetEntry] {
         &self.entries
+    }
+
+    /// Underlying platform-agnostic runtime catalog.
+    pub fn catalog(&self) -> &AssetCatalog {
+        &self.catalog
     }
 
     /// Last scan error, if the asset backend could not be listed.
@@ -194,7 +211,7 @@ impl ProjectAssetIndex {
         self.error.as_deref()
     }
 
-    /// Signature describing the current path set and available mtimes.
+    /// Signature describing the current catalog paths and available metadata.
     pub fn signature(&self) -> &str {
         &self.signature
     }
@@ -204,35 +221,45 @@ impl ProjectAssetIndex {
         self.last_checked
     }
 
-    /// Builds an index from already-listed paths, without filesystem metadata.
+    /// Builds an index from already-listed logical paths, without metadata.
     pub fn from_paths<I>(paths: I) -> Self
     where
         I: IntoIterator<Item = String>,
     {
-        let entries = build_entries(paths);
-        let mut hasher = DefaultHasher::new();
-        "paths".hash(&mut hasher);
-        for entry in &entries {
-            entry.path.hash(&mut hasher);
+        match AssetCatalog::from_logical_paths(paths) {
+            Ok(catalog) => Self::from_catalog(catalog),
+            Err(error) => Self::with_error(error.to_string()),
         }
+    }
+
+    /// Builds an explorer index from a validated runtime asset catalog.
+    pub fn from_catalog(catalog: AssetCatalog) -> Self {
+        let entries = catalog
+            .entries()
+            .iter()
+            .map(|entry| AssetEntry::new(entry.logical_path.clone()))
+            .collect();
         Self {
+            signature: catalog.signature(),
+            catalog,
             entries,
-            signature: format!("{:016x}", hasher.finish()),
             error: None,
-            last_checked: None,
+            last_checked: Some(Instant::now()),
         }
     }
 
     /// Builds an index from the global or custom [`FileManager`].
     pub fn scan(manager: &FileManager) -> Self {
-        let mut index = Self::default();
-        index.scan_into(manager);
-        index
+        match manager.asset_catalog() {
+            Ok(catalog) => Self::from_catalog(catalog),
+            Err(error) => Self::with_error(error.to_string()),
+        }
     }
 
     /// Builds an index that reports an error and contains no entries.
     pub fn with_error(message: impl Into<String>) -> Self {
         Self {
+            catalog: AssetCatalog::default(),
             entries: Vec::new(),
             signature: "error".to_string(),
             error: Some(message.into()),
@@ -240,54 +267,17 @@ impl ProjectAssetIndex {
         }
     }
 
-    fn scan_into(&mut self, manager: &FileManager) {
-        let now = Instant::now();
-        let listed = match manager.list_asset_dir("") {
-            Ok(paths) => {
-                self.error = None;
-                paths
-            }
-            Err(error) => {
-                self.error = Some(error.to_string());
-                Vec::new()
-            }
-        };
-        let entries = build_entries(listed);
-        let mut hasher = DefaultHasher::new();
-        "tree".hash(&mut hasher);
-        for entry in &entries {
-            entry.path.hash(&mut hasher);
-            entry.kind.hash(&mut hasher);
-            if let Some(modified) = manager.asset_modified(&entry.path) {
-                modified
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_nanos())
-                    .unwrap_or(0)
-                    .hash(&mut hasher);
-            }
-        }
-        if let Some(modified) = manager.asset_modified("") {
-            modified
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or(0)
-                .hash(&mut hasher);
-        }
-        self.error.hash(&mut hasher);
-        self.entries = entries;
-        self.signature = format!("{:016x}", hasher.finish());
-        self.last_checked = Some(now);
-    }
-
-    /// Re-scans the asset tree. Returns true when the index changed.
+    /// Re-scans the asset catalog. Returns true when the index changed.
     pub fn refresh(&mut self, manager: &FileManager) -> bool {
         let previous = self.signature.clone();
         let previous_error = self.error.clone();
         let previous_count = self.entries.len();
-        self.scan_into(manager);
-        self.signature != previous
-            || self.error != previous_error
-            || self.entries.len() != previous_count
+        let next = Self::scan(manager);
+        let changed = next.signature != previous
+            || next.error != previous_error
+            || next.entries.len() != previous_count;
+        *self = next;
+        changed
     }
 
     /// Re-scans when `interval` has elapsed since the last check.
@@ -323,6 +313,72 @@ impl ProjectAssetIndex {
         self.entries
             .binary_search_by(|entry| entry.path.as_str().cmp(path))
             .is_ok()
+    }
+
+    /// Hierarchy of every folder implied by the indexed asset paths.
+    ///
+    /// The root `Assets` folder is always first, followed by nested folders in
+    /// deterministic path order.
+    pub fn folders(&self) -> Vec<AssetFolder> {
+        let mut folders = BTreeSet::new();
+        folders.insert(String::new());
+        for entry in &self.entries {
+            let mut current = String::new();
+            let segments: Vec<&str> = entry.path.split('/').collect();
+            for segment in segments.iter().take(segments.len().saturating_sub(1)) {
+                if !current.is_empty() {
+                    current.push('/');
+                }
+                current.push_str(segment);
+                folders.insert(current.clone());
+            }
+        }
+        folders
+            .into_iter()
+            .map(|path| {
+                let name = if path.is_empty() {
+                    "Assets".to_string()
+                } else {
+                    path.rsplit('/').next().unwrap_or(&path).to_string()
+                };
+                let depth = if path.is_empty() {
+                    0
+                } else {
+                    path.matches('/').count() + 1
+                };
+                AssetFolder { path, name, depth }
+            })
+            .collect()
+    }
+
+    /// File cards shown in the grid for a selected `folder` and search query.
+    ///
+    /// With no query, every file below the selected folder (recursively) is
+    /// included; the root shows the whole catalog. A non-empty query searches
+    /// all indexed assets.
+    pub fn files_for_view(&self, folder: &str, filter: &str) -> Vec<AssetEntry> {
+        let folder = normalize_folder(folder);
+        let filter = filter.trim().to_lowercase();
+        if !filter.is_empty() {
+            return self
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.path.to_lowercase().contains(&filter)
+                        || entry.name.to_lowercase().contains(&filter)
+                })
+                .cloned()
+                .collect();
+        }
+        if folder.is_empty() {
+            return self.entries.clone();
+        }
+        let prefix = format!("{folder}/");
+        self.entries
+            .iter()
+            .filter(|entry| entry.path.starts_with(&prefix))
+            .cloned()
+            .collect()
     }
 
     /// Rows for the explorer view at `folder` with an optional search query.
@@ -376,35 +432,12 @@ impl ProjectAssetIndex {
     }
 }
 
-fn build_entries<I>(paths: I) -> Vec<AssetEntry>
-where
-    I: IntoIterator<Item = String>,
-{
-    let mut entries: Vec<AssetEntry> = paths
-        .into_iter()
-        .filter_map(|path| normalize_asset_path(&path))
-        .map(AssetEntry::new)
-        .collect();
-    entries.sort_by(|left, right| left.path.cmp(&right.path));
-    entries.dedup_by(|left, right| left.path == right.path);
-    entries
-}
-
 fn normalize_folder(folder: &str) -> String {
     folder
         .replace('\\', "/")
         .trim_matches('/')
         .trim()
         .to_string()
-}
-
-fn normalize_asset_path(raw: &str) -> Option<String> {
-    let path = raw.trim().replace('\\', "/");
-    let path = path.trim_start_matches('/');
-    if path.is_empty() || path == "Sources" || path.starts_with("Sources/") {
-        return None;
-    }
-    Some(path.to_string())
 }
 
 /// Drop target categories resolved by the editor.
@@ -583,6 +616,33 @@ mod tests {
         );
         assert!(index.contains("Models/Crate.glb"));
         assert!(!index.contains("Sources/Raw/Crate.blend"));
+
+        let folders: Vec<_> = index
+            .folders()
+            .into_iter()
+            .map(|folder| (folder.path, folder.depth))
+            .collect();
+        assert_eq!(
+            folders,
+            vec![
+                (String::new(), 0),
+                ("Models".to_string(), 1),
+                ("Models/Robots".to_string(), 2),
+                ("Scenes".to_string(), 1),
+                ("Textures".to_string(), 1),
+                ("Textures/Metal".to_string(), 2),
+            ]
+        );
+        assert_eq!(
+            index
+                .files_for_view("Models", "")
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Models/Crate.glb", "Models/Robots/Drone.glb"]
+        );
+        assert_eq!(index.files_for_view("", "DRONE").len(), 1);
+        assert_eq!(index.files_for_view("Models/Robots", "").len(), 1);
     }
 
     #[test]
@@ -680,6 +740,70 @@ mod tests {
         assert!(!index.refresh(&manager));
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn explorer_uses_logical_catalog_paths_not_manifest_urls() {
+        let manifest = r#"{
+            "format_version": 1,
+            "build_id": "web-1",
+            "assets": [
+                {
+                    "logical_path": "Props/Robot.glb",
+                    "url": "https://cdn.example/assets/Props/Robot.glb",
+                    "size": 44,
+                    "content_hash": "sha256:abc",
+                    "kind": "model"
+                },
+                {
+                    "logical_path": "Art/Env/plate.png",
+                    "url": "assets/Art/Env/plate.png"
+                }
+            ]
+        }"#;
+        let catalog = AssetCatalog::from_manifest_json(manifest).expect("manifest catalog");
+        let index = ProjectAssetIndex::from_catalog(catalog);
+        assert_eq!(index.catalog().build_id(), Some("web-1"));
+        assert_eq!(
+            index
+                .catalog()
+                .entry("Props/Robot.glb")
+                .unwrap()
+                .url
+                .as_deref(),
+            Some("https://cdn.example/assets/Props/Robot.glb")
+        );
+        assert_eq!(
+            index
+                .entries()
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Art/Env/plate.png", "Props/Robot.glb"]
+        );
+        assert!(index.contains("Props/Robot.glb"));
+        assert!(!index.contains("https://cdn.example/assets/Props/Robot.glb"));
+        let items = index.items_for_view("", "robot");
+        assert_eq!(items[0].path(), "Props/Robot.glb");
+        assert_eq!(items[0].kind(), Some(AssetKind::Model));
+    }
+
+    #[test]
+    fn explorer_rejects_case_colliding_catalog_paths() {
+        let manifest = r#"{
+            "format_version": 1,
+            "assets": [
+                {"logical_path": "Props/Robot.glb"},
+                {"logical_path": "props/robot.glb"}
+            ]
+        }"#;
+        assert!(AssetCatalog::from_manifest_json(manifest).is_err());
+        let index = ProjectAssetIndex::from_paths(vec![
+            "Props/Robot.glb".to_string(),
+            "props/robot.glb".to_string(),
+        ]);
+        assert!(index.error().is_some());
+        assert!(index.entries().is_empty());
     }
 
     #[test]

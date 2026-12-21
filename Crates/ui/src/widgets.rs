@@ -253,6 +253,10 @@ pub enum UiWidgetSpec {
         content: Option<UiId>,
     },
     /// Draggable floating window with a title bar and resize handles.
+    ///
+    /// The layout engine reserves the title-bar height above normal-flow
+    /// content unless the window is in a docked tab group (`UiDockTabbed`),
+    /// where the dock tab strip already owns that space.
     FloatingWindow {
         /// Window title.
         title: String,

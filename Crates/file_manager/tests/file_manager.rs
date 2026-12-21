@@ -3,7 +3,7 @@
 //! The Android backends cannot be exercised on the host, so these only cover the
 //! `std::fs`-backed storage and asset behavior.
 
-use ignit_file_manager::{AssetSource, DesktopAssetSource, FileManager, Storage};
+use ignit_file_manager::{AssetSource, DesktopAssetSource, FileManager, FsError, Storage};
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("ignit_fm_test_{tag}_{}", std::process::id()));
@@ -68,6 +68,134 @@ fn desktop_asset_source_lists_nested_folders_recursively() {
     assert!(source.modified("Props/Nested/Crate.glb").is_some());
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn asset_catalog_matches_recursive_listing_and_excludes_sources() {
+    let root = temp_dir("catalog_parity");
+    let assets = root.join("Assets");
+    let storage = ignit_file_manager::DirStorage::new(assets.clone());
+    storage
+        .write_bytes("Props/Nested/Crate.glb", b"model")
+        .expect("write nested model");
+    storage
+        .write_bytes("Art/Env/Sky/cliff.dds", b"texture")
+        .expect("write nested texture");
+    storage
+        .write_bytes("Sources/Raw/Crate.blend", b"source")
+        .expect("write source");
+    let manager = FileManager::new(
+        Box::new(DesktopAssetSource::with_base_dir(assets.clone())),
+        Box::new(ignit_file_manager::DirStorage::new(root.clone())),
+    );
+
+    let catalog = manager.asset_catalog().expect("catalog");
+    let mut expected = manager
+        .list_asset_dir("")
+        .expect("list root")
+        .into_iter()
+        .filter(|path| !path.starts_with("Sources/"))
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(
+        catalog
+            .entries()
+            .iter()
+            .map(|entry| entry.logical_path.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(!catalog.capabilities().can_mutate);
+    assert!(catalog.capabilities().has_directory_listing);
+    assert!(
+        catalog
+            .entries()
+            .iter()
+            .all(|entry| entry.modified.is_some())
+    );
+    assert!(catalog.exists("Props/Nested/Crate.glb"));
+    assert!(!catalog.exists("Sources/Raw/Crate.blend"));
+    assert!(!catalog.exists("https://example.invalid/Props/Nested/Crate.glb"));
+    assert_eq!(
+        catalog
+            .list_dir("Art/Env")
+            .iter()
+            .map(|entry| entry.logical_path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Art/Env/Sky/cliff.dds"]
+    );
+    assert_eq!(
+        catalog.signature(),
+        manager.asset_catalog().unwrap().signature()
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+struct NoMtimeAssetSource {
+    files: Vec<&'static str>,
+}
+
+impl AssetSource for NoMtimeAssetSource {
+    fn read_bytes(&self, path: &str) -> Result<Vec<u8>, FsError> {
+        if self.files.contains(&path) {
+            Ok(Vec::new())
+        } else {
+            Err(FsError::NotFound(path.to_string()))
+        }
+    }
+
+    fn read_to_string(&self, path: &str) -> Result<String, FsError> {
+        self.read_bytes(path).map(|_| String::new())
+    }
+
+    fn list_dir(&self, _dir: &str) -> Result<Vec<String>, FsError> {
+        Ok(self.files.iter().map(|path| (*path).to_string()).collect())
+    }
+
+    fn path_exists(&self, path: &str) -> bool {
+        self.files.contains(&path)
+    }
+
+    fn modified(&self, _path: &str) -> Option<std::time::SystemTime> {
+        None
+    }
+}
+
+#[test]
+fn catalog_and_refresh_do_not_require_mtimes() {
+    let source = NoMtimeAssetSource {
+        files: vec!["Props/Robot.glb", "Art/plate.png", "Sources/raw.fbx"],
+    };
+    let manager = FileManager::new(
+        Box::new(source),
+        Box::new(ignit_file_manager::DirStorage::new(temp_dir(
+            "catalog_nomtime",
+        ))),
+    );
+    let catalog = manager.asset_catalog().expect("catalog without mtime");
+    assert_eq!(
+        catalog
+            .entries()
+            .iter()
+            .map(|entry| entry.logical_path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Art/plate.png", "Props/Robot.glb"]
+    );
+    assert!(
+        catalog
+            .entries()
+            .iter()
+            .all(|entry| entry.modified.is_none())
+    );
+    let signature = catalog.signature();
+    assert_eq!(manager.asset_catalog().unwrap().signature(), signature);
+
+    let manifest = catalog.to_manifest_json().expect("manifest");
+    let restored = ignit_file_manager::AssetCatalog::from_manifest_json(&manifest).expect("parse");
+    assert_eq!(restored.entries(), catalog.entries());
+    assert!(restored.exists("Props/Robot.glb"));
+    assert!(!restored.exists("https://cdn.example/Props/Robot.glb"));
 }
 
 #[test]

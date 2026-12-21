@@ -33,6 +33,46 @@ from `Assets/` on desktop, the APK on Android, and the bundle on iOS.
 - Never write into the asset directory; runtime writes belong in storage or
   cache locations.
 
+## Runtime asset catalog
+
+`FileManager` also exposes a platform-agnostic `AssetCatalog`
+(`FileManager::asset_catalog()`). The catalog describes the runtime asset set
+using **logical paths**: forward-slash paths relative to `Assets/` without an
+`Assets/` prefix. Logical paths are the stable identifiers used by scene
+documents, saves, previews, drag-and-drop payloads, and importers; they never
+contain absolute filesystem paths or storage URLs.
+
+- Desktop, Android, and iOS backends can be scanned into a catalog; the
+  cached entry metadata includes an optional modification time (mobile
+  backends report `None`).
+- Manifest-backed targets such as static web builds can provide a prebuilt
+  JSON catalog with `format_version`, optional `build_id`, and entries carrying
+  logical path, optional URL, size, content hash, and type metadata. URLs stay
+  separate from logical paths and are used only by fetch/preload layers.
+- Catalog validation rejects unsafe paths, duplicates, and case-only path
+  collisions so web URLs, Windows, and case-sensitive hosts agree. Authoring
+  inputs under `Assets/Sources/` are always excluded from the runtime catalog.
+- `AssetCatalogCapabilities` records whether a backend can mutate assets and
+  whether it was built from live directory listing; explorer mutations can be
+  gated on this, and static web targets remain read-only.
+
+```rust
+use ignit_file_manager::FileManager;
+
+let catalog = FileManager::global()
+    .expect("FileManager is initialized")
+    .asset_catalog()
+    .expect("asset catalog");
+if catalog.exists("Props/Robots/Drone.glb") {
+    println!("found runtime asset");
+}
+```
+
+Previews and glTF imports resolve logical paths through the same asset APIs
+(`asset_exists` / `read_asset_bytes`), so a web backend can preload its
+manifest-selected assets asynchronously and then answer the synchronous engine
+reads from memory without touching the filesystem.
+
 ## Importing glTF at runtime
 
 Runtime imports go through `ImportQueueResource`. The importer owns a rayon

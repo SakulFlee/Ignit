@@ -849,17 +849,23 @@ impl SceneEditorDocument {
                 PropertyValue::Color(*albedo),
                 PropertyKind::Color,
             ));
-            out.push(number(
+            out.push(bounded_number(
                 "scene.material.metallic",
                 "Metallic",
                 "Material",
                 *metallic as f64,
+                0.0,
+                1.0,
+                0.05,
             ));
-            out.push(number(
+            out.push(bounded_number(
                 "scene.material.roughness",
                 "Roughness",
                 "Material",
                 *roughness as f64,
+                0.0,
+                1.0,
+                0.05,
             ));
         }
     }
@@ -1158,10 +1164,11 @@ impl SceneEditorDocument {
                     *albedo = value.color().ok_or("expected a colour")?;
                 }
                 "scene.material.metallic" => {
-                    *metallic = value.number().ok_or("expected a number")? as f32;
+                    *metallic = (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
                 }
                 "scene.material.roughness" => {
-                    *roughness = value.number().ok_or("expected a number")? as f32;
+                    *roughness =
+                        (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
                 }
                 _ => return Ok(false),
             }
@@ -1421,6 +1428,25 @@ fn number(
         group,
         PropertyValue::Number(value),
         PropertyKind::number(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bounded_number(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    group: impl Into<String>,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+) -> PropertyDescriptor {
+    PropertyDescriptor::new(
+        id,
+        label,
+        group,
+        PropertyValue::Number(value),
+        PropertyKind::bounded_number(min, max, step),
     )
 }
 
@@ -2194,6 +2220,43 @@ mod tests {
                 .material_overrides
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn material_scalar_properties_are_bounded_to_unit_range() {
+        let mut document = scene();
+        document.set_selection(Selection::single("cube"));
+        let properties = document.properties();
+        for id in ["scene.material.metallic", "scene.material.roughness"] {
+            let property = properties
+                .iter()
+                .find(|property| property.id == id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(matches!(
+                property.kind,
+                PropertyKind::Number {
+                    min: Some(min),
+                    max: Some(max),
+                    ..
+                } if (min - 0.0).abs() < 1.0e-6 && (max - 1.0).abs() < 1.0e-6
+            ));
+        }
+        document
+            .set_property("scene.material.metallic", PropertyValue::Number(4.0))
+            .unwrap();
+        document
+            .set_property("scene.material.roughness", PropertyValue::Number(-2.0))
+            .unwrap();
+        let SceneMaterial::Color {
+            metallic,
+            roughness,
+            ..
+        } = document.scene().materials.get("red").unwrap()
+        else {
+            panic!("expected colour material");
+        };
+        assert!((*metallic - 1.0).abs() < 1.0e-6);
+        assert!((*roughness - 0.0).abs() < 1.0e-6);
     }
 
     #[test]
