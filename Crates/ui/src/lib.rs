@@ -125,8 +125,8 @@ pub use layout_engine::{
 };
 pub use menu::{UiMenu, UiMenuBar, UiMenuItem};
 pub use node::{
-    UiAction, UiActionKind, UiComputed, UiDirty, UiFocusable, UiInteraction, UiNode, UiRoot,
-    UiScroll, UiScrollContainer, UiThemeScope, UiView,
+    UiAction, UiActionKind, UiComputed, UiDirty, UiFocusable, UiInteraction, UiNode, UiPaintOrder,
+    UiRoot, UiScroll, UiScrollContainer, UiThemeScope, UiView,
 };
 pub use notifications::{
     UiNotification, UiNotificationPlacement, UiNotificationSeverity, UiNotifications,

@@ -187,6 +187,55 @@ impl SceneTransformTool {
     }
 }
 
+/// Axis orientation used by the transform gizmo and constrained transforms.
+///
+/// The orientation affects both the drawn gizmo handles and the world-space
+/// directions used for dragging, modal axis locks, and typed transforms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransformOrientation {
+    /// Align axes with the world X/Y/Z directions.
+    #[default]
+    World,
+    /// Align axes with the selected model or entity's local rotation.
+    Local,
+    /// Align axes with the viewport camera: screen right, screen up, and the
+    /// direction toward the viewer.
+    View,
+}
+
+impl TransformOrientation {
+    /// Human-readable orientation name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::World => "World",
+            Self::Local => "Local",
+            Self::View => "View",
+        }
+    }
+
+    /// Orientation option labels in selector order.
+    pub const OPTIONS: [&'static str; 3] = ["World", "Local", "View"];
+
+    /// Converts a selector index to an orientation, clamping out-of-range
+    /// values to [`Self::World`].
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Local,
+            2 => Self::View,
+            _ => Self::World,
+        }
+    }
+
+    /// Selector index for this orientation.
+    pub fn index(self) -> usize {
+        match self {
+            Self::World => 0,
+            Self::Local => 1,
+            Self::View => 2,
+        }
+    }
+}
+
 /// Visual state of the transform shortcut HUD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudTone {
@@ -229,6 +278,92 @@ fn axis_vector(index: u8) -> Vector3<f32> {
     }
 }
 
+/// World-space basis for `orientation`.
+///
+/// `local_rotation` is the selected object's rotation and `camera_rotation`
+/// is the viewport camera rotation (`+X` forward, `+Y` up, `+Z` right). The
+/// returned basis is right-handed for every orientation.
+fn orientation_axes(
+    orientation: TransformOrientation,
+    local_rotation: Quaternion<f32>,
+    camera_rotation: Quaternion<f32>,
+) -> [Vector3<f32>; 3] {
+    let normalize = |axis: Vector3<f32>| {
+        let magnitude2 = axis.magnitude2();
+        if magnitude2 > 1.0e-8 {
+            axis / magnitude2.sqrt()
+        } else {
+            Vector3::unit_x()
+        }
+    };
+    match orientation {
+        TransformOrientation::World => [axis_vector(0), axis_vector(1), axis_vector(2)],
+        TransformOrientation::Local => [
+            normalize(local_rotation * Vector3::unit_x()),
+            normalize(local_rotation * Vector3::unit_y()),
+            normalize(local_rotation * Vector3::unit_z()),
+        ],
+        TransformOrientation::View => [
+            normalize(camera_rotation * Vector3::unit_z()),
+            normalize(camera_rotation * Vector3::unit_y()),
+            normalize(-(camera_rotation * Vector3::unit_x())),
+        ],
+    }
+}
+
+fn scaled_components(base: Vector3<f32>, multiplier: [f32; 3]) -> Vector3<f32> {
+    let scale = [
+        base.x * multiplier[0],
+        base.y * multiplier[1],
+        base.z * multiplier[2],
+    ];
+    Vector3::new(
+        scale[0].abs().max(0.01).copysign(base.x),
+        scale[1].abs().max(0.01).copysign(base.y),
+        scale[2].abs().max(0.01).copysign(base.z),
+    )
+}
+
+/// Local scale multipliers approximating a world-space scale along `axis`.
+///
+/// Scene transforms store local scale only, so the world axis is projected
+/// onto the object's local basis and the off-diagonal shear is dropped.
+fn scale_along_world_axis(
+    base: Vector3<f32>,
+    rotation: Quaternion<f32>,
+    axis: Vector3<f32>,
+    factor: f32,
+) -> Vector3<f32> {
+    let local = rotation.conjugate() * axis;
+    scaled_components(
+        base,
+        [
+            1.0 + (factor - 1.0) * local.x * local.x,
+            1.0 + (factor - 1.0) * local.y * local.y,
+            1.0 + (factor - 1.0) * local.z * local.z,
+        ],
+    )
+}
+
+/// Local scale multipliers approximating a world-space scale in the plane
+/// perpendicular to `normal`.
+fn scale_in_world_plane(
+    base: Vector3<f32>,
+    rotation: Quaternion<f32>,
+    normal: Vector3<f32>,
+    factor: f32,
+) -> Vector3<f32> {
+    let local = rotation.conjugate() * normal;
+    scaled_components(
+        base,
+        [
+            1.0 + (factor - 1.0) * (1.0 - local.x * local.x),
+            1.0 + (factor - 1.0) * (1.0 - local.y * local.y),
+            1.0 + (factor - 1.0) * (1.0 - local.z * local.z),
+        ],
+    )
+}
+
 #[derive(Clone, Debug)]
 struct SceneDrag {
     id: String,
@@ -241,6 +376,8 @@ struct SceneDrag {
     camera_right: Vector3<f32>,
     camera_up: Vector3<f32>,
     camera_forward: Vector3<f32>,
+    /// World-space basis for the active orientation at drag start.
+    axes: [Vector3<f32>; 3],
     world_per_pixel: f32,
     reference_position: Point3<f32>,
     plane_anchor: Point3<f32>,
@@ -347,6 +484,8 @@ pub struct SceneViewport {
     scene_drag: Option<SceneDrag>,
     /// Currently selected direct transform tool.
     pub tool: SceneTransformTool,
+    /// Axis orientation used by the transform gizmo and constrained edits.
+    pub orientation: TransformOrientation,
     /// Optional document node ID to isolate in the viewport.
     isolate: Option<String>,
     /// Gizmo handle currently hovered by the pointer.
@@ -375,6 +514,7 @@ impl Default for SceneViewport {
             pan_drag: None,
             scene_drag: None,
             tool: SceneTransformTool::default(),
+            orientation: TransformOrientation::default(),
             isolate: None,
             hover_constraint: None,
             hud: None,
@@ -1210,6 +1350,7 @@ impl SceneViewport {
             return;
         };
         let (_, rotation) = self.pose();
+        let axes = orientation_axes(self.orientation, base.rotation, rotation);
         let camera_right = rotation * Vector3::unit_z();
         let camera_up = rotation * Vector3::unit_y();
         let camera_forward = rotation * Vector3::unit_x();
@@ -1231,7 +1372,7 @@ impl SceneViewport {
         let plane_start_hit = match constraint {
             DragConstraint::Plane(index) => viewport_ray(world, &viewport, input.pointer)
                 .and_then(|(origin, direction)| {
-                    ray_plane(origin, direction, reference_position, axis_vector(index))
+                    ray_plane(origin, direction, reference_position, axes[index as usize])
                 })
                 .unwrap_or(reference_position),
             _ => reference_position,
@@ -1247,6 +1388,7 @@ impl SceneViewport {
             camera_right,
             camera_up,
             camera_forward,
+            axes,
             world_per_pixel,
             reference_position,
             plane_anchor: reference_position,
@@ -1283,11 +1425,14 @@ impl SceneViewport {
         let constraint = drag.constraint;
         let base_position = drag.base_position;
         let reference_position = drag.reference_position;
+        let axes = drag.axes;
+        let base_rotation = drag.base_rotation;
+        let base_scale = drag.base_scale;
         match mode {
             SceneDragMode::Move => {
                 let delta = if let Some(value) = numeric {
                     match constraint {
-                        DragConstraint::Axis(index) => axis_vector(index) * value,
+                        DragConstraint::Axis(index) => axes[index as usize] * value,
                         _ => drag.camera_forward * value,
                     }
                 } else {
@@ -1307,7 +1452,7 @@ impl SceneViewport {
                     match constraint {
                         DragConstraint::Free => screen_delta,
                         DragConstraint::Axis(index) => {
-                            let axis = axis_vector(index);
+                            let axis = axes[index as usize];
                             let screen_axis =
                                 screen_axis_per_world(world, viewport, reference_position, axis);
                             if let Some((sx, sy)) = screen_axis
@@ -1327,7 +1472,7 @@ impl SceneViewport {
                             }
                         }
                         DragConstraint::Plane(index) => {
-                            let normal = axis_vector(index);
+                            let normal = axes[index as usize];
                             viewport_ray(world, viewport, input.pointer)
                                 .and_then(|(origin, direction)| {
                                     ray_plane(origin, direction, drag.plane_anchor, normal)
@@ -1342,7 +1487,7 @@ impl SceneViewport {
             }
             SceneDragMode::Rotate => {
                 let axis = match constraint {
-                    DragConstraint::Axis(index) => axis_vector(index),
+                    DragConstraint::Axis(index) => axes[index as usize],
                     _ => drag.camera_forward,
                 };
                 let angle = if let Some(value) = numeric {
@@ -1379,24 +1524,24 @@ impl SceneViewport {
                     match constraint {
                         DragConstraint::Free => (1.0 + (dx - dy) * 0.01).max(0.02),
                         DragConstraint::Axis(index) => {
-                            let axis = axis_vector(index);
+                            let axis = axes[index as usize];
                             let dir =
                                 screen_axis_direction(world, viewport, reference_position, axis);
                             (1.0 + (dx * dir.x + dy * dir.y) * 0.01).max(0.02)
                         }
                         DragConstraint::Plane(index) => {
-                            let axes = match index {
+                            let indices = match index {
                                 0 => [1u8, 2],
                                 1 => [0u8, 2],
                                 _ => [0u8, 1],
                             };
                             let mut total = 0.0;
-                            for axis_index in axes {
+                            for axis_index in indices {
                                 let dir = screen_axis_direction(
                                     world,
                                     viewport,
                                     reference_position,
-                                    axis_vector(axis_index),
+                                    axes[axis_index as usize],
                                 );
                                 total += dx * dir.x + dy * dir.y;
                             }
@@ -1407,32 +1552,22 @@ impl SceneViewport {
                 let factor = factor.clamp(0.02, 100.0);
                 let scale = match constraint {
                     DragConstraint::Free => Vector3::new(
-                        drag.base_scale.x * factor.abs().max(0.02),
-                        drag.base_scale.y * factor.abs().max(0.02),
-                        drag.base_scale.z * factor.abs().max(0.02),
+                        base_scale.x * factor.abs().max(0.02),
+                        base_scale.y * factor.abs().max(0.02),
+                        base_scale.z * factor.abs().max(0.02),
                     ),
-                    DragConstraint::Axis(index) => {
-                        let mut scale = drag.base_scale;
-                        scale[index as usize] *= factor;
-                        Vector3::new(
-                            scale.x.abs().max(0.01).copysign(scale.x),
-                            scale.y.abs().max(0.01).copysign(scale.y),
-                            scale.z.abs().max(0.01).copysign(scale.z),
-                        )
-                    }
-                    DragConstraint::Plane(index) => {
-                        let mut scale = drag.base_scale;
-                        for axis in 0..3u8 {
-                            if axis != index {
-                                scale[axis as usize] *= factor;
-                            }
-                        }
-                        Vector3::new(
-                            scale.x.abs().max(0.01).copysign(scale.x),
-                            scale.y.abs().max(0.01).copysign(scale.y),
-                            scale.z.abs().max(0.01).copysign(scale.z),
-                        )
-                    }
+                    DragConstraint::Axis(index) => scale_along_world_axis(
+                        base_scale,
+                        base_rotation,
+                        axes[index as usize],
+                        factor,
+                    ),
+                    DragConstraint::Plane(index) => scale_in_world_plane(
+                        base_scale,
+                        base_rotation,
+                        axes[index as usize],
+                        factor,
+                    ),
                 };
                 apply_scene_drag_scale(world, drag, scale)
             }
@@ -1514,7 +1649,7 @@ impl SceneViewport {
             if drag.constraint != previous_constraint
                 && let DragConstraint::Plane(index) = drag.constraint
             {
-                let normal = axis_vector(index);
+                let normal = drag.axes[index as usize];
                 drag.plane_start_hit = viewport_ray(world, viewport, drag.start_pointer)
                     .and_then(|(origin, direction)| {
                         ray_plane(origin, direction, drag.plane_anchor, normal)
@@ -1586,8 +1721,15 @@ impl SceneViewport {
         let selected_id = selected_node_id(world);
         self.hover_constraint =
             if !text_input && inside && selected_id.is_some() && !self.is_transforming() {
-                gizmo_hit(world, &viewport, input.pointer, self.tool)
-                    .map(|constraint| (self.tool, constraint))
+                gizmo_hit(
+                    world,
+                    &viewport,
+                    input.pointer,
+                    self.tool,
+                    self.orientation,
+                    self.pose().1,
+                )
+                .map(|constraint| (self.tool, constraint))
             } else {
                 None
             };
@@ -1679,7 +1821,14 @@ impl SceneViewport {
             }
             if input.primary_pressed && inside && !self.owns_pointer(world) {
                 if let Some(id) = selected_node_id(world)
-                    && let Some(constraint) = gizmo_hit(world, &viewport, input.pointer, self.tool)
+                    && let Some(constraint) = gizmo_hit(
+                        world,
+                        &viewport,
+                        input.pointer,
+                        self.tool,
+                        self.orientation,
+                        self.pose().1,
+                    )
                 {
                     self.start_scene_drag(
                         world,
@@ -1745,7 +1894,14 @@ impl SceneViewport {
         }
         if input.primary_pressed && inside {
             if let Some(id) = selected_node_id(world)
-                && let Some(constraint) = gizmo_hit(world, &viewport, input.pointer, self.tool)
+                && let Some(constraint) = gizmo_hit(
+                    world,
+                    &viewport,
+                    input.pointer,
+                    self.tool,
+                    self.orientation,
+                    self.pose().1,
+                )
             {
                 self.start_scene_drag(
                     world,
@@ -1910,11 +2066,12 @@ impl SceneViewport {
         if let Some(id) = selected_node_id(world)
             && let Some(transform) = selected_transform(world, &id)
         {
+            let axes = orientation_axes(self.orientation, transform.rotation, self.pose().1);
             publish_gizmo_lines(
                 world,
-                &viewport,
                 transform.position_point(),
                 self.tool,
+                &axes,
                 self.hover_constraint,
                 self.scene_drag.as_ref().map(|drag| drag.constraint),
             );
@@ -2073,11 +2230,16 @@ fn projected_polyline_distance(
     best.is_finite().then_some(best)
 }
 
-fn plane_handle_corners(origin: Point3<f32>, length: f32, normal_index: u8) -> [Point3<f32>; 4] {
+fn plane_handle_corners(
+    origin: Point3<f32>,
+    length: f32,
+    normal_index: u8,
+    axes: &[Vector3<f32>; 3],
+) -> [Point3<f32>; 4] {
     let (u, v) = match normal_index {
-        0 => (Vector3::unit_y(), Vector3::unit_z()),
-        1 => (Vector3::unit_x(), Vector3::unit_z()),
-        _ => (Vector3::unit_x(), Vector3::unit_y()),
+        0 => (axes[1], axes[2]),
+        1 => (axes[0], axes[2]),
+        _ => (axes[0], axes[1]),
     };
     let near = length * 0.22;
     let far = length * 0.38;
@@ -2120,25 +2282,23 @@ fn gizmo_hit(
     viewport: &UiRect,
     pointer: UiPoint,
     tool: SceneTransformTool,
+    orientation: TransformOrientation,
+    camera_rotation: Quaternion<f32>,
 ) -> Option<DragConstraint> {
     let id = selected_node_id(world)?;
     let base = selected_transform(world, &id)?;
     let origin = base.position_point();
     let camera_pos = camera_position(world)?;
     let length = gizmo_length(camera_pos, origin);
+    let axes = orientation_axes(orientation, base.rotation, camera_rotation);
     match tool {
         SceneTransformTool::Rotate => {
             let view_normal = (origin - camera_pos).normalize();
             let radius = length * 0.9;
             let mut best: Option<(f32, DragConstraint)> = None;
-            for (index, normal) in [
-                Vector3::unit_x(),
-                Vector3::unit_y(),
-                Vector3::unit_z(),
-                view_normal,
-            ]
-            .into_iter()
-            .enumerate()
+            for (index, normal) in [axes[0], axes[1], axes[2], view_normal]
+                .into_iter()
+                .enumerate()
             {
                 let constraint = if index == 3 {
                     DragConstraint::Free
@@ -2171,7 +2331,7 @@ fn gizmo_hit(
         }
         SceneTransformTool::Move | SceneTransformTool::Scale => {
             for normal_index in 0..3u8 {
-                let corners = plane_handle_corners(origin, length, normal_index);
+                let corners = plane_handle_corners(origin, length, normal_index, &axes);
                 if screen_quad_contains(world, viewport, pointer, corners, 7.0) {
                     return Some(DragConstraint::Plane(normal_index));
                 }
@@ -2179,7 +2339,7 @@ fn gizmo_hit(
             let screen_origin = project_world_point(world, viewport, origin)?;
             let mut best: Option<(f32, u8)> = None;
             for index in 0..3u8 {
-                let axis = axis_vector(index);
+                let axis = axes[index as usize];
                 let Some(endpoint) = project_world_point(world, viewport, origin + axis * length)
                 else {
                     continue;
@@ -2202,46 +2362,18 @@ fn gizmo_hit(
     }
 }
 
-/// Approximate on-screen width of gizmo lines in logical pixels.
-const GIZMO_LINE_THICKNESS_PX: f32 = 3.2;
-/// Parallel line samples used to turn the 1 px line primitive into a ribbon.
-const GIZMO_LINE_SAMPLES: usize = 5;
-
 fn push_gizmo_line(
     lines: &mut Vec<[f32; 6]>,
     start: Point3<f32>,
     end: Point3<f32>,
     color: [f32; 3],
-    camera_position: Point3<f32>,
-    viewport_height: f32,
 ) {
     let direction = end - start;
     if direction.magnitude2() < 1.0e-10 {
         return;
     }
-    let midpoint = Point3::new(
-        (start.x + end.x) * 0.5,
-        (start.y + end.y) * 0.5,
-        (start.z + end.z) * 0.5,
-    );
-    let distance = (midpoint - camera_position).magnitude().max(0.1);
-    let pixel_world = 2.0 * 22.5_f32.to_radians().tan() * distance / viewport_height.max(1.0);
-    let view = (midpoint - camera_position).normalize();
-    let mut offset_dir = direction.cross(view);
-    if offset_dir.magnitude2() < 1.0e-8 {
-        offset_dir = perpendicular_basis(direction).0;
-    } else {
-        offset_dir = offset_dir.normalize();
-    }
-    let total = GIZMO_LINE_THICKNESS_PX * pixel_world;
-    for sample in 0..GIZMO_LINE_SAMPLES {
-        let fraction = sample as f32 / (GIZMO_LINE_SAMPLES.saturating_sub(1).max(1)) as f32 - 0.5;
-        let offset = offset_dir * (fraction * total);
-        let a = start + offset;
-        let b = end + offset;
-        lines.push([a.x, a.y, a.z, color[0], color[1], color[2]]);
-        lines.push([b.x, b.y, b.z, color[0], color[1], color[2]]);
-    }
+    lines.push([start.x, start.y, start.z, color[0], color[1], color[2]]);
+    lines.push([end.x, end.y, end.z, color[0], color[1], color[2]]);
 }
 
 fn hide_gizmo(world: &mut World) {
@@ -2254,9 +2386,9 @@ fn hide_gizmo(world: &mut World) {
 
 fn publish_gizmo_lines(
     world: &mut World,
-    viewport: &UiRect,
     origin: Point3<f32>,
     tool: SceneTransformTool,
+    axes: &[Vector3<f32>; 3],
     hovered: Option<(SceneTransformTool, DragConstraint)>,
     active: Option<DragConstraint>,
 ) {
@@ -2264,7 +2396,6 @@ fn publish_gizmo_lines(
         hide_gizmo(world);
         return;
     };
-    let viewport_height = viewport.height.max(1.0);
     let length = gizmo_length(camera_pos, origin);
     let view = (origin - camera_pos).normalize();
     let hovered = hovered
@@ -2288,45 +2419,24 @@ fn publish_gizmo_lines(
                 let constraint = DragConstraint::Axis(index);
                 let color = color_for(constraint, axis_colors[index as usize]);
                 let points =
-                    ring_points_world(origin, radius, axis_vector(index), GIZMO_RING_SEGMENTS);
+                    ring_points_world(origin, radius, axes[index as usize], GIZMO_RING_SEGMENTS);
                 for pair in points.windows(2) {
-                    push_gizmo_line(
-                        &mut lines,
-                        pair[0],
-                        pair[1],
-                        color,
-                        camera_pos,
-                        viewport_height,
-                    );
+                    push_gizmo_line(&mut lines, pair[0], pair[1], color);
                 }
             }
             let color = color_for(DragConstraint::Free, [0.9, 0.9, 0.95]);
             let points = ring_points_world(origin, radius * 1.16, view, GIZMO_RING_SEGMENTS);
             for pair in points.windows(2) {
-                push_gizmo_line(
-                    &mut lines,
-                    pair[0],
-                    pair[1],
-                    color,
-                    camera_pos,
-                    viewport_height,
-                );
+                push_gizmo_line(&mut lines, pair[0], pair[1], color);
             }
         }
         SceneTransformTool::Move | SceneTransformTool::Scale => {
             for index in 0..3u8 {
-                let axis = axis_vector(index);
+                let axis = axes[index as usize];
                 let constraint = DragConstraint::Axis(index);
                 let color = color_for(constraint, axis_colors[index as usize]);
                 let endpoint = origin + axis * length;
-                push_gizmo_line(
-                    &mut lines,
-                    origin,
-                    endpoint,
-                    color,
-                    camera_pos,
-                    viewport_height,
-                );
+                push_gizmo_line(&mut lines, origin, endpoint, color);
                 if matches!(tool, SceneTransformTool::Move) {
                     let mut perp = axis.cross(view);
                     if perp.magnitude2() < 1.0e-5 {
@@ -2336,22 +2446,8 @@ fn publish_gizmo_lines(
                     }
                     let base = endpoint - axis * (length * 0.14);
                     let wing = length * 0.06;
-                    push_gizmo_line(
-                        &mut lines,
-                        endpoint,
-                        base + perp * wing,
-                        color,
-                        camera_pos,
-                        viewport_height,
-                    );
-                    push_gizmo_line(
-                        &mut lines,
-                        endpoint,
-                        base - perp * wing,
-                        color,
-                        camera_pos,
-                        viewport_height,
-                    );
+                    push_gizmo_line(&mut lines, endpoint, base + perp * wing, color);
+                    push_gizmo_line(&mut lines, endpoint, base - perp * wing, color);
                 } else {
                     let (u, v) = perpendicular_basis(axis);
                     let size = length * 0.055;
@@ -2359,10 +2455,10 @@ fn publish_gizmo_lines(
                     let c1 = endpoint + (-u + v) * size;
                     let c2 = endpoint + (-u - v) * size;
                     let c3 = endpoint + (u - v) * size;
-                    push_gizmo_line(&mut lines, c0, c1, color, camera_pos, viewport_height);
-                    push_gizmo_line(&mut lines, c1, c2, color, camera_pos, viewport_height);
-                    push_gizmo_line(&mut lines, c2, c3, color, camera_pos, viewport_height);
-                    push_gizmo_line(&mut lines, c3, c0, color, camera_pos, viewport_height);
+                    push_gizmo_line(&mut lines, c0, c1, color);
+                    push_gizmo_line(&mut lines, c1, c2, color);
+                    push_gizmo_line(&mut lines, c2, c3, color);
+                    push_gizmo_line(&mut lines, c3, c0, color);
                 }
             }
             for normal_index in 0..3u8 {
@@ -2373,11 +2469,11 @@ fn publish_gizmo_lines(
                     _ => [0.25, 0.35, 0.65],
                 };
                 let color = color_for(constraint, base_color);
-                let [c0, c1, c2, c3] = plane_handle_corners(origin, length, normal_index);
-                push_gizmo_line(&mut lines, c0, c1, color, camera_pos, viewport_height);
-                push_gizmo_line(&mut lines, c1, c2, color, camera_pos, viewport_height);
-                push_gizmo_line(&mut lines, c2, c3, color, camera_pos, viewport_height);
-                push_gizmo_line(&mut lines, c3, c0, color, camera_pos, viewport_height);
+                let [c0, c1, c2, c3] = plane_handle_corners(origin, length, normal_index, axes);
+                push_gizmo_line(&mut lines, c0, c1, color);
+                push_gizmo_line(&mut lines, c1, c2, color);
+                push_gizmo_line(&mut lines, c2, c3, color);
+                push_gizmo_line(&mut lines, c3, c0, color);
             }
             let color = color_for(DragConstraint::Free, [0.95, 0.9, 0.35]);
             let (u, v) = perpendicular_basis(view);
@@ -2386,10 +2482,10 @@ fn publish_gizmo_lines(
             let c1 = origin + (-u + v) * size;
             let c2 = origin + (-u - v) * size;
             let c3 = origin + (u - v) * size;
-            push_gizmo_line(&mut lines, c0, c1, color, camera_pos, viewport_height);
-            push_gizmo_line(&mut lines, c1, c2, color, camera_pos, viewport_height);
-            push_gizmo_line(&mut lines, c2, c3, color, camera_pos, viewport_height);
-            push_gizmo_line(&mut lines, c3, c0, color, camera_pos, viewport_height);
+            push_gizmo_line(&mut lines, c0, c1, color);
+            push_gizmo_line(&mut lines, c1, c2, color);
+            push_gizmo_line(&mut lines, c2, c3, color);
+            push_gizmo_line(&mut lines, c3, c0, color);
         }
     }
     if let Some(mut resource) = world.get_resource_mut::<SceneGizmoLines>() {
@@ -3703,6 +3799,7 @@ mod tests {
             camera_right: Vector3::unit_x(),
             camera_up: Vector3::unit_y(),
             camera_forward: Vector3::unit_z(),
+            axes: [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()],
             world_per_pixel: 0.01,
             reference_position: Point3::new(0.0, 0.0, 0.0),
             plane_anchor: Point3::new(0.0, 0.0, 0.0),
@@ -3922,6 +4019,7 @@ mod tests {
             camera_right: Vector3::unit_x(),
             camera_up: Vector3::unit_y(),
             camera_forward: Vector3::unit_z(),
+            axes: [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()],
             world_per_pixel: 0.01,
             reference_position: Point3::new(0.0, 0.0, 0.0),
             plane_anchor: Point3::new(0.0, 0.0, 0.0),
@@ -4004,6 +4102,118 @@ mod tests {
         let rotated = actual * Vector3::unit_x();
         let expected_rotated = expected * Vector3::unit_x();
         assert!((rotated - expected_rotated).magnitude() < 1.0e-5);
+    }
+
+    #[test]
+    fn orientation_axes_cover_world_local_and_view() {
+        let local_rotation =
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad(std::f32::consts::FRAC_PI_2));
+        let camera_rotation = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        let world = orientation_axes(TransformOrientation::World, local_rotation, camera_rotation);
+        assert!((world[0] - Vector3::unit_x()).magnitude() < 1.0e-5);
+        assert!((world[1] - Vector3::unit_y()).magnitude() < 1.0e-5);
+        assert!((world[2] - Vector3::unit_z()).magnitude() < 1.0e-5);
+
+        let local = orientation_axes(TransformOrientation::Local, local_rotation, camera_rotation);
+        assert!((local[0] - local_rotation * Vector3::unit_x()).magnitude() < 1.0e-5);
+        assert!((local[1] - Vector3::unit_y()).magnitude() < 1.0e-5);
+        assert!((local[2] - local_rotation * Vector3::unit_z()).magnitude() < 1.0e-5);
+        assert!((local[0] - Vector3::unit_x()).magnitude() > 0.5);
+
+        // Identity camera rotation means look along +X with +Y up and +Z
+        // right; view axes are screen right, screen up, and toward the viewer.
+        let view = orientation_axes(TransformOrientation::View, local_rotation, camera_rotation);
+        assert!((view[0] - Vector3::unit_z()).magnitude() < 1.0e-5);
+        assert!((view[1] - Vector3::unit_y()).magnitude() < 1.0e-5);
+        assert!((view[2] + Vector3::unit_x()).magnitude() < 1.0e-5);
+        assert!((view[0].cross(view[1]) - view[2]).magnitude() < 1.0e-5);
+    }
+
+    #[test]
+    fn local_orientation_constrains_modal_moves_and_rotations_to_model_axes() {
+        let mut world = viewport_world();
+        let mut shell = EditorShell::new();
+        let mut scene = test_scene("a");
+        let local_rotation =
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad(std::f32::consts::FRAC_PI_2));
+        scene.entities[0].transform.rotation = [
+            local_rotation.s,
+            local_rotation.v.x,
+            local_rotation.v.y,
+            local_rotation.v.z,
+        ];
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(scene)),
+            None,
+        );
+        shell.select_one("a");
+        world.insert_resource(shell);
+        let mut viewport = SceneViewport::default();
+        viewport.orientation = TransformOrientation::Local;
+        let pointer = UiPoint::new(400.0, 300.0);
+        let mut input = viewport_input(pointer);
+
+        input.keys_pressed = vec![UiKey::Character('g')];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::Character('x'), UiKey::Character('2'), UiKey::Enter];
+        viewport.handle_input(&mut world, &input);
+        let axis = local_rotation * Vector3::unit_x();
+        let position = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<crate::document::SceneEditorDocument>()
+                .unwrap();
+            document.entity(0).unwrap().transform.position
+        };
+        assert!((position[0] - axis.x * 2.0).abs() < 1.0e-4);
+        assert!((position[2] - axis.z * 2.0).abs() < 1.0e-4);
+
+        input.keys_pressed = vec![UiKey::Character('r')];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![
+            UiKey::Character('z'),
+            UiKey::Character('9'),
+            UiKey::Character('0'),
+            UiKey::Enter,
+        ];
+        viewport.handle_input(&mut world, &input);
+        let expected = Quaternion::from_axis_angle(
+            local_rotation * Vector3::unit_z(),
+            Rad(std::f32::consts::FRAC_PI_2),
+        ) * local_rotation;
+        let actual = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<crate::document::SceneEditorDocument>()
+                .unwrap();
+            transform_quaternion(document.entity(0).unwrap().transform.rotation)
+        };
+        let rotated = actual * Vector3::unit_x();
+        let expected_rotated = expected * Vector3::unit_x();
+        assert!((rotated - expected_rotated).magnitude() < 1.0e-4);
+    }
+
+    #[test]
+    fn world_axis_scaling_projects_onto_local_scale_components() {
+        let rotation =
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad(std::f32::consts::FRAC_PI_2));
+        let base = Vector3::new(1.0, 1.0, 1.0);
+        let scaled = scale_along_world_axis(base, rotation, Vector3::unit_x(), 2.0);
+        // World +X aligns with local -Z after a +90° Y rotation.
+        assert!((scaled.x - 1.0).abs() < 1.0e-5);
+        assert!((scaled.y - 1.0).abs() < 1.0e-5);
+        assert!((scaled.z - 2.0).abs() < 1.0e-5);
+
+        let local = scale_along_world_axis(base, rotation, rotation * Vector3::unit_x(), 3.0);
+        assert!((local.x - 3.0).abs() < 1.0e-5);
+        assert!((local.y - 1.0).abs() < 1.0e-5);
+        assert!((local.z - 1.0).abs() < 1.0e-5);
     }
 
     #[test]

@@ -181,31 +181,49 @@ without changing the shared scene material table. The panel can:
   assets keep their skins, skeleton, animation clips, and playing animation
   player in the editor preview;
 - select a material slot (imported glTF part/slot or the procedural entity's
-  material) and inspect its effective PBR channels. Each channel uses a compact
-  two-line card: line one is the channel name, Value/Texture mode dropdown, and
-  value field or texture-selection dropdown; line two shows the 72 px texture
-  preview only in Texture mode when a texture exists, and collapses otherwise.
-  Dropdown rows show per-option thumbnails and full asset names; the closed
-  selector header keeps a short basename so narrow dock columns do not clip it,
-  and the open popup escapes the scroll viewport horizontally (with matching
-  hit-testing) while remaining vertically bounded. Inherited embedded glTF
-  textures are downscaled during inspection and uploaded from
-  `UiEmbeddedTextures`, while file textures use `asset:` keys; `ui_render`
-  loads and unregisters both kinds as UI nodes request them. `Reset Material`
-  clears the sparse override and restores the inherited material.
+  material) and inspect its effective PBR channels. Each channel is one
+  compact row: channel name, Value/Texture mode dropdown, value field or
+  texture-selection dropdown, and a 24 px texture thumbnail in Texture mode
+  when a texture exists. Hovering that thumbnail shows a 248 px preview popup
+  above the docked panels near the pointer; moving away hides it. Dropdown rows
+  show per-option thumbnails and full asset names; the closed selector header
+  keeps a short basename so narrow dock columns do not clip it, and the open
+  popup escapes the scroll viewport horizontally (with matching hit-testing)
+  while remaining vertically bounded. Inherited embedded glTF textures are
+  downscaled to 256 px during inspection and uploaded from `UiEmbeddedTextures`,
+  while file textures use `asset:` keys; `ui_render` loads and unregisters both
+  kinds as UI nodes request them. `Reset Material` clears the sparse override
+  and restores the inherited material.
 
 ## Scene transforms and camera
 
 Selecting an entity or model draws a GPU line/ring transform gizmo with X/Y/Z
 axis handles, plane/center handles, and a selection marker. The gizmo uses
-compact screen-constant sizing and draws each segment as a 3.2 px ribbon built
-from parallel line samples, so it stays readable without growing larger as the
-camera moves; hovered and actively dragged handles are highlighted. It redraws
-per tool: Move uses arrow/plane/center handles, Rotate uses three orthogonal
-rings plus a view-facing outer ring, and Scale uses axis markers with
-plane/center handles. The active tool is chosen with the centered viewport
-toolbar (compact `↔`, `↻`, `↗` buttons), `Scene` menu, or `1`/`2`/`3`; the
-selected toolbar button is highlighted.
+compact screen-constant sizing and expands each segment into a 3.2 logical-pixel
+screen-space ribbon in the vertex and fragment shaders, with anti-aliased edges
+and round caps, so it stays readable without growing larger as the camera
+moves; hovered and actively dragged handles are highlighted. It redraws per
+tool: Move uses arrow/plane/center handles, Rotate uses three orthogonal rings
+plus a view-facing outer ring, and Scale uses axis markers with plane/center
+handles.
+
+The gizmo and constrained transforms use a transform orientation selector in
+the centered viewport toolbar and the `Scene → Transform Orientation` submenu:
+
+- **World** aligns handles with world X/Y/Z;
+- **Local** aligns them with the selected model or entity's rotation, so a
+  rotated object's up axis is model up rather than world up;
+- **View** aligns them with the camera's screen-right, screen-up, and
+  toward-viewer axes.
+
+The orientation applies to gizmo drawing and hit-testing, ray drags, and
+`G`/`R`/`S` axis or plane constraints. Because scene transforms store local
+scale only, scaling along a non-local oriented axis projects the scale factor
+onto local scale components and drops shear and rotation change.
+
+The active tool is chosen with the centered viewport toolbar (compact `↔`, `↻`,
+`↗` buttons), `Scene` menu, or `1`/`2`/`3`; the selected toolbar button is
+highlighted.
 
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
@@ -284,8 +302,10 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Per-selection editor wireframe was removed from Model Preview; wireframe
   rendering remains available as the global debug-render setting in Quick
   Settings and the Rendering panel.
-- The transform gizmo axes are world-aligned; local-space gizmo orientation
-  and baked/skinned imported meshes are not specially handled by dragging.
+- The transform gizmo supports World, Local, and View orientations. Picking
+  uses mesh triangles in their stored geometry, so baked/skinned imported
+  meshes are not deformed by animation during picking; scaling along a
+  world/view axis on a rotated object approximates local scale without shear.
 - Material overrides edit standard PBR channel layouts. Imported embedded
   textures remain inherited unless replaced by an asset texture file; arbitrary
   custom material shaders are left untouched.

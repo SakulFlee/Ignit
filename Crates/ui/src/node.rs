@@ -281,11 +281,15 @@ pub struct UiRoot;
 /// Explicit paint order for a node and its subtree.
 ///
 /// The layout pass normally derives [`UiComputed::z_index`] from the tree order
-/// and the widget kind. A node that carries this component uses `z` as its base
-/// z index instead, so transient overlays such as the dock drop highlight paint
-/// above floating windows without changing the tree or the input order.
+/// and the widget kind. A node that carries this component uses its value as
+/// its z index instead, so transient overlays such as the dock drop highlight
+/// or editor preview popups paint above floating windows without changing the
+/// tree or the input order.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-pub(crate) struct UiPaintOrder(pub(crate) i32);
+pub struct UiPaintOrder(
+    /// Explicit paint order value used as the node's z index.
+    pub i32,
+);
 
 /// Marker component for a scroll container.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]

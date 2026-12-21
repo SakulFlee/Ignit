@@ -229,7 +229,7 @@ pub fn inspect_material_preview(
 }
 
 /// Maximum edge length of embedded material thumbnails.
-const EMBEDDED_THUMBNAIL_SIZE: u32 = 96;
+const EMBEDDED_THUMBNAIL_SIZE: u32 = 256;
 
 /// Converts an embedded texture descriptor into a small RGBA8 thumbnail.
 fn embedded_texture_preview(texture: &TextureDescriptor) -> Option<EmbeddedTexturePreview> {
@@ -486,8 +486,8 @@ mod tests {
 
     #[test]
     fn embedded_texture_preview_downscales_rgba_data() {
-        let width = 200_u32;
-        let height = 100_u32;
+        let width = 512_u32;
+        let height = 256_u32;
         let pixels = vec![200_u8; width as usize * height as usize * 4];
         let descriptor = TextureDescriptor::Data {
             pixels,
@@ -505,8 +505,8 @@ mod tests {
             filter_mode: ignit_texture::FilterMode::linear(),
         };
         let preview = embedded_texture_preview(&descriptor).expect("embedded preview");
-        assert_eq!((preview.width, preview.height), (96, 48));
-        assert_eq!(preview.pixels.len(), 96 * 48 * 4);
+        assert_eq!((preview.width, preview.height), (256, 128));
+        assert_eq!(preview.pixels.len(), 256 * 128 * 4);
         assert!(preview.pixels.iter().all(|value| *value == 200));
     }
 

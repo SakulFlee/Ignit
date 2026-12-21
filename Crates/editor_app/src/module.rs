@@ -16,19 +16,20 @@ use ignit_procgeo::scene::{
 };
 use ignit_scene_editor::{
     MaterialPreview, ModelPreviewData, SceneEditorDocument, SceneTransformTool, SceneViewport,
-    ViewportPick, inspect_material_preview, inspect_model,
+    TransformOrientation, ViewportPick, inspect_material_preview, inspect_model,
 };
 use ignit_shader_pbr::{
     PbrAlphaMode, PbrChannelMode, PbrColorChannelOverride, PbrMaterialOverride,
     PbrMaterialSnapshot, PbrScalarChannelOverride, PbrTextureChannelOverride, PbrTextureInfo,
 };
 use ignit_ui::{
-    FLOATING_VIEWPORT_BODY, UiBuilder, UiColor, UiDimension, UiDirty, UiDockAxis, UiDockLayout,
-    UiDockNode, UiDockSide, UiDockState, UiDocument, UiDocumentNode, UiDropdownExtras, UiEdges,
-    UiEmbeddedTexture, UiEmbeddedTextures, UiEvent, UiForest, UiFrameInput, UiHandle, UiId,
-    UiImage, UiImageStyle, UiInputCapture, UiInputState, UiKey, UiLayout, UiMenu, UiMenuBar,
-    UiMenuItem, UiNotification, UiNotificationSeverity, UiNotifications, UiPoint, UiRect, UiSize,
-    UiStyle, UiText, UiTextStyle, UiThemes, UiView, UiViewportRect,
+    FLOATING_VIEWPORT_BODY, UiBuilder, UiColor, UiComputed, UiDimension, UiDirty, UiDockAxis,
+    UiDockLayout, UiDockNode, UiDockSide, UiDockState, UiDocument, UiDocumentNode,
+    UiDropdownExtras, UiEdges, UiEmbeddedTexture, UiEmbeddedTextures, UiEvent, UiForest,
+    UiFrameInput, UiHandle, UiId, UiImage, UiImageStyle, UiInputCapture, UiInputState, UiKey,
+    UiLayout, UiMenu, UiMenuBar, UiMenuItem, UiNotification, UiNotificationSeverity,
+    UiNotifications, UiPaintOrder, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes,
+    UiView, UiViewportRect,
 };
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
@@ -52,6 +53,8 @@ const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
 const TRANSFORM_TOOLBAR: &str = "editor_app_transform_toolbar";
+const TRANSFORM_ORIENTATION_DROPDOWN: &str = "editor_app_transform_orientation";
+const TRANSFORM_TOOLBAR_WIDTH: f32 = 216.0;
 const TRANSFORM_HUD: &str = "editor_app_transform_hud";
 const MODEL_PREVIEW: &str = "editor_app_model_preview";
 const MODEL_PREVIEW_CONTENT: &str = "editor_app_model_preview_content";
@@ -61,6 +64,10 @@ const MODEL_PREVIEW_MATERIAL_EDITOR: &str = "editor_app_preview_material_editor"
 const MODEL_PREVIEW_IMPORT_STATUS: &str = "editor_app_preview_import_status";
 const PREVIEW_TARGET_PREFIX: &str = "editor_app_preview_target_";
 const PREVIEW_CHANNEL_PREFIX: &str = "editor_app_preview_channel_";
+const PREVIEW_CHANNEL_ZOOM: &str = "editor_app_preview_channel_zoom";
+const PREVIEW_CHANNEL_THUMB_SIZE: f32 = 24.0;
+const PREVIEW_CHANNEL_ZOOM_SIZE: f32 = 248.0;
+const PREVIEW_ZOOM_PAINT_ORDER: i32 = 1_500_000_000;
 const PREVIEW_ADJUST_PREFIX: &str = "editor_app_preview_adjust_";
 const PREVIEW_IMPORT_DROPDOWN: &str = "editor_app_preview_import_path";
 const DEBUG_ROOT: &str = "debug_next_root";
@@ -292,6 +299,9 @@ impl Module for EditorAppModule {
             builder = builder.root(mobile);
         }
         builder.build(ecs).expect("editor chrome should build");
+        if let Some(handle) = UiHandle::find(ecs, &UiId::from(PREVIEW_CHANNEL_ZOOM)) {
+            let _ = ecs.attach_component(&handle.entity, UiPaintOrder(PREVIEW_ZOOM_PAINT_ORDER));
+        }
         ecs.insert_resource(UiMenuBar::new(MENU_BAR, editor_menus()));
 
         if debug_docked {
@@ -401,6 +411,7 @@ impl UiSystem for EditorAppSystem {
                     hide_debug_root(world);
                 }
                 set_debug_layer(world, false);
+                set_node_visible(world, PREVIEW_CHANNEL_ZOOM, false);
                 world.insert_resource(UiViewportRect::default());
                 world.insert_resource(state);
                 return;
@@ -434,6 +445,7 @@ impl UiSystem for EditorAppSystem {
         handle_viewport(world, &mut state, &input);
         sync_center(world, &mut state);
         sync_model_preview(world, &mut state);
+        update_preview_channel_zoom(world);
         rebuild_outliner(world, &mut state);
         rebuild_inspector(world, &mut state);
         update_tabs(world, &mut state);
@@ -882,6 +894,14 @@ fn editor_menus() -> Vec<UiMenu> {
                 UiMenuItem::action("Move Tool", "scene.tool.move").shortcut("1"),
                 UiMenuItem::action("Rotate Tool", "scene.tool.rotate").shortcut("2"),
                 UiMenuItem::action("Scale Tool", "scene.tool.scale").shortcut("3"),
+                UiMenuItem::submenu(
+                    "Transform Orientation",
+                    vec![
+                        UiMenuItem::action("World", "scene.orientation.world"),
+                        UiMenuItem::action("Local", "scene.orientation.local"),
+                        UiMenuItem::action("View", "scene.orientation.view"),
+                    ],
+                ),
             ],
         },
         UiMenu {
@@ -1082,11 +1102,23 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             ..Default::default()
         });
 
+    let mut orientation_dropdown = chrome::dropdown(
+        TRANSFORM_ORIENTATION_DROPDOWN,
+        TransformOrientation::OPTIONS
+            .iter()
+            .map(|label| (*label).to_string())
+            .collect(),
+        0,
+        84.0,
+    );
+    if let Some(text) = orientation_dropdown.style.text.as_mut() {
+        text.size = 12.0;
+    }
     let transform_toolbar = UiDocumentNode::new(TRANSFORM_TOOLBAR)
         .layout(
             UiLayout::row()
                 .absolute()
-                .size(132.0, 36.0)
+                .size(TRANSFORM_TOOLBAR_WIDTH, 36.0)
                 .padding(4.0)
                 .gap(4.0)
                 .justify(ignit_ui::UiJustify::Center)
@@ -1096,7 +1128,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .style(UiStyle::default().class("panel").radius(8.0).visible(false))
         .child(toolbar_symbol_button("editor_app_tool_move", "↔"))
         .child(toolbar_symbol_button("editor_app_tool_rotate", "↻"))
-        .child(toolbar_symbol_button("editor_app_tool_scale", "↗"));
+        .child(toolbar_symbol_button("editor_app_tool_scale", "↗"))
+        .child(orientation_dropdown);
     let transform_hud = UiDocumentNode::new(TRANSFORM_HUD)
         .layout(
             UiLayout::row()
@@ -1218,13 +1251,32 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Docs", "See docs/editor/README.md"),
                 ("Panels", "View → Debug Panels, or press F2 – F7 or F10"),
             ],
-        ));
+        ))
+        .child(preview_channel_zoom_node());
     root.view = Some(UiView {
         size: UiSize::new(view_width.max(1.0), view_height.max(1.0)),
         order: 10,
         ..Default::default()
     });
     root
+}
+
+fn preview_channel_zoom_node() -> UiDocumentNode {
+    UiDocumentNode::new(PREVIEW_CHANNEL_ZOOM)
+        .layout(
+            UiLayout::default()
+                .absolute()
+                .size(PREVIEW_CHANNEL_ZOOM_SIZE, PREVIEW_CHANNEL_ZOOM_SIZE)
+                .shrink(0.0),
+        )
+        .style(
+            UiStyle::default()
+                .class("panel")
+                .radius(6.0)
+                .visible(false)
+                .image(UiImageStyle::default()),
+        )
+        .image(UiImage::new(""))
 }
 
 fn is_mobile() -> bool {
@@ -1234,7 +1286,7 @@ fn is_mobile() -> bool {
 fn channel_label(id: &str, text: &str) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .text(text)
-        .layout(UiLayout::default().width(76.0).shrink(0.0))
+        .layout(UiLayout::default().width(70.0).shrink(0.0))
         .style(UiStyle::default().padding_text(UiTextStyle {
             size: 12.0,
             wrap: ignit_ui::UiTextWrap::NoWrap,
@@ -1243,24 +1295,29 @@ fn channel_label(id: &str, text: &str) -> UiDocumentNode {
         }))
 }
 
+fn fill_width(mut node: UiDocumentNode) -> UiDocumentNode {
+    node.layout = node.layout.grow().shrink(1.0);
+    node
+}
+
 fn channel_value_text(key: &str, value: &str) -> UiDocumentNode {
-    chrome::text_field(
+    fill_width(chrome::text_field(
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
         value,
         false,
         178.0,
-    )
+    ))
 }
 
 fn channel_value_number(key: &str, value: &str, step: f32, min: f32, max: f32) -> UiDocumentNode {
-    chrome::number_field(
+    fill_width(chrome::number_field(
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
         value,
         178.0,
         step,
         Some(min),
         Some(max),
-    )
+    ))
 }
 
 fn channel_texture_dropdown(key: &str) -> UiDocumentNode {
@@ -1273,21 +1330,29 @@ fn channel_texture_dropdown(key: &str) -> UiDocumentNode {
     if let Some(text) = node.style.text.as_mut() {
         text.size = 12.0;
     }
-    node
+    fill_width(node)
 }
 
 fn channel_mode_dropdown(key: &str, options: Vec<String>) -> UiDocumentNode {
-    chrome::dropdown(
+    let mut node = chrome::dropdown(
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_mode"),
         options,
         0,
-        92.0,
-    )
+        84.0,
+    );
+    if let Some(text) = node.style.text.as_mut() {
+        text.size = 12.0;
+    }
+    node
 }
 
 fn channel_texture_preview(key: &str) -> UiDocumentNode {
     UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_preview"))
-        .layout(UiLayout::default().size(72.0, 72.0).shrink(0.0))
+        .layout(
+            UiLayout::default()
+                .size(PREVIEW_CHANNEL_THUMB_SIZE, PREVIEW_CHANNEL_THUMB_SIZE)
+                .shrink(0.0),
+        )
         .style(
             UiStyle::default()
                 .class("panel")
@@ -1305,7 +1370,7 @@ fn channel_row(
     input: UiDocumentNode,
     with_preview: bool,
 ) -> UiDocumentNode {
-    let line = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_header"))
+    let mut row = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_row"))
         .layout(
             UiLayout::row()
                 .width_full()
@@ -1320,15 +1385,6 @@ fn channel_row(
         ))
         .child(channel_mode_dropdown(key, mode_options))
         .child(input);
-    let mut row = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_row"))
-        .layout(
-            UiLayout::column()
-                .width_full()
-                .gap(3.0)
-                .align_items(ignit_ui::UiAlign::Center)
-                .shrink(0.0),
-        )
-        .child(line);
     if with_preview {
         row = row.child(channel_texture_preview(key));
     }
@@ -1341,10 +1397,11 @@ fn channel_binary_input(key: &str, value_node: UiDocumentNode) -> UiDocumentNode
             UiLayout::row()
                 .grow()
                 .height(28.0)
+                .gap(4.0)
                 .align_items(ignit_ui::UiAlign::Center)
                 .shrink(1.0),
         )
-        .child(value_node)
+        .child(fill_width(value_node))
         .child(channel_texture_dropdown(key))
 }
 
@@ -1353,11 +1410,12 @@ fn channel_texture_input(key: &str, flat_label: Option<UiDocumentNode>) -> UiDoc
         UiLayout::row()
             .grow()
             .height(28.0)
+            .gap(4.0)
             .align_items(ignit_ui::UiAlign::Center)
             .shrink(1.0),
     );
     if let Some(label) = flat_label {
-        input = input.child(label);
+        input = input.child(fill_width(label));
     }
     input.child(channel_texture_dropdown(key))
 }
@@ -1366,7 +1424,7 @@ fn build_material_editor() -> UiDocumentNode {
     let mode_value_texture = || vec!["Value".to_string(), "Texture".to_string()];
     let normal_flat = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}normal_flat"))
         .text("Geometry normal")
-        .layout(UiLayout::default().width(178.0).shrink(0.0))
+        .layout(UiLayout::default().shrink(1.0))
         .style(UiStyle::default().padding_text(UiTextStyle {
             size: 12.0,
             color: UiColor::token("text_muted"),
@@ -1445,14 +1503,14 @@ fn build_material_editor() -> UiDocumentNode {
                 "Mask".to_string(),
                 "Blend".to_string(),
             ],
-            chrome::number_field(
+            fill_width(chrome::number_field(
                 format!("{PREVIEW_CHANNEL_PREFIX}alpha_factor"),
                 "1",
                 178.0,
                 0.05,
                 Some(0.0),
                 Some(1.0),
-            ),
+            )),
             false,
         ))
         .child(
@@ -1471,16 +1529,16 @@ fn build_material_editor() -> UiDocumentNode {
                 ))
                 .child(
                     UiDocumentNode::new("editor_app_preview_channel_alpha_cutoff_spacer")
-                        .layout(UiLayout::default().width(92.0).shrink(0.0)),
+                        .layout(UiLayout::default().width(84.0).shrink(0.0)),
                 )
-                .child(chrome::number_field(
+                .child(fill_width(chrome::number_field(
                     format!("{PREVIEW_CHANNEL_PREFIX}alpha_cutoff"),
                     "0.5",
                     178.0,
                     0.05,
                     Some(0.0),
                     Some(1.0),
-                )),
+                ))),
         )
         .child(chrome::button(
             "editor_app_preview_material_clear",
@@ -1934,7 +1992,11 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
             }
             UiEvent::ValueChanged { id, value, .. } | UiEvent::Submit { id, value, .. } => {
                 let submit = matches!(event, UiEvent::Submit { .. });
-                if let Some(property) = id.as_str().strip_prefix(INSPECTOR_PREFIX) {
+                if id.as_str() == TRANSFORM_ORIENTATION_DROPDOWN {
+                    if let Ok(index) = value.trim().parse::<usize>() {
+                        set_scene_orientation(state, TransformOrientation::from_index(index));
+                    }
+                } else if let Some(property) = id.as_str().strip_prefix(INSPECTOR_PREFIX) {
                     properties.push((property.to_string(), value.clone()));
                 } else if let Some(field) = id.as_str().strip_prefix(PREVIEW_CHANNEL_PREFIX) {
                     preview_channel_events.push((field.to_string(), value.clone()));
@@ -2069,6 +2131,9 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "scene.tool.move" => set_scene_tool(state, SceneTransformTool::Move),
         "scene.tool.rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
         "scene.tool.scale" => set_scene_tool(state, SceneTransformTool::Scale),
+        "scene.orientation.world" => set_scene_orientation(state, TransformOrientation::World),
+        "scene.orientation.local" => set_scene_orientation(state, TransformOrientation::Local),
+        "scene.orientation.view" => set_scene_orientation(state, TransformOrientation::View),
         "scene.isolate" | "preview.isolate" => toggle_preview_isolation(world, state),
         "view.viewport" => toggle_viewport(world, state),
         "view.viewport_float" => toggle_floating_viewport(world, state),
@@ -2652,7 +2717,10 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
 fn pointer_over_transform_overlay(world: &World, pointer: UiPoint) -> bool {
     ignit_ui::hit_test(world, pointer).is_some_and(|hit| {
         let id = hit.id.as_str();
-        id == TRANSFORM_TOOLBAR || id == TRANSFORM_HUD || id.starts_with("editor_app_tool_")
+        id == TRANSFORM_TOOLBAR
+            || id == TRANSFORM_HUD
+            || id == TRANSFORM_ORIENTATION_DROPDOWN
+            || id.starts_with("editor_app_tool_")
     })
 }
 
@@ -3329,6 +3397,131 @@ fn update_channel_texture_preview(
         }
         set_node_visible(world, &id, false);
     }
+}
+
+fn ui_ancestor_or_self(world: &World, ancestor: Entity, node: Entity) -> bool {
+    let Some(nodes) = world.get_component_store::<ignit_ui::UiNode>() else {
+        return false;
+    };
+    let mut current = Some(node);
+    while let Some(entity) = current {
+        if entity == ancestor {
+            return true;
+        }
+        current = nodes
+            .get_component(entity.index)
+            .and_then(|node| node.parent);
+    }
+    false
+}
+
+fn update_preview_channel_zoom(world: &mut World) {
+    let Some(zoom) = ui_entity(world, PREVIEW_CHANNEL_ZOOM) else {
+        return;
+    };
+    let pointer = world
+        .get_resource::<UiFrameInput>()
+        .map(|input| input.0.pointer)
+        .or_else(|| {
+            world
+                .get_resource::<UiInputState>()
+                .map(|input| input.pointer)
+        })
+        .unwrap_or_default();
+    let top_hit = ignit_ui::hit_test(world, pointer).map(|hit| hit.entity);
+    let mut hovered_texture = None;
+    let mut hovered_rect = None;
+    for key in [
+        "base_color",
+        "metallic",
+        "roughness",
+        "normal",
+        "occlusion",
+        "emissive",
+    ] {
+        let id = format!("{PREVIEW_CHANNEL_PREFIX}{key}_preview");
+        let Some(entity) = ui_entity(world, &id) else {
+            continue;
+        };
+        let Some(computed) = world
+            .get_component_store::<UiComputed>()
+            .and_then(|store| store.get_component(entity.index).copied())
+        else {
+            continue;
+        };
+        if !computed.visible
+            || !computed.rect.contains(pointer)
+            || !computed.clip.is_none_or(|clip| clip.contains(pointer))
+        {
+            continue;
+        }
+        if !top_hit.is_some_and(|top| ui_ancestor_or_self(world, top, entity)) {
+            continue;
+        }
+        let texture = world
+            .get_component_store::<UiImage>()
+            .and_then(|store| store.get_component(entity.index).cloned())
+            .map(|image| image.texture)
+            .unwrap_or_default();
+        if texture.is_empty() {
+            continue;
+        }
+        hovered_texture = Some(texture);
+        hovered_rect = Some(computed.rect);
+        break;
+    }
+    let Some(texture) = hovered_texture else {
+        set_node_visible(world, PREVIEW_CHANNEL_ZOOM, false);
+        return;
+    };
+    let current = world
+        .get_component_store::<UiImage>()
+        .and_then(|store| store.get_component(zoom.index).cloned())
+        .map(|image| image.texture);
+    if current.as_deref() != Some(texture.as_str()) {
+        let _ = world.attach_component(&zoom, UiImage::new(texture));
+        mark_ui_dirty(world, zoom, UiDirty::PAINT);
+    }
+    let view = ui_entity(world, ROOT)
+        .and_then(|root| {
+            world
+                .get_component_store::<UiView>()
+                .and_then(|store| store.get_component(root.index).copied())
+        })
+        .unwrap_or_else(|| UiView::new(1440.0, 900.0));
+    let view_rect = UiRect::new(
+        view.offset.x,
+        view.offset.y,
+        view.size.width,
+        view.size.height,
+    );
+    let size = PREVIEW_CHANNEL_ZOOM_SIZE;
+    let margin = 8.0;
+    let gap = 10.0;
+    let rect = hovered_rect.unwrap_or(UiRect::new(
+        0.0,
+        0.0,
+        PREVIEW_CHANNEL_THUMB_SIZE,
+        PREVIEW_CHANNEL_THUMB_SIZE,
+    ));
+    let mut x = rect.x - size - gap;
+    if x < view_rect.x + margin {
+        x = rect.x + rect.width + gap;
+    }
+    let max_x = (view_rect.x + view_rect.width - size - margin).max(view_rect.x + margin);
+    x = x.clamp(view_rect.x + margin, max_x);
+    let mut y = rect.y + rect.height * 0.5 - size * 0.5;
+    let max_y = (view_rect.y + view_rect.height - size - margin).max(view_rect.y + margin);
+    y = y.clamp(view_rect.y + margin, max_y);
+    set_overlay_layout(
+        world,
+        PREVIEW_CHANNEL_ZOOM,
+        x - view_rect.x,
+        y - view_rect.y,
+        size,
+        size,
+    );
+    set_node_visible(world, PREVIEW_CHANNEL_ZOOM, true);
 }
 
 fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
@@ -4237,6 +4430,11 @@ fn set_scene_tool(state: &mut EditorAppState, tool: SceneTransformTool) {
     state.status = format!("{} tool", tool.label());
 }
 
+fn set_scene_orientation(state: &mut EditorAppState, orientation: TransformOrientation) {
+    state.scene_view.orientation = orientation;
+    state.status = format!("{} orientation", orientation.label());
+}
+
 fn toggle_preview_isolation(world: &mut World, state: &mut EditorAppState) {
     let isolated = state.scene_view.toggle_isolated_selection(world);
     if let Some(id) = isolated {
@@ -4734,11 +4932,27 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         }
     };
     let (toolbar_x, toolbar_y) = adjust(
-        viewport.x + (viewport.width - 132.0).max(0.0) * 0.5,
+        viewport.x + (viewport.width - TRANSFORM_TOOLBAR_WIDTH).max(0.0) * 0.5,
         viewport.y + 8.0,
     );
-    set_overlay_layout(world, TRANSFORM_TOOLBAR, toolbar_x, toolbar_y, 132.0, 36.0);
+    set_overlay_layout(
+        world,
+        TRANSFORM_TOOLBAR,
+        toolbar_x,
+        toolbar_y,
+        TRANSFORM_TOOLBAR_WIDTH,
+        36.0,
+    );
     set_node_visible(world, TRANSFORM_TOOLBAR, true);
+    set_dropdown_state(
+        world,
+        TRANSFORM_ORIENTATION_DROPDOWN,
+        TransformOrientation::OPTIONS
+            .iter()
+            .map(|label| (*label).to_string())
+            .collect(),
+        state.scene_view.orientation.index(),
+    );
     for (id, tool) in [
         ("editor_app_tool_move", SceneTransformTool::Move),
         ("editor_app_tool_rotate", SceneTransformTool::Rotate),
@@ -5098,6 +5312,7 @@ mod tests {
             MODEL_PREVIEW_SUMMARY,
             MODEL_PREVIEW_MATERIALS,
             PREVIEW_IMPORT_DROPDOWN,
+            TRANSFORM_ORIENTATION_DROPDOWN,
         ] {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
         }
@@ -5586,6 +5801,123 @@ mod tests {
     }
 
     #[test]
+    fn transform_orientation_menu_and_dropdown_update_the_viewport() {
+        let menus = editor_menus();
+        let scene = menus
+            .iter()
+            .find(|menu| menu.title == "Scene")
+            .expect("Scene menu");
+        let orientation = scene
+            .items
+            .iter()
+            .find(|item| item.label == "Transform Orientation")
+            .expect("orientation submenu");
+        assert_eq!(orientation.children.len(), 3);
+        assert_eq!(
+            orientation.children[1].action.as_deref(),
+            Some("scene.orientation.local")
+        );
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut state = EditorAppState::default();
+        handle_menu_action(&mut world, &mut state, "scene.orientation.local");
+        assert_eq!(state.scene_view.orientation, TransformOrientation::Local);
+        assert!(state.status.contains("Local"));
+
+        let entity = world.spawn_entity();
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::ValueChanged {
+                entity,
+                id: TRANSFORM_ORIENTATION_DROPDOWN.into(),
+                value: "2".into(),
+            }],
+        );
+        assert_eq!(state.scene_view.orientation, TransformOrientation::View);
+        assert!(state.status.contains("View"));
+
+        handle_menu_action(&mut world, &mut state, "scene.orientation.world");
+        assert_eq!(state.scene_view.orientation, TransformOrientation::World);
+    }
+
+    #[test]
+    fn hovering_inline_texture_thumbnail_shows_large_preview_and_hides_on_leave() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut editor = build_material_editor();
+        editor.style.visible = Some(true);
+        let mut root = UiDocumentNode::new(ROOT)
+            .layout(UiLayout::column().size(600.0, 500.0))
+            .child(
+                UiDocumentNode::new("preview_scroll")
+                    .layout(UiLayout::column().width_full().height_full())
+                    .scroll()
+                    .child(editor),
+            )
+            .child(preview_channel_zoom_node());
+        root.view = Some(UiView::new(600.0, 500.0));
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        set_node_visible(&mut world, MODEL_PREVIEW_MATERIAL_EDITOR, true);
+        set_node_visible(
+            &mut world,
+            "editor_app_preview_channel_base_color_preview",
+            true,
+        );
+        let preview = ui_entity(&world, "editor_app_preview_channel_base_color_preview").unwrap();
+        let _ = world.attach_component(&preview, UiImage::new("asset:Textures/demo.png"));
+        ignit_ui::update(&mut world, &mut text);
+        let preview_rect = world
+            .get_component_store::<UiComputed>()
+            .and_then(|store| store.get_component(preview.index).copied())
+            .unwrap()
+            .rect;
+        let pointer = UiPoint::new(
+            preview_rect.x + preview_rect.width * 0.5,
+            preview_rect.y + preview_rect.height * 0.5,
+        );
+        world.insert_resource(UiFrameInput(UiInputState {
+            pointer,
+            ..Default::default()
+        }));
+        update_preview_channel_zoom(&mut world);
+        let zoom = ui_entity(&world, PREVIEW_CHANNEL_ZOOM).unwrap();
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(zoom.index).cloned())
+            .unwrap();
+        assert_eq!(style.visible, Some(true));
+        let image = world
+            .get_component_store::<UiImage>()
+            .and_then(|store| store.get_component(zoom.index).cloned())
+            .unwrap();
+        assert_eq!(image.texture, "asset:Textures/demo.png");
+        ignit_ui::update(&mut world, &mut text);
+        let zoom_rect = world
+            .get_component_store::<UiComputed>()
+            .and_then(|store| store.get_component(zoom.index).copied())
+            .unwrap()
+            .rect;
+        assert!((zoom_rect.width - PREVIEW_CHANNEL_ZOOM_SIZE).abs() < 0.5);
+        assert!((zoom_rect.height - PREVIEW_CHANNEL_ZOOM_SIZE).abs() < 0.5);
+        assert!(zoom_rect.x >= -0.5 && zoom_rect.x + zoom_rect.width <= 600.5);
+        assert!(zoom_rect.y >= -0.5 && zoom_rect.y + zoom_rect.height <= 500.5);
+
+        world.insert_resource(UiFrameInput(UiInputState {
+            pointer: UiPoint::new(1.0, 1.0),
+            ..Default::default()
+        }));
+        update_preview_channel_zoom(&mut world);
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(zoom.index).cloned())
+            .unwrap();
+        assert_eq!(style.visible, Some(false));
+    }
+
+    #[test]
     fn material_channel_rows_fit_a_narrow_dock_column_and_hide_empty_texture_line() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
@@ -5642,11 +5974,14 @@ mod tests {
         let texture_picker = computed(&world, "editor_app_preview_channel_base_color_texture").rect;
         let preview = computed(&world, "editor_app_preview_channel_base_color_preview").rect;
         assert!(
-            texture_row.height >= 95.0,
-            "texture mode adds the second line: {texture_row:?}"
+            texture_row.height < 40.0,
+            "texture mode stays on one line: {texture_row:?}"
         );
-        assert!((preview.width - 72.0).abs() < 0.5 && (preview.height - 72.0).abs() < 0.5);
-        for rect in [texture_picker, preview] {
+        assert!(
+            (preview.width - 24.0).abs() < 0.5 && (preview.height - 24.0).abs() < 0.5,
+            "inline thumbnail is compact: {preview:?}"
+        );
+        for rect in [label, mode, texture_picker, preview] {
             assert!(
                 rect.x >= -0.5 && rect.x + rect.width <= 354.5,
                 "texture control overflows narrow column: {rect:?}"
