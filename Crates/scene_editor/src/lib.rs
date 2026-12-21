@@ -58,7 +58,10 @@ pub mod viewport;
 pub use document::SceneEditorDocument;
 pub use gizmo::{SceneGizmoLines, register_scene_gizmo_overlay};
 pub use module::{SceneEditorModule, SceneEditorSettings, SceneEditorState};
-pub use preview::{MaterialPreview, ModelPreviewData, ModelPreviewPart, inspect_model};
+pub use preview::{
+    EmbeddedTexturePreview, MaterialPreview, ModelPreviewData, ModelPreviewPart,
+    inspect_material_preview, inspect_model,
+};
 pub use viewport::{
     FlyCamera, HudTone, OrbitCamera, SceneTransformTool, SceneViewport, ViewportCameraControls,
     ViewportCameraMode, ViewportPick,

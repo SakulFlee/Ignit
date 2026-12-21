@@ -7,11 +7,14 @@ use bytemuck::{Pod, Zeroable};
 use ignit_app::{LayerRenderer, OverlaySubmission, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{DebugViewAtlas, SceneTargetSurface};
-use ignit_texture::{Texture as LoadedTexture, TextureDescriptor as LoadedTextureDescriptor};
+use ignit_texture::{
+    FilterMode as LoadedFilterMode, Texture as LoadedTexture,
+    TextureDescriptor as LoadedTextureDescriptor, TextureSize as LoadedTextureSize,
+};
 use ignit_ui::{
     DEBUG_VIEW_ATLAS_TEXTURE, SCENE_VIEWPORT_TEXTURE, UiComputed, UiDebugSettings, UiDrawCommand,
-    UiDrawList, UiFocusState, UiImage, UiInteraction, UiNode, UiPoint, UiRect, UiResolvedTextStyle,
-    UiTextStyle, UiView,
+    UiDrawList, UiDropdownExtras, UiEmbeddedTextures, UiFocusState, UiImage, UiInteraction, UiNode,
+    UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView, UiWidget, UiWidgetSpec,
 };
 use ignit_ui_text::{GlyphAtlas, TextEngine};
 use wgpu::{
@@ -1275,27 +1278,78 @@ impl UiLayerRenderer {
         self.debug_atlas_revision = revision;
     }
 
-    /// Loads and registers image textures requested through `UiImage` keys
-    /// prefixed with `asset:` (for example `asset:Textures/albedo.png`).
+    /// Loads and registers image textures requested through `UiImage` or
+    /// `UiDropdownExtras` keys prefixed with `asset:` or `embed:`.
     ///
-    /// Entries are cached by key and dropped once no UI node requests them
-    /// anymore. Failed loads are cached as `None` so a missing texture does not
-    /// retry every frame while a node still references it.
+    /// `asset:` keys read an image or `.dds` file through the file manager;
+    /// `embed:` keys upload RGBA8 pixels from the [`UiEmbeddedTextures`]
+    /// resource. Entries are cached by key and dropped once no UI node
+    /// requests them anymore. Failed loads are cached as `None` so a missing
+    /// texture does not retry every frame while a node still references it.
     fn sync_asset_textures(&mut self, device: &Device, queue: &Queue, world: &World) {
-        let mut requested: HashMap<String, String> = HashMap::new();
+        enum Request {
+            Asset(String),
+            Embedded,
+        }
+        let mut requested: HashMap<String, Request> = HashMap::new();
+        let request_key = |key: &str, requested: &mut HashMap<String, Request>| {
+            if let Some(path) = key.strip_prefix("asset:") {
+                if !path.is_empty() {
+                    requested.insert(key.to_string(), Request::Asset(path.to_string()));
+                }
+            } else if key.starts_with("embed:") {
+                requested.insert(key.to_string(), Request::Embedded);
+            }
+        };
         if let Some(images) = world.get_component_store::<UiImage>() {
             for entity in world.entities() {
-                let Some(image) = images.get_component(entity.index) else {
-                    continue;
-                };
-                let Some(path) = image.texture.strip_prefix("asset:") else {
-                    continue;
-                };
-                if !path.is_empty() {
-                    requested.insert(image.texture.clone(), path.to_string());
+                if let Some(image) = images.get_component(entity.index) {
+                    request_key(&image.texture, &mut requested);
                 }
             }
         }
+        if let Some(extras) = world.get_component_store::<UiDropdownExtras>() {
+            let widgets = world.get_component_store::<UiWidget>();
+            for entity in world.entities() {
+                let Some(extras) = extras.get_component(entity.index) else {
+                    continue;
+                };
+                let mut request_option = |index: usize| {
+                    if let Some(image) = extras.images.get(index).and_then(|image| image.as_deref())
+                    {
+                        request_key(image, &mut requested);
+                    }
+                };
+                match widgets
+                    .as_ref()
+                    .and_then(|store| store.get_component(entity.index))
+                {
+                    Some(UiWidget {
+                        spec: UiWidgetSpec::Dropdown { open, selected, .. },
+                        dropdown_scroll,
+                        dropdown_visible,
+                        ..
+                    }) if *open => {
+                        request_option(*selected);
+                        let start = (*dropdown_scroll).min(extras.images.len());
+                        let end = (start + *dropdown_visible).min(extras.images.len());
+                        for index in start..end {
+                            request_option(index);
+                        }
+                    }
+                    Some(UiWidget {
+                        spec: UiWidgetSpec::Dropdown { selected, .. },
+                        ..
+                    }) => request_option(*selected),
+                    _ => {
+                        for index in 0..extras.images.len() {
+                            request_option(index);
+                        }
+                    }
+                }
+            }
+        }
+        let embedded = world.get_resource::<UiEmbeddedTextures>();
         let stale: Vec<String> = self
             .asset_textures
             .keys()
@@ -1307,13 +1361,55 @@ impl UiLayerRenderer {
                 self.renderer.unregister_texture(id);
             }
         }
-        for (key, path) in requested {
+        for (key, request) in requested {
             if self.asset_textures.contains_key(&key) {
                 continue;
             }
-            let descriptor = LoadedTextureDescriptor::File {
-                path: path.as_str().into(),
-                usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            let (descriptor, label) = match request {
+                Request::Asset(path) => (
+                    LoadedTextureDescriptor::File {
+                        path: path.as_str().into(),
+                        usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    },
+                    path,
+                ),
+                Request::Embedded => {
+                    let Some(source) = embedded.as_ref().and_then(|textures| textures.0.get(&key))
+                    else {
+                        // The pixels may be published on a later frame; retry
+                        // without poisoning the cache.
+                        continue;
+                    };
+                    let expected = source.width as usize * source.height as usize * 4;
+                    if source.width == 0 || source.height == 0 || source.pixels.len() != expected {
+                        log::warn!(
+                            "UI embedded texture '{key}' has invalid RGBA data ({}x{}, {} bytes)",
+                            source.width,
+                            source.height,
+                            source.pixels.len()
+                        );
+                        self.asset_textures.insert(key, None);
+                        continue;
+                    }
+                    (
+                        LoadedTextureDescriptor::Data {
+                            pixels: source.pixels.clone(),
+                            size: LoadedTextureSize {
+                                width: source.width,
+                                height: source.height,
+                                depth_or_array_layers: 1,
+                                base_mip: 0,
+                                mip_levels: 1,
+                            },
+                            usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                            format: TextureFormat::Rgba8UnormSrgb,
+                            texture_dimension: TextureDimension::D2,
+                            texture_view_dimension: TextureViewDimension::D2,
+                            filter_mode: LoadedFilterMode::linear(),
+                        },
+                        key.clone(),
+                    )
+                }
             };
             match LoadedTexture::from_descriptor_or_fallback(&descriptor, device, queue) {
                 Ok(texture) => {
@@ -1322,7 +1418,7 @@ impl UiLayerRenderer {
                     self.asset_textures.insert(key, Some((id, texture)));
                 }
                 Err(error) => {
-                    log::warn!("UI asset texture '{path}' failed to load: {error}");
+                    log::warn!("UI image texture '{label}' failed to load: {error}");
                     self.asset_textures.insert(key, None);
                 }
             }

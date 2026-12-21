@@ -24,7 +24,7 @@ use ignit_light::LightType;
 use ignit_material_shader::MaterialShaderDescriptor;
 use ignit_math::Transform as MathTransform;
 use ignit_model::ModelDescriptor as ImportedModel;
-use ignit_procgeo::scene::{SceneBuilder, SceneMaterial, SceneShape, TransformDef};
+use ignit_procgeo::scene::{SceneBuilder, SceneShape, TransformDef};
 use ignit_ui::{
     FLOATING_VIEWPORT_BODY, UiDimension, UiDockState, UiEdges, UiHandle, UiId, UiInputCapture,
     UiInputState, UiKey, UiLayout, UiPoint, UiRect, UiStyle, UiViewportRect,
@@ -594,7 +594,9 @@ impl SceneViewport {
             if let Some(index) = previous.iter().position(|model| {
                 model.id == entity.id
                     && model.descriptor.shape == entity.shape
+                    && model.descriptor.material == entity.material
                     && model.material == material_spec
+                    && model.descriptor.material_override == entity.material_override
             }) {
                 // Transform-only edits keep the existing realization and just
                 // move its stable instance. Avoid generating every mesh and
@@ -613,14 +615,7 @@ impl SceneViewport {
                 }
             }
             let mesh = std::sync::Arc::new(entity.shape.generate());
-            let material = material_spec
-                .clone()
-                .unwrap_or(SceneMaterial::Color {
-                    albedo: [0.5, 0.5, 0.5, 1.0],
-                    metallic: 0.0,
-                    roughness: 0.5,
-                })
-                .into_material_shader();
+            let material = scene.entity_material_shader(entity);
             // In an in-game editor overlay, the host game usually already
             // spawned the same scene. Adopt that entity instead of spawning a
             // duplicate preview, so moves and edits stay visible in-game.
@@ -992,8 +987,9 @@ impl SceneViewport {
         SceneModelPickBounds(models)
     }
 
-    /// Returns the rendered preview entities belonging to the selected glTF
-    /// model, for per-model editor overlays such as wireframe rendering.
+    /// Returns the rendered preview entities belonging to the selected scene
+    /// item (procedural entity or glTF model), for per-selection editor
+    /// overlays such as wireframe rendering.
     pub fn selected_model_preview_entities(&self, world: &World) -> Vec<Entity> {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return Vec::new();
@@ -1002,11 +998,19 @@ impl SceneViewport {
         let Some(id) = selection.primary() else {
             return Vec::new();
         };
-        self.preview
+        if let Some(model) = self
+            .preview
             .asset_models
             .iter()
             .find(|model| model.id.as_deref() == Some(id))
-            .map(|model| model.parts.iter().map(|part| part.entity).collect())
+        {
+            return model.parts.iter().map(|part| part.entity).collect();
+        }
+        self.preview
+            .models
+            .iter()
+            .find(|model| model.id.as_deref() == Some(id))
+            .map(|model| vec![model.entity])
             .unwrap_or_default()
     }
 
@@ -2419,9 +2423,15 @@ fn selected_transform(world: &World, id: &str) -> Option<SelectedTransform> {
     };
     Some(SelectedTransform {
         position: Vector3::new(t.position[0], t.position[1], t.position[2]),
-        rotation: Quaternion::new(t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]),
+        rotation: transform_quaternion(t.rotation),
         scale: Vector3::new(t.scale[0], t.scale[1], t.scale[2]),
     })
+}
+
+/// Builds a quaternion from the scene document's `[w, x, y, z]` rotation
+/// layout.
+fn transform_quaternion(rotation: [f32; 4]) -> Quaternion<f32> {
+    Quaternion::new(rotation[0], rotation[1], rotation[2], rotation[3])
 }
 
 fn apply_scene_drag_move(world: &mut World, _drag: &SceneDrag, position: Point3<f32>) -> bool {
@@ -2682,12 +2692,7 @@ fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<Str
             entity.transform.position[1],
             entity.transform.position[2],
         );
-        let rotation = cgmath::Quaternion::new(
-            entity.transform.rotation[3],
-            entity.transform.rotation[0],
-            entity.transform.rotation[1],
-            entity.transform.rotation[2],
-        );
+        let rotation = transform_quaternion(entity.transform.rotation);
         let scale = Vector3::new(
             entity.transform.scale[0],
             entity.transform.scale[1],
@@ -3541,6 +3546,7 @@ mod tests {
             },
             material: "m".to_string(),
             transform: TransformDef::default(),
+            material_override: None,
         });
         scene.lights.push(ignit_procgeo::scene::SceneLight {
             id: Some("light".to_string()),
@@ -3594,6 +3600,7 @@ mod tests {
             },
             material: "m".to_string(),
             transform: TransformDef::default(),
+            material_override: None,
         });
         viewport.sync(&mut world, &extended, 3);
         let next_models = world
@@ -4042,6 +4049,73 @@ mod tests {
         assert!((along - 9.0).abs() < 1.0e-4, "got {along}");
 
         assert!(pick_model_bounds(&bounds, origin, Vector3::new(1.0, 0.0, 0.0),).is_none());
+    }
+
+    #[test]
+    fn selected_preview_entities_follow_selection_across_models_and_entities() {
+        let mut world = World::new();
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(test_scene("a"))),
+            None,
+        );
+        shell.select_one("a");
+        world.insert_resource(shell);
+        let mut viewport = SceneViewport::default();
+        let base = PreviewAssetPart {
+            entity: Entity::new(10, 0),
+            owned: true,
+            local_transforms: Vec::new(),
+            instance_ids: Vec::new(),
+            adopted: Vec::new(),
+            original_materials: None,
+            local_min: Vector3::new(-0.5, -0.5, -0.5),
+            local_max: Vector3::new(0.5, 0.5, 0.5),
+        };
+        viewport.preview.asset_models = vec![
+            PreviewAssetModel {
+                id: Some("a".into()),
+                path: "Models/A.glb".into(),
+                transform: TransformDef::default(),
+                material_overrides: Vec::new(),
+                parts: vec![base.clone()],
+            },
+            PreviewAssetModel {
+                id: Some("b".into()),
+                path: "Models/B.glb".into(),
+                transform: TransformDef::default(),
+                material_overrides: Vec::new(),
+                parts: vec![PreviewAssetPart {
+                    entity: Entity::new(11, 0),
+                    ..base
+                }],
+            },
+        ];
+        assert_eq!(
+            viewport.selected_model_preview_entities(&world),
+            vec![Entity::new(10, 0)]
+        );
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select_one("b");
+        assert_eq!(
+            viewport.selected_model_preview_entities(&world),
+            vec![Entity::new(11, 0)]
+        );
+    }
+
+    #[test]
+    fn transform_quaternion_uses_document_wx_yz_order() {
+        assert_eq!(
+            transform_quaternion([1.0, 0.0, 0.0, 0.0]),
+            Quaternion::new(1.0, 0.0, 0.0, 0.0)
+        );
+        let expected = Quaternion::from_axis_angle(Vector3::unit_y(), Rad(0.5));
+        let actual = transform_quaternion([expected.s, expected.v.x, expected.v.y, expected.v.z]);
+        let rotated = actual * Vector3::unit_x();
+        let expected_rotated = expected * Vector3::unit_x();
+        assert!((rotated - expected_rotated).magnitude() < 1.0e-5);
     }
 
     #[test]

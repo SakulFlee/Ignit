@@ -137,15 +137,15 @@ pub use quick_menu::{
     filtered_indices, fuzzy_match,
 };
 pub use style::{
-    UiBorder, UiColor, UiCorners, UiCursorIcon, UiImage, UiImageStyle, UiResolvedBorder,
-    UiResolvedImage, UiResolvedShadow, UiResolvedStyle, UiResolvedTextStyle, UiRgba, UiShadow,
-    UiState, UiStateStyles, UiStyle, UiStyleClass, UiStylePatch, UiText, UiTextStyle, UiTextWrap,
-    UiTheme, UiThemes,
+    UiBorder, UiColor, UiCorners, UiCursorIcon, UiEmbeddedTexture, UiEmbeddedTextures, UiImage,
+    UiImageStyle, UiResolvedBorder, UiResolvedImage, UiResolvedShadow, UiResolvedStyle,
+    UiResolvedTextStyle, UiRgba, UiShadow, UiState, UiStateStyles, UiStyle, UiStyleClass,
+    UiStylePatch, UiText, UiTextStyle, UiTextWrap, UiTheme, UiThemes,
 };
 pub use widgets::{
     FLOATING_WINDOW_TITLE_HEIGHT, MIN_FLOATING_WINDOW_HEIGHT, MIN_FLOATING_WINDOW_WIDTH,
-    UiGraphSeries, UiGraphStyle, UiResizeHandle, UiWidget, UiWidgetSpec, UiWindowOrder,
-    append_widget_commands, update_widgets,
+    UiDropdownExtras, UiGraphSeries, UiGraphStyle, UiResizeHandle, UiWidget, UiWidgetSpec,
+    UiWindowOrder, append_widget_commands, update_widgets,
 };
 
 use std::time::Instant;

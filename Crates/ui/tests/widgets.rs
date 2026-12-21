@@ -2277,7 +2277,7 @@ fn open_dropdown_height_matches_its_options() {
         &mut world,
         "dropdown_height",
         UiWidgetSpec::Dropdown {
-            options: (0..8).map(|i| format!("Option {i}")).collect(),
+            options: (0..6).map(|i| format!("Option {i}")).collect(),
             selected: 0,
             open: false,
         },
@@ -2302,10 +2302,105 @@ fn open_dropdown_height_matches_its_options() {
     let opened = rect(&world, entity);
     assert_eq!(
         opened.rect.height,
-        start.rect.height + 8.0 * 24.0,
+        start.rect.height + 6.0 * 32.0,
         "height {}",
         opened.rect.height
     );
+}
+
+#[test]
+fn dropdown_extras_draw_thumbnails_and_widen_the_popup_hit_area() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "dropdown_extras",
+        UiWidgetSpec::Dropdown {
+            options: vec!["(Inherited)".into(), "Textures/albedo.png".into()],
+            selected: 0,
+            open: false,
+        },
+    );
+    world
+        .attach_component(
+            &entity,
+            ignit_ui::UiDropdownExtras {
+                popup_width: Some(360.0),
+                images: vec![
+                    Some("embed:inherited".into()),
+                    Some("asset:Textures/albedo.png".into()),
+                ],
+            },
+        )
+        .unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let closed = rect(&world, entity);
+    let open_click = UiPoint::new(closed.rect.x + 5.0, closed.rect.y + 5.0);
+    world.insert_resource(UiInputState {
+        pointer: open_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    update(&mut world, &mut text);
+
+    let open = rect(&world, entity);
+    assert!(open.rect.height > closed.rect.height);
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    assert!(draw.commands.iter().any(|command| matches!(
+        command,
+        UiDrawCommand::Image { texture, .. } if texture == "embed:inherited"
+    )));
+    assert!(draw.commands.iter().any(|command| matches!(
+        command,
+        UiDrawCommand::Image { texture, .. } if texture == "asset:Textures/albedo.png"
+    )));
+    drop(draw);
+
+    // The second row extends past the header width thanks to the extras popup
+    // width; clicking it must still hit the dropdown and select that option.
+    let row_click = UiPoint::new(
+        closed.rect.x + closed.rect.width + 60.0,
+        closed.rect.y + closed.rect.height + 32.0 + 16.0,
+    );
+    world.insert_resource(UiInputState {
+        pointer: row_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.pointer = row_click;
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .cloned()
+        .unwrap();
+    let UiWidgetSpec::Dropdown { selected, open, .. } = &widget.spec else {
+        panic!("expected dropdown");
+    };
+    assert!(!*open);
+    assert_eq!(*selected, 1);
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    assert!(draw.commands.iter().any(|command| matches!(
+        command,
+        UiDrawCommand::Image { texture, .. } if texture == "asset:Textures/albedo.png"
+    )));
 }
 
 #[test]
@@ -2701,7 +2796,7 @@ fn dropdown_flips_up_and_scrolls_when_space_runs_out() {
         .and_then(|store| store.get_component(dropdown.index).cloned())
         .expect("dropdown widget");
     assert!(widget.dropdown_up, "the list must flip above the header");
-    assert_eq!(widget.dropdown_visible, 5);
+    assert_eq!(widget.dropdown_visible, 3);
     let open = rect(&world, dropdown);
     assert!(open.rect.y < closed.rect.y, "the node shifted upward");
     assert!(open.rect.y >= 0.0);

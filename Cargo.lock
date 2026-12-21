@@ -2610,6 +2610,7 @@ dependencies = [
  "ignit_procgeo",
  "ignit_serialization",
  "ignit_shader_pbr",
+ "ignit_texture",
  "ignit_ui",
  "ignit_ui_editor",
  "ignit_vertex",

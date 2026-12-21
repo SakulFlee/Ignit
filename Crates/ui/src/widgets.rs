@@ -446,6 +446,9 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
         else {
             continue;
         };
+        let dropdown_extras = world
+            .get_component_store::<UiDropdownExtras>()
+            .and_then(|store| store.get_component(entity.index).cloned());
         let id = world
             .get_component_store::<crate::node::UiNode>()
             .and_then(|store| {
@@ -1006,9 +1009,16 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
             }
             UiWidgetSpec::Dropdown { options, open, .. } => {
+                let popup_width = dropdown_extras.as_ref().map_or(rect.rect.width, |extras| {
+                    extras.popup_width(rect.rect.width)
+                });
+                let pointer_inside = input.pointer.x >= rect.rect.x
+                    && input.pointer.x <= rect.rect.x + popup_width
+                    && input.pointer.y >= rect.rect.y
+                    && input.pointer.y <= rect.rect.y + rect.rect.height;
                 if *open
                     && input.primary_pressed
-                    && (pointer_target != Some(entity) || !rect.rect.contains(input.pointer))
+                    && (pointer_target != Some(entity) || !pointer_inside)
                 {
                     *open = false;
                     let header = widget.dropdown_header.max(20.0);
@@ -1028,7 +1038,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 } else {
                     None
                 };
-                if *open && input.wheel.y != 0.0 && rect.rect.contains(input.pointer) {
+                if *open && input.wheel.y != 0.0 && pointer_inside {
                     let direction = if input.wheel.y > 0.0 { 1 } else { -1 };
                     let max = options.len().saturating_sub(widget.dropdown_visible);
                     let next = (widget.dropdown_scroll as isize + direction).clamp(0, max as isize)
@@ -1316,7 +1326,33 @@ fn set_entity_visible(world: &mut World, entity: Entity, visible: bool) {
 }
 
 /// Row height of one option in an open dropdown.
-const DROPDOWN_OPTION_HEIGHT: f32 = 24.0;
+const DROPDOWN_OPTION_HEIGHT: f32 = 32.0;
+/// Edge length of thumbnail images in dropdown rows and headers.
+const DROPDOWN_THUMBNAIL_SIZE: f32 = 22.0;
+
+/// Visual and image metadata attached to a dropdown node.
+///
+/// `UiWidgetSpec::Dropdown` only carries option labels; this optional
+/// companion component widens the open popup and supplies per-option image
+/// keys (registered with the UI renderer) so texture pickers can show
+/// thumbnails both while browsing and in the closed header.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiDropdownExtras {
+    /// Minimum open-popup width in logical pixels; the header width is used
+    /// when this is absent or smaller.
+    pub popup_width: Option<f32>,
+    /// Optional texture key per option, aligned with the dropdown options.
+    pub images: Vec<Option<String>>,
+}
+
+impl UiDropdownExtras {
+    /// Width of the open option list, never narrower than the header.
+    pub fn popup_width(&self, header_width: f32) -> f32 {
+        self.popup_width
+            .map(|width| width.max(header_width))
+            .unwrap_or(header_width)
+    }
+}
 
 /// Header height, header top, and option-list top for a dropdown.
 ///
@@ -1613,6 +1649,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
         .map(|input| input.pointer);
     let themes = world.get_resource::<UiThemes>();
     let theme = themes.as_deref();
+    let dropdown_extras = world.get_component_store::<UiDropdownExtras>();
 
     for entity in world.entities() {
         let Some(widget) = widgets.get_component(entity.index) else {
@@ -1777,6 +1814,17 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 selected,
                 open,
             } => {
+                let extras = dropdown_extras
+                    .as_ref()
+                    .and_then(|store| store.get_component(entity.index));
+                let popup_width = extras.map_or(rect.rect.width, |extras| {
+                    extras.popup_width(rect.rect.width)
+                });
+                let option_image = |index: usize| -> Option<&str> {
+                    extras
+                        .and_then(|extras| extras.images.get(index))
+                        .and_then(|image| image.as_deref())
+                };
                 // Dropdowns are often unstyled or translucent. Give the header
                 // and the open option list an opaque surface so later content
                 // cannot bleed through the popup.
@@ -1801,7 +1849,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     let popup = UiRect::new(
                         rect.rect.x,
                         list_top,
-                        rect.rect.width,
+                        popup_width,
                         visible as f32 * DROPDOWN_OPTION_HEIGHT,
                     );
                     draw.commands.push(UiDrawCommand::Rect {
@@ -1845,7 +1893,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                                 rect: UiRect::new(
                                     rect.rect.x,
                                     y,
-                                    rect.rect.width,
+                                    popup_width,
                                     DROPDOWN_OPTION_HEIGHT - 2.0,
                                 ),
                                 color,
@@ -1853,13 +1901,47 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                                 clip,
                             });
                         }
+                        let mut text_x = rect.rect.x + 10.0;
+                        if let Some(texture) = option_image(index) {
+                            let thumb = UiRect::new(
+                                rect.rect.x + 8.0,
+                                y + (DROPDOWN_OPTION_HEIGHT - DROPDOWN_THUMBNAIL_SIZE) * 0.5,
+                                DROPDOWN_THUMBNAIL_SIZE,
+                                DROPDOWN_THUMBNAIL_SIZE,
+                            );
+                            draw.commands.push(UiDrawCommand::Rect {
+                                entity,
+                                rect: thumb,
+                                color: token_color(theme, "bg", [0.045, 0.052, 0.075, 1.0]),
+                                radius: [3.0; 4],
+                                clip,
+                            });
+                            draw.commands.push(UiDrawCommand::Image {
+                                entity,
+                                rect: thumb,
+                                texture: texture.to_string(),
+                                tint: [1.0; 4],
+                                uv: [0.0, 0.0, 1.0, 1.0],
+                                nine_slice: None,
+                                clip,
+                            });
+                            draw.commands.push(UiDrawCommand::Border {
+                                entity,
+                                rect: thumb,
+                                width: 1.0,
+                                color: token_color(theme, "border", [0.30, 0.34, 0.42, 1.0]),
+                                radius: [3.0; 4],
+                                clip,
+                            });
+                            text_x += DROPDOWN_THUMBNAIL_SIZE + 6.0;
+                        }
                         draw.commands.push(UiDrawCommand::Text {
                             entity,
                             rect: UiRect::new(
-                                rect.rect.x + 10.0,
-                                y + 2.0,
-                                rect.rect.width - 20.0,
-                                20.0,
+                                text_x,
+                                y + 4.0,
+                                (rect.rect.x + popup_width - text_x - 10.0).max(0.0),
+                                22.0,
                             ),
                             text: option.clone(),
                             style: text_style.clone(),
@@ -1873,7 +1955,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         draw.commands.push(UiDrawCommand::Rect {
                             entity,
                             rect: UiRect::new(
-                                list_top + popup.width * 0.35,
+                                popup.x + popup.width * 0.35,
                                 list_top + 1.0,
                                 popup.width * 0.3,
                                 2.0,
@@ -1887,7 +1969,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         draw.commands.push(UiDrawCommand::Rect {
                             entity,
                             rect: UiRect::new(
-                                list_top + popup.width * 0.35,
+                                popup.x + popup.width * 0.35,
                                 list_top + popup.height - 3.0,
                                 popup.width * 0.3,
                                 2.0,
@@ -1914,12 +1996,47 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 });
                 if let Some(option) = options.get(*selected) {
                     let line_height = text_style.line_height.unwrap_or(text_style.size * 1.25);
+                    let mut text_x = rect.rect.x + 10.0;
+                    if let Some(texture) = option_image(*selected) {
+                        let size = 20.0_f32;
+                        let thumb = UiRect::new(
+                            rect.rect.x + 7.0,
+                            header_top + (header - size) * 0.5,
+                            size,
+                            size,
+                        );
+                        draw.commands.push(UiDrawCommand::Rect {
+                            entity,
+                            rect: thumb,
+                            color: token_color(theme, "bg", [0.045, 0.052, 0.075, 1.0]),
+                            radius: [3.0; 4],
+                            clip,
+                        });
+                        draw.commands.push(UiDrawCommand::Image {
+                            entity,
+                            rect: thumb,
+                            texture: texture.to_string(),
+                            tint: [1.0; 4],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            nine_slice: None,
+                            clip,
+                        });
+                        draw.commands.push(UiDrawCommand::Border {
+                            entity,
+                            rect: thumb,
+                            width: 1.0,
+                            color: token_color(theme, "border", [0.30, 0.34, 0.42, 1.0]),
+                            radius: [3.0; 4],
+                            clip,
+                        });
+                        text_x += size + 10.0;
+                    }
                     draw.commands.push(UiDrawCommand::Text {
                         entity,
                         rect: UiRect::new(
-                            rect.rect.x + 10.0,
+                            text_x,
                             header_top + ((header - line_height) * 0.5).max(0.0),
-                            rect.rect.width - 34.0,
+                            (rect.rect.x + rect.rect.width - text_x - 24.0).max(0.0),
                             20.0,
                         ),
                         text: option.clone(),

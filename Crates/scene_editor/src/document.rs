@@ -175,6 +175,31 @@ impl SceneEditorDocument {
         self.scene.models.get(index)
     }
 
+    /// The selected procedural entity, if an entity is selected.
+    pub fn selected_entity_entry(&self) -> Option<&EntityDescriptor> {
+        let index = self.selected_entity()?;
+        self.scene.entities.get(index)
+    }
+
+    /// Replaces or clears the selected procedural entity's sparse PBR
+    /// material override as one edit.
+    ///
+    /// An empty override is stored as `None` so untouched entities keep their
+    /// compact serialized form.
+    pub fn set_selected_entity_material_override(
+        &mut self,
+        material: Option<ignit_shader_pbr::PbrMaterialOverride>,
+    ) -> Result<(), String> {
+        let Some(index) = self.selected_entity() else {
+            return Err("no scene entity selected".to_string());
+        };
+        self.scene.entities[index].material_override =
+            material.filter(|material| !material.is_empty());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
     /// Replaces or clears the material override for one imported model part.
     pub fn set_selected_model_material_override(
         &mut self,
@@ -619,6 +644,7 @@ impl EditorDocument for SceneEditorDocument {
                     },
                     material,
                     transform: TransformDef::default(),
+                    material_override: None,
                 });
                 self.selection = Selection::single(id);
             }
@@ -1806,6 +1832,7 @@ mod tests {
             },
             material: "red".into(),
             transform: TransformDef::default(),
+            material_override: None,
         });
         scene.lights.push(SceneLight {
             id: Some("key".into()),
@@ -1866,6 +1893,43 @@ mod tests {
         let parsed = SceneEditorDocument::from_ron(&source).unwrap();
         assert_eq!(parsed.scene.lights[0].intensity, 3.5);
         assert_eq!(parsed.scene.environment.unwrap().intensity, 0.8);
+    }
+
+    #[test]
+    fn procedural_entity_material_overrides_are_editable_and_saved() {
+        let mut document = scene();
+        document.set_selection(Selection::single("cube"));
+        let override_ = ignit_shader_pbr::PbrMaterialOverride {
+            metallic: Some(ignit_shader_pbr::PbrScalarChannelOverride {
+                mode: ignit_shader_pbr::PbrChannelMode::Value,
+                value: 0.75,
+                texture: None,
+            }),
+            ..Default::default()
+        };
+        document
+            .set_selected_entity_material_override(Some(override_.clone()))
+            .unwrap();
+        assert_eq!(
+            document.selected_entity_entry().unwrap().material_override,
+            Some(override_.clone())
+        );
+        let source = document.to_ron().unwrap();
+        let parsed = SceneEditorDocument::from_ron(&source).unwrap();
+        assert_eq!(
+            parsed.scene().entities[0].material_override,
+            Some(override_)
+        );
+        document
+            .set_selected_entity_material_override(None)
+            .unwrap();
+        assert!(
+            document
+                .selected_entity_entry()
+                .unwrap()
+                .material_override
+                .is_none()
+        );
     }
 
     #[test]

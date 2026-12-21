@@ -450,6 +450,7 @@ fn starter_document(source: Option<&str>) -> SceneEditorDocument {
         },
         material: "floor".into(),
         transform: ignit_procgeo::scene::TransformDef::default(),
+        material_override: None,
     });
     scene.add_entity(EntityDescriptor {
         physics: None,
@@ -463,6 +464,7 @@ fn starter_document(source: Option<&str>) -> SceneEditorDocument {
             position: [0.0, 0.6, 0.0],
             ..Default::default()
         },
+        material_override: None,
     });
     scene.lights.push(ignit_procgeo::scene::SceneLight {
         id: Some("key".into()),

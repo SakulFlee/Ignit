@@ -39,6 +39,14 @@ pub struct EntityDescriptor {
     pub material: String,
     /// Local transform relative to the scene origin.
     pub transform: TransformDef,
+    /// Optional sparse PBR material override applied on top of the selected
+    /// material in [`SceneBuilder::materials`].
+    ///
+    /// Stored per entity so procedural shapes can be inspected and textured in
+    /// the model preview without editing the shared material table. Omitted
+    /// when absent so existing scene documents parse and round-trip unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_override: Option<ignit_shader_pbr::PbrMaterialOverride>,
     /// Optional physics body/collider declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<ScenePhysics>,
@@ -655,6 +663,33 @@ impl SceneBuilder {
         self
     }
 
+    /// Resolves one entity's material into a GPU shader descriptor.
+    ///
+    /// The scene material table provides the baseline material (falling back
+    /// to neutral grey for missing names), then the entity's sparse
+    /// `material_override` patches individual PBR channels.
+    pub fn entity_material_shader(
+        &self,
+        entity: &EntityDescriptor,
+    ) -> Arc<MaterialShaderDescriptor> {
+        let material =
+            self.materials
+                .get(&entity.material)
+                .cloned()
+                .unwrap_or(SceneMaterial::Color {
+                    albedo: [0.5, 0.5, 0.5, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.5,
+                });
+        let base = material.into_material_shader();
+        match &entity.material_override {
+            Some(override_) if !override_.is_empty() => Arc::new(
+                ignit_shader_pbr::apply_pbr_material_override(base.as_ref(), override_),
+            ),
+            _ => base,
+        }
+    }
+
     /// Generates meshes and material descriptors for every procedural entity.
     ///
     /// Returns one `(mesh, material descriptor, transform)` tuple per entity in
@@ -667,18 +702,7 @@ impl SceneBuilder {
 
         for entity in &self.entities {
             let mesh = entity.shape.generate();
-
-            let material =
-                self.materials
-                    .get(&entity.material)
-                    .cloned()
-                    .unwrap_or(SceneMaterial::Color {
-                        albedo: [0.5, 0.5, 0.5, 1.0],
-                        metallic: 0.0,
-                        roughness: 0.5,
-                    });
-
-            let mat_desc = material.into_material_shader();
+            let mat_desc = self.entity_material_shader(entity);
             let transform = Transform::from(entity.transform.clone());
 
             result.push((mesh, mat_desc, transform));
@@ -840,6 +864,62 @@ SceneBuilder(
     }
 
     #[test]
+    fn entity_material_override_patches_scene_material() {
+        let mut scene = SceneBuilder::new();
+        scene.add_material(
+            "red",
+            SceneMaterial::Color {
+                albedo: [1.0, 0.0, 0.0, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        scene.add_entity(EntityDescriptor {
+            physics: None,
+            id: Some("cube".into()),
+            label: Some("Cube".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "red".into(),
+            transform: TransformDef::default(),
+            material_override: None,
+        });
+        let base = ignit_shader_pbr::inspect_pbr_material(
+            scene.entity_material_shader(&scene.entities[0]).as_ref(),
+        )
+        .expect("base PBR material");
+        assert!(base.base_color[0] > 0.9 && base.base_color[2] < 0.01);
+
+        scene.entities[0].material_override = Some(ignit_shader_pbr::PbrMaterialOverride {
+            base_color: Some(ignit_shader_pbr::PbrColorChannelOverride {
+                mode: ignit_shader_pbr::PbrChannelMode::Value,
+                value: [0.0, 0.0, 1.0, 1.0],
+                texture: None,
+            }),
+            ..Default::default()
+        });
+        let patched = ignit_shader_pbr::inspect_pbr_material(
+            scene.entity_material_shader(&scene.entities[0]).as_ref(),
+        )
+        .expect("patched PBR material");
+        assert!(patched.base_color[2] > 0.9 && patched.base_color[0] < 0.01);
+
+        let built = scene.build();
+        let built_snapshot =
+            ignit_shader_pbr::inspect_pbr_material(&built[0].1).expect("built PBR material");
+        assert!(built_snapshot.base_color[2] > 0.9);
+
+        let source = scene.to_ron().unwrap();
+        assert!(source.contains("material_override"));
+        let mut parsed = SceneBuilder::from_ron(&source).unwrap();
+        assert!(parsed.entities[0].material_override.is_some());
+
+        parsed.entities[0].material_override = None;
+        assert!(!parsed.to_ron().unwrap().contains("material_override"));
+    }
+
+    #[test]
     fn model_import_adjustments_compose_with_scene_placement() {
         let input = r#"
 SceneBuilder(
@@ -979,6 +1059,7 @@ SceneBuilder(
             },
             material: "grid".into(),
             transform: TransformDef::default(),
+            material_override: None,
             physics: Some(ScenePhysics {
                 motion: SceneMotion::Dynamic,
                 collider: SceneCollider::Cuboid {

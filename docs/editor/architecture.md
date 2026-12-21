@@ -120,6 +120,31 @@ the scene document format, so they are saved with the scene in RON, JSON, TOML,
 or YAML and are applied by the editor preview and model import tasks; the field
 is omitted when empty, so existing scenes are unchanged.
 
+Procedural `entities` support the same non-destructive material workflow
+through an optional per-entity `material_override`:
+
+```ron
+Entity(
+    id: Some("cube"),
+    label: Some("Cube"),
+    shape: Cube(size: (1.2, 1.2, 1.2)),
+    material: "accent",
+    transform: Transform(position: (0.0, 0.6, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0)),
+    material_override: Some((
+        base_color: Some((
+            mode: Texture,
+            value: (1.0, 1.0, 1.0, 1.0),
+            texture: Some("Textures/marble_albedo.png"),
+        )),
+    )),
+)
+```
+
+The entity override is sparse PBR data applied on top of the scene material
+table entry by `SceneBuilder::build` and `SceneBuilder::entity_material_shader`.
+It is omitted when absent, so existing procedural scenes keep their compact
+form and shared material definitions stay untouched.
+
 ## Model preview
 
 `ignit_scene_editor::preview` provides the headless model/material inspection
@@ -133,8 +158,10 @@ modifying the source file.
 The unified editor exposes this through the dockable **Model Preview** panel
 (`View → Model Preview` or the top-bar `Preview` button). Selecting a glTF
 model in the Scene panel shows its path, geometry counts, size, bounds, import
-adjustments, scene placement, material overrides, and import warnings. The
-panel can:
+adjustments, scene placement, material overrides, and import warnings.
+Selecting a procedural scene entity instead shows its material slot and lets
+the same PBR channel editor inspect and override that entity's material
+without changing the shared scene material table. The panel can:
 
 - edit non-destructive import adjustments: position XYZ, rotation XYZ in
   degrees, and target size XYZ; `Fit Size` scales each axis of
@@ -143,12 +170,14 @@ panel can:
 - edit scene placement separately with `Place at View Target`, which moves the
   scene transform to the orbit pivot or free-flight target, and `Reset Scene
   Transform`, which resets only the scene placement transform;
-- toggle wireframe rendering for the selected model only. Enabling it turns on
-  the debug render master switch and installs a `DebugWireframeEntities` filter
-  containing that model's preview parts, so other scene geometry is untouched.
-  Disabling it, or hiding the editor, restores the previous master/wireframe
-  state and clears the filter; the Quick Settings and Rendering panel wireframe
-  toggle keeps its normal global behaviour;
+- toggle wireframe rendering for the selected model or procedural entity only.
+  Enabling it turns on the debug render master switch and installs a
+  `DebugWireframeEntities` filter containing that selection's preview
+  entities, so other scene geometry is untouched. The filter follows selection
+  changes and restores the previous master/wireframe state and clears the
+  filter when disabling, hiding the editor, or losing a previewable selection;
+  the Quick Settings and Rendering panel wireframe toggle keeps its normal
+  global behaviour;
 - isolate the selected model and focus the viewport camera on it; `Isolate View`
   hides every other preview object and frames the selected object;
 - import a glTF/GLB model from the asset list discovered under `Models/`
@@ -159,14 +188,20 @@ panel can:
   `import_adjustments` and selected for adjustment. Imported animated glTF
   assets keep their skins, skeleton, animation clips, and playing animation
   player in the editor preview;
-- select an imported material part/slot and inspect its effective PBR channels.
-  Each channel can switch between Value and Texture; colour/scalar values are
-  editable directly, and texture mode shows a thumbnail plus the inherited
-  imported texture or an asset texture discovered under `Textures/` or
-  referenced by the selected model's material slots. `ui_render` loads these
-  thumbnail textures through `asset:`-prefixed `UiImage` keys and unregisters
-  them when no UI node requests them. `Reset Material` clears the sparse
-  override and restores the imported material.
+- select a material slot (imported glTF part/slot or the procedural entity's
+  material) and inspect its effective PBR channels. Each channel can switch
+  between Value and Texture; colour/scalar values are editable directly, and
+  texture mode shows a larger 72 px thumbnail plus the inherited imported
+  texture or an asset texture discovered under `Textures/` or referenced by
+  the selected model's material slots. Dropdown rows and the closed selector
+  header show thumbnail previews too; inherited embedded glTF textures are
+  downscaled during inspection and uploaded from `UiEmbeddedTextures`, while
+  file textures use `asset:` keys. `ui_render` loads and unregisters both kinds
+  as UI nodes request them. The channel editor stacks each channel's mode and
+  input controls vertically so it fits narrow docked Scene columns as well as
+  a floating panel, and default dropdown popups widen (with hit-testing to
+  match) to show full asset names. `Reset Material` clears the sparse override
+  and restores the inherited material.
 
 ## Scene transforms and camera
 
@@ -251,6 +286,9 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   shape extents plus a projected screen-bounds fallback, and models against
   their transformed mesh bounds plus projected part bounds; it does not test
   rendered triangles.
+- UV tools are not implemented yet: materials use the mesh's authored glTF UVs
+  or Procedural Geometry's generated UVs. There is no UV unwrap/seam editor or
+  per-channel UV tiling/offset control yet.
 - The transform gizmo axes are world-aligned; local-space gizmo orientation
   and baked/skinned imported meshes are not specially handled by dragging.
 - Material overrides edit standard PBR channel layouts. Imported embedded

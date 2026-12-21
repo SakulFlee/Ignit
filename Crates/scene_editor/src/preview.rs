@@ -1,11 +1,18 @@
 //! Headless model and material inspection for the editor preview window.
 
+use std::collections::HashMap;
+
 use cgmath::Vector3;
 use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
+use ignit_material_shader::MaterialShaderDescriptor;
 use ignit_math::Transform;
 use ignit_model::ModelDescriptor;
 use ignit_procgeo::scene::TransformDef;
-use ignit_shader_pbr::{PbrMaterialSnapshot, inspect_pbr_material};
+use ignit_shader_pbr::{
+    PbrMaterialSnapshot, PbrTextureInfo, inspect_pbr_material, pbr_texture_descriptors,
+};
+use ignit_texture::TextureDescriptor;
+use wgpu::TextureFormat;
 
 /// One imported mesh part in a model asset.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +31,21 @@ pub struct ModelPreviewPart {
     pub bounds_max: [f32; 3],
 }
 
+/// Downscaled RGBA8 thumbnail of an embedded material texture.
+///
+/// The model preview panel displays these for inherited glTF textures, whose
+/// pixels exist only inside the imported material descriptor rather than as a
+/// file under `Textures/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbeddedTexturePreview {
+    /// Thumbnail width in pixels.
+    pub width: u32,
+    /// Thumbnail height in pixels.
+    pub height: u32,
+    /// Tightly packed RGBA8 pixels, `width * height * 4` bytes.
+    pub pixels: Vec<u8>,
+}
+
 /// One material slot reported by the importer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialPreview {
@@ -35,6 +57,9 @@ pub struct MaterialPreview {
     pub name: Option<String>,
     /// Effective imported PBR channel values and texture bindings.
     pub pbr: Option<PbrMaterialSnapshot>,
+    /// Embedded thumbnail previews keyed by channel name (`base_color`,
+    /// `metallic`, `roughness`, `normal`, `occlusion`, `emissive`).
+    pub embedded_textures: HashMap<String, EmbeddedTexturePreview>,
 }
 
 /// Inspectable summary of a glTF asset for the model preview panel.
@@ -100,12 +125,7 @@ impl ModelPreviewData {
                 bounds_max: [local_max.x, local_max.y, local_max.z],
             });
             for (slot, material) in descriptor.materials.iter().enumerate() {
-                materials.push(MaterialPreview {
-                    part: part_index,
-                    slot,
-                    name: material.name.clone(),
-                    pbr: inspect_pbr_material(material),
-                });
+                materials.push(inspect_material_preview(part_index, slot, material));
             }
         }
         if !min[0].is_finite() {
@@ -159,6 +179,171 @@ impl ModelPreviewData {
             scale: [scale, scale, scale],
         }
     }
+}
+
+/// Inspects one material shader descriptor for the preview panel.
+///
+/// This is shared by imported glTF material slots and procedural scene entity
+/// materials so both expose the same PBR snapshot and embedded thumbnails.
+pub fn inspect_material_preview(
+    part: usize,
+    slot: usize,
+    material: &MaterialShaderDescriptor,
+) -> MaterialPreview {
+    let pbr = inspect_pbr_material(material);
+    let mut embedded_textures = HashMap::new();
+    if let (Some(snapshot), Some(textures)) = (&pbr, pbr_texture_descriptors(material)) {
+        let mut add = |channel: &str, info: Option<&PbrTextureInfo>, index: usize| {
+            if matches!(info, Some(PbrTextureInfo::Embedded { .. }))
+                && let Some(preview) = embedded_texture_preview(&textures[index])
+            {
+                embedded_textures.insert(channel.to_string(), preview);
+            }
+        };
+        add("base_color", snapshot.base_color_texture.as_ref(), 1);
+        add("normal", snapshot.normal_texture.as_ref(), 0);
+        add("metallic", snapshot.metallic_texture.as_ref(), 2);
+        add(
+            "roughness",
+            snapshot.roughness_texture.as_ref(),
+            if snapshot.combined_metallic_roughness {
+                2
+            } else {
+                3
+            },
+        );
+        add(
+            "occlusion",
+            snapshot.occlusion_texture.as_ref(),
+            if snapshot.orm_occlusion { 2 } else { 4 },
+        );
+        add("emissive", snapshot.emissive_texture.as_ref(), 5);
+    }
+    MaterialPreview {
+        part,
+        slot,
+        name: material.name.clone(),
+        pbr,
+        embedded_textures,
+    }
+}
+
+/// Maximum edge length of embedded material thumbnails.
+const EMBEDDED_THUMBNAIL_SIZE: u32 = 96;
+
+/// Converts an embedded texture descriptor into a small RGBA8 thumbnail.
+fn embedded_texture_preview(texture: &TextureDescriptor) -> Option<EmbeddedTexturePreview> {
+    let TextureDescriptor::Data {
+        pixels,
+        size,
+        format,
+        ..
+    } = texture
+    else {
+        return None;
+    };
+    let width = size.width;
+    let height = size.height;
+    let count = width as usize * height as usize;
+    if width == 0 || height == 0 || count == 0 {
+        return None;
+    }
+    let rgba = normalize_rgba8(pixels, count, *format)?;
+    let max_edge = width.max(height);
+    if max_edge <= EMBEDDED_THUMBNAIL_SIZE {
+        return Some(EmbeddedTexturePreview {
+            width,
+            height,
+            pixels: rgba,
+        });
+    }
+    let scale = EMBEDDED_THUMBNAIL_SIZE as f32 / max_edge as f32;
+    let out_width = ((width as f32 * scale).round() as u32).clamp(1, width);
+    let out_height = ((height as f32 * scale).round() as u32).clamp(1, height);
+    let mut out = Vec::with_capacity(out_width as usize * out_height as usize * 4);
+    for y in 0..out_height {
+        let sy =
+            (((y as f32 + 0.5) * height as f32 / out_height as f32).floor() as u32).min(height - 1);
+        for x in 0..out_width {
+            let sx = (((x as f32 + 0.5) * width as f32 / out_width as f32).floor() as u32)
+                .min(width - 1);
+            let offset = (sy as usize * width as usize + sx as usize) * 4;
+            out.extend_from_slice(&rgba[offset..offset + 4]);
+        }
+    }
+    Some(EmbeddedTexturePreview {
+        width: out_width,
+        height: out_height,
+        pixels: out,
+    })
+}
+
+fn normalize_rgba8(pixels: &[u8], pixel_count: usize, format: TextureFormat) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(pixel_count * 4);
+    match format {
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => {
+            let needed = pixel_count * 4;
+            if pixels.len() < needed {
+                return None;
+            }
+            out.extend_from_slice(&pixels[..needed]);
+        }
+        TextureFormat::R8Unorm => {
+            if pixels.len() < pixel_count {
+                return None;
+            }
+            for &value in &pixels[..pixel_count] {
+                out.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        TextureFormat::Rg8Unorm => {
+            let needed = pixel_count * 2;
+            if pixels.len() < needed {
+                return None;
+            }
+            for chunk in pixels[..needed].as_chunks::<2>().0 {
+                out.extend_from_slice(&[chunk[0], chunk[1], 255, 255]);
+            }
+        }
+        TextureFormat::R16Unorm => {
+            let needed = pixel_count * 2;
+            if pixels.len() < needed {
+                return None;
+            }
+            for chunk in pixels[..needed].as_chunks::<2>().0 {
+                let value = (u16::from_le_bytes([chunk[0], chunk[1]]) / 257) as u8;
+                out.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        TextureFormat::Rgba16Unorm => {
+            let needed = pixel_count * 8;
+            if pixels.len() < needed {
+                return None;
+            }
+            for chunk in pixels[..needed].as_chunks::<8>().0 {
+                for channel in 0..4 {
+                    let value = (u16::from_le_bytes([chunk[channel * 2], chunk[channel * 2 + 1]])
+                        / 257) as u8;
+                    out.push(value);
+                }
+            }
+        }
+        TextureFormat::Rgba32Float => {
+            let needed = pixel_count * 16;
+            if pixels.len() < needed {
+                return None;
+            }
+            for chunk in pixels[..needed].as_chunks::<16>().0 {
+                for channel in 0..4 {
+                    let value =
+                        f32::from_le_bytes(chunk[channel * 4..channel * 4 + 4].try_into().ok()?);
+                    out.push((value.clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
 }
 
 /// Whether an asset path exists either on disk or through the global file
@@ -297,6 +482,32 @@ mod tests {
             Vector3::new(1.0, 1.0, 1.0),
         ));
         model
+    }
+
+    #[test]
+    fn embedded_texture_preview_downscales_rgba_data() {
+        let width = 200_u32;
+        let height = 100_u32;
+        let pixels = vec![200_u8; width as usize * height as usize * 4];
+        let descriptor = TextureDescriptor::Data {
+            pixels,
+            size: ignit_texture::TextureSize {
+                width,
+                height,
+                depth_or_array_layers: 1,
+                base_mip: 0,
+                mip_levels: 1,
+            },
+            usages: wgpu::TextureUsages::TEXTURE_BINDING,
+            format: TextureFormat::Rgba8UnormSrgb,
+            texture_dimension: wgpu::TextureDimension::D2,
+            texture_view_dimension: wgpu::TextureViewDimension::D2,
+            filter_mode: ignit_texture::FilterMode::linear(),
+        };
+        let preview = embedded_texture_preview(&descriptor).expect("embedded preview");
+        assert_eq!((preview.width, preview.height), (96, 48));
+        assert_eq!(preview.pixels.len(), 96 * 48 * 4);
+        assert!(preview.pixels.iter().all(|value| *value == 200));
     }
 
     #[test]

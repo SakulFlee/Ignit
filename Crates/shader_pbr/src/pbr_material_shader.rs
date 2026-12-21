@@ -474,6 +474,18 @@ fn alpha_mode_from_override(mode: PbrAlphaMode, cutoff: f32) -> AlphaMode {
     }
 }
 
+/// Returns the six raw PBR texture bindings in shader variable order:
+/// `[normal, albedo, metallic, roughness, occlusion, emissive]`.
+///
+/// This mirrors the texture slots inspected by [`inspect_pbr_material`] and is
+/// intended for preview tooling that needs embedded pixel data for thumbnails
+/// without decoding the source glTF again.
+pub fn pbr_texture_descriptors(
+    descriptor: &MaterialShaderDescriptor,
+) -> Option<[TextureDescriptor; 6]> {
+    pbr_texture_variables(descriptor)
+}
+
 /// Inspects an imported PBR material descriptor for the model preview panel.
 ///
 /// Returns `None` when the descriptor is not a standard PBR material layout.

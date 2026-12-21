@@ -31,6 +31,7 @@ ignit_model = { path = "../model", version = "1.9.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
 ignit_serialization = { path = "../serialization", version = "1.9.0" }
 ignit_shader_pbr = { path = "../shader_pbr", version = "1.9.0" }
+ignit_texture = { path = "../texture", version = "1.9.0" }
 ignit_ui = { path = "../ui", version = "1.9.0" }
 ignit_vertex = { path = "../vertex", version = "1.9.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.9.0" }
