@@ -95,8 +95,9 @@ handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
 on hover, while top-level menus switch only when clicked.
 
 The viewport **Object Settings** panel stays anchored bottom-left inside the
-active scene viewport, shows a short placeholder when nothing is selected, and
-lists the selected object's grouped properties. Transform vectors render as
+active scene viewport while an object is selected and hides completely when the
+selection is cleared. It lists the selected object's grouped properties.
+Transform vectors render as
 labeled inline **Position**, **Rotation**, and **Scale** rows with X/Y/Z fields;
 rotation is edited in Euler X/Y/Z degrees and converted to the stored
 quaternion. The panel widens enough for full transform rows and expands to its
@@ -271,11 +272,13 @@ opened.
 ## Project Explorer and asset drag-and-drop
 
 The Project Explorer uses a split layout: a narrow folder hierarchy tree on
-the left, and a wide wrapping asset-card grid on the right. The toolbar keeps
-clickable `Assets / …` breadcrumbs, an **Up** button, a recursive search field
-with **Clear**, a **Refresh** button, and a status count, plus a picker bar
-with **Cancel** while a texture slot or model import field is waiting for an
-asset choice. Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`,
+the left, and a wide wrapping asset-card grid on the right. The tree indents
+nested folders and gives folders with children a clickable `▾`/`▸` collapse
+arrow (the root `Assets` arrow hides or reveals the whole tree). The toolbar
+keeps clickable `Assets / …` breadcrumbs, an **Up** button, a recursive search
+field with **Clear**, **Refresh**, **Deselect**, and a status count, plus a
+picker bar with **Cancel** while a texture slot or model import field is
+waiting for an asset choice. Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`,
 `AUD`, `MAT`, `FILE`); texture cards render live image previews, while other
 assets use a type badge. Selecting a folder filters the grid to its subtree;
 searching scans the whole catalog. Folder navigation, filtering, selection, and
@@ -304,7 +307,10 @@ hit-testing and press/release events (no separate UI payload stack is needed):
   status message and do not mutate the scene.
 
 A small drag ghost follows the pointer during a drag and drops are suppressed
-from triggering viewport picking or UI clicks beneath them.
+from triggering viewport picking or UI clicks beneath them. **Deselect**
+buttons in the Scene and Project Explorer action rows, or `Esc` when no modal
+dialog, picker, transform, or free-flight camera is active, clear the current
+object/asset selection and hide Object Settings.
 
 ## Scene transforms and camera
 
