@@ -297,6 +297,7 @@ struct PreviewAssetModel {
 
 #[derive(Clone, Debug)]
 struct ModelPartPickBounds {
+    mesh: Arc<ignit_mesh::MeshDescriptor>,
     local_min: Vector3<f32>,
     local_max: Vector3<f32>,
     transforms: Vec<MathTransform>,
@@ -956,12 +957,35 @@ impl SceneViewport {
             }
         }
         self.preview.asset_models = next;
-        let bounds = self.model_pick_bounds();
+        let bounds = self.pick_bounds(world);
         world.insert_resource(bounds);
     }
 
-    fn model_pick_bounds(&self) -> SceneModelPickBounds {
-        let mut models = Vec::new();
+    fn pick_bounds(&self, world: &World) -> SceneModelPickBounds {
+        let mut targets = Vec::new();
+        let Some(descriptors) = world.get_component_store::<ModelDescriptor>() else {
+            return SceneModelPickBounds::default();
+        };
+        for model in &self.preview.models {
+            let Some(id) = model.id.clone() else {
+                continue;
+            };
+            let Some(descriptor) = descriptors.get_component(model.entity.index) else {
+                continue;
+            };
+            let Some((min, max)) = mesh_bounds(&descriptor.mesh.vertices) else {
+                continue;
+            };
+            targets.push(ModelPickBounds {
+                id,
+                parts: vec![ModelPartPickBounds {
+                    mesh: Arc::clone(&descriptor.mesh),
+                    local_min: min,
+                    local_max: max,
+                    transforms: vec![MathTransform::from(model.descriptor.transform.clone())],
+                }],
+            });
+        }
         for entry in &self.preview.asset_models {
             let Some(id) = entry.id.clone() else {
                 continue;
@@ -970,48 +994,29 @@ impl SceneViewport {
             let parts = entry
                 .parts
                 .iter()
-                .map(|part| ModelPartPickBounds {
-                    local_min: part.local_min,
-                    local_max: part.local_max,
-                    transforms: part
-                        .local_transforms
-                        .iter()
-                        .map(|local| {
-                            MathTransform::from_matrix(placement.to_matrix() * local.to_matrix())
-                        })
-                        .collect(),
+                .filter_map(|part| {
+                    let descriptor = descriptors.get_component(part.entity.index)?;
+                    Some(ModelPartPickBounds {
+                        mesh: Arc::clone(&descriptor.mesh),
+                        local_min: part.local_min,
+                        local_max: part.local_max,
+                        transforms: part
+                            .local_transforms
+                            .iter()
+                            .map(|local| {
+                                MathTransform::from_matrix(
+                                    placement.to_matrix() * local.to_matrix(),
+                                )
+                            })
+                            .collect(),
+                    })
                 })
-                .collect();
-            models.push(ModelPickBounds { id, parts });
+                .collect::<Vec<_>>();
+            if !parts.is_empty() {
+                targets.push(ModelPickBounds { id, parts });
+            }
         }
-        SceneModelPickBounds(models)
-    }
-
-    /// Returns the rendered preview entities belonging to the selected scene
-    /// item (procedural entity or glTF model), for per-selection editor
-    /// overlays such as wireframe rendering.
-    pub fn selected_model_preview_entities(&self, world: &World) -> Vec<Entity> {
-        let Some(shell) = world.get_resource::<EditorShell>() else {
-            return Vec::new();
-        };
-        let selection = shell.selection();
-        let Some(id) = selection.primary() else {
-            return Vec::new();
-        };
-        if let Some(model) = self
-            .preview
-            .asset_models
-            .iter()
-            .find(|model| model.id.as_deref() == Some(id))
-        {
-            return model.parts.iter().map(|part| part.entity).collect();
-        }
-        self.preview
-            .models
-            .iter()
-            .find(|model| model.id.as_deref() == Some(id))
-            .map(|model| vec![model.entity])
-            .unwrap_or_default()
+        SceneModelPickBounds(targets)
     }
 
     /// Makes the preview camera the active camera again after a host hid it.
@@ -2004,7 +2009,7 @@ fn camera_position(world: &World) -> Option<Point3<f32>> {
 }
 
 fn gizmo_length(camera_position: Point3<f32>, origin: Point3<f32>) -> f32 {
-    ((camera_position - origin).magnitude() * 0.24).clamp(0.5, 100.0)
+    ((camera_position - origin).magnitude() * 0.18).clamp(0.35, 80.0)
 }
 
 fn perpendicular_basis(normal: Vector3<f32>) -> (Vector3<f32>, Vector3<f32>) {
@@ -2074,8 +2079,8 @@ fn plane_handle_corners(origin: Point3<f32>, length: f32, normal_index: u8) -> [
         1 => (Vector3::unit_x(), Vector3::unit_z()),
         _ => (Vector3::unit_x(), Vector3::unit_y()),
     };
-    let near = length * 0.18;
-    let far = length * 0.48;
+    let near = length * 0.22;
+    let far = length * 0.38;
     [
         origin + u * near + v * near,
         origin + u * far + v * near,
@@ -2197,14 +2202,46 @@ fn gizmo_hit(
     }
 }
 
+/// Approximate on-screen width of gizmo lines in logical pixels.
+const GIZMO_LINE_THICKNESS_PX: f32 = 3.2;
+/// Parallel line samples used to turn the 1 px line primitive into a ribbon.
+const GIZMO_LINE_SAMPLES: usize = 5;
+
 fn push_gizmo_line(
     lines: &mut Vec<[f32; 6]>,
     start: Point3<f32>,
     end: Point3<f32>,
     color: [f32; 3],
+    camera_position: Point3<f32>,
+    viewport_height: f32,
 ) {
-    lines.push([start.x, start.y, start.z, color[0], color[1], color[2]]);
-    lines.push([end.x, end.y, end.z, color[0], color[1], color[2]]);
+    let direction = end - start;
+    if direction.magnitude2() < 1.0e-10 {
+        return;
+    }
+    let midpoint = Point3::new(
+        (start.x + end.x) * 0.5,
+        (start.y + end.y) * 0.5,
+        (start.z + end.z) * 0.5,
+    );
+    let distance = (midpoint - camera_position).magnitude().max(0.1);
+    let pixel_world = 2.0 * 22.5_f32.to_radians().tan() * distance / viewport_height.max(1.0);
+    let view = (midpoint - camera_position).normalize();
+    let mut offset_dir = direction.cross(view);
+    if offset_dir.magnitude2() < 1.0e-8 {
+        offset_dir = perpendicular_basis(direction).0;
+    } else {
+        offset_dir = offset_dir.normalize();
+    }
+    let total = GIZMO_LINE_THICKNESS_PX * pixel_world;
+    for sample in 0..GIZMO_LINE_SAMPLES {
+        let fraction = sample as f32 / (GIZMO_LINE_SAMPLES.saturating_sub(1).max(1)) as f32 - 0.5;
+        let offset = offset_dir * (fraction * total);
+        let a = start + offset;
+        let b = end + offset;
+        lines.push([a.x, a.y, a.z, color[0], color[1], color[2]]);
+        lines.push([b.x, b.y, b.z, color[0], color[1], color[2]]);
+    }
 }
 
 fn hide_gizmo(world: &mut World) {
@@ -2217,7 +2254,7 @@ fn hide_gizmo(world: &mut World) {
 
 fn publish_gizmo_lines(
     world: &mut World,
-    _viewport: &UiRect,
+    viewport: &UiRect,
     origin: Point3<f32>,
     tool: SceneTransformTool,
     hovered: Option<(SceneTransformTool, DragConstraint)>,
@@ -2227,6 +2264,7 @@ fn publish_gizmo_lines(
         hide_gizmo(world);
         return;
     };
+    let viewport_height = viewport.height.max(1.0);
     let length = gizmo_length(camera_pos, origin);
     let view = (origin - camera_pos).normalize();
     let hovered = hovered
@@ -2252,13 +2290,27 @@ fn publish_gizmo_lines(
                 let points =
                     ring_points_world(origin, radius, axis_vector(index), GIZMO_RING_SEGMENTS);
                 for pair in points.windows(2) {
-                    push_gizmo_line(&mut lines, pair[0], pair[1], color);
+                    push_gizmo_line(
+                        &mut lines,
+                        pair[0],
+                        pair[1],
+                        color,
+                        camera_pos,
+                        viewport_height,
+                    );
                 }
             }
             let color = color_for(DragConstraint::Free, [0.9, 0.9, 0.95]);
             let points = ring_points_world(origin, radius * 1.16, view, GIZMO_RING_SEGMENTS);
             for pair in points.windows(2) {
-                push_gizmo_line(&mut lines, pair[0], pair[1], color);
+                push_gizmo_line(
+                    &mut lines,
+                    pair[0],
+                    pair[1],
+                    color,
+                    camera_pos,
+                    viewport_height,
+                );
             }
         }
         SceneTransformTool::Move | SceneTransformTool::Scale => {
@@ -2267,7 +2319,14 @@ fn publish_gizmo_lines(
                 let constraint = DragConstraint::Axis(index);
                 let color = color_for(constraint, axis_colors[index as usize]);
                 let endpoint = origin + axis * length;
-                push_gizmo_line(&mut lines, origin, endpoint, color);
+                push_gizmo_line(
+                    &mut lines,
+                    origin,
+                    endpoint,
+                    color,
+                    camera_pos,
+                    viewport_height,
+                );
                 if matches!(tool, SceneTransformTool::Move) {
                     let mut perp = axis.cross(view);
                     if perp.magnitude2() < 1.0e-5 {
@@ -2275,21 +2334,35 @@ fn publish_gizmo_lines(
                     } else {
                         perp = perp.normalize();
                     }
-                    let base = endpoint - axis * (length * 0.18);
-                    let wing = length * 0.075;
-                    push_gizmo_line(&mut lines, endpoint, base + perp * wing, color);
-                    push_gizmo_line(&mut lines, endpoint, base - perp * wing, color);
+                    let base = endpoint - axis * (length * 0.14);
+                    let wing = length * 0.06;
+                    push_gizmo_line(
+                        &mut lines,
+                        endpoint,
+                        base + perp * wing,
+                        color,
+                        camera_pos,
+                        viewport_height,
+                    );
+                    push_gizmo_line(
+                        &mut lines,
+                        endpoint,
+                        base - perp * wing,
+                        color,
+                        camera_pos,
+                        viewport_height,
+                    );
                 } else {
                     let (u, v) = perpendicular_basis(axis);
-                    let size = length * 0.07;
+                    let size = length * 0.055;
                     let c0 = endpoint + (u + v) * size;
                     let c1 = endpoint + (-u + v) * size;
                     let c2 = endpoint + (-u - v) * size;
                     let c3 = endpoint + (u - v) * size;
-                    push_gizmo_line(&mut lines, c0, c1, color);
-                    push_gizmo_line(&mut lines, c1, c2, color);
-                    push_gizmo_line(&mut lines, c2, c3, color);
-                    push_gizmo_line(&mut lines, c3, c0, color);
+                    push_gizmo_line(&mut lines, c0, c1, color, camera_pos, viewport_height);
+                    push_gizmo_line(&mut lines, c1, c2, color, camera_pos, viewport_height);
+                    push_gizmo_line(&mut lines, c2, c3, color, camera_pos, viewport_height);
+                    push_gizmo_line(&mut lines, c3, c0, color, camera_pos, viewport_height);
                 }
             }
             for normal_index in 0..3u8 {
@@ -2301,22 +2374,22 @@ fn publish_gizmo_lines(
                 };
                 let color = color_for(constraint, base_color);
                 let [c0, c1, c2, c3] = plane_handle_corners(origin, length, normal_index);
-                push_gizmo_line(&mut lines, c0, c1, color);
-                push_gizmo_line(&mut lines, c1, c2, color);
-                push_gizmo_line(&mut lines, c2, c3, color);
-                push_gizmo_line(&mut lines, c3, c0, color);
+                push_gizmo_line(&mut lines, c0, c1, color, camera_pos, viewport_height);
+                push_gizmo_line(&mut lines, c1, c2, color, camera_pos, viewport_height);
+                push_gizmo_line(&mut lines, c2, c3, color, camera_pos, viewport_height);
+                push_gizmo_line(&mut lines, c3, c0, color, camera_pos, viewport_height);
             }
             let color = color_for(DragConstraint::Free, [0.95, 0.9, 0.35]);
             let (u, v) = perpendicular_basis(view);
-            let size = length * 0.07;
+            let size = length * 0.055;
             let c0 = origin + (u + v) * size;
             let c1 = origin + (-u + v) * size;
             let c2 = origin + (-u - v) * size;
             let c3 = origin + (u - v) * size;
-            push_gizmo_line(&mut lines, c0, c1, color);
-            push_gizmo_line(&mut lines, c1, c2, color);
-            push_gizmo_line(&mut lines, c2, c3, color);
-            push_gizmo_line(&mut lines, c3, c0, color);
+            push_gizmo_line(&mut lines, c0, c1, color, camera_pos, viewport_height);
+            push_gizmo_line(&mut lines, c1, c2, color, camera_pos, viewport_height);
+            push_gizmo_line(&mut lines, c2, c3, color, camera_pos, viewport_height);
+            push_gizmo_line(&mut lines, c3, c0, color, camera_pos, viewport_height);
         }
     }
     if let Some(mut resource) = world.get_resource_mut::<SceneGizmoLines>() {
@@ -2679,213 +2752,107 @@ fn viewport_ray(
 
 fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
     let (origin, direction) = viewport_ray(world, viewport, pointer)?;
-    let camera_position = camera_position(world);
-    let shell = world.get_resource::<EditorShell>()?;
-    let document = shell
-        .active_document()?
-        .as_any()
-        .downcast_ref::<SceneEditorDocument>()?;
+    let bounds = world.get_resource::<SceneModelPickBounds>()?;
+    raycast_targets(&bounds, origin, direction)
+}
+
+fn raycast_targets(
+    bounds: &SceneModelPickBounds,
+    origin: Point3<f32>,
+    direction: Vector3<f32>,
+) -> Option<String> {
     let mut best: Option<(f32, String)> = None;
-    for (index, entity) in document.scene().entities.iter().enumerate() {
-        let position = Point3::new(
-            entity.transform.position[0],
-            entity.transform.position[1],
-            entity.transform.position[2],
-        );
-        let rotation = transform_quaternion(entity.transform.rotation);
-        let scale = Vector3::new(
-            entity.transform.scale[0],
-            entity.transform.scale[1],
-            entity.transform.scale[2],
-        );
-        let abs_scale = Vector3::new(
-            scale.x.abs().max(1.0e-4),
-            scale.y.abs().max(1.0e-4),
-            scale.z.abs().max(1.0e-4),
-        );
-        let inverse = rotation.conjugate();
-        let local_origin = inverse * (origin - position);
-        let local_direction = inverse * direction;
-        let local_origin = Vector3::new(
-            local_origin.x / abs_scale.x,
-            local_origin.y / abs_scale.y,
-            local_origin.z / abs_scale.z,
-        );
-        let local_direction = Vector3::new(
-            local_direction.x / abs_scale.x,
-            local_direction.y / abs_scale.y,
-            local_direction.z / abs_scale.z,
-        );
-        let half = shape_extents(&entity.shape);
-        let id = entity
-            .id
-            .clone()
-            .unwrap_or_else(|| format!("entity_{index}"));
-        let mut candidate_along = ray_aabb(local_origin, local_direction, -half, half);
-        if candidate_along.is_none() {
-            let corners = local_box_corners(-half, half)
-                .map(|corner| position + rotation * scaled(corner, scale));
-            if projected_box_contains(world, viewport, pointer, corners, 3.0) {
-                candidate_along = Some(
-                    camera_position
-                        .map(|camera| (position - camera).magnitude())
-                        .unwrap_or(f32::INFINITY),
-                );
+    for target in &bounds.0 {
+        let mut nearest = f32::INFINITY;
+        for part in &target.parts {
+            for transform in &part.transforms {
+                let Some(inverse) = transform.to_matrix().invert() else {
+                    continue;
+                };
+                let local_origin = inverse * Vector4::new(origin.x, origin.y, origin.z, 1.0);
+                let local_direction =
+                    inverse * Vector4::new(direction.x, direction.y, direction.z, 0.0);
+                let local_origin = Vector3::new(local_origin.x, local_origin.y, local_origin.z);
+                let local_direction =
+                    Vector3::new(local_direction.x, local_direction.y, local_direction.z);
+                if ray_aabb(
+                    local_origin,
+                    local_direction,
+                    part.local_min,
+                    part.local_max,
+                )
+                .is_none()
+                {
+                    continue;
+                }
+                if let Some(t) = ray_mesh(local_origin, local_direction, &part.mesh)
+                    && t < nearest
+                {
+                    nearest = t;
+                }
             }
         }
-        if let Some(along) = candidate_along
-            && best
-                .as_ref()
-                .is_none_or(|(best_along, _)| along < *best_along)
-        {
-            best = Some((along, id));
-        }
-    }
-    if let Some(bounds) = world.get_resource::<SceneModelPickBounds>() {
-        let ray_best = pick_model_bounds(&bounds, origin, direction);
-        let screen_best =
-            pick_model_screen_bounds(world, viewport, pointer, camera_position, &bounds);
-        let model_best = match (ray_best, screen_best) {
-            (Some(ray), Some(screen)) => Some(if ray.0 <= screen.0 { ray } else { screen }),
-            (Some(ray), None) => Some(ray),
-            (None, Some(screen)) => Some(screen),
-            (None, None) => None,
-        };
-        if let Some((along, id)) = model_best
-            && best
-                .as_ref()
-                .is_none_or(|(best_along, _)| along < *best_along)
-        {
-            best = Some((along, id));
+        if nearest.is_finite() && best.as_ref().is_none_or(|(best_t, _)| nearest < *best_t) {
+            best = Some((nearest, target.id.clone()));
         }
     }
     best.map(|(_, id)| id)
 }
 
-fn local_box_corners(min: Vector3<f32>, max: Vector3<f32>) -> [Vector3<f32>; 8] {
-    [
-        Vector3::new(min.x, min.y, min.z),
-        Vector3::new(max.x, min.y, min.z),
-        Vector3::new(min.x, max.y, min.z),
-        Vector3::new(max.x, max.y, min.z),
-        Vector3::new(min.x, min.y, max.z),
-        Vector3::new(max.x, min.y, max.z),
-        Vector3::new(min.x, max.y, max.z),
-        Vector3::new(max.x, max.y, max.z),
-    ]
-}
-
-fn projected_box_contains(
-    world: &World,
-    viewport: &UiRect,
-    pointer: UiPoint,
-    corners: [Point3<f32>; 8],
-    margin: f32,
-) -> bool {
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    let mut projected = 0;
-    for corner in corners {
-        if let Some(point) = project_world_point(world, viewport, corner) {
-            projected += 1;
-            min_x = min_x.min(point.x);
-            min_y = min_y.min(point.y);
-            max_x = max_x.max(point.x);
-            max_y = max_y.max(point.y);
-        }
-    }
-    projected > 0
-        && pointer.x >= min_x - margin
-        && pointer.x <= max_x + margin
-        && pointer.y >= min_y - margin
-        && pointer.y <= max_y + margin
-}
-
-fn pick_model_bounds(
-    bounds: &SceneModelPickBounds,
-    origin: Point3<f32>,
+fn ray_mesh(
+    origin: Vector3<f32>,
     direction: Vector3<f32>,
-) -> Option<(f32, String)> {
-    let mut best: Option<(f32, String)> = None;
-    for model in &bounds.0 {
-        for part in &model.parts {
-            for transform in &part.transforms {
-                let scale = Vector3::new(
-                    transform.scale.x.abs().max(1.0e-4),
-                    transform.scale.y.abs().max(1.0e-4),
-                    transform.scale.z.abs().max(1.0e-4),
-                );
-                let inverse = transform.rotation.conjugate();
-                let offset = origin
-                    - Point3::new(
-                        transform.position.x,
-                        transform.position.y,
-                        transform.position.z,
-                    );
-                let local_origin = inverse * Vector3::new(offset.x, offset.y, offset.z);
-                let local_direction = inverse * direction;
-                let local_origin = Vector3::new(
-                    local_origin.x / scale.x,
-                    local_origin.y / scale.y,
-                    local_origin.z / scale.z,
-                );
-                let local_direction = Vector3::new(
-                    local_direction.x / scale.x,
-                    local_direction.y / scale.y,
-                    local_direction.z / scale.z,
-                );
-                if let Some(along) = ray_aabb(
-                    local_origin,
-                    local_direction,
-                    part.local_min,
-                    part.local_max,
-                ) && best
-                    .as_ref()
-                    .is_none_or(|(best_along, _)| along < *best_along)
-                {
-                    best = Some((along, model.id.clone()));
-                }
-            }
+    mesh: &ignit_mesh::MeshDescriptor,
+) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for indices in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = *indices;
+        let Some(va) = mesh.vertices.get(a as usize) else {
+            continue;
+        };
+        let Some(vb) = mesh.vertices.get(b as usize) else {
+            continue;
+        };
+        let Some(vc) = mesh.vertices.get(c as usize) else {
+            continue;
+        };
+        if let Some(t) = ray_triangle(origin, direction, va.position, vb.position, vc.position)
+            && best.is_none_or(|best_t| t < best_t)
+        {
+            best = Some(t);
         }
     }
     best
 }
 
-fn pick_model_screen_bounds(
-    world: &World,
-    viewport: &UiRect,
-    pointer: UiPoint,
-    camera_position: Option<Point3<f32>>,
-    bounds: &SceneModelPickBounds,
-) -> Option<(f32, String)> {
-    let mut best: Option<(f32, String)> = None;
-    for model in &bounds.0 {
-        for part in &model.parts {
-            for transform in &part.transforms {
-                let center = transform.position;
-                let corners = local_box_corners(part.local_min, part.local_max).map(|corner| {
-                    let world_point = center + transform.rotation * scaled(corner, transform.scale);
-                    Point3::new(world_point.x, world_point.y, world_point.z)
-                });
-                if projected_box_contains(world, viewport, pointer, corners, 4.0) {
-                    let depth = camera_position
-                        .map(|camera| {
-                            (Point3::new(center.x, center.y, center.z) - camera).magnitude()
-                        })
-                        .unwrap_or(f32::INFINITY);
-                    if best
-                        .as_ref()
-                        .is_none_or(|(best_depth, _)| depth < *best_depth)
-                    {
-                        best = Some((depth, model.id.clone()));
-                    }
-                }
-            }
-        }
+fn ray_triangle(
+    origin: Vector3<f32>,
+    direction: Vector3<f32>,
+    a: Vector3<f32>,
+    b: Vector3<f32>,
+    c: Vector3<f32>,
+) -> Option<f32> {
+    const EPSILON: f32 = 1.0e-7;
+    let edge1 = b - a;
+    let edge2 = c - a;
+    let pvec = direction.cross(edge2);
+    let determinant = edge1.dot(pvec);
+    if determinant.abs() < EPSILON {
+        return None;
     }
-    best
+    let inverse = 1.0 / determinant;
+    let tvec = origin - a;
+    let u = tvec.dot(pvec) * inverse;
+    if u < -EPSILON || u > 1.0 + EPSILON {
+        return None;
+    }
+    let qvec = tvec.cross(edge1);
+    let v = direction.dot(qvec) * inverse;
+    if v < -EPSILON || u + v > 1.0 + EPSILON {
+        return None;
+    }
+    let t = edge2.dot(qvec) * inverse;
+    (t > 1.0e-4).then_some(t)
 }
 
 fn material_lists_ptr_eq(
@@ -3044,40 +3011,6 @@ fn mesh_bounds(vertices: &[ignit_vertex::Vertex]) -> Option<(Vector3<f32>, Vecto
         max.z = max.z.max(vertex.position.z);
     }
     Some((min, max))
-}
-
-/// Half-extents of the shape's local bounding box.
-fn shape_extents(shape: &SceneShape) -> Vector3<f32> {
-    const THIN: f32 = 0.01;
-    match shape {
-        SceneShape::Plane { size, .. } => Vector3::new(size[0] * 0.5, THIN, size[1] * 0.5),
-        SceneShape::Box { size } => Vector3::new(size[0] * 0.5, size[1] * 0.5, size[2] * 0.5),
-        SceneShape::UvSphere { radius, .. } | SceneShape::Icosphere { radius, .. } => {
-            Vector3::new(*radius, *radius, *radius)
-        }
-        SceneShape::Cylinder { radius, height, .. } | SceneShape::Cone { radius, height, .. } => {
-            Vector3::new(*radius, height * 0.5, *radius)
-        }
-        SceneShape::Torus {
-            major_radius,
-            minor_radius,
-            ..
-        } => {
-            let radius = *major_radius + *minor_radius;
-            Vector3::new(radius, *minor_radius, radius)
-        }
-        SceneShape::Capsule { radius, height, .. } => {
-            Vector3::new(*radius, height * 0.5 + *radius, *radius)
-        }
-        SceneShape::Disk { radius, .. } => Vector3::new(*radius, THIN, *radius),
-        SceneShape::Terrain {
-            width,
-            depth,
-            height,
-            ..
-        } => Vector3::new(width * 0.5, height * 0.5, depth * 0.5),
-        SceneShape::Grid { width, depth, .. } => Vector3::new(width * 0.5, THIN, depth * 0.5),
-    }
 }
 
 /// Slab test in the entity's local space. Returns the ray parameter.
@@ -4028,15 +3961,17 @@ mod tests {
     }
 
     #[test]
-    fn imported_model_bounds_respect_placement_transform() {
+    fn raycast_targets_respects_placement_transform_and_mesh_bounds() {
         let transform = MathTransform::new(
             Vector3::new(10.0, 2.2, 0.0),
             cgmath::Quaternion::new(1.0, 0.0, 0.0, 0.0),
             Vector3::new(2.0, 2.0, 2.0),
         );
+        let mesh = Arc::new(SceneShape::Box { size: [1.0; 3] }.generate());
         let bounds = SceneModelPickBounds(vec![ModelPickBounds {
             id: "helmet".into(),
             parts: vec![ModelPartPickBounds {
+                mesh,
                 local_min: Vector3::new(-0.5, -0.5, -0.5),
                 local_max: Vector3::new(0.5, 0.5, 0.5),
                 transforms: vec![transform],
@@ -4044,65 +3979,18 @@ mod tests {
         }]);
         let origin = Point3::new(10.0, 2.2, 10.0);
         let direction = Vector3::new(0.0, 0.0, -1.0);
-        let (along, id) = pick_model_bounds(&bounds, origin, direction).expect("model hit");
-        assert_eq!(id, "helmet");
-        assert!((along - 9.0).abs() < 1.0e-4, "got {along}");
-
-        assert!(pick_model_bounds(&bounds, origin, Vector3::new(1.0, 0.0, 0.0),).is_none());
-    }
-
-    #[test]
-    fn selected_preview_entities_follow_selection_across_models_and_entities() {
-        let mut world = World::new();
-        let mut shell = EditorShell::new();
-        shell.open_document(
-            Box::new(crate::document::SceneEditorDocument::new(test_scene("a"))),
-            None,
-        );
-        shell.select_one("a");
-        world.insert_resource(shell);
-        let mut viewport = SceneViewport::default();
-        let base = PreviewAssetPart {
-            entity: Entity::new(10, 0),
-            owned: true,
-            local_transforms: Vec::new(),
-            instance_ids: Vec::new(),
-            adopted: Vec::new(),
-            original_materials: None,
-            local_min: Vector3::new(-0.5, -0.5, -0.5),
-            local_max: Vector3::new(0.5, 0.5, 0.5),
-        };
-        viewport.preview.asset_models = vec![
-            PreviewAssetModel {
-                id: Some("a".into()),
-                path: "Models/A.glb".into(),
-                transform: TransformDef::default(),
-                material_overrides: Vec::new(),
-                parts: vec![base.clone()],
-            },
-            PreviewAssetModel {
-                id: Some("b".into()),
-                path: "Models/B.glb".into(),
-                transform: TransformDef::default(),
-                material_overrides: Vec::new(),
-                parts: vec![PreviewAssetPart {
-                    entity: Entity::new(11, 0),
-                    ..base
-                }],
-            },
-        ];
         assert_eq!(
-            viewport.selected_model_preview_entities(&world),
-            vec![Entity::new(10, 0)]
+            raycast_targets(&bounds, origin, direction).as_deref(),
+            Some("helmet")
         );
-        world
-            .get_resource_mut::<EditorShell>()
-            .unwrap()
-            .select_one("b");
+        let corner = Point3::new(10.9, 2.2, 10.0);
         assert_eq!(
-            viewport.selected_model_preview_entities(&world),
-            vec![Entity::new(11, 0)]
+            raycast_targets(&bounds, corner, direction).as_deref(),
+            Some("helmet")
         );
+        let outside = Point3::new(11.1, 2.2, 10.0);
+        assert!(raycast_targets(&bounds, outside, direction).is_none());
+        assert!(raycast_targets(&bounds, origin, Vector3::new(1.0, 0.0, 0.0)).is_none());
     }
 
     #[test]
@@ -4119,21 +4007,59 @@ mod tests {
     }
 
     #[test]
-    fn torus_picking_is_not_occluded_by_the_floor() {
-        let torus = shape_extents(&SceneShape::Torus {
-            major_radius: 0.6,
-            minor_radius: 0.2,
-            major_segments: 20,
-            minor_segments: 10,
-        });
-        let floor = shape_extents(&SceneShape::Plane {
-            size: [12.0, 12.0],
-            subdivisions: 2,
-        });
-        let origin = Vector3::new(0.0, 3.0, 0.0);
-        let down = Vector3::new(0.0, -1.0, 0.0);
-        let torus_hit = ray_aabb(origin, down, -torus, torus).unwrap();
-        let floor_hit = ray_aabb(origin, down, -floor, floor).unwrap();
-        assert!(torus_hit < floor_hit);
+    fn triangle_picking_prefers_the_nearest_surface() {
+        let wall = Arc::new(
+            SceneShape::Box {
+                size: [4.0, 2.0, 1.0],
+            }
+            .generate(),
+        );
+        let floor = Arc::new(
+            SceneShape::Box {
+                size: [20.0, 1.0, 4.0],
+            }
+            .generate(),
+        );
+        let bounds = SceneModelPickBounds(vec![
+            ModelPickBounds {
+                id: "floor".into(),
+                parts: vec![ModelPartPickBounds {
+                    mesh: floor,
+                    local_min: Vector3::new(-10.0, -0.5, -2.0),
+                    local_max: Vector3::new(10.0, 0.5, 2.0),
+                    transforms: vec![MathTransform::new(
+                        Vector3::new(0.0, 0.0, -3.0),
+                        cgmath::Quaternion::new(1.0, 0.0, 0.0, 0.0),
+                        Vector3::new(1.0, 1.0, 1.0),
+                    )],
+                }],
+            },
+            ModelPickBounds {
+                id: "wall".into(),
+                parts: vec![ModelPartPickBounds {
+                    mesh: wall,
+                    local_min: Vector3::new(-2.0, -1.0, -0.5),
+                    local_max: Vector3::new(2.0, 1.0, 0.5),
+                    transforms: vec![MathTransform::new(
+                        Vector3::new(0.0, 0.0, 2.0),
+                        cgmath::Quaternion::new(1.0, 0.0, 0.0, 0.0),
+                        Vector3::new(1.0, 1.0, 1.0),
+                    )],
+                }],
+            },
+        ]);
+        let origin = Point3::new(0.0, 0.2, 10.0);
+        let direction = Vector3::new(0.0, 0.0, -1.0);
+        assert_eq!(
+            raycast_targets(&bounds, origin, direction).as_deref(),
+            Some("wall")
+        );
+        // Beside the wall the same ray reaches the floor behind it.
+        let side_origin = Point3::new(5.0, 0.2, 10.0);
+        let side_dir = Vector3::new(0.0, 0.0, -1.0);
+        assert_eq!(
+            raycast_targets(&bounds, side_origin, side_dir).as_deref(),
+            Some("floor")
+        );
     }
 }

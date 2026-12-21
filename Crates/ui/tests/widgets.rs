@@ -2330,6 +2330,8 @@ fn dropdown_extras_draw_thumbnails_and_widen_the_popup_hit_area() {
                     Some("embed:inherited".into()),
                     Some("asset:Textures/albedo.png".into()),
                 ],
+                header_labels: Vec::new(),
+                show_header_image: true,
             },
         )
         .unwrap();
@@ -2401,6 +2403,103 @@ fn dropdown_extras_draw_thumbnails_and_widen_the_popup_hit_area() {
         command,
         UiDrawCommand::Image { texture, .. } if texture == "asset:Textures/albedo.png"
     )));
+}
+
+#[test]
+fn open_dropdown_escapes_a_narrow_scroll_viewport_horizontally() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("scroll_popup_root")
+        .layout(UiLayout::column().size(500.0, 300.0).padding(20.0).gap(8.0))
+        .child(
+            UiDocumentNode::new("narrow_scroll")
+                .layout(UiLayout::column().size(180.0, 200.0))
+                .scroll()
+                .child(
+                    UiDocumentNode::new("wide_dropdown")
+                        .layout(UiLayout::default().size(160.0, 32.0))
+                        .widget(UiWidgetSpec::Dropdown {
+                            options: vec![
+                                "First".into(),
+                                "Textures/very_long_texture_name.png".into(),
+                            ],
+                            selected: 0,
+                            open: false,
+                        })
+                        .focusable(),
+                ),
+        );
+    root.view = Some(UiView::new(500.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let dropdown = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"wide_dropdown".into())
+        .unwrap();
+    world
+        .attach_component(
+            &dropdown,
+            ignit_ui::UiDropdownExtras {
+                popup_width: Some(380.0),
+                images: vec![None, None],
+                header_labels: vec![None, None],
+                show_header_image: false,
+            },
+        )
+        .unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let closed = rect(&world, dropdown);
+    let open_click = UiPoint::new(closed.rect.x + 5.0, closed.rect.y + 5.0);
+    world.insert_resource(UiInputState {
+        pointer: open_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    update(&mut world, &mut text);
+    let open = rect(&world, dropdown);
+    let clip = open.clip.expect("open dropdown clip");
+    assert!(
+        clip.x + clip.width >= 400.0,
+        "popup clip should reach across the root view, got {clip:?}"
+    );
+
+    let row_click = UiPoint::new(
+        closed.rect.x + 300.0,
+        closed.rect.y + closed.rect.height + 16.0 + 32.0,
+    );
+    world.insert_resource(UiInputState {
+        pointer: row_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.pointer = row_click;
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(dropdown.index)
+        .cloned()
+        .unwrap();
+    let UiWidgetSpec::Dropdown { selected, .. } = &widget.spec else {
+        panic!("expected dropdown");
+    };
+    assert_eq!(*selected, 1);
 }
 
 #[test]

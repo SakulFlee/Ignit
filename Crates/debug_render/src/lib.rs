@@ -17,8 +17,6 @@
 //! assert!(BoundsMode::Both.spheres() && BoundsMode::Both.boxes());
 //! ```
 
-use std::collections::HashSet;
-
 use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix, Vector3, Vector4};
 use ignit_app::{LayerRenderer, Module, RenderLayer, RenderOverlayContext};
 use ignit_ecs::{ComponentAccess, Entity, System, World};
@@ -549,18 +547,8 @@ impl DebugRenderer {
 
         render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, self.bind_group.as_ref().unwrap(), &[]);
-        let filter_resource = ecs.get_resource::<DebugWireframeEntities>();
-        let filter = filter_resource
-            .as_ref()
-            .and_then(|filter| filter.0.as_ref());
 
-        for entity in ecs.entities() {
-            if filter.is_some_and(|entities| !entities.contains(&entity)) {
-                continue;
-            }
-            let Some(realization) = realizations.get_component(entity.index) else {
-                continue;
-            };
+        for realization in realizations.components.iter() {
             let model = &realization.0;
             let mesh = model.mesh();
             if mesh.index_count() == 0 || model.instance_count() == 0 {
@@ -677,14 +665,6 @@ impl Default for DebugRenderSettings {
         }
     }
 }
-
-/// Optional per-entity wireframe filter for debug rendering.
-///
-/// `None` draws every realized model when wireframe is enabled. `Some(set)`
-/// restricts wireframe output to the listed entities, which lets editors show
-/// a wireframe for a single selected model without enabling it globally.
-#[derive(Clone, Debug, Default)]
-pub struct DebugWireframeEntities(pub Option<HashSet<Entity>>);
 
 /// Toggle state — stores optional configured key, edge-detection state, and settings.
 pub struct DebugToggleState {
@@ -1034,7 +1014,6 @@ impl Module for DebugModule {
             was_pressed: false,
             settings: DebugRenderSettings::default(),
         });
-        ecs.insert_resource(DebugWireframeEntities::default());
 
         vec![Box::new(DebugToggleSystem::new())]
     }

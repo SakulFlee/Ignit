@@ -170,14 +170,6 @@ without changing the shared scene material table. The panel can:
 - edit scene placement separately with `Place at View Target`, which moves the
   scene transform to the orbit pivot or free-flight target, and `Reset Scene
   Transform`, which resets only the scene placement transform;
-- toggle wireframe rendering for the selected model or procedural entity only.
-  Enabling it turns on the debug render master switch and installs a
-  `DebugWireframeEntities` filter containing that selection's preview
-  entities, so other scene geometry is untouched. The filter follows selection
-  changes and restores the previous master/wireframe state and clears the
-  filter when disabling, hiding the editor, or losing a previewable selection;
-  the Quick Settings and Rendering panel wireframe toggle keeps its normal
-  global behaviour;
 - isolate the selected model and focus the viewport camera on it; `Isolate View`
   hides every other preview object and frames the selected object;
 - import a glTF/GLB model from the asset list discovered under `Models/`
@@ -189,31 +181,31 @@ without changing the shared scene material table. The panel can:
   assets keep their skins, skeleton, animation clips, and playing animation
   player in the editor preview;
 - select a material slot (imported glTF part/slot or the procedural entity's
-  material) and inspect its effective PBR channels. Each channel can switch
-  between Value and Texture; colour/scalar values are editable directly, and
-  texture mode shows a larger 72 px thumbnail plus the inherited imported
-  texture or an asset texture discovered under `Textures/` or referenced by
-  the selected model's material slots. Dropdown rows and the closed selector
-  header show thumbnail previews too; inherited embedded glTF textures are
-  downscaled during inspection and uploaded from `UiEmbeddedTextures`, while
-  file textures use `asset:` keys. `ui_render` loads and unregisters both kinds
-  as UI nodes request them. The channel editor stacks each channel's mode and
-  input controls vertically so it fits narrow docked Scene columns as well as
-  a floating panel, and default dropdown popups widen (with hit-testing to
-  match) to show full asset names. `Reset Material` clears the sparse override
-  and restores the inherited material.
+  material) and inspect its effective PBR channels. Each channel uses a compact
+  two-line card: line one is the channel name, Value/Texture mode dropdown, and
+  value field or texture-selection dropdown; line two shows the 72 px texture
+  preview only in Texture mode when a texture exists, and collapses otherwise.
+  Dropdown rows show per-option thumbnails and full asset names; the closed
+  selector header keeps a short basename so narrow dock columns do not clip it,
+  and the open popup escapes the scroll viewport horizontally (with matching
+  hit-testing) while remaining vertically bounded. Inherited embedded glTF
+  textures are downscaled during inspection and uploaded from
+  `UiEmbeddedTextures`, while file textures use `asset:` keys; `ui_render`
+  loads and unregisters both kinds as UI nodes request them. `Reset Material`
+  clears the sparse override and restores the inherited material.
 
 ## Scene transforms and camera
 
 Selecting an entity or model draws a GPU line/ring transform gizmo with X/Y/Z
 axis handles, plane/center handles, and a selection marker. The gizmo uses
-screen-constant sizing, highlights hovered and actively dragged handles, and
-redraws per tool: Move uses arrow/plane/center handles, Rotate uses three
-orthogonal rings plus a view-facing outer ring, and Scale uses axis markers with
-plane/center handles. Axis arrows, ring radii, and plane square handles are
-sized generously for easier targeting. The active tool is chosen with the
-centered viewport toolbar (compact `↔`, `↻`, `↗` buttons), `Scene` menu, or
-`1`/`2`/`3`; the selected toolbar button is highlighted.
+compact screen-constant sizing and draws each segment as a 3.2 px ribbon built
+from parallel line samples, so it stays readable without growing larger as the
+camera moves; hovered and actively dragged handles are highlighted. It redraws
+per tool: Move uses arrow/plane/center handles, Rotate uses three orthogonal
+rings plus a view-facing outer ring, and Scale uses axis markers with
+plane/center handles. The active tool is chosen with the centered viewport
+toolbar (compact `↔`, `↻`, `↗` buttons), `Scene` menu, or `1`/`2`/`3`; the
+selected toolbar button is highlighted.
 
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
@@ -239,10 +231,11 @@ is one undo entry.
 
 Single-clicking picks in the viewport and selects the matching outliner row;
 double-clicking an object in the viewport or a Scene panel row selects and
-frames it, matching the `F` focus shortcut. Model picking tests each imported
-part's transformed mesh bounds and falls back to the projected whole-object
-screen bounds, so a click anywhere across the visible object selects it instead
-of only its center.
+frames it, matching the `F` focus shortcut. Picking casts the pointer ray
+through the rendered procedural and imported meshes, using bounding-box
+rejection followed by exact triangle intersection and choosing the nearest
+surface hit. This keeps occluded walls behind floors and avoids broad
+screen-space bounding boxes stealing clicks from nearby objects.
 
 `P` (or `Scene → Isolate Selection`) toggles isolation for the selected scene
 node, hiding other preview geometry while the viewport camera frames it.
@@ -282,13 +275,15 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - The floating viewport body is rectangular; the scene image is not masked to
   the window's rounded corners. 2D and owned-submission overlays stay on the
   surface rather than inside the offscreen scene texture.
-- Picking selects entities with a rotated/scaled ray-AABB test against their
-  shape extents plus a projected screen-bounds fallback, and models against
-  their transformed mesh bounds plus projected part bounds; it does not test
-  rendered triangles.
+- Picking raycasts actual mesh triangles for the nearest visible surface, but
+  does not perform GPU occlusion queries or face backface/double-sided shader
+  rules.
 - UV tools are not implemented yet: materials use the mesh's authored glTF UVs
   or Procedural Geometry's generated UVs. There is no UV unwrap/seam editor or
   per-channel UV tiling/offset control yet.
+- Per-selection editor wireframe was removed from Model Preview; wireframe
+  rendering remains available as the global debug-render setting in Quick
+  Settings and the Rendering panel.
 - The transform gizmo axes are world-aligned; local-space gizmo orientation
   and baked/skinned imported meshes are not specially handled by dragging.
 - Material overrides edit standard PBR channel layouts. Imported embedded

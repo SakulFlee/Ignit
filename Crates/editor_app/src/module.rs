@@ -5,7 +5,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
-use ignit_debug_render::{DebugToggleState, DebugWireframeEntities};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents};
 use ignit_editor::{
@@ -61,7 +60,6 @@ const MODEL_PREVIEW_MATERIALS: &str = "editor_app_preview_materials";
 const MODEL_PREVIEW_MATERIAL_EDITOR: &str = "editor_app_preview_material_editor";
 const MODEL_PREVIEW_IMPORT_STATUS: &str = "editor_app_preview_import_status";
 const PREVIEW_TARGET_PREFIX: &str = "editor_app_preview_target_";
-const PREVIEW_WIREFRAME: &str = "editor_app_preview_wireframe";
 const PREVIEW_CHANNEL_PREFIX: &str = "editor_app_preview_channel_";
 const PREVIEW_ADJUST_PREFIX: &str = "editor_app_preview_adjust_";
 const PREVIEW_IMPORT_DROPDOWN: &str = "editor_app_preview_import_path";
@@ -165,7 +163,6 @@ pub struct EditorAppState {
     preview_import_index: usize,
     preview_import_assets_signature: String,
     preview_target_size: [String; 3],
-    preview_wireframe_restore: Option<(bool, bool)>,
     last_viewport_click: Option<(String, Instant)>,
     last_outliner_click: Option<(String, Instant)>,
 }
@@ -207,7 +204,6 @@ impl Default for EditorAppState {
             preview_import_index: 0,
             preview_import_assets_signature: String::new(),
             preview_target_size: ["2.0".to_string(), "2.0".to_string(), "2.0".to_string()],
-            preview_wireframe_restore: None,
             last_viewport_click: None,
             last_outliner_click: None,
         }
@@ -1238,7 +1234,7 @@ fn is_mobile() -> bool {
 fn channel_label(id: &str, text: &str) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .text(text)
-        .layout(UiLayout::default().width(88.0).shrink(0.0))
+        .layout(UiLayout::default().width(76.0).shrink(0.0))
         .style(UiStyle::default().padding_text(UiTextStyle {
             size: 12.0,
             wrap: ignit_ui::UiTextWrap::NoWrap,
@@ -1252,7 +1248,7 @@ fn channel_value_text(key: &str, value: &str) -> UiDocumentNode {
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
         value,
         false,
-        236.0,
+        178.0,
     )
 }
 
@@ -1260,7 +1256,7 @@ fn channel_value_number(key: &str, value: &str, step: f32, min: f32, max: f32) -
     chrome::number_field(
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
         value,
-        236.0,
+        178.0,
         step,
         Some(min),
         Some(max),
@@ -1268,11 +1264,24 @@ fn channel_value_number(key: &str, value: &str, step: f32, min: f32, max: f32) -
 }
 
 fn channel_texture_dropdown(key: &str) -> UiDocumentNode {
-    chrome::dropdown(
+    let mut node = chrome::dropdown(
         format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture"),
         vec!["(Inherited)".to_string()],
         0,
-        236.0,
+        178.0,
+    );
+    if let Some(text) = node.style.text.as_mut() {
+        text.size = 12.0;
+    }
+    node
+}
+
+fn channel_mode_dropdown(key: &str, options: Vec<String>) -> UiDocumentNode {
+    chrome::dropdown(
+        format!("{PREVIEW_CHANNEL_PREFIX}{key}_mode"),
+        options,
+        0,
+        92.0,
     )
 }
 
@@ -1294,8 +1303,9 @@ fn channel_row(
     label: &str,
     mode_options: Vec<String>,
     input: UiDocumentNode,
+    with_preview: bool,
 ) -> UiDocumentNode {
-    let header = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_header"))
+    let line = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_header"))
         .layout(
             UiLayout::row()
                 .width_full()
@@ -1308,53 +1318,55 @@ fn channel_row(
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_label"),
             label,
         ))
-        .child(chrome::dropdown(
-            format!("{PREVIEW_CHANNEL_PREFIX}{key}_mode"),
-            mode_options,
-            0,
-            112.0,
-        ));
-    UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_row"))
-        .layout(UiLayout::column().width_full().gap(3.0).shrink(0.0))
-        .child(header)
-        .child(input)
+        .child(channel_mode_dropdown(key, mode_options))
+        .child(input);
+    let mut row = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_row"))
+        .layout(
+            UiLayout::column()
+                .width_full()
+                .gap(3.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .child(line);
+    if with_preview {
+        row = row.child(channel_texture_preview(key));
+    }
+    row
 }
 
 fn channel_binary_input(key: &str, value_node: UiDocumentNode) -> UiDocumentNode {
     UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_input"))
         .layout(
             UiLayout::row()
-                .width_full()
-                .gap(4.0)
+                .grow()
+                .height(28.0)
                 .align_items(ignit_ui::UiAlign::Center)
-                .shrink(0.0),
+                .shrink(1.0),
         )
         .child(value_node)
         .child(channel_texture_dropdown(key))
-        .child(channel_texture_preview(key))
 }
 
 fn channel_texture_input(key: &str, flat_label: Option<UiDocumentNode>) -> UiDocumentNode {
     let mut input = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}{key}_input")).layout(
         UiLayout::row()
-            .width_full()
-            .gap(4.0)
+            .grow()
+            .height(28.0)
             .align_items(ignit_ui::UiAlign::Center)
-            .shrink(0.0),
+            .shrink(1.0),
     );
     if let Some(label) = flat_label {
         input = input.child(label);
     }
-    input
-        .child(channel_texture_dropdown(key))
-        .child(channel_texture_preview(key))
+    input.child(channel_texture_dropdown(key))
 }
 
 fn build_material_editor() -> UiDocumentNode {
     let mode_value_texture = || vec!["Value".to_string(), "Texture".to_string()];
     let normal_flat = UiDocumentNode::new(format!("{PREVIEW_CHANNEL_PREFIX}normal_flat"))
         .text("Geometry normal")
-        .layout(UiLayout::default().width(236.0).shrink(0.0))
+        .layout(UiLayout::default().width(178.0).shrink(0.0))
         .style(UiStyle::default().padding_text(UiTextStyle {
             size: 12.0,
             color: UiColor::token("text_muted"),
@@ -1362,7 +1374,7 @@ fn build_material_editor() -> UiDocumentNode {
         }));
 
     UiDocumentNode::new(MODEL_PREVIEW_MATERIAL_EDITOR)
-        .layout(UiLayout::column().width_full().gap(3.0).shrink(0.0))
+        .layout(UiLayout::column().width_full().gap(6.0).shrink(0.0))
         .style(UiStyle::default().visible(false))
         .child(
             UiDocumentNode::new("editor_app_preview_material_title")
@@ -1379,6 +1391,7 @@ fn build_material_editor() -> UiDocumentNode {
             "Base colour",
             mode_value_texture(),
             channel_binary_input("base_color", channel_value_text("base_color", "#FFFFFFFF")),
+            true,
         ))
         .child(channel_row(
             "metallic",
@@ -1388,6 +1401,7 @@ fn build_material_editor() -> UiDocumentNode {
                 "metallic",
                 channel_value_number("metallic", "0", 0.05, 0.0, 1.0),
             ),
+            true,
         ))
         .child(channel_row(
             "roughness",
@@ -1397,12 +1411,14 @@ fn build_material_editor() -> UiDocumentNode {
                 "roughness",
                 channel_value_number("roughness", "0.5", 0.05, 0.0, 1.0),
             ),
+            true,
         ))
         .child(channel_row(
             "normal",
             "Normal",
             mode_value_texture(),
             channel_texture_input("normal", Some(normal_flat)),
+            true,
         ))
         .child(channel_row(
             "occlusion",
@@ -1412,12 +1428,14 @@ fn build_material_editor() -> UiDocumentNode {
                 "occlusion",
                 channel_value_number("occlusion", "1", 0.05, 0.0, 1.0),
             ),
+            true,
         ))
         .child(channel_row(
             "emissive",
             "Emissive",
             mode_value_texture(),
             channel_binary_input("emissive", channel_value_text("emissive", "#000000FF")),
+            true,
         ))
         .child(channel_row(
             "alpha",
@@ -1430,23 +1448,35 @@ fn build_material_editor() -> UiDocumentNode {
             chrome::number_field(
                 format!("{PREVIEW_CHANNEL_PREFIX}alpha_factor"),
                 "1",
-                236.0,
+                178.0,
                 0.05,
                 Some(0.0),
                 Some(1.0),
             ),
+            false,
         ))
         .child(
             UiDocumentNode::new("editor_app_preview_channel_alpha_cutoff_row")
-                .layout(UiLayout::column().width_full().gap(3.0).shrink(0.0))
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(28.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
                 .child(channel_label(
                     &format!("{PREVIEW_CHANNEL_PREFIX}alpha_cutoff_label"),
                     "Cutoff",
                 ))
+                .child(
+                    UiDocumentNode::new("editor_app_preview_channel_alpha_cutoff_spacer")
+                        .layout(UiLayout::default().width(92.0).shrink(0.0)),
+                )
                 .child(chrome::number_field(
                     format!("{PREVIEW_CHANNEL_PREFIX}alpha_cutoff"),
                     "0.5",
-                    236.0,
+                    178.0,
                     0.05,
                     Some(0.0),
                     Some(1.0),
@@ -1647,12 +1677,6 @@ fn build_model_preview_content() -> UiDocumentNode {
                         .gap(10.0)
                         .align_items(ignit_ui::UiAlign::Center)
                         .shrink(0.0),
-                )
-                .child(chrome::checkbox(PREVIEW_WIREFRAME, false, 24.0))
-                .child(
-                    UiDocumentNode::new("editor_app_preview_wireframe_label")
-                        .text("Wireframe")
-                        .layout(UiLayout::default().grow().shrink(0.0)),
                 )
                 .child(chrome::button("editor_app_preview_isolate", "Isolate View"))
                 .child(chrome::button("editor_app_preview_reload", "Reload")),
@@ -1887,7 +1911,6 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
     let mut preview_channel_events = Vec::new();
     let mut preview_adjust_events = Vec::new();
     let mut preview_commit = false;
-    let mut preview_wireframe = None;
     let mut actions = Vec::new();
     for event in events {
         match event {
@@ -1919,8 +1942,6 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
                 } else if let Some(field) = id.as_str().strip_prefix(PREVIEW_ADJUST_PREFIX) {
                     preview_adjust_events.push((field.to_string(), value.clone()));
                     preview_commit |= submit;
-                } else if id.as_str() == PREVIEW_WIREFRAME {
-                    preview_wireframe = value.parse::<bool>().ok();
                 } else if id.as_str() == PREVIEW_IMPORT_DROPDOWN {
                     if let Ok(index) = value.trim().parse::<usize>() {
                         state.preview_import_index = index;
@@ -2015,15 +2036,6 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
     }
     if preview_commit && let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
         shell.commit_pending("Edit preview adjustment");
-    }
-    if let Some(on) = preview_wireframe
-        && set_debug_wireframe(world, state, on)
-    {
-        state.status = if on {
-            "Model wireframe overlay on".to_string()
-        } else {
-            "Model wireframe overlay off".to_string()
-        };
     }
     for id in toolbar {
         handle_toolbar(world, state, &id);
@@ -3107,6 +3119,8 @@ fn set_dropdown_extras(
     id: &str,
     popup_width: Option<f32>,
     images: Vec<Option<String>>,
+    header_labels: Vec<Option<String>>,
+    show_header_image: bool,
 ) {
     let Some(entity) = ui_entity(world, id) else {
         return;
@@ -3114,6 +3128,8 @@ fn set_dropdown_extras(
     let extras = UiDropdownExtras {
         popup_width,
         images,
+        header_labels,
+        show_header_image,
     };
     let current = world
         .get_component_store::<UiDropdownExtras>()
@@ -3135,6 +3151,39 @@ fn inherited_texture_label(texture: Option<&PbrTextureInfo>) -> String {
         }
         None => "(Inherited: none)".to_string(),
     }
+}
+
+fn texture_file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn inherited_header_label(texture: Option<&PbrTextureInfo>) -> String {
+    match texture {
+        Some(PbrTextureInfo::File { path, .. }) => texture_file_name(path),
+        Some(PbrTextureInfo::Embedded { .. }) => "(Inherited embedded)".to_string(),
+        None => "(Inherited: none)".to_string(),
+    }
+}
+
+fn dropdown_popup_width(options: &[String], images: &[Option<String>], header_width: f32) -> f32 {
+    let widest = options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let thumb = if images.get(index).and_then(Option::as_ref).is_some() {
+                5
+            } else {
+                0
+            };
+            option.chars().count() as f32 + thumb as f32
+        })
+        .fold(0.0_f32, f32::max);
+    (24.0 + widest * 7.1).clamp(header_width, 460.0)
 }
 
 fn model_texture_files(snapshot: &PbrMaterialSnapshot) -> Vec<String> {
@@ -3171,13 +3220,20 @@ fn merged_texture_assets(state: &EditorAppState, model_textures: &[String]) -> V
     options
 }
 
+struct TextureOptions {
+    labels: Vec<String>,
+    selected: usize,
+    images: Vec<Option<String>>,
+    header_labels: Vec<Option<String>>,
+}
+
 fn texture_options(
     state: &EditorAppState,
     current: Option<&str>,
     inherited: Option<&PbrTextureInfo>,
     model_textures: &[String],
     embedded_key: Option<&str>,
-) -> (Vec<String>, usize, Vec<Option<String>>) {
+) -> TextureOptions {
     let inherited_image = match inherited {
         Some(PbrTextureInfo::File { path, .. }) => Some(format!("asset:{path}")),
         Some(PbrTextureInfo::Embedded { .. }) => embedded_key.map(str::to_string),
@@ -3185,20 +3241,28 @@ fn texture_options(
     };
     let mut options = vec![inherited_texture_label(inherited)];
     let mut images = vec![inherited_image];
+    let mut header_labels = vec![Some(inherited_header_label(inherited))];
     for path in merged_texture_assets(state, model_textures) {
         options.push(path.clone());
         images.push(Some(format!("asset:{path}")));
+        header_labels.push(Some(texture_file_name(&path)));
     }
     if let Some(path) = current
         && !options.iter().any(|option| option == path)
     {
         options.push(path.to_string());
         images.push(Some(format!("asset:{path}")));
+        header_labels.push(Some(texture_file_name(path)));
     }
     let selected = current
         .and_then(|path| options.iter().position(|option| option == path))
         .unwrap_or(0);
-    (options, selected, images)
+    TextureOptions {
+        labels: options,
+        selected,
+        images,
+        header_labels,
+    }
 }
 
 fn texture_from_index(
@@ -3287,11 +3351,15 @@ fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
             options.clone(),
             state.preview_import_index,
         );
+        let images = vec![None; options.len()];
+        let popup_width = dropdown_popup_width(&options, &images, 300.0);
         set_dropdown_extras(
             world,
             PREVIEW_IMPORT_DROPDOWN,
-            Some(300.0),
+            Some(popup_width),
+            images,
             vec![None; options.len()],
+            false,
         );
         let status = if state.preview_import_assets.is_empty() {
             "No glTF models found under Models/".to_string()
@@ -3347,35 +3415,6 @@ fn sync_model_preview(world: &mut World, state: &mut EditorAppState) {
         }
         sync_preview_embedded_textures(world, state.preview_data.as_ref());
     }
-
-    let has_preview_target = model.is_some() || proc_entity.is_some();
-    if state.preview_wireframe_restore.is_some() {
-        let wireframe_enabled = world
-            .get_resource::<DebugToggleState>()
-            .is_some_and(|toggle| toggle.settings.wireframe);
-        if !wireframe_enabled {
-            state.preview_wireframe_restore = None;
-            if let Some(mut filter) = world.get_resource_mut::<DebugWireframeEntities>() {
-                filter.0 = None;
-            }
-        } else if !has_preview_target {
-            set_debug_wireframe(world, state, false);
-        } else {
-            let entities: HashSet<Entity> = state
-                .scene_view
-                .selected_model_preview_entities(world)
-                .into_iter()
-                .collect();
-            if let Some(mut filter) = world.get_resource_mut::<DebugWireframeEntities>() {
-                filter.0 = Some(entities);
-            }
-        }
-    }
-    set_checkbox(
-        world,
-        PREVIEW_WIREFRAME,
-        state.preview_wireframe_restore.is_some(),
-    );
 
     let Some(model) = model else {
         set_model_only_preview_controls_visible(world, false);
@@ -3717,16 +3756,24 @@ fn update_preview_channel_controls(
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
             value_visible,
         );
-        let (options, selected, images) = texture_options(
+        let picker = texture_options(
             state,
             channel.texture.as_deref(),
             inherited,
             &model_textures,
             Some(&embedded_key),
         );
+        let popup_width = dropdown_popup_width(&picker.labels, &picker.images, 178.0);
         let texture_id = format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture");
-        set_dropdown_state(world, &texture_id, options, selected);
-        set_dropdown_extras(world, &texture_id, Some(300.0), images);
+        set_dropdown_state(world, &texture_id, picker.labels, picker.selected);
+        set_dropdown_extras(
+            world,
+            &texture_id,
+            Some(popup_width),
+            picker.images,
+            picker.header_labels,
+            false,
+        );
         set_node_visible(world, &texture_id, !value_visible);
         update_channel_texture_preview(
             world,
@@ -3791,16 +3838,24 @@ fn update_preview_channel_controls(
             &format!("{PREVIEW_CHANNEL_PREFIX}{key}_value"),
             value_visible,
         );
-        let (options, selected, images) = texture_options(
+        let picker = texture_options(
             state,
             channel.texture.as_deref(),
             inherited,
             &model_textures,
             Some(&embedded_key),
         );
+        let popup_width = dropdown_popup_width(&picker.labels, &picker.images, 178.0);
         let texture_id = format!("{PREVIEW_CHANNEL_PREFIX}{key}_texture");
-        set_dropdown_state(world, &texture_id, options, selected);
-        set_dropdown_extras(world, &texture_id, Some(300.0), images);
+        set_dropdown_state(world, &texture_id, picker.labels, picker.selected);
+        set_dropdown_extras(
+            world,
+            &texture_id,
+            Some(popup_width),
+            picker.images,
+            picker.header_labels,
+            false,
+        );
         set_node_visible(world, &texture_id, !value_visible);
         update_channel_texture_preview(
             world,
@@ -3821,16 +3876,24 @@ fn update_preview_channel_controls(
         vec!["Value".to_string(), "Texture".to_string()],
         if normal_texture { 1 } else { 0 },
     );
-    let (options, selected, images) = texture_options(
+    let picker = texture_options(
         state,
         normal.texture.as_deref(),
         snapshot.normal_texture.as_ref(),
         &model_textures,
         Some(&embedded_key),
     );
+    let popup_width = dropdown_popup_width(&picker.labels, &picker.images, 178.0);
     let normal_texture_id = format!("{PREVIEW_CHANNEL_PREFIX}normal_texture");
-    set_dropdown_state(world, &normal_texture_id, options, selected);
-    set_dropdown_extras(world, &normal_texture_id, Some(300.0), images);
+    set_dropdown_state(world, &normal_texture_id, picker.labels, picker.selected);
+    set_dropdown_extras(
+        world,
+        &normal_texture_id,
+        Some(popup_width),
+        picker.images,
+        picker.header_labels,
+        false,
+    );
     set_node_visible(
         world,
         &format!("{PREVIEW_CHANNEL_PREFIX}normal_flat"),
@@ -4169,47 +4232,6 @@ fn apply_preview_adjust_event(
     }
 }
 
-fn set_debug_wireframe(world: &mut World, state: &mut EditorAppState, on: bool) -> bool {
-    let Some(mut toggle) = world.get_resource_mut::<DebugToggleState>() else {
-        state.status = "Debug renderer unavailable".to_string();
-        return false;
-    };
-    if on {
-        if state.preview_wireframe_restore.is_none() {
-            state.preview_wireframe_restore =
-                Some((toggle.settings.enabled, toggle.settings.wireframe));
-        }
-        toggle.settings.enabled = true;
-        toggle.settings.wireframe = true;
-    } else if let Some((enabled, wireframe)) = state.preview_wireframe_restore.take() {
-        toggle.settings.enabled = enabled;
-        toggle.settings.wireframe = wireframe;
-    } else {
-        toggle.settings.wireframe = false;
-    }
-    drop(toggle);
-    let filter = if on {
-        Some(
-            state
-                .scene_view
-                .selected_model_preview_entities(world)
-                .into_iter()
-                .collect::<HashSet<Entity>>(),
-        )
-    } else {
-        None
-    };
-    if let Some(mut entities) = world.get_resource_mut::<DebugWireframeEntities>() {
-        entities.0 = filter;
-    } else {
-        world.insert_resource(DebugWireframeEntities(filter));
-    }
-    if let Some(mut debug) = world.get_resource_mut::<ignit_debug_ui::state::DebugUiState>() {
-        debug.dirty = true;
-    }
-    true
-}
-
 fn set_scene_tool(state: &mut EditorAppState, tool: SceneTransformTool) {
     state.scene_view.tool = tool;
     state.status = format!("{} tool", tool.label());
@@ -4445,26 +4467,6 @@ fn set_text_field_value(world: &mut World, id: &str, value: &str) {
             entity,
             UiDirty::TEXT | UiDirty::LAYOUT | UiDirty::PAINT,
         );
-    }
-}
-
-fn set_checkbox(world: &mut World, id: &str, checked: bool) {
-    let Some(entity) = ui_entity(world, id) else {
-        return;
-    };
-    let mut changed = false;
-    if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>() {
-        let store = store.get_mut_store();
-        if let Some(widget) = store.get_component_mut(entity.index)
-            && let ignit_ui::UiWidgetSpec::Checkbox { checked: current } = &mut widget.spec
-            && *current != checked
-        {
-            *current = checked;
-            changed = true;
-        }
-    }
-    if changed {
-        mark_ui_dirty(world, entity, UiDirty::PAINT);
     }
 }
 
@@ -4904,9 +4906,6 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
             install_docked_debug_state(world, true);
         }
     } else {
-        if state.preview_wireframe_restore.is_some() {
-            set_debug_wireframe(world, state, false);
-        }
         state.scene_view.exit_free_flight(world);
         if let Some(camera) = state.saved_camera {
             world.insert_resource(ActiveCamera(camera));
@@ -5099,7 +5098,6 @@ mod tests {
             MODEL_PREVIEW_SUMMARY,
             MODEL_PREVIEW_MATERIALS,
             PREVIEW_IMPORT_DROPDOWN,
-            PREVIEW_WIREFRAME,
         ] {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
         }
@@ -5588,6 +5586,75 @@ mod tests {
     }
 
     #[test]
+    fn material_channel_rows_fit_a_narrow_dock_column_and_hide_empty_texture_line() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut editor = build_material_editor();
+        editor.style.visible = Some(true);
+        let mut root = UiDocumentNode::new("narrow_root")
+            .layout(UiLayout::column().size(354.0, 1400.0))
+            .child(editor);
+        root.view = Some(ignit_ui::UiView::new(354.0, 1400.0));
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        for (id, visible) in [
+            ("editor_app_preview_channel_base_color_value", true),
+            ("editor_app_preview_channel_base_color_texture", false),
+            ("editor_app_preview_channel_base_color_preview", false),
+        ] {
+            set_node_visible(&mut world, id, visible);
+        }
+        ignit_ui::update(&mut world, &mut text);
+        let computed = |world: &World, id: &str| {
+            let entity = ui_entity(world, id).unwrap_or_else(|| panic!("missing {id}"));
+            *world
+                .get_component_store::<ignit_ui::UiComputed>()
+                .unwrap()
+                .get_component(entity.index)
+                .unwrap()
+        };
+        let value_row = computed(&world, "editor_app_preview_channel_base_color_row").rect;
+        let value_field = computed(&world, "editor_app_preview_channel_base_color_value").rect;
+        let label = computed(&world, "editor_app_preview_channel_base_color_label").rect;
+        let mode = computed(&world, "editor_app_preview_channel_base_color_mode").rect;
+        assert!(
+            value_row.height < 40.0,
+            "value mode is one line: {value_row:?}"
+        );
+        for rect in [label, mode, value_field] {
+            assert!(
+                rect.x >= -0.5 && rect.x + rect.width <= 354.5,
+                "control overflows narrow column: {rect:?}"
+            );
+        }
+
+        for (id, visible) in [
+            ("editor_app_preview_channel_base_color_value", false),
+            ("editor_app_preview_channel_base_color_texture", true),
+            ("editor_app_preview_channel_base_color_preview", true),
+        ] {
+            set_node_visible(&mut world, id, visible);
+        }
+        ignit_ui::update(&mut world, &mut text);
+        let texture_row = computed(&world, "editor_app_preview_channel_base_color_row").rect;
+        let texture_picker = computed(&world, "editor_app_preview_channel_base_color_texture").rect;
+        let preview = computed(&world, "editor_app_preview_channel_base_color_preview").rect;
+        assert!(
+            texture_row.height >= 95.0,
+            "texture mode adds the second line: {texture_row:?}"
+        );
+        assert!((preview.width - 72.0).abs() < 0.5 && (preview.height - 72.0).abs() < 0.5);
+        for rect in [texture_picker, preview] {
+            assert!(
+                rect.x >= -0.5 && rect.x + rect.width <= 354.5,
+                "texture control overflows narrow column: {rect:?}"
+            );
+        }
+    }
+
+    #[test]
     fn preview_edits_procgeo_entity_material_override() {
         let mut world = World::new();
         let mut shell = EditorShell::new();
@@ -5643,104 +5710,6 @@ mod tests {
                 .unwrap()
                 .material_override
                 .is_none()
-        );
-    }
-
-    #[test]
-    fn preview_wireframe_filter_follows_selection_between_scene_entities() {
-        let mut world = World::new();
-        ignit_ui::init(&mut world);
-        let mut shell = EditorShell::new();
-        let document = starter_scene();
-        let scene = document.scene().clone();
-        shell.open_document(Box::new(document), None);
-        shell.select_one("cube");
-        world.insert_resource(shell);
-        world.insert_resource(UiViewportRect {
-            x: 0.0,
-            y: 0.0,
-            width: 800.0,
-            height: 600.0,
-            valid: true,
-        });
-        world.insert_resource(DebugToggleState {
-            key: None,
-            modifiers: Default::default(),
-            was_pressed: false,
-            settings: ignit_debug_render::DebugRenderSettings {
-                enabled: false,
-                wireframe: false,
-                ..Default::default()
-            },
-        });
-        world.insert_resource(DebugWireframeEntities::default());
-        let mut state = EditorAppState::default();
-        state.scene_view.sync(&mut world, &scene, 1);
-        assert!(set_debug_wireframe(&mut world, &mut state, true));
-
-        let labels = |world: &World| -> Vec<String> {
-            let filter = world
-                .get_resource::<DebugWireframeEntities>()
-                .unwrap()
-                .0
-                .clone()
-                .expect("wireframe filter");
-            let descriptors = world.get_component_store::<ignit_ecs_bridge::ModelDescriptor>();
-            let mut labels: Vec<String> = filter
-                .iter()
-                .filter_map(|entity| {
-                    descriptors
-                        .as_ref()
-                        .and_then(|store| store.get_component(entity.index))
-                        .map(|descriptor| descriptor.label.clone())
-                })
-                .collect();
-            labels.sort();
-            labels
-        };
-        assert_eq!(labels(&world), vec!["Cube"]);
-
-        world
-            .get_resource_mut::<EditorShell>()
-            .unwrap()
-            .select_one("floor");
-        sync_model_preview(&mut world, &mut state);
-        assert_eq!(labels(&world), vec!["Floor"]);
-    }
-
-    #[test]
-    fn preview_wireframe_enables_master_and_restores_previous_debug_state() {
-        let mut world = World::new();
-        world.insert_resource(DebugToggleState {
-            key: None,
-            modifiers: Default::default(),
-            was_pressed: false,
-            settings: ignit_debug_render::DebugRenderSettings {
-                enabled: false,
-                wireframe: false,
-                ..Default::default()
-            },
-        });
-        let mut state = EditorAppState::default();
-        assert!(set_debug_wireframe(&mut world, &mut state, true));
-        let settings = world.get_resource::<DebugToggleState>().unwrap().settings;
-        assert!(settings.enabled);
-        assert!(settings.wireframe);
-        assert!(
-            world
-                .get_resource::<DebugWireframeEntities>()
-                .is_some_and(|filter| filter.0.is_some()),
-            "preview wireframe should install a per-model entity filter"
-        );
-        assert!(set_debug_wireframe(&mut world, &mut state, false));
-        let settings = world.get_resource::<DebugToggleState>().unwrap().settings;
-        assert!(!settings.enabled);
-        assert!(!settings.wireframe);
-        assert!(
-            world
-                .get_resource::<DebugWireframeEntities>()
-                .is_none_or(|filter| filter.0.is_none()),
-            "disabling preview wireframe should restore global wireframe rendering"
         );
     }
 

@@ -1343,6 +1343,11 @@ pub struct UiDropdownExtras {
     pub popup_width: Option<f32>,
     /// Optional texture key per option, aligned with the dropdown options.
     pub images: Vec<Option<String>>,
+    /// Optional short header labels per option; open-popup rows keep using
+    /// the full option labels.
+    pub header_labels: Vec<Option<String>>,
+    /// Whether the closed header draws selected-option thumbnails.
+    pub show_header_image: bool,
 }
 
 impl UiDropdownExtras {
@@ -1997,7 +2002,8 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 if let Some(option) = options.get(*selected) {
                     let line_height = text_style.line_height.unwrap_or(text_style.size * 1.25);
                     let mut text_x = rect.rect.x + 10.0;
-                    if let Some(texture) = option_image(*selected) {
+                    let show_header_image = extras.is_some_and(|extras| extras.show_header_image);
+                    if show_header_image && let Some(texture) = option_image(*selected) {
                         let size = 20.0_f32;
                         let thumb = UiRect::new(
                             rect.rect.x + 7.0,
@@ -2031,6 +2037,10 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         });
                         text_x += size + 10.0;
                     }
+                    let header_text = extras
+                        .and_then(|extras| extras.header_labels.get(*selected))
+                        .and_then(|label| label.as_deref())
+                        .unwrap_or(option);
                     draw.commands.push(UiDrawCommand::Text {
                         entity,
                         rect: UiRect::new(
@@ -2039,7 +2049,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                             (rect.rect.x + rect.rect.width - text_x - 24.0).max(0.0),
                             20.0,
                         ),
-                        text: option.clone(),
+                        text: header_text.to_string(),
                         style: text_style.clone(),
                         caret: None,
                         selection: None,
