@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
@@ -36,6 +37,11 @@ use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
 use ignit_ui_editor::chrome;
 use winit::keyboard::KeyCode;
+
+use crate::project_explorer::{
+    AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
+    TEXTURE_CHANNELS, resolve_drop,
+};
 
 const ROOT: &str = "editor_app_root";
 const TOPBAR: &str = "editor_app_topbar";
@@ -76,6 +82,7 @@ const ADD_MATERIAL_EDITOR: &str = "editor_app_add_import_material_editor";
 const ADD_MATERIAL_CLEAR: &str = "editor_app_add_import_material_clear";
 const ADD_CHANNEL_PREFIX: &str = "editor_app_add_import_channel_";
 const ADD_IMPORT_ASSET_DROPDOWN: &str = "editor_app_add_import_path";
+const ADD_IMPORT_BROWSE_BUTTON: &str = "editor_app_add_import_browse";
 const ADD_SHAPE_BUTTON: &str = "editor_app_add_import_add_shape";
 const ADD_IMPORT_BUTTON: &str = "editor_app_add_import_import";
 const ADD_IMPORT_REFRESH_BUTTON: &str = "editor_app_add_import_refresh";
@@ -85,6 +92,23 @@ const OUTLINER_OUTER_SCROLL: &str = "editor_app_outliner_scroll";
 const OUTLINER_FRAME: &str = "editor_app_outliner_body_frame";
 const SCENE_SEARCH: &str = "editor_app_scene_search";
 const SCENE_SEARCH_CLEAR: &str = "editor_app_scene_search_clear";
+const PROJECT_EXPLORER: &str = "editor_app_project_explorer";
+const PROJECT_EXPLORER_FRAME: &str = "editor_app_project_explorer_content_frame";
+const PROJECT_EXPLORER_SCROLL: &str = "editor_app_project_explorer_scroll";
+const PROJECT_EXPLORER_LIST: &str = "editor_app_project_explorer_list";
+const PROJECT_EXPLORER_BREADCRUMBS: &str = "editor_app_project_breadcrumbs";
+const PROJECT_EXPLORER_UP: &str = "editor_app_project_up";
+const PROJECT_EXPLORER_SEARCH: &str = "editor_app_project_search";
+const PROJECT_EXPLORER_SEARCH_CLEAR: &str = "editor_app_project_search_clear";
+const PROJECT_EXPLORER_REFRESH: &str = "editor_app_project_refresh";
+const PROJECT_EXPLORER_STATUS: &str = "editor_app_project_status";
+const PROJECT_EXPLORER_ROW_PREFIX: &str = "editor_app_project_row_";
+const PROJECT_EXPLORER_CRUMB_PREFIX: &str = "editor_app_project_crumb_";
+const PROJECT_EXPLORER_PICKER_BAR: &str = "editor_app_project_picker_bar";
+const PROJECT_EXPLORER_PICKER_LABEL: &str = "editor_app_project_picker_label";
+const PROJECT_EXPLORER_PICKER_CANCEL: &str = "editor_app_project_picker_cancel";
+const ASSET_DRAG_GHOST: &str = "editor_app_asset_drag_ghost";
+const PROJECT_ASSET_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const PREVIEW_TARGET_PREFIX: &str = "editor_app_preview_target_";
 const PREVIEW_CHANNEL_PREFIX: &str = "editor_app_preview_channel_";
 const PREVIEW_CHANNEL_ZOOM: &str = "editor_app_preview_channel_zoom";
@@ -199,6 +223,44 @@ pub struct EditorAppState {
     show_object_settings: bool,
     last_viewport_click: Option<(String, Instant)>,
     last_outliner_click: Option<(String, Instant)>,
+    project_assets: Arc<ProjectAssetIndex>,
+    project_folder: String,
+    project_filter: String,
+    project_selected: Option<String>,
+    project_items: Vec<ProjectExplorerItem>,
+    project_items_signature: String,
+    project_breadcrumbs_signature: String,
+    project_picker: Option<ExplorerPicker>,
+    project_drag: Option<AssetDrag>,
+    last_explorer_click: Option<(String, Instant)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExplorerPickerTarget {
+    ImportModel,
+    TextureChannel {
+        prefix: &'static str,
+        channel: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExplorerPicker {
+    target: ExplorerPickerTarget,
+    kind: AssetKind,
+}
+
+#[derive(Clone, Debug)]
+struct AssetDrag {
+    path: String,
+    kind: AssetKind,
+    start: UiPoint,
+    active: bool,
+}
+
+struct DetectedDropTarget {
+    kind: DropTargetKind,
+    channel_context: Option<(&'static str, String)>,
 }
 
 impl Default for EditorAppState {
@@ -245,6 +307,16 @@ impl Default for EditorAppState {
             show_object_settings: false,
             last_viewport_click: None,
             last_outliner_click: None,
+            project_assets: Arc::new(ProjectAssetIndex::default()),
+            project_folder: String::new(),
+            project_filter: String::new(),
+            project_selected: None,
+            project_items: Vec::new(),
+            project_items_signature: String::new(),
+            project_breadcrumbs_signature: String::new(),
+            project_picker: None,
+            project_drag: None,
+            last_explorer_click: None,
         }
     }
 }
@@ -338,6 +410,9 @@ impl Module for EditorAppModule {
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(PREVIEW_CHANNEL_ZOOM)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(PREVIEW_ZOOM_PAINT_ORDER));
         }
+        if let Some(handle) = UiHandle::find(ecs, &UiId::from(ASSET_DRAG_GHOST)) {
+            let _ = ecs.attach_component(&handle.entity, UiPaintOrder(1_550_000_000));
+        }
         ecs.insert_resource(UiMenuBar::new(MENU_BAR, editor_menus()));
 
         if debug_docked {
@@ -410,7 +485,7 @@ impl UiSystem for EditorAppSystem {
                     .map(|input| (*input).clone())
             })
             .unwrap_or_default();
-        let events: Vec<UiEvent> = world
+        let mut events: Vec<UiEvent> = world
             .get_resource::<ignit_ecs::Events<UiEvent>>()
             .map(|events| events.read().cloned().collect())
             .unwrap_or_default();
@@ -466,6 +541,13 @@ impl UiSystem for EditorAppSystem {
 
         if !state.preview_assets_loaded {
             refresh_preview_assets(&mut state);
+        } else {
+            refresh_project_assets_if_stale(&mut state);
+        }
+        handle_explorer_press(&mut state, &events, &input);
+        let dragging_asset = state.project_drag.as_ref().is_some_and(|drag| drag.active);
+        if dragging_asset {
+            events.retain(|event| !matches!(event, UiEvent::Click { .. }));
         }
         handle_shortcuts(world, &mut state, &input);
         ignit_ui::menu::update(world);
@@ -475,10 +557,16 @@ impl UiSystem for EditorAppSystem {
         {
             set_modal_visible(world, HELP_SHORTCUTS, false);
             set_modal_visible(world, HELP_ABOUT, false);
+            if state.project_picker.is_some() {
+                state.project_picker = None;
+                state.status = "Picker cancelled".to_string();
+            }
         }
         handle_events(world, &mut state, &events);
         let interacting = state.ui_drag.is_some() || state.ui_pan.is_some();
-        handle_viewport(world, &mut state, &input);
+        if !dragging_asset {
+            handle_viewport(world, &mut state, &input);
+        }
         sync_center(world, &mut state);
         sync_scene_panel_chrome(world);
         sync_model_preview(world, &mut state);
@@ -486,9 +574,11 @@ impl UiSystem for EditorAppSystem {
         update_preview_channel_zoom(world);
         update_isolate_button(world, &state);
         rebuild_outliner(world, &mut state);
+        rebuild_project_explorer(world, &mut state);
         rebuild_inspector(world, &mut state);
         update_tabs(world, &mut state);
         update_toolbar(world, &state);
+        update_asset_drag(world, &mut state, &input);
 
         if input.primary_released {
             if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
@@ -847,9 +937,13 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
 }
 
 fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
-    let mut keep: HashSet<UiId> = [UiId::from(OUTLINER), UiId::from(MODEL_PREVIEW)]
-        .into_iter()
-        .collect();
+    let mut keep: HashSet<UiId> = [
+        UiId::from(OUTLINER),
+        UiId::from(PROJECT_EXPLORER),
+        UiId::from(MODEL_PREVIEW),
+    ]
+    .into_iter()
+    .collect();
     if debug_docked {
         keep.extend(EDITOR_DEBUG_PANELS.iter().map(|id| UiId::from(*id)));
     }
@@ -897,7 +991,12 @@ fn default_layout() -> UiDockLayout {
     UiDockLayout::new(UiDockNode::split_with(
         UiDockAxis::Horizontal,
         0.38,
-        UiDockNode::tabs([OUTLINER]),
+        UiDockNode::split_with(
+            UiDockAxis::Vertical,
+            0.58,
+            UiDockNode::tabs([OUTLINER]),
+            UiDockNode::tabs([PROJECT_EXPLORER]),
+        ),
         UiDockNode::viewport(),
     ))
 }
@@ -952,6 +1051,7 @@ fn editor_menus() -> Vec<UiMenu> {
                 UiMenuItem::action("Float Viewport", "view.viewport_float"),
                 UiMenuItem::action("Reset Layout", "view.reset_layout"),
                 UiMenuItem::action("Scene Panel", "view.outliner"),
+                UiMenuItem::action("Project Explorer", "view.project_explorer"),
                 UiMenuItem::action("Model Preview", "view.model_preview"),
                 UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
                 UiMenuItem::submenu(
@@ -1364,6 +1464,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                         .child(outliner_body),
                 ),
         )
+        .child(build_project_explorer_panel())
         .child(chrome::panel(
             MODEL_PREVIEW,
             "Model Preview",
@@ -1372,6 +1473,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             700.0,
             780.0,
         ))
+        .child(asset_drag_ghost_node())
         .child(build_add_shape_panel())
         .child(build_import_model_panel())
         .child(help_dialog(
@@ -1451,6 +1553,239 @@ fn preview_channel_zoom_node() -> UiDocumentNode {
         .image(UiImage::new(""))
 }
 
+fn project_compact_button(id: &str, label: &str) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::default()
+                .height(28.0)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(6.0),
+                    right: ignit_ui::UiLengthPercentage::Length(6.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                })
+                .justify(ignit_ui::UiJustify::Center)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Button {
+            label: label.to_string(),
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").radius(4.0))
+        .child(
+            UiDocumentNode::new(format!("{id}_label"))
+                .text(label)
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                })),
+        )
+}
+
+fn project_search_field(id: &str, placeholder: &str) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout {
+                flex_grow: 1.0,
+                height: UiDimension::Length(24.0),
+                ..Default::default()
+            }
+            .padding_edges(UiEdges {
+                left: ignit_ui::UiLengthPercentage::Length(6.0),
+                right: ignit_ui::UiLengthPercentage::Length(6.0),
+                top: ignit_ui::UiLengthPercentage::Zero,
+                bottom: ignit_ui::UiLengthPercentage::Zero,
+            }),
+        )
+        .widget(ignit_ui::UiWidgetSpec::TextBox {
+            value: String::new(),
+            placeholder: placeholder.to_string(),
+            multiline: false,
+            numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
+            size: 12.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ..Default::default()
+        }))
+}
+
+fn build_project_explorer_panel() -> UiDocumentNode {
+    let breadcrumbs = UiDocumentNode::new(PROJECT_EXPLORER_BREADCRUMBS).layout(
+        UiLayout::row()
+            .grow()
+            .height(28.0)
+            .gap(4.0)
+            .align_items(ignit_ui::UiAlign::Center)
+            .shrink(1.0),
+    );
+    let navigation = UiDocumentNode::new("editor_app_project_nav")
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(28.0)
+                .gap(4.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .child(project_compact_button(PROJECT_EXPLORER_UP, "Up"))
+        .child(breadcrumbs);
+    let search = UiDocumentNode::new("editor_app_project_search_row")
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(28.0)
+                .gap(4.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .child(project_search_field(
+            PROJECT_EXPLORER_SEARCH,
+            "Search assets…",
+        ))
+        .child(project_compact_button(
+            PROJECT_EXPLORER_SEARCH_CLEAR,
+            "Clear",
+        ));
+    let actions = UiDocumentNode::new("editor_app_project_actions")
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(28.0)
+                .gap(4.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .child(project_compact_button(PROJECT_EXPLORER_REFRESH, "Refresh"))
+        .child(
+            UiDocumentNode::new(PROJECT_EXPLORER_STATUS)
+                .text("Assets not scanned yet")
+                .layout(UiLayout::default().grow().shrink(1.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ellipsis: true,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        );
+    let picker_bar = UiDocumentNode::new(PROJECT_EXPLORER_PICKER_BAR)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(26.0)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(6.0),
+                    right: ignit_ui::UiLengthPercentage::Length(4.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                })
+                .gap(4.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().class("panel").radius(4.0).visible(false))
+        .child(
+            UiDocumentNode::new(PROJECT_EXPLORER_PICKER_LABEL)
+                .text("Pick an asset")
+                .layout(UiLayout::default().grow().shrink(1.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                })),
+        )
+        .child(project_compact_button(
+            PROJECT_EXPLORER_PICKER_CANCEL,
+            "Cancel",
+        ));
+    let list = UiDocumentNode::new(PROJECT_EXPLORER_LIST)
+        .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0));
+    let scroll = UiDocumentNode::new(PROJECT_EXPLORER_SCROLL)
+        .layout(UiLayout {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            min_height: UiDimension::Length(0.0),
+            ..UiLayout::column().width_full()
+        })
+        .scroll()
+        .child(list);
+    let frame = UiDocumentNode::new(PROJECT_EXPLORER_FRAME)
+        .layout(
+            UiLayout::column()
+                .width_full()
+                .height_full()
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(8.0),
+                    right: ignit_ui::UiLengthPercentage::Length(8.0),
+                    top: ignit_ui::UiLengthPercentage::Length(36.0),
+                    bottom: ignit_ui::UiLengthPercentage::Length(8.0),
+                })
+                .gap(4.0),
+        )
+        .child(navigation)
+        .child(search)
+        .child(actions)
+        .child(picker_bar)
+        .child(scroll);
+    UiDocumentNode::new(PROJECT_EXPLORER)
+        .layout(
+            UiLayout::default()
+                .width(420.0)
+                .height(320.0)
+                .absolute()
+                .inset(UiEdges {
+                    left: UiDimension::Length(0.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(0.0),
+                    bottom: UiDimension::Auto,
+                }),
+        )
+        .widget(ignit_ui::UiWidgetSpec::FloatingWindow {
+            title: "Project Explorer".to_string(),
+            open: true,
+        })
+        .style(UiStyle::default().class("panel"))
+        .child(frame)
+}
+
+fn asset_drag_ghost_node() -> UiDocumentNode {
+    UiDocumentNode::new(ASSET_DRAG_GHOST)
+        .layout(
+            UiLayout::default()
+                .absolute()
+                .size(260.0, 26.0)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(8.0),
+                    right: ignit_ui::UiLengthPercentage::Length(8.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                })
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(
+            UiStyle::default()
+                .class("panel")
+                .radius(4.0)
+                .visible(false)
+                .padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ellipsis: true,
+                    ..Default::default()
+                }),
+        )
+        .text("")
+}
+
 fn is_mobile() -> bool {
     cfg!(any(target_os = "android", target_os = "ios"))
 }
@@ -1504,12 +1839,16 @@ fn channel_texture_dropdown(prefix: &str, key: &str) -> UiDocumentNode {
         format!("{prefix}{key}_texture"),
         vec!["(Inherited)".to_string()],
         0,
-        178.0,
+        150.0,
     );
     if let Some(text) = node.style.text.as_mut() {
         text.size = 12.0;
     }
     fill_width(node)
+}
+
+fn channel_texture_browse_button(prefix: &str, key: &str) -> UiDocumentNode {
+    project_compact_button(&format!("{prefix}{key}_browse"), "Browse…")
 }
 
 fn channel_mode_dropdown(prefix: &str, key: &str, options: Vec<String>) -> UiDocumentNode {
@@ -1563,18 +1902,24 @@ fn channel_row(
     row
 }
 
+fn channel_input_layout() -> UiLayout {
+    UiLayout {
+        min_width: UiDimension::Length(0.0),
+        ..UiLayout::row()
+            .grow()
+            .height(28.0)
+            .gap(4.0)
+            .align_items(ignit_ui::UiAlign::Center)
+            .shrink(1.0)
+    }
+}
+
 fn channel_binary_input(prefix: &str, key: &str, value_node: UiDocumentNode) -> UiDocumentNode {
     UiDocumentNode::new(format!("{prefix}{key}_input"))
-        .layout(
-            UiLayout::row()
-                .grow()
-                .height(28.0)
-                .gap(4.0)
-                .align_items(ignit_ui::UiAlign::Center)
-                .shrink(1.0),
-        )
+        .layout(channel_input_layout())
         .child(fill_width(value_node))
         .child(channel_texture_dropdown(prefix, key))
+        .child(channel_texture_browse_button(prefix, key))
 }
 
 fn channel_texture_input(
@@ -1582,18 +1927,14 @@ fn channel_texture_input(
     key: &str,
     flat_label: Option<UiDocumentNode>,
 ) -> UiDocumentNode {
-    let mut input = UiDocumentNode::new(format!("{prefix}{key}_input")).layout(
-        UiLayout::row()
-            .grow()
-            .height(28.0)
-            .gap(4.0)
-            .align_items(ignit_ui::UiAlign::Center)
-            .shrink(1.0),
-    );
+    let mut input =
+        UiDocumentNode::new(format!("{prefix}{key}_input")).layout(channel_input_layout());
     if let Some(label) = flat_label {
         input = input.child(fill_width(label));
     }
-    input.child(channel_texture_dropdown(prefix, key))
+    input
+        .child(channel_texture_dropdown(prefix, key))
+        .child(channel_texture_browse_button(prefix, key))
 }
 
 fn build_channel_editor(
@@ -2155,12 +2496,24 @@ fn build_import_model_content() -> UiDocumentNode {
             chrome::section("glTF model", "editor_app_import_model_header")
                 .style(UiStyle::default()),
         )
-        .child(fill_width(chrome::dropdown(
-            ADD_IMPORT_ASSET_DROPDOWN,
-            vec!["(No models found)".to_string()],
-            0,
-            300.0,
-        )))
+        .child(
+            UiDocumentNode::new("editor_app_import_path_row")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(28.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(fill_width(chrome::dropdown(
+                    ADD_IMPORT_ASSET_DROPDOWN,
+                    vec!["(No models found)".to_string()],
+                    0,
+                    300.0,
+                )))
+                .child(chrome::button(ADD_IMPORT_BROWSE_BUTTON, "Browse…")),
+        )
         .child(import_buttons)
         .child(
             UiDocumentNode::new(ADD_IMPORT_STATUS)
@@ -2449,6 +2802,11 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
                     if state.outliner_filter != *value {
                         state.outliner_filter = value.clone();
                     }
+                } else if id.as_str() == PROJECT_EXPLORER_SEARCH {
+                    if state.project_filter != *value {
+                        state.project_filter = value.clone();
+                        state.project_selected = None;
+                    }
                 } else if id.as_str() == ADD_IMPORT_SHAPE_KIND {
                     if let Ok(index) = value.trim().parse::<usize>() {
                         let kind = ADD_SHAPE_OPTIONS
@@ -2606,6 +2964,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.viewport_float" => toggle_floating_viewport(world, state),
         "view.reset_layout" => reset_layout(world, state),
         "view.outliner" | "view.inspector" => focus_dock_window(world, OUTLINER),
+        "view.project_explorer" => show_project_explorer(world, state),
         "view.model_preview" => show_model_preview(world, state),
         "preview.fit" => fit_selected_model(world, state),
         "preview.place" => place_selected_model_at_view_target(world, state),
@@ -2799,6 +3158,13 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         ignit_ui::blur(world);
         return;
     }
+    if handle_project_explorer_action(world, state, id) {
+        return;
+    }
+    if let Some((prefix, channel)) = parse_channel_browse_id(id) {
+        start_texture_picker(world, state, prefix, &channel);
+        return;
+    }
     match id {
         "editor_app_save" => save_document(world, state),
         "editor_app_save_all" => save_all(world, state),
@@ -2824,6 +3190,7 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
         ADD_IMPORT_BUTTON => import_model_from_preview(world, state),
+        ADD_IMPORT_BROWSE_BUTTON => start_model_picker(world, state),
         ADD_IMPORT_REFRESH_BUTTON => {
             refresh_preview_assets(state);
             state.preview_import_assets_signature.clear();
@@ -3199,13 +3566,23 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
 }
 
 fn pointer_over_transform_overlay(world: &World, pointer: UiPoint) -> bool {
-    ignit_ui::hit_test(world, pointer).is_some_and(|hit| {
-        let id = hit.id.as_str();
-        id == TRANSFORM_TOOLBAR
-            || id == TRANSFORM_HUD
-            || id.starts_with(ORIENTATION_BUTTON_PREFIX)
-            || id.starts_with("editor_app_tool_")
-    })
+    let Some(hit) = ignit_ui::hit_test(world, pointer) else {
+        return false;
+    };
+    let id = hit.id.as_str();
+    if id == TRANSFORM_TOOLBAR
+        || id == TRANSFORM_HUD
+        || id.starts_with(ORIENTATION_BUTTON_PREFIX)
+        || id.starts_with("editor_app_tool_")
+    {
+        return true;
+    }
+    [OBJECT_SETTINGS, TRANSFORM_TOOLBAR, TRANSFORM_HUD]
+        .iter()
+        .any(|id| {
+            ui_entity(world, id)
+                .is_some_and(|overlay| ui_ancestor_or_self(world, overlay, hit.entity))
+        })
 }
 
 /// Status line describing the active viewport camera mode.
@@ -3557,72 +3934,57 @@ fn euler_degrees_to_quaternion(euler: [f32; 3]) -> [f32; 4] {
     ]
 }
 
-fn file_extension_matches(path: &str, extensions: &[&str]) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extensions
-                .iter()
-                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-        })
+fn refresh_preview_assets(state: &mut EditorAppState) {
+    let index = match ignit_file_manager::FileManager::global() {
+        Ok(manager) => ProjectAssetIndex::scan(manager),
+        Err(error) => ProjectAssetIndex::with_error(error.to_string()),
+    };
+    state.project_assets = Arc::new(index);
+    sync_preview_lists_from_index(state);
+    state.preview_assets_loaded = true;
 }
 
-fn collect_asset_files_fs(
-    root: &Path,
-    relative: &str,
-    prefix: &str,
-    extensions: &[&str],
-    files: &mut Vec<String>,
-) {
-    let Ok(entries) = std::fs::read_dir(root) else {
+fn refresh_project_assets_if_stale(state: &mut EditorAppState) {
+    let Ok(manager) = ignit_file_manager::FileManager::global() else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let child = if relative.is_empty() {
-            name
-        } else {
-            format!("{relative}/{name}")
-        };
-        if path.is_dir() {
-            collect_asset_files_fs(&path, &child, prefix, extensions, files);
-        } else if file_extension_matches(&child, extensions) {
-            files.push(format!("{prefix}/{child}"));
-        }
+    let changed = {
+        let index = Arc::make_mut(&mut state.project_assets);
+        index.refresh_if_stale(manager, Instant::now(), PROJECT_ASSET_REFRESH_INTERVAL)
+    };
+    if changed {
+        sync_preview_lists_from_index(state);
     }
 }
 
-fn discover_asset_files(dir: &str, extensions: &[&str]) -> Vec<String> {
-    let mut files = Vec::new();
-    if let Ok(manager) = ignit_file_manager::FileManager::global()
-        && let Ok(entries) = manager.list_asset_dir(dir)
-    {
-        for entry in entries {
-            if file_extension_matches(&entry, extensions) {
-                files.push(format!("{dir}/{entry}"));
-            }
-        }
-    }
-    if files.is_empty() {
-        let root = Path::new("Assets").join(dir);
-        collect_asset_files_fs(&root, "", dir, extensions, &mut files);
-    }
-    files.sort();
-    files.dedup();
-    files
+fn refresh_project_assets_manual(state: &mut EditorAppState) -> usize {
+    let index = match ignit_file_manager::FileManager::global() {
+        Ok(manager) => ProjectAssetIndex::scan(manager),
+        Err(error) => ProjectAssetIndex::with_error(error.to_string()),
+    };
+    let count = index.entries().len();
+    state.project_assets = Arc::new(index);
+    sync_preview_lists_from_index(state);
+    count
 }
 
-fn refresh_preview_assets(state: &mut EditorAppState) {
-    state.preview_import_assets = discover_asset_files("Models", &["glb", "gltf"]);
-    state.preview_texture_assets =
-        discover_asset_files("Textures", &["png", "jpg", "jpeg", "bmp", "tga", "dds"]);
+fn sync_preview_lists_from_index(state: &mut EditorAppState) {
+    let index = Arc::clone(&state.project_assets);
+    state.preview_import_assets = index.entries_of_kind(AssetKind::Model);
+    state.preview_texture_assets = index.entries_of_kind(AssetKind::Texture);
     if state.preview_import_index >= state.preview_import_assets.len() {
         state.preview_import_index = 0;
     }
+    if state
+        .project_selected
+        .as_deref()
+        .is_some_and(|selected| !index.contains(selected))
+    {
+        state.project_selected = None;
+    }
     state.preview_import_assets_signature.clear();
-    state.preview_assets_loaded = true;
+    state.project_items_signature.clear();
+    state.project_breadcrumbs_signature.clear();
 }
 
 fn field_is_focused(world: &World, id: &str) -> bool {
@@ -4489,6 +4851,7 @@ fn update_material_channel_controls(
             false,
         );
         set_node_visible(world, &texture_id, !value_visible);
+        set_node_visible(world, &format!("{prefix}{key}_browse"), !value_visible);
         update_channel_texture_preview(
             world,
             prefix,
@@ -4569,6 +4932,7 @@ fn update_material_channel_controls(
             false,
         );
         set_node_visible(world, &texture_id, !value_visible);
+        set_node_visible(world, &format!("{prefix}{key}_browse"), !value_visible);
         update_channel_texture_preview(
             world,
             prefix,
@@ -4610,6 +4974,7 @@ fn update_material_channel_controls(
     );
     set_node_visible(world, &format!("{prefix}normal_flat"), !normal_texture);
     set_node_visible(world, &normal_texture_id, normal_texture);
+    set_node_visible(world, &format!("{prefix}normal_browse"), normal_texture);
     update_channel_texture_preview(
         world,
         prefix,
@@ -4657,7 +5022,7 @@ fn edit_selected_material_override(
     world: &mut World,
     state: &mut EditorAppState,
     edit: impl FnOnce(&mut PbrMaterialOverride, &PbrMaterialSnapshot),
-) {
+) -> bool {
     let Some(entry) = state
         .preview_data
         .as_ref()
@@ -4665,11 +5030,11 @@ fn edit_selected_material_override(
         .cloned()
     else {
         state.status = "Select a material first".to_string();
-        return;
+        return false;
     };
     let Some(snapshot) = entry.pbr.clone() else {
         state.status = "Material does not use a standard PBR layout".to_string();
-        return;
+        return false;
     };
     let overrides = selected_material_overrides(world);
     let mut updated = overrides
@@ -4693,8 +5058,14 @@ fn edit_selected_material_override(
         }
     });
     match result {
-        Ok(()) => state.status = "Updated material".to_string(),
-        Err(error) => state.status = error,
+        Ok(()) => {
+            state.status = "Updated material".to_string();
+            true
+        }
+        Err(error) => {
+            state.status = error;
+            false
+        }
     }
 }
 
@@ -4931,7 +5302,7 @@ fn apply_preview_channel_event(
     let texture = snapshot
         .as_ref()
         .and_then(|snapshot| texture_from_index(state, snapshot, raw));
-    edit_selected_material_override(world, state, |updated, snapshot| {
+    let _ = edit_selected_material_override(world, state, |updated, snapshot| {
         apply_channel_override_edit(updated, snapshot, channel, action, raw, texture);
     });
 }
@@ -5115,6 +5486,41 @@ fn apply_material_override_to_selected_model(
     Ok(())
 }
 
+fn import_model_from_path(
+    world: &mut World,
+    state: &mut EditorAppState,
+    path: &str,
+    material_override: Option<PbrMaterialOverride>,
+    target_override: Option<cgmath::Point3<f32>>,
+) -> Result<(), String> {
+    let data = inspect_model(path.to_string())?;
+    let target = target_override.unwrap_or_else(|| state.scene_view.placement_target());
+    let adjustments = data.suggested_transform(2.0);
+    let transform = TransformDef {
+        position: [target.x, target.y, target.z],
+        rotation: [1.0, 0.0, 0.0, 0.0],
+        scale: [1.0, 1.0, 1.0],
+    };
+    let draft_override = material_override.filter(|material| !material.is_empty());
+    edit_scene_document(world, "Import model", |document| {
+        document.add_model_imported(path, transform, adjustments)?;
+        if let Some(material) = draft_override {
+            apply_material_override_to_selected_model(document, &data, &material)?;
+        }
+        Ok(())
+    })?;
+    sync_preview_embedded_textures(world, Some(&data));
+    state.preview_path = Some(format!("model:{path}"));
+    state.preview_error = None;
+    state.preview_data = Some(data);
+    state.preview_selected_material = 0;
+    state.preview_summary_signature.clear();
+    state.preview_materials_signature.clear();
+    state.inspector_signature.clear();
+    state.status = format!("Imported {path}");
+    Ok(())
+}
+
 fn import_model_from_preview(world: &mut World, state: &mut EditorAppState) {
     let Some(path) = state
         .preview_import_assets
@@ -5124,55 +5530,16 @@ fn import_model_from_preview(world: &mut World, state: &mut EditorAppState) {
         state.status = "No model selected to import".to_string();
         return;
     };
-    let data = match inspect_model(path.clone()) {
-        Ok(data) => data,
-        Err(error) => {
-            state.status = format!("Import failed: {error}");
-            notify(
-                world,
-                UiNotificationSeverity::Warning,
-                "Model import failed",
-                error,
-                "editor-model-import",
-            );
-            return;
-        }
-    };
-    let target = state.scene_view.placement_target();
-    let adjustments = data.suggested_transform(2.0);
-    let transform = TransformDef {
-        position: [target.x, target.y, target.z],
-        rotation: [1.0, 0.0, 0.0, 0.0],
-        scale: [1.0, 1.0, 1.0],
-    };
     let draft_override = (!state.add_material.is_empty()).then(|| state.add_material.clone());
-    match edit_scene_document(world, "Import model", |document| {
-        document.add_model_imported(&path, transform, adjustments)?;
-        if let Some(material) = draft_override {
-            apply_material_override_to_selected_model(document, &data, &material)?;
-        }
-        Ok(())
-    }) {
-        Ok(()) => {
-            sync_preview_embedded_textures(world, Some(&data));
-            state.preview_path = Some(format!("model:{path}"));
-            state.preview_error = None;
-            state.preview_data = Some(data);
-            state.preview_selected_material = 0;
-            state.preview_summary_signature.clear();
-            state.preview_materials_signature.clear();
-            state.status = format!("Imported {path}");
-        }
-        Err(error) => {
-            state.status = error.clone();
-            notify(
-                world,
-                UiNotificationSeverity::Warning,
-                "Model import failed",
-                error,
-                "editor-model-import",
-            );
-        }
+    if let Err(error) = import_model_from_path(world, state, &path, draft_override, None) {
+        state.status = error.clone();
+        notify(
+            world,
+            UiNotificationSeverity::Warning,
+            "Model import failed",
+            error,
+            "editor-model-import",
+        );
     }
 }
 
@@ -5372,6 +5739,646 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
             selection.as_deref() == Some(row.id.as_str()),
         );
         ignit_ui::spawn_subtree(world, &node, list);
+    }
+}
+
+fn project_explorer_row(
+    row_index: usize,
+    item: &ProjectExplorerItem,
+    selected: bool,
+    show_path: bool,
+) -> UiDocumentNode {
+    let row_id = format!("{PROJECT_EXPLORER_ROW_PREFIX}{row_index}");
+    let (badge, label) = match item {
+        ProjectExplorerItem::Folder { name, .. } => ("DIR", format!("{name}/")),
+        ProjectExplorerItem::File(entry) => (
+            entry.kind.badge(),
+            if show_path {
+                entry.path.clone()
+            } else {
+                entry.name.clone()
+            },
+        ),
+    };
+    let mut style = UiStyle::default().radius(4.0);
+    style.background = selected.then(|| UiColor::token("surface_alt"));
+    UiDocumentNode::new(row_id.clone())
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(26.0)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(6.0),
+                    right: ignit_ui::UiLengthPercentage::Length(6.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                })
+                .gap(6.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .focusable()
+        .style(style)
+        .child(
+            UiDocumentNode::new(format!("{row_id}_badge"))
+                .text(badge)
+                .layout(UiLayout::default().width(32.0).shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 10.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new(format!("{row_id}_label"))
+                .text(label)
+                .layout(UiLayout::default().grow().shrink(1.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ellipsis: true,
+                    ..Default::default()
+                })),
+        )
+}
+
+fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
+    let index = Arc::clone(&state.project_assets);
+    let items = index.items_for_view(&state.project_folder, &state.project_filter);
+    let filter_active = !state.project_filter.trim().is_empty();
+    let signature = format!(
+        "{}|{}|{}|{}|{}",
+        index.signature(),
+        state.project_folder,
+        state.project_filter,
+        state.project_selected.as_deref().unwrap_or(""),
+        filter_active
+    );
+    if signature != state.project_items_signature {
+        state.project_items_signature = signature;
+        state.project_items = items.clone();
+        if let Some(list) = ui_entity(world, PROJECT_EXPLORER_LIST) {
+            clear_children(world, list);
+            if items.is_empty() {
+                let message = if filter_active {
+                    format!("No assets match '{}'.", state.project_filter.trim())
+                } else {
+                    "No runtime assets under Assets/. Add files outside Assets/Sources.".to_string()
+                };
+                let empty = UiDocumentNode::new("editor_app_project_empty")
+                    .text(message)
+                    .layout(UiLayout::column().width_full().shrink(0.0))
+                    .style(UiStyle::default().padding_text(UiTextStyle {
+                        size: 12.0,
+                        wrap: ignit_ui::UiTextWrap::Word,
+                        color: UiColor::token("text_muted"),
+                        ..Default::default()
+                    }));
+                ignit_ui::spawn_subtree(world, &empty, list);
+            } else {
+                for (row_index, item) in items.iter().enumerate() {
+                    let selected = state.project_selected.as_deref() == Some(item.path());
+                    let row = project_explorer_row(row_index, item, selected, filter_active);
+                    ignit_ui::spawn_subtree(world, &row, list);
+                }
+            }
+        }
+    }
+    rebuild_project_explorer_breadcrumbs(world, state);
+    sync_project_explorer_picker(world, state);
+    let status = if let Some(error) = index.error() {
+        format!("Error: {error}")
+    } else if let Some(selected) = &state.project_selected {
+        format!("Selected: {selected}")
+    } else if filter_active {
+        format!("{} match(es)", items.len())
+    } else {
+        let folder = if state.project_folder.is_empty() {
+            "Assets"
+        } else {
+            state.project_folder.as_str()
+        };
+        format!("{} asset(s) · {folder}", index.entries().len())
+    };
+    set_label(world, PROJECT_EXPLORER_STATUS, &status);
+}
+
+fn rebuild_project_explorer_breadcrumbs(world: &mut World, state: &mut EditorAppState) {
+    if state.project_breadcrumbs_signature == state.project_folder {
+        return;
+    }
+    state.project_breadcrumbs_signature = state.project_folder.clone();
+    let Some(crumbs) = ui_entity(world, PROJECT_EXPLORER_BREADCRUMBS) else {
+        return;
+    };
+    clear_children(world, crumbs);
+    let root = project_compact_button(&format!("{PROJECT_EXPLORER_CRUMB_PREFIX}0"), "Assets");
+    ignit_ui::spawn_subtree(world, &root, crumbs);
+    for (index, segment) in state
+        .project_folder
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .enumerate()
+    {
+        let crumb = project_compact_button(
+            &format!("{PROJECT_EXPLORER_CRUMB_PREFIX}{}", index + 1),
+            segment,
+        );
+        ignit_ui::spawn_subtree(world, &crumb, crumbs);
+    }
+}
+
+fn sync_project_explorer_picker(world: &mut World, state: &EditorAppState) {
+    let (visible, label) = match &state.project_picker {
+        Some(picker) => (
+            true,
+            match &picker.target {
+                ExplorerPickerTarget::ImportModel => "Pick a glTF model".to_string(),
+                ExplorerPickerTarget::TextureChannel { channel, .. } => {
+                    format!("Pick a texture for {}", channel_display_name(channel))
+                }
+            },
+        ),
+        None => (false, String::new()),
+    };
+    set_node_visible(world, PROJECT_EXPLORER_PICKER_BAR, visible);
+    if visible {
+        set_label(world, PROJECT_EXPLORER_PICKER_LABEL, &label);
+    }
+}
+
+fn channel_display_name(channel: &str) -> &'static str {
+    match channel {
+        "base_color" => "Base colour",
+        "metallic" => "Metallic",
+        "roughness" => "Roughness",
+        "normal" => "Normal",
+        "occlusion" => "Occlusion",
+        "emissive" => "Emissive",
+        "alpha" => "Alpha",
+        _ => "Texture",
+    }
+}
+
+fn navigate_project_folder(world: &mut World, state: &mut EditorAppState, folder: &str) {
+    state.project_folder = folder.trim_matches('/').to_string();
+    state.project_selected = None;
+    state.project_filter.clear();
+    state.last_explorer_click = None;
+    set_text_field_value(world, PROJECT_EXPLORER_SEARCH, "");
+}
+
+fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState, id: &str) -> bool {
+    if let Some(index) = id.strip_prefix(PROJECT_EXPLORER_ROW_PREFIX)
+        && let Ok(index) = index.parse::<usize>()
+    {
+        let Some(item) = state.project_items.get(index).cloned() else {
+            return true;
+        };
+        if item.is_folder() {
+            let path = item.path().to_string();
+            navigate_project_folder(world, state, &path);
+            state.status = format!("Opened {path}");
+            return true;
+        }
+        let path = item.path().to_string();
+        let kind = item.kind();
+        if let Some(picker) = state.project_picker.clone() {
+            if kind != Some(picker.kind) {
+                state.status = format!("Pick a {} asset", picker.kind.label());
+                return true;
+            }
+            handle_explorer_pick(world, state, &picker, &path);
+            state.last_explorer_click = None;
+            return true;
+        }
+        let now = Instant::now();
+        let double_click = state
+            .last_explorer_click
+            .as_ref()
+            .is_some_and(|(last, at)| {
+                last == &path && now.duration_since(*at) <= Duration::from_millis(350)
+            });
+        state.last_explorer_click = Some((path.clone(), now));
+        state.project_selected = Some(path.clone());
+        state.status = format!(
+            "Selected {path} ({})",
+            kind.map(AssetKind::label).unwrap_or("File")
+        );
+        if double_click && kind == Some(AssetKind::Model) {
+            import_model_from_explorer(world, state, &path);
+        }
+        return true;
+    }
+    if let Some(index) = id.strip_prefix(PROJECT_EXPLORER_CRUMB_PREFIX)
+        && let Ok(index) = index.parse::<usize>()
+    {
+        let segments: Vec<&str> = state
+            .project_folder
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let folder = segments[..index.min(segments.len())].join("/");
+        navigate_project_folder(world, state, &folder);
+        state.status = format!(
+            "Opened {}",
+            if folder.is_empty() {
+                "Assets"
+            } else {
+                folder.as_str()
+            }
+        );
+        return true;
+    }
+    match id {
+        PROJECT_EXPLORER_UP => {
+            let parent = state
+                .project_folder
+                .rsplit_once('/')
+                .map(|(parent, _)| parent.to_string())
+                .unwrap_or_default();
+            navigate_project_folder(world, state, &parent);
+            state.status = format!(
+                "Opened {}",
+                if parent.is_empty() {
+                    "Assets"
+                } else {
+                    parent.as_str()
+                }
+            );
+            true
+        }
+        PROJECT_EXPLORER_SEARCH_CLEAR => {
+            state.project_filter.clear();
+            state.project_selected = None;
+            set_text_field_value(world, PROJECT_EXPLORER_SEARCH, "");
+            ignit_ui::blur(world);
+            true
+        }
+        PROJECT_EXPLORER_REFRESH => {
+            let count = refresh_project_assets_manual(state);
+            state.status = format!("Refreshed {count} asset(s)");
+            ignit_ui::blur(world);
+            true
+        }
+        PROJECT_EXPLORER_PICKER_CANCEL => {
+            state.project_picker = None;
+            state.status = "Picker cancelled".to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
+fn import_model_from_explorer(world: &mut World, state: &mut EditorAppState, path: &str) {
+    if let Err(error) = import_model_from_path(world, state, path, None, None) {
+        state.status = error.clone();
+        notify(
+            world,
+            UiNotificationSeverity::Warning,
+            "Model import failed",
+            error,
+            "editor-model-import",
+        );
+    }
+}
+
+fn handle_explorer_pick(
+    world: &mut World,
+    state: &mut EditorAppState,
+    picker: &ExplorerPicker,
+    path: &str,
+) {
+    match &picker.target {
+        ExplorerPickerTarget::ImportModel => {
+            if let Some(index) = state
+                .preview_import_assets
+                .iter()
+                .position(|asset| asset == path)
+            {
+                state.preview_import_index = index;
+                state.preview_import_assets_signature.clear();
+                state.project_picker = None;
+                state.status = format!("Selected {path}");
+            } else {
+                state.status = format!("{path} is not in the model list");
+            }
+        }
+        ExplorerPickerTarget::TextureChannel { prefix, channel } => {
+            match assign_texture_to_channel(world, state, prefix, channel, path) {
+                Ok(()) => {
+                    state.project_picker = None;
+                    state.status = format!("Assigned {path} to {}", channel_display_name(channel));
+                }
+                Err(error) => state.status = error,
+            }
+        }
+    }
+}
+
+fn start_model_picker(world: &mut World, state: &mut EditorAppState) {
+    state.project_picker = Some(ExplorerPicker {
+        target: ExplorerPickerTarget::ImportModel,
+        kind: AssetKind::Model,
+    });
+    focus_dock_window(world, PROJECT_EXPLORER);
+    state.status = "Pick a glTF model in Project Explorer".to_string();
+}
+
+fn start_texture_picker(
+    world: &mut World,
+    state: &mut EditorAppState,
+    prefix: &'static str,
+    channel: &str,
+) {
+    state.project_picker = Some(ExplorerPicker {
+        target: ExplorerPickerTarget::TextureChannel {
+            prefix,
+            channel: channel.to_string(),
+        },
+        kind: AssetKind::Texture,
+    });
+    focus_dock_window(world, PROJECT_EXPLORER);
+    state.status = format!(
+        "Pick a texture for {} in Project Explorer",
+        channel_display_name(channel)
+    );
+}
+
+fn parse_channel_browse_id(id: &str) -> Option<(&'static str, String)> {
+    for prefix in [PREVIEW_CHANNEL_PREFIX, ADD_CHANNEL_PREFIX] {
+        let Some(rest) = id.strip_prefix(prefix) else {
+            continue;
+        };
+        let Some((channel, action)) = parse_channel_field(rest) else {
+            continue;
+        };
+        if action != "browse" || !TEXTURE_CHANNELS.contains(&channel) {
+            continue;
+        }
+        return Some((
+            if prefix == PREVIEW_CHANNEL_PREFIX {
+                PREVIEW_CHANNEL_PREFIX
+            } else {
+                ADD_CHANNEL_PREFIX
+            },
+            channel.to_string(),
+        ));
+    }
+    None
+}
+
+fn assign_texture_to_channel(
+    world: &mut World,
+    state: &mut EditorAppState,
+    prefix: &str,
+    channel: &str,
+    path: &str,
+) -> Result<(), String> {
+    if !TEXTURE_CHANNELS.contains(&channel) {
+        return Err(format!(
+            "'{}' cannot take a texture",
+            channel_display_name(channel)
+        ));
+    }
+    if prefix == PREVIEW_CHANNEL_PREFIX {
+        if edit_selected_material_override(world, state, |updated, snapshot| {
+            apply_channel_override_edit(
+                updated,
+                snapshot,
+                channel,
+                "texture",
+                "0",
+                Some(path.to_string()),
+            );
+        }) {
+            state.preview_materials_signature.clear();
+            Ok(())
+        } else {
+            Err(state.status.clone())
+        }
+    } else if prefix == ADD_CHANNEL_PREFIX {
+        let snapshot = draft_material_snapshot();
+        let mut updated = std::mem::take(&mut state.add_material);
+        apply_channel_override_edit(
+            &mut updated,
+            &snapshot,
+            channel,
+            "texture",
+            "0",
+            Some(path.to_string()),
+        );
+        state.add_material = updated;
+        Ok(())
+    } else {
+        Err(format!("unknown material editor '{prefix}'"))
+    }
+}
+
+fn show_project_explorer(world: &mut World, state: &mut EditorAppState) {
+    focus_dock_window(world, PROJECT_EXPLORER);
+    state.status = "Project Explorer".to_string();
+}
+
+fn handle_explorer_press(state: &mut EditorAppState, events: &[UiEvent], input: &UiInputState) {
+    for event in events {
+        let UiEvent::Press { id, .. } = event else {
+            continue;
+        };
+        let Some(index) = id
+            .as_str()
+            .strip_prefix(PROJECT_EXPLORER_ROW_PREFIX)
+            .and_then(|index| index.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if let Some(ProjectExplorerItem::File(entry)) = state.project_items.get(index) {
+            state.project_drag = Some(AssetDrag {
+                path: entry.path.clone(),
+                kind: entry.kind,
+                start: input.pointer,
+                active: false,
+            });
+        }
+    }
+}
+
+fn channel_target_from_ui_id(id: &str) -> Option<(&'static str, String)> {
+    for prefix in [PREVIEW_CHANNEL_PREFIX, ADD_CHANNEL_PREFIX] {
+        let Some(rest) = id.strip_prefix(prefix) else {
+            continue;
+        };
+        let Some((channel, _)) = parse_channel_field(rest) else {
+            continue;
+        };
+        return Some((
+            if prefix == PREVIEW_CHANNEL_PREFIX {
+                PREVIEW_CHANNEL_PREFIX
+            } else {
+                ADD_CHANNEL_PREFIX
+            },
+            channel.to_string(),
+        ));
+    }
+    None
+}
+
+fn pointer_over_scene_viewport(world: &World, pointer: UiPoint) -> bool {
+    let Some(rect) = viewport_rect(world) else {
+        return false;
+    };
+    if !rect.contains(pointer) {
+        return false;
+    }
+    if ignit_ui::window_at(world, pointer).is_some() {
+        return false;
+    }
+    if let Some(hit) = ignit_ui::hit_test(world, pointer) {
+        for id in [OBJECT_SETTINGS, TRANSFORM_TOOLBAR, TRANSFORM_HUD] {
+            if let Some(overlay) = ui_entity(world, id)
+                && ui_ancestor_or_self(world, overlay, hit.entity)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn detected_drop_target(world: &World, pointer: UiPoint) -> DetectedDropTarget {
+    if let Some(hit) = ignit_ui::hit_test(world, pointer) {
+        if let Some((prefix, channel)) = channel_target_from_ui_id(hit.id.as_str()) {
+            return DetectedDropTarget {
+                kind: DropTargetKind::MaterialChannel {
+                    channel: channel.clone(),
+                },
+                channel_context: Some((prefix, channel)),
+            };
+        }
+        if let Some(preview) = ui_entity(world, MODEL_PREVIEW)
+            && ui_ancestor_or_self(world, preview, hit.entity)
+        {
+            return DetectedDropTarget {
+                kind: DropTargetKind::MaterialPreview,
+                channel_context: None,
+            };
+        }
+    }
+    if pointer_over_scene_viewport(world, pointer) {
+        return DetectedDropTarget {
+            kind: DropTargetKind::Viewport,
+            channel_context: None,
+        };
+    }
+    DetectedDropTarget {
+        kind: DropTargetKind::None,
+        channel_context: None,
+    }
+}
+
+fn perform_asset_drop(
+    world: &mut World,
+    state: &mut EditorAppState,
+    drag: &AssetDrag,
+    detected: &DetectedDropTarget,
+    pointer: UiPoint,
+) {
+    match resolve_drop(drag.kind, detected.kind.clone()) {
+        DropAction::ImportModel => {
+            if !matches!(active_center(world), CenterDocument::Scene { .. }) {
+                state.status = "Open a scene document to import a model".to_string();
+                return;
+            }
+            let target = viewport_rect(world)
+                .filter(|rect| rect.contains(pointer))
+                .map(|rect| state.scene_view.placement_target_at(world, &rect, pointer));
+            if let Err(error) = import_model_from_path(world, state, &drag.path, None, target) {
+                state.status = error.clone();
+                notify(
+                    world,
+                    UiNotificationSeverity::Warning,
+                    "Model import failed",
+                    error,
+                    "editor-model-import",
+                );
+            }
+        }
+        DropAction::AssignTexture { channel } => {
+            let result = if let Some((prefix, target_channel)) = &detected.channel_context {
+                if target_channel == &channel {
+                    assign_texture_to_channel(world, state, prefix, &channel, &drag.path)
+                } else {
+                    Err("Drop target does not accept this texture".to_string())
+                }
+            } else {
+                assign_texture_to_channel(
+                    world,
+                    state,
+                    PREVIEW_CHANNEL_PREFIX,
+                    &channel,
+                    &drag.path,
+                )
+            };
+            match result {
+                Ok(()) => {
+                    state.status = format!(
+                        "Assigned {} to {}",
+                        drag.path,
+                        channel_display_name(&channel)
+                    );
+                }
+                Err(error) => state.status = error,
+            }
+        }
+        DropAction::Rejected(message) => state.status = message,
+    }
+}
+
+fn update_asset_drag(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
+    let Some(drag) = state.project_drag.clone() else {
+        set_node_visible(world, ASSET_DRAG_GHOST, false);
+        return;
+    };
+    if input.primary_released {
+        if drag.active {
+            let target = detected_drop_target(world, input.pointer);
+            perform_asset_drop(world, state, &drag, &target, input.pointer);
+        }
+        state.project_drag = None;
+        set_node_visible(world, ASSET_DRAG_GHOST, false);
+        return;
+    }
+    if !input.primary_down {
+        state.project_drag = None;
+        set_node_visible(world, ASSET_DRAG_GHOST, false);
+        return;
+    }
+    let dx = input.pointer.x - drag.start.x;
+    let dy = input.pointer.y - drag.start.y;
+    if drag.active || dx * dx + dy * dy >= 25.0 {
+        let mut active = drag;
+        active.active = true;
+        state.project_drag = Some(active.clone());
+        let name = active
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(active.path.as_str());
+        set_label(
+            world,
+            ASSET_DRAG_GHOST,
+            &format!("{} · {}", name, active.kind.label()),
+        );
+        set_overlay_layout(
+            world,
+            ASSET_DRAG_GHOST,
+            input.pointer.x + 12.0,
+            input.pointer.y + 12.0,
+            260.0,
+            26.0,
+        );
+        set_node_visible(world, ASSET_DRAG_GHOST, true);
     }
 }
 
@@ -5704,13 +6711,18 @@ fn update_toolbar(world: &mut World, state: &EditorAppState) {
 }
 
 fn sync_scene_panel_chrome(world: &mut World) {
-    let Some(scene) = ui_entity(world, OUTLINER) else {
+    sync_docked_panel_frame_padding(world, OUTLINER, OUTLINER_FRAME);
+    sync_docked_panel_frame_padding(world, PROJECT_EXPLORER, PROJECT_EXPLORER_FRAME);
+}
+
+fn sync_docked_panel_frame_padding(world: &mut World, window: &str, frame: &str) {
+    let Some(window_entity) = ui_entity(world, window) else {
         return;
     };
     let docked = world
         .get_component_store::<ignit_ui::UiDocked>()
-        .is_some_and(|store| store.get_component(scene.index).is_some());
-    let Some(frame) = ui_entity(world, OUTLINER_FRAME) else {
+        .is_some_and(|store| store.get_component(window_entity.index).is_some());
+    let Some(frame) = ui_entity(world, frame) else {
         return;
     };
     let target = if docked { 4.0 } else { 36.0 };
@@ -6185,6 +7197,14 @@ mod tests {
             IMPORT_MODEL_WINDOW,
             ADD_IMPORT_SHAPE_KIND,
             ADD_MATERIAL_EDITOR,
+            PROJECT_EXPLORER,
+            PROJECT_EXPLORER_LIST,
+            PROJECT_EXPLORER_SEARCH,
+            PROJECT_EXPLORER_PICKER_BAR,
+            PROJECT_EXPLORER_REFRESH,
+            "editor_app_preview_channel_base_color_browse",
+            "editor_app_add_import_channel_base_color_browse",
+            ADD_IMPORT_BROWSE_BUTTON,
             OBJECT_SETTINGS,
             OBJECT_SETTINGS_LIST,
             "editor_app_preview_isolate_hint",
@@ -6667,8 +7687,19 @@ mod tests {
             .iter()
             .find(|leaf| leaf.tabs.iter().any(|window| window.as_str() == OUTLINER))
             .expect("scene panel leaf");
+        let explorer = regions
+            .leaves
+            .iter()
+            .find(|leaf| {
+                leaf.tabs
+                    .iter()
+                    .any(|window| window.as_str() == PROJECT_EXPLORER)
+            })
+            .expect("project explorer leaf");
         let viewport = regions.viewport.expect("viewport");
         assert!(outliner.rect.x + outliner.rect.width <= viewport.x + 0.01);
+        assert!(explorer.rect.x + explorer.rect.width <= viewport.x + 0.01);
+        assert!(explorer.rect.y >= outliner.rect.y + outliner.rect.height - 0.01);
         assert!(
             EDITOR_DEBUG_PANELS.contains(&ignit_debug_ui::EDITOR_PANEL_IDS[4]),
             "the ECS debug panel is available alongside the document panels"
@@ -6700,6 +7731,12 @@ mod tests {
             .find(|menu| menu.title == "View")
             .expect("View menu");
         assert!(view.items.iter().any(|item| item.label == "Scene Panel"));
+        assert!(
+            view.items
+                .iter()
+                .any(|item| item.label == "Project Explorer"
+                    && item.action.as_deref() == Some("view.project_explorer"))
+        );
         assert!(
             view.items
                 .iter()
@@ -6913,6 +7950,488 @@ mod tests {
             ui_entity(&world, "editor_app_inspector_scene.rotation.x").is_none(),
             "raw quaternion fields are not shown"
         );
+    }
+
+    #[test]
+    fn project_explorer_browses_folders_filters_and_selects_assets() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Models/Robots/Drone.glb".to_string(),
+                "Models/Crate.glb".to_string(),
+                "Art/Textures/plate.png".to_string(),
+                "Scenes/demo.ron".to_string(),
+                "Sources/Raw/Crate.blend".to_string(),
+            ])),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(
+            state
+                .project_items
+                .iter()
+                .map(ProjectExplorerItem::path)
+                .collect::<Vec<_>>(),
+            vec!["Art", "Models", "Scenes"]
+        );
+        for id in [
+            PROJECT_EXPLORER_ROW_PREFIX.to_string() + "0",
+            PROJECT_EXPLORER_ROW_PREFIX.to_string() + "1",
+            PROJECT_EXPLORER_ROW_PREFIX.to_string() + "2",
+        ] {
+            assert!(ui_entity(&world, &id).is_some(), "missing {id}");
+        }
+
+        // Clicking the Models folder row enters it.
+        let models_index = state
+            .project_items
+            .iter()
+            .position(|item| item.path() == "Models")
+            .unwrap();
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_ROW_PREFIX}{models_index}"),
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(state.project_folder, "Models");
+        assert_eq!(
+            state
+                .project_items
+                .iter()
+                .map(ProjectExplorerItem::path)
+                .collect::<Vec<_>>(),
+            vec!["Models/Robots", "Models/Crate.glb"]
+        );
+
+        // Breadcrumb 0 returns to Assets.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CRUMB_PREFIX}0"),
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        assert!(state.project_folder.is_empty());
+
+        // Search runs recursively across the cached index and Clear restores rows.
+        let entity = world.spawn_entity();
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::ValueChanged {
+                entity,
+                id: PROJECT_EXPLORER_SEARCH.into(),
+                value: "drone".into(),
+            }],
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(
+            state
+                .project_items
+                .iter()
+                .map(ProjectExplorerItem::path)
+                .collect::<Vec<_>>(),
+            vec!["Models/Robots/Drone.glb"]
+        );
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_SEARCH_CLEAR);
+        rebuild_project_explorer(&mut world, &mut state);
+        assert!(state.project_filter.is_empty());
+        assert_eq!(state.project_items.len(), 3);
+
+        // Selecting a row records it and updates the status.
+        let textures_index = state
+            .project_items
+            .iter()
+            .position(|item| item.path() == "Art")
+            .unwrap();
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_ROW_PREFIX}{textures_index}"),
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        let plate_index = state
+            .project_items
+            .iter()
+            .position(|item| item.path() == "Art/Textures")
+            .unwrap();
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_ROW_PREFIX}{plate_index}"),
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        let plate_index = state
+            .project_items
+            .iter()
+            .position(|item| item.path() == "Art/Textures/plate.png")
+            .unwrap();
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_ROW_PREFIX}{plate_index}"),
+        );
+        assert_eq!(
+            state.project_selected.as_deref(),
+            Some("Art/Textures/plate.png")
+        );
+        assert!(state.status.contains("Texture"));
+    }
+
+    #[test]
+    fn project_explorer_pick_assigns_material_texture_and_model_selection() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(starter_scene()), None);
+        shell.select_one("cube");
+        world.insert_resource(shell);
+        let entity = selected_proc_entity(&world).expect("selected cube");
+        let data = inspect_proc_entity_preview(&entity);
+        let mut state = EditorAppState {
+            preview_data: Some(data),
+            preview_selected_material: 0,
+            preview_import_assets: vec!["Models/A.glb".to_string(), "Art/Models/B.glb".to_string()],
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Art/Textures/plate.png".to_string(),
+                "Art/Models/A.glb".to_string(),
+                "Art/Models/B.glb".to_string(),
+            ])),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+
+        sync_preview_lists_from_index(&mut state);
+        assert_eq!(
+            state.preview_import_assets,
+            vec!["Art/Models/A.glb", "Art/Models/B.glb"]
+        );
+        assert_eq!(state.preview_texture_assets, vec!["Art/Textures/plate.png"]);
+
+        // Texture channel Browse opens a picker; choosing a texture assigns
+        // the channel override on the selected entity.
+        assert_eq!(
+            parse_channel_browse_id("editor_app_preview_channel_base_color_browse"),
+            Some((PREVIEW_CHANNEL_PREFIX, "base_color".to_string()))
+        );
+        assert_eq!(
+            parse_channel_browse_id("editor_app_add_import_channel_normal_browse"),
+            Some((ADD_CHANNEL_PREFIX, "normal".to_string()))
+        );
+        assert_eq!(
+            channel_target_from_ui_id("editor_app_preview_channel_base_color_row"),
+            Some((PREVIEW_CHANNEL_PREFIX, "base_color".to_string()))
+        );
+        assert_eq!(
+            channel_target_from_ui_id("editor_app_add_import_channel_normal_texture"),
+            Some((ADD_CHANNEL_PREFIX, "normal".to_string()))
+        );
+        assert_eq!(
+            channel_target_from_ui_id("editor_app_preview_channel_zoom"),
+            None
+        );
+        start_texture_picker(&mut world, &mut state, PREVIEW_CHANNEL_PREFIX, "roughness");
+        let picker = state.project_picker.clone().expect("texture picker");
+        handle_explorer_pick(&mut world, &mut state, &picker, "Art/Textures/plate.png");
+        assert!(state.project_picker.is_none());
+        let roughness = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap();
+            document
+                .scene()
+                .entities
+                .iter()
+                .find(|entity| entity.id.as_deref() == Some("cube"))
+                .and_then(|entity| entity.material_override.as_ref())
+                .and_then(|material| material.roughness.clone())
+                .expect("roughness override")
+        };
+        assert_eq!(roughness.mode, PbrChannelMode::Texture);
+        assert_eq!(roughness.texture.as_deref(), Some("Art/Textures/plate.png"));
+
+        // The add-material editor stores the same assignment without touching
+        // the document.
+        assign_texture_to_channel(
+            &mut world,
+            &mut state,
+            ADD_CHANNEL_PREFIX,
+            "base_color",
+            "Art/Textures/plate.png",
+        )
+        .unwrap();
+        let base = state
+            .add_material
+            .base_color
+            .as_ref()
+            .expect("new material base colour");
+        assert_eq!(base.mode, PbrChannelMode::Texture);
+        assert_eq!(base.texture.as_deref(), Some("Art/Textures/plate.png"));
+        assert!(
+            assign_texture_to_channel(
+                &mut world,
+                &mut state,
+                ADD_CHANNEL_PREFIX,
+                "alpha",
+                "Art/Textures/plate.png",
+            )
+            .is_err()
+        );
+
+        // Model picker selects the dropdown entry in the import dialog.
+        start_model_picker(&mut world, &mut state);
+        let picker = state.project_picker.clone().expect("model picker");
+        handle_explorer_pick(&mut world, &mut state, &picker, "Art/Models/B.glb");
+        assert!(state.project_picker.is_none());
+        assert_eq!(state.preview_import_index, 1);
+        assert_eq!(state.status, "Selected Art/Models/B.glb");
+    }
+
+    #[test]
+    fn project_explorer_drag_row_to_viewport_assigns_base_color() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        close_orphaned_windows(&mut world, false);
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(starter_scene()), None);
+        shell.select_one("cube");
+        world.insert_resource(shell);
+        let entity = selected_proc_entity(&world).expect("selected cube");
+        let data = inspect_proc_entity_preview(&entity);
+        let mut state = EditorAppState {
+            preview_data: Some(data),
+            preview_selected_material: 0,
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Art/Textures/plate.png".to_string(),
+            ])),
+            project_folder: "Art/Textures".to_string(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+
+        let row =
+            ui_entity(&world, &format!("{PROJECT_EXPLORER_ROW_PREFIX}0")).expect("texture row");
+        let row_rect = world
+            .get_component_store::<UiComputed>()
+            .and_then(|store| store.get_component(row.index).copied())
+            .unwrap()
+            .rect;
+        let row_pointer = UiPoint::new(
+            row_rect.x + row_rect.width * 0.5,
+            row_rect.y + row_rect.height * 0.5,
+        );
+        world.insert_resource(UiInputState {
+            pointer: row_pointer,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        });
+        ignit_ui::update(&mut world, &mut text);
+        let events: Vec<UiEvent> = world
+            .get_resource::<ignit_ecs::Events<UiEvent>>()
+            .map(|events| events.read().cloned().collect())
+            .unwrap_or_default();
+        handle_explorer_press(
+            &mut state,
+            &events,
+            &UiInputState {
+                pointer: row_pointer,
+                primary_pressed: true,
+                primary_down: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            state.project_drag.as_ref().map(|drag| drag.path.as_str()),
+            Some("Art/Textures/plate.png")
+        );
+
+        let viewport = viewport_rect(&world).expect("viewport");
+        let drop_pointer = UiPoint::new(
+            viewport.x + viewport.width * 0.5,
+            viewport.y + viewport.height * 0.5,
+        );
+        update_asset_drag(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer: drop_pointer,
+                primary_down: true,
+                ..Default::default()
+            },
+        );
+        assert!(state.project_drag.as_ref().is_some_and(|drag| drag.active));
+        let ghost = ui_entity(&world, ASSET_DRAG_GHOST).unwrap();
+        assert_eq!(
+            world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(ghost.index).cloned())
+                .and_then(|style| style.visible),
+            Some(true)
+        );
+
+        update_asset_drag(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer: drop_pointer,
+                primary_released: true,
+                ..Default::default()
+            },
+        );
+        assert!(state.project_drag.is_none());
+        assert!(state.status.contains("Assigned"));
+        assert_eq!(
+            world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(ghost.index).cloned())
+                .and_then(|style| style.visible),
+            Some(false)
+        );
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        let base_color = document
+            .scene()
+            .entities
+            .iter()
+            .find(|entity| entity.id.as_deref() == Some("cube"))
+            .and_then(|entity| entity.material_override.as_ref())
+            .and_then(|material| material.base_color.clone())
+            .expect("base colour override");
+        assert_eq!(base_color.mode, PbrChannelMode::Texture);
+        assert_eq!(
+            base_color.texture.as_deref(),
+            Some("Art/Textures/plate.png")
+        );
+    }
+
+    #[test]
+    fn project_explorer_drop_validates_and_assigns_preview_texture() {
+        let mut world = World::new();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(starter_scene()), None);
+        shell.select_one("cube");
+        world.insert_resource(shell);
+        let entity = selected_proc_entity(&world).expect("selected cube");
+        let data = inspect_proc_entity_preview(&entity);
+        let mut state = EditorAppState {
+            preview_data: Some(data),
+            preview_selected_material: 0,
+            ..Default::default()
+        };
+
+        // Dropping a texture on the model/material preview assigns base colour.
+        let texture_drag = AssetDrag {
+            path: "Art/Textures/plate.png".to_string(),
+            kind: AssetKind::Texture,
+            start: UiPoint::ZERO,
+            active: true,
+        };
+        perform_asset_drop(
+            &mut world,
+            &mut state,
+            &texture_drag,
+            &DetectedDropTarget {
+                kind: DropTargetKind::MaterialPreview,
+                channel_context: None,
+            },
+            UiPoint::new(10.0, 10.0),
+        );
+        assert!(state.status.contains("Assigned"));
+        let base = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap();
+            document
+                .scene()
+                .entities
+                .iter()
+                .find(|entity| entity.id.as_deref() == Some("cube"))
+                .and_then(|entity| entity.material_override.as_ref())
+                .and_then(|material| material.base_color.clone())
+                .expect("base colour override")
+        };
+        assert_eq!(base.mode, PbrChannelMode::Texture);
+        assert_eq!(base.texture.as_deref(), Some("Art/Textures/plate.png"));
+
+        // Invalid drop pairs are rejected without mutating the scene.
+        let model_drag = AssetDrag {
+            path: "Models/Test.glb".to_string(),
+            kind: AssetKind::Model,
+            start: UiPoint::ZERO,
+            active: true,
+        };
+        perform_asset_drop(
+            &mut world,
+            &mut state,
+            &model_drag,
+            &DetectedDropTarget {
+                kind: DropTargetKind::MaterialPreview,
+                channel_context: None,
+            },
+            UiPoint::new(10.0, 10.0),
+        );
+        assert!(state.status.contains("Drop glTF models on the 3D viewport"));
+        perform_asset_drop(
+            &mut world,
+            &mut state,
+            &texture_drag,
+            &DetectedDropTarget {
+                kind: DropTargetKind::None,
+                channel_context: None,
+            },
+            UiPoint::new(10.0, 10.0),
+        );
+        assert!(state.status.contains("Drop textures"));
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        assert!(document.scene().models.is_empty());
     }
 
     #[test]
@@ -7336,6 +8855,7 @@ mod tests {
         ignit_ui::update(&mut world, &mut text);
         let texture_row = computed(&world, "editor_app_preview_channel_base_color_row").rect;
         let texture_picker = computed(&world, "editor_app_preview_channel_base_color_texture").rect;
+        let browse = computed(&world, "editor_app_preview_channel_base_color_browse").rect;
         let preview = computed(&world, "editor_app_preview_channel_base_color_preview").rect;
         assert!(
             texture_row.height < 40.0,
@@ -7345,7 +8865,7 @@ mod tests {
             (preview.width - 24.0).abs() < 0.5 && (preview.height - 24.0).abs() < 0.5,
             "inline thumbnail is compact: {preview:?}"
         );
-        for rect in [label, mode, texture_picker, preview] {
+        for rect in [label, mode, texture_picker, browse, preview] {
             assert!(
                 rect.x >= -0.5 && rect.x + rect.width <= 354.5,
                 "texture control overflows narrow column: {rect:?}"
@@ -7575,6 +9095,7 @@ mod tests {
         let keep = editor_window_ids(false);
         assert!(!keep.contains(&UiId::from("debug_next_perf_window")));
         assert!(keep.contains(&UiId::from(OUTLINER)));
+        assert!(keep.contains(&UiId::from(PROJECT_EXPLORER)));
     }
 
     #[test]

@@ -568,6 +568,34 @@ impl SceneViewport {
         }
     }
 
+    /// World-space placement target for a model dropped at `pointer`.
+    ///
+    /// Intersects the viewport ray with the `Y = 0` ground plane so dropped
+    /// assets land under the cursor; falls back to [`Self::placement_target`]
+    /// when there is no active camera or the ray misses the ground in front of
+    /// the viewer.
+    pub fn placement_target_at(
+        &self,
+        world: &World,
+        viewport: &UiRect,
+        pointer: UiPoint,
+    ) -> Point3<f32> {
+        if let Some((origin, direction)) = viewport_ray(world, viewport, pointer)
+            && let Some(hit) = ray_plane(
+                origin,
+                direction,
+                Point3::new(0.0, 0.0, 0.0),
+                Vector3::unit_y(),
+            )
+        {
+            let offset = hit - origin;
+            if offset.dot(direction) > 0.0 && offset.magnitude() < 500.0 {
+                return hit;
+            }
+        }
+        self.placement_target()
+    }
+
     fn set_hud(&mut self, text: impl Into<String>, tone: HudTone, linger: Option<Duration>) {
         self.hud = Some(TransformHud {
             text: text.into(),
@@ -3409,6 +3437,18 @@ mod tests {
         let rotation = look_rotation(direction);
         let forward = rotation * Vector3::unit_x();
         assert!((forward - direction).magnitude() < 1.0e-4);
+    }
+
+    #[test]
+    fn placement_target_at_falls_back_without_a_camera() {
+        let world = World::new();
+        let viewport = SceneViewport::new();
+        let target = viewport.placement_target_at(
+            &world,
+            &UiRect::new(0.0, 0.0, 800.0, 600.0),
+            UiPoint::new(400.0, 300.0),
+        );
+        assert!((target - viewport.placement_target()).magnitude() < 1.0e-5);
     }
 
     fn viewport_world() -> World {

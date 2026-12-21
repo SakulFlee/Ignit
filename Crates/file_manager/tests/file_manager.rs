@@ -3,7 +3,7 @@
 //! The Android backends cannot be exercised on the host, so these only cover the
 //! `std::fs`-backed storage and asset behavior.
 
-use ignit_file_manager::{FileManager, Storage};
+use ignit_file_manager::{AssetSource, DesktopAssetSource, FileManager, Storage};
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("ignit_fm_test_{tag}_{}", std::process::id()));
@@ -39,6 +39,35 @@ fn storage_write_read_round_trip() {
     );
 
     let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn desktop_asset_source_lists_nested_folders_recursively() {
+    let root = temp_dir("nested_assets");
+    let assets = root.join("Assets");
+    let storage = ignit_file_manager::DirStorage::new(assets.clone());
+    storage
+        .write_bytes("Props/Nested/Crate.glb", b"model")
+        .expect("write nested model");
+    storage
+        .write_bytes("Art/Env/Sky/cliff.dds", b"texture")
+        .expect("write nested texture");
+    let source = DesktopAssetSource::with_base_dir(assets);
+
+    let mut listed = source.list_dir("").expect("list asset root");
+    listed.sort();
+    assert_eq!(
+        listed,
+        vec!["Art/Env/Sky/cliff.dds", "Props/Nested/Crate.glb"]
+    );
+    assert_eq!(
+        source.list_dir("Art/Env").expect("list nested folder"),
+        vec!["Sky/cliff.dds"]
+    );
+    assert!(source.path_exists("Props/Nested/Crate.glb"));
+    assert!(source.modified("Props/Nested/Crate.glb").is_some());
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

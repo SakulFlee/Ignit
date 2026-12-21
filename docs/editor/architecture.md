@@ -42,6 +42,19 @@ Console, Rendering, Animation, ECS, Pipeline, and Audio). Hiding the editor
 restores the game's active camera, its authored aspect, the cursor grab state,
 the adaptive render scale, and the full-window render viewport.
 
+The default workspace splits the left dock column into the Scene window above
+and the dockable **Project Explorer** below; `View → Project Explorer` focuses
+or reopens it. Project Explorer is backed by a recursive crawl of the runtime
+`Assets/` tree through `FileManager::list_asset_dir("")`, so desktop, Android
+(APK assets), and iOS (bundle resources) share the same source of truth. The
+cached index is refreshed manually with **Refresh** or automatically when the
+path list or available desktop file mtimes change; the two-second poll keeps
+the previous entries between checks. Authoring-only `Assets/Sources/` is
+excluded from the index, matching Android's `ignitStageAssets` exclusion and
+iOS's `rsync --exclude 'Sources'`; arbitrary runtime folders such as
+`Props/Robots/Drone.glb` or `Art/Env/Sky/cliff.dds` are listed recursively and
+copied by those packaging steps without conversion.
+
 When the editor starts visible (the standalone `Examples/editor`), it reparents
 the seven debug panel windows into its own root and keeps them as optional dock
 tabs. The debug panels keep the same state and systems, so the editor and the
@@ -192,8 +205,11 @@ without changing the shared scene material table. The panel can:
 - select a material slot (imported glTF part/slot or the procedural entity's
   material) and inspect its effective PBR channels. Each channel is one
   compact row: channel name, Value/Texture mode dropdown, value field or
-  texture-selection dropdown, and a 24 px texture thumbnail in Texture mode
-  when a texture exists. Hovering that thumbnail shows a 320 px preview popup
+  texture-selection dropdown plus a **Browse…** button, and a 24 px texture
+  thumbnail in Texture mode when a texture exists. **Browse…** opens the
+  Project Explorer picker for that channel, while the dropdown remains as a
+  quick fallback listing inherited, model-file, and recursively indexed texture
+  assets. Hovering that thumbnail shows a 320 px preview popup
   above the docked panels near the pointer; moving away hides it. Dropdown rows
   show per-option thumbnails and full asset names; the closed selector header
   keeps a short basename so narrow dock columns do not clip it, and the open
@@ -222,17 +238,49 @@ opened.
   properties in the bottom-left Object Settings panel, where its shape,
   transform, and material channels are adjusted. The shared scene material
   table is not modified.
-- **Import Model** lists glTF assets discovered under `Models/`
-  (`FileManager::list_asset_dir`), with Refresh and Import Model buttons, plus
-  a **Material override** channel editor using the same compact PBR controls
-  and hover thumbnail preview as Model Preview. Non-empty overrides are applied
-  to every material slot reported by the inspected asset. The selected asset is
-  inspected before adding; missing files, decoder errors, and empty geometry
-  are rejected with a notification instead of creating an empty placement. A
-  successful import is placed at the view target with fit corrections stored in
+- **Import Model** lists glTF assets discovered recursively anywhere under the
+  runtime asset root (not just `Models/`), with a quick dropdown, a **Browse…**
+  button that opens the Project Explorer picker, Refresh, and Import Model.
+  It also carries a **Material override** channel editor using the same compact
+  PBR controls and hover thumbnail preview as Model Preview, including texture
+  **Browse…** buttons. Non-empty overrides are applied to every material slot
+  reported by the inspected asset. The selected asset is inspected before
+  adding; missing files, decoder errors, and empty geometry are rejected with a
+  notification instead of creating an empty placement. A successful import is
+  placed at the view target with fit corrections stored in
   `import_adjustments` and selected for adjustment. Imported animated glTF
   assets keep their skins, skeleton, animation clips, and playing animation
   player in the editor preview.
+
+## Project Explorer and asset drag-and-drop
+
+The Project Explorer window browses the recursive `Assets/` tree with folder
+rows, clickable `Assets / …` breadcrumbs, an **Up** button, a recursive search
+field with **Clear**, a **Refresh** button, and a status count. It classifies
+rows by extension (`GLTF`, `TEX`, `SCN`, `UI`, `AUD`, `MAT`, `FILE`) and shows
+a picker bar with **Cancel** while a texture slot or model import field is
+waiting for an asset choice. Folder navigation, filtering, and selection are
+rebuilt incrementally from the cached index.
+
+Asset usage supports editor-level pointer drag-and-drop built on the shared UI
+hit-testing and press/release events (no separate UI payload stack is needed):
+
+- dragging a glTF model from the explorer over the 3D viewport imports it at
+  the cursor's ground-plane intersection (falling back to the view target) with
+  fit import adjustments and selects it;
+- double-clicking a glTF model imports it at the view target;
+- dragging a texture onto a specific material texture slot assigns and switches
+  that channel to Texture mode, in either Model Preview or the Import Model
+  override editor;
+- dragging a texture onto the Model Preview model/material area (or the 3D
+  viewport with a material selected) assigns it to the selected material's
+  base-colour texture;
+- unsupported combinations (models dropped on material slots, non-asset files,
+  textures dropped outside a material or viewport target) are rejected with a
+  status message and do not mutate the scene.
+
+A small drag ghost follows the pointer during a drag and drops are suppressed
+from triggering viewport picking or UI clicks beneath them.
 
 ## Scene transforms and camera
 
