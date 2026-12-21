@@ -474,6 +474,50 @@ fn numeric_field_wheel_steps_and_clamps_value() {
 }
 
 #[test]
+fn shift_accelerates_numeric_field_wheel() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "number_shift_wheel",
+        UiWidgetSpec::TextBox {
+            value: "0.0".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(0.5),
+            drag_min: Some(-100.0),
+            drag_max: Some(100.0),
+            drag_integer: false,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0),
+        wheel: UiPoint::new(0.0, -1.0),
+        modifiers: ignit_ui::UiModifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // One notch is a quarter step; Shift multiplies it by 4 to +0.5.
+    assert_eq!(value, "0.5");
+}
+
+#[test]
 fn numeric_field_drag_acts_like_an_invisible_slider() {
     let mut world = World::new();
     init(&mut world);
@@ -525,6 +569,62 @@ fn numeric_field_drag_acts_like_an_invisible_slider() {
         .unwrap();
     // 48 px / 24 px per step * 0.5 step = +1.0
     assert_eq!(value, "1");
+}
+
+#[test]
+fn shift_accelerates_numeric_field_drag() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "number_shift_drag",
+        UiWidgetSpec::TextBox {
+            value: "0.0".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(0.5),
+            drag_min: Some(-100.0),
+            drag_max: Some(100.0),
+            drag_integer: false,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    let pointer = UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0);
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down: true,
+        primary_pressed: true,
+        modifiers: ignit_ui::UiModifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 48.0, pointer.y),
+        primary_down: true,
+        modifiers: ignit_ui::UiModifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // 48 px / 24 px * 0.5 step * 4x shift = +4.0
+    assert_eq!(value, "4");
 }
 
 #[test]
@@ -1198,6 +1298,49 @@ fn clicking_a_floating_window_raises_it() {
         lower.z_index,
         upper.z_index
     );
+}
+
+#[test]
+fn programmatic_raise_window_brings_a_floating_window_to_front() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root =
+        UiDocumentNode::new("raise_api_root").layout(UiLayout::column().size(700.0, 500.0));
+    for (id, left, top) in [("lower", 10.0, 10.0), ("upper", 120.0, 120.0)] {
+        root = root.child(
+            UiDocumentNode::new(id)
+                .layout(
+                    UiLayout::column()
+                        .width(300.0)
+                        .height(200.0)
+                        .absolute()
+                        .inset(ignit_ui::UiEdges {
+                            left: ignit_ui::UiDimension::Length(left),
+                            right: ignit_ui::UiDimension::Auto,
+                            top: ignit_ui::UiDimension::Length(top),
+                            bottom: ignit_ui::UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: id.into(),
+                    open: true,
+                }),
+        );
+    }
+    root.view = Some(UiView::new(700.0, 500.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    assert!(computed(&world, "upper").z_index > computed(&world, "lower").z_index);
+
+    assert!(ignit_ui::raise_window(&mut world, &"lower".into()));
+    update(&mut world, &mut text);
+    assert!(computed(&world, "lower").z_index > computed(&world, "upper").z_index);
+    assert!(!ignit_ui::raise_window(&mut world, &"missing".into()));
+    assert!(!ignit_ui::raise_window(
+        &mut world,
+        &"raise_api_root".into()
+    ));
 }
 
 #[test]

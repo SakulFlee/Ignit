@@ -816,14 +816,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in [
-            ("x", t.rotation[1]),
-            ("y", t.rotation[2]),
-            ("z", t.rotation[3]),
-            ("w", t.rotation[0]),
-        ] {
+        for (axis, value) in ["x", "y", "z"]
+            .iter()
+            .zip(quaternion_to_euler_degrees(t.rotation))
+        {
             out.push(number(
-                format!("scene.rotation.{axis}"),
+                format!("scene.rotation_euler.{axis}"),
                 format!("R{axis}"),
                 "Transform",
                 value as f64,
@@ -895,14 +893,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in [
-            ("x", t.rotation[1]),
-            ("y", t.rotation[2]),
-            ("z", t.rotation[3]),
-            ("w", t.rotation[0]),
-        ] {
+        for (axis, value) in ["x", "y", "z"]
+            .iter()
+            .zip(quaternion_to_euler_degrees(t.rotation))
+        {
             out.push(number(
-                format!("scene.rotation.{axis}"),
+                format!("scene.rotation_euler.{axis}"),
                 format!("R{axis}"),
                 "Transform",
                 value as f64,
@@ -1006,14 +1002,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in [
-            ("x", camera.rotation[1]),
-            ("y", camera.rotation[2]),
-            ("z", camera.rotation[3]),
-            ("w", camera.rotation[0]),
-        ] {
+        for (axis, value) in ["x", "y", "z"]
+            .iter()
+            .zip(quaternion_to_euler_degrees(camera.rotation))
+        {
             out.push(number(
-                format!("scene.camera.rotation.{axis}"),
+                format!("scene.camera.rotation_euler.{axis}"),
                 format!("R{axis}"),
                 "Transform",
                 value as f64,
@@ -1125,6 +1119,14 @@ impl SceneEditorDocument {
             )?;
             return Ok(true);
         }
+        if id.starts_with("scene.rotation_euler.") {
+            set_euler_axis(
+                &mut self.scene.entities[index].transform.rotation,
+                id.strip_prefix("scene.rotation_euler.").unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
         if id.starts_with("scene.rotation.") {
             set_axis4(
                 &mut self.scene.entities[index].transform.rotation,
@@ -1203,6 +1205,14 @@ impl SceneEditorDocument {
             set_axis3(
                 &mut self.scene.models[index].transform.position,
                 id.strip_prefix("scene.position.").unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
+        if id.starts_with("scene.rotation_euler.") {
+            set_euler_axis(
+                &mut self.scene.models[index].transform.rotation,
+                id.strip_prefix("scene.rotation_euler.").unwrap_or_default(),
                 value,
             )?;
             return Ok(true);
@@ -1323,6 +1333,15 @@ impl SceneEditorDocument {
             )?;
             return Ok(true);
         }
+        if id.starts_with("scene.camera.rotation_euler.") {
+            set_euler_axis(
+                &mut camera.rotation,
+                id.strip_prefix("scene.camera.rotation_euler.")
+                    .unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
         if id.starts_with("scene.camera.rotation.") {
             set_axis4(
                 &mut camera.rotation,
@@ -1415,6 +1434,53 @@ fn set_axis4(target: &mut [f32; 4], axis: &str, value: &PropertyValue) -> Result
         _ => return Err(format!("unknown axis '{axis}'")),
     };
     target[index] = number;
+    Ok(())
+}
+
+fn quaternion_to_euler_degrees(rotation: [f32; 4]) -> [f32; 3] {
+    let [w, x, y, z] = rotation;
+    let sinr_cosp = 2.0 * (w * x + y * z);
+    let cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
+    let roll = sinr_cosp.atan2(cosr_cosp);
+    let sinp = 2.0 * (w * y - z * x);
+    let pitch = if sinp.abs() >= 1.0 {
+        sinp.signum() * std::f32::consts::FRAC_PI_2
+    } else {
+        sinp.asin()
+    };
+    let siny_cosp = 2.0 * (w * z + x * y);
+    let cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
+    let yaw = siny_cosp.atan2(cosy_cosp);
+    [roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()]
+}
+
+fn euler_degrees_to_quaternion(euler: [f32; 3]) -> [f32; 4] {
+    let [x, y, z] = euler.map(f32::to_radians);
+    let (sx, cx) = (x * 0.5).sin_cos();
+    let (sy, cy) = (y * 0.5).sin_cos();
+    let (sz, cz) = (z * 0.5).sin_cos();
+    [
+        cx * cy * cz + sx * sy * sz,
+        sx * cy * cz - cx * sy * sz,
+        cx * sy * cz + sx * cy * sz,
+        cx * cy * sz - sx * sy * cz,
+    ]
+}
+
+fn set_euler_axis(
+    rotation: &mut [f32; 4],
+    axis: &str,
+    value: &PropertyValue,
+) -> Result<(), String> {
+    let number = value.number().ok_or("expected a number")? as f32;
+    let mut euler = quaternion_to_euler_degrees(*rotation);
+    match axis {
+        "x" => euler[0] = number,
+        "y" => euler[1] = number,
+        "z" => euler[2] = number,
+        _ => return Err(format!("unknown euler axis '{axis}'")),
+    }
+    *rotation = euler_degrees_to_quaternion(euler);
     Ok(())
 }
 
@@ -2127,6 +2193,36 @@ mod tests {
                 .unwrap()
                 .material_overrides
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn euler_rotation_properties_convert_to_quaternion() {
+        let mut document = scene();
+        document.set_selection(Selection::single("cube"));
+        let properties = document.properties();
+        assert!(
+            properties
+                .iter()
+                .any(|property| property.id == "scene.rotation_euler.y"),
+            "Euler rotation property is exposed"
+        );
+        assert!(
+            !properties
+                .iter()
+                .any(|property| property.id == "scene.rotation.x"),
+            "raw quaternion component rows are hidden"
+        );
+        document
+            .set_property("scene.rotation_euler.y", PropertyValue::Number(90.0))
+            .unwrap();
+        let rotation = document.scene.entities[0].transform.rotation;
+        assert!((rotation[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+        assert!((rotation[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+        let euler = quaternion_to_euler_degrees(rotation);
+        assert!(
+            euler[1].abs() > 89.9 && euler[1].abs() < 90.1,
+            "Y rotation round-trips as 90 degrees, got {euler:?}"
         );
     }
 

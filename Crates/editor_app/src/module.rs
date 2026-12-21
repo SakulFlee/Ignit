@@ -54,20 +54,24 @@ const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
 const TRANSFORM_TOOLBAR: &str = "editor_app_transform_toolbar";
-const TRANSFORM_ORIENTATION_DROPDOWN: &str = "editor_app_transform_orientation";
-const TRANSFORM_TOOLBAR_WIDTH: f32 = 216.0;
+const ORIENTATION_BUTTON_PREFIX: &str = "editor_app_orientation_";
+const TRANSFORM_TOOLBAR_WIDTH: f32 = 260.0;
 const TRANSFORM_HUD: &str = "editor_app_transform_hud";
+const OBJECT_SETTINGS: &str = "editor_app_object_settings";
+const OBJECT_SETTINGS_SCROLL: &str = "editor_app_object_settings_scroll";
+const OBJECT_SETTINGS_LIST: &str = "editor_app_object_settings_list";
+const OBJECT_SETTINGS_TITLE: &str = "editor_app_object_settings_title";
 const MODEL_PREVIEW: &str = "editor_app_model_preview";
 const MODEL_PREVIEW_CONTENT: &str = "editor_app_model_preview_content";
 const MODEL_PREVIEW_SUMMARY: &str = "editor_app_preview_summary";
 const MODEL_PREVIEW_MATERIALS: &str = "editor_app_preview_materials";
 const MODEL_PREVIEW_MATERIAL_EDITOR: &str = "editor_app_preview_material_editor";
-const ADD_IMPORT: &str = "editor_app_add_import";
-const ADD_IMPORT_CONTENT: &str = "editor_app_add_import_content";
-const ADD_IMPORT_STATUS: &str = "editor_app_add_import_status";
-const ADD_IMPORT_SHAPE_KIND: &str = "editor_app_add_import_shape_kind";
-const ADD_IMPORT_SHAPE_SETTINGS: &str = "editor_app_add_import_shape_settings";
-const ADD_IMPORT_SHAPE_FIELD_PREFIX: &str = "editor_app_add_import_shape_field_";
+const ADD_SHAPE_WINDOW: &str = "editor_app_add_shape";
+const ADD_SHAPE_CONTENT: &str = "editor_app_add_shape_content";
+const IMPORT_MODEL_WINDOW: &str = "editor_app_import_model";
+const IMPORT_MODEL_CONTENT: &str = "editor_app_import_model_content";
+const ADD_IMPORT_STATUS: &str = "editor_app_import_status";
+const ADD_IMPORT_SHAPE_KIND: &str = "editor_app_add_shape_kind";
 const ADD_MATERIAL_EDITOR: &str = "editor_app_add_import_material_editor";
 const ADD_MATERIAL_CLEAR: &str = "editor_app_add_import_material_clear";
 const ADD_CHANNEL_PREFIX: &str = "editor_app_add_import_channel_";
@@ -78,11 +82,14 @@ const ADD_IMPORT_REFRESH_BUTTON: &str = "editor_app_add_import_refresh";
 const OUTLINER_ADD_BUTTON: &str = "editor_app_open_add_import";
 const OUTLINER_IMPORT_BUTTON: &str = "editor_app_open_import_model";
 const OUTLINER_OUTER_SCROLL: &str = "editor_app_outliner_scroll";
+const OUTLINER_FRAME: &str = "editor_app_outliner_body_frame";
+const SCENE_SEARCH: &str = "editor_app_scene_search";
+const SCENE_SEARCH_CLEAR: &str = "editor_app_scene_search_clear";
 const PREVIEW_TARGET_PREFIX: &str = "editor_app_preview_target_";
 const PREVIEW_CHANNEL_PREFIX: &str = "editor_app_preview_channel_";
 const PREVIEW_CHANNEL_ZOOM: &str = "editor_app_preview_channel_zoom";
 const PREVIEW_CHANNEL_THUMB_SIZE: f32 = 24.0;
-const PREVIEW_CHANNEL_ZOOM_SIZE: f32 = 248.0;
+const PREVIEW_CHANNEL_ZOOM_SIZE: f32 = 320.0;
 const PREVIEW_ZOOM_PAINT_ORDER: i32 = 1_500_000_000;
 const PREVIEW_ADJUST_PREFIX: &str = "editor_app_preview_adjust_";
 const DEBUG_ROOT: &str = "debug_next_root";
@@ -161,6 +168,8 @@ pub struct EditorAppState {
     outliner_document: Option<DocumentId>,
     outliner_selection: Option<String>,
     outliner_map: Vec<String>,
+    outliner_filter: String,
+    outliner_screen_filter_signature: String,
     inspector_signature: String,
     inspector_kinds: HashMap<String, PropertyKind>,
     tabs_signature: String,
@@ -186,8 +195,8 @@ pub struct EditorAppState {
     preview_import_assets_signature: String,
     preview_target_size: [String; 3],
     add_shape: SceneShape,
-    add_shape_settings_signature: String,
     add_material: PbrMaterialOverride,
+    show_object_settings: bool,
     last_viewport_click: Option<(String, Instant)>,
     last_outliner_click: Option<(String, Instant)>,
 }
@@ -206,6 +215,8 @@ impl Default for EditorAppState {
             outliner_document: None,
             outliner_selection: None,
             outliner_map: Vec::new(),
+            outliner_filter: String::new(),
+            outliner_screen_filter_signature: String::new(),
             inspector_signature: String::new(),
             inspector_kinds: HashMap::new(),
             tabs_signature: String::new(),
@@ -230,8 +241,8 @@ impl Default for EditorAppState {
             preview_import_assets_signature: String::new(),
             preview_target_size: ["2.0".to_string(), "2.0".to_string(), "2.0".to_string()],
             add_shape: default_add_shape("Cube"),
-            add_shape_settings_signature: String::new(),
             add_material: PbrMaterialOverride::default(),
+            show_object_settings: false,
             last_viewport_click: None,
             last_outliner_click: None,
         }
@@ -305,6 +316,10 @@ impl Module for EditorAppModule {
             }
         }
 
+        if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
+            dock.set_non_dockable(UiId::from(ADD_SHAPE_WINDOW), true);
+            dock.set_non_dockable(UiId::from(IMPORT_MODEL_WINDOW), true);
+        }
         let root = build_root(
             self.settings.view_width.max(1.0),
             self.settings.view_height.max(1.0),
@@ -465,9 +480,11 @@ impl UiSystem for EditorAppSystem {
         let interacting = state.ui_drag.is_some() || state.ui_pan.is_some();
         handle_viewport(world, &mut state, &input);
         sync_center(world, &mut state);
+        sync_scene_panel_chrome(world);
         sync_model_preview(world, &mut state);
-        sync_add_import_panel(world, &mut state);
+        sync_import_model_panel(world, &mut state);
         update_preview_channel_zoom(world);
+        update_isolate_button(world, &state);
         rebuild_outliner(world, &mut state);
         rebuild_inspector(world, &mut state);
         update_tabs(world, &mut state);
@@ -830,13 +847,9 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
 }
 
 fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
-    let mut keep: HashSet<UiId> = [
-        UiId::from(OUTLINER),
-        UiId::from(MODEL_PREVIEW),
-        UiId::from(ADD_IMPORT),
-    ]
-    .into_iter()
-    .collect();
+    let mut keep: HashSet<UiId> = [UiId::from(OUTLINER), UiId::from(MODEL_PREVIEW)]
+        .into_iter()
+        .collect();
     if debug_docked {
         keep.extend(EDITOR_DEBUG_PANELS.iter().map(|id| UiId::from(*id)));
     }
@@ -915,7 +928,8 @@ fn editor_menus() -> Vec<UiMenu> {
             title: "Scene".to_string(),
             items: vec![
                 UiMenuItem::action("Add Entity", "editor.add"),
-                UiMenuItem::action("Add Shape / Import Model…", "scene.add_import"),
+                UiMenuItem::action("Add Shape…", "scene.add_shape"),
+                UiMenuItem::action("Import Model…", "scene.import_model"),
                 UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
                 UiMenuItem::action("Isolate Selection", "scene.isolate").shortcut("P"),
                 UiMenuItem::action("Move Tool", "scene.tool.move").shortcut("1"),
@@ -1098,7 +1112,56 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .child(
             UiDocumentNode::new("editor_app_outliner_column")
-                .layout(UiLayout::column().height_full().grow().gap(2.0).shrink(1.0))
+                .layout(UiLayout {
+                    min_height: UiDimension::Length(0.0),
+                    ..UiLayout::column().height_full().grow().gap(2.0).shrink(1.0)
+                })
+                .child(
+                    UiDocumentNode::new("editor_app_scene_search_row")
+                        .layout(
+                            UiLayout::row()
+                                .width_full()
+                                .height(28.0)
+                                .gap(4.0)
+                                .align_items(ignit_ui::UiAlign::Center)
+                                .shrink(0.0),
+                        )
+                        .child(
+                            UiDocumentNode::new(SCENE_SEARCH)
+                                .layout(
+                                    UiLayout {
+                                        flex_grow: 1.0,
+                                        height: UiDimension::Length(24.0),
+                                        ..Default::default()
+                                    }
+                                    .padding_edges(UiEdges {
+                                        left: ignit_ui::UiLengthPercentage::Length(6.0),
+                                        right: ignit_ui::UiLengthPercentage::Length(6.0),
+                                        top: ignit_ui::UiLengthPercentage::Zero,
+                                        bottom: ignit_ui::UiLengthPercentage::Zero,
+                                    }),
+                                )
+                                .widget(ignit_ui::UiWidgetSpec::TextBox {
+                                    value: String::new(),
+                                    placeholder: "Search scene…".into(),
+                                    multiline: false,
+                                    numeric: false,
+                                    drag_step: None,
+                                    drag_min: None,
+                                    drag_max: None,
+                                    drag_integer: false,
+                                })
+                                .focusable()
+                                .style(UiStyle::default().class("panel").padding_text(
+                                    UiTextStyle {
+                                        size: 12.0,
+                                        wrap: ignit_ui::UiTextWrap::NoWrap,
+                                        ..Default::default()
+                                    },
+                                )),
+                        )
+                        .child(chrome::button(SCENE_SEARCH_CLEAR, "Clear")),
+                )
                 .child(
                     UiDocumentNode::new("editor_app_outliner_actions")
                         .layout(
@@ -1114,7 +1177,12 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 )
                 .child(
                     UiDocumentNode::new(OUTLINER_OUTER_SCROLL)
-                        .layout(UiLayout::column().width_full().grow().shrink(1.0))
+                        .layout(UiLayout {
+                            flex_grow: 1.0,
+                            flex_shrink: 1.0,
+                            min_height: UiDimension::Length(0.0),
+                            ..UiLayout::column().width_full()
+                        })
                         .scroll()
                         .child(outliner_children),
                 ),
@@ -1146,34 +1214,53 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             ..Default::default()
         });
 
-    let mut orientation_dropdown = chrome::dropdown(
-        TRANSFORM_ORIENTATION_DROPDOWN,
-        TransformOrientation::OPTIONS
-            .iter()
-            .map(|label| (*label).to_string())
-            .collect(),
-        0,
-        84.0,
-    );
-    if let Some(text) = orientation_dropdown.style.text.as_mut() {
-        text.size = 12.0;
-    }
     let transform_toolbar = UiDocumentNode::new(TRANSFORM_TOOLBAR)
         .layout(
             UiLayout::row()
                 .absolute()
                 .size(TRANSFORM_TOOLBAR_WIDTH, 36.0)
                 .padding(4.0)
-                .gap(4.0)
+                .gap(8.0)
                 .justify(ignit_ui::UiJustify::Center)
                 .align_items(ignit_ui::UiAlign::Center)
                 .shrink(0.0),
         )
         .style(UiStyle::default().class("panel").radius(8.0).visible(false))
-        .child(toolbar_symbol_button("editor_app_tool_move", "↔"))
-        .child(toolbar_symbol_button("editor_app_tool_rotate", "↻"))
-        .child(toolbar_symbol_button("editor_app_tool_scale", "↗"))
-        .child(orientation_dropdown);
+        .child(
+            UiDocumentNode::new("editor_app_tool_group")
+                .layout(
+                    UiLayout::row()
+                        .height(28.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(toolbar_symbol_button("editor_app_tool_move", "↔"))
+                .child(toolbar_symbol_button("editor_app_tool_rotate", "↻"))
+                .child(toolbar_symbol_button("editor_app_tool_scale", "↗")),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_orientation_group")
+                .layout(
+                    UiLayout::row()
+                        .height(28.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(toolbar_symbol_button(
+                    &format!("{ORIENTATION_BUTTON_PREFIX}world"),
+                    "⊕",
+                ))
+                .child(toolbar_symbol_button(
+                    &format!("{ORIENTATION_BUTTON_PREFIX}local"),
+                    "❖",
+                ))
+                .child(toolbar_symbol_button(
+                    &format!("{ORIENTATION_BUTTON_PREFIX}view"),
+                    "○",
+                )),
+        );
     let transform_hud = UiDocumentNode::new(TRANSFORM_HUD)
         .layout(
             UiLayout::row()
@@ -1198,12 +1285,48 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 }),
         );
 
+    let object_settings = UiDocumentNode::new(OBJECT_SETTINGS)
+        .layout(
+            UiLayout::column()
+                .absolute()
+                .size(330.0, 300.0)
+                .padding(8.0)
+                .gap(4.0)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().class("panel").radius(8.0).visible(false))
+        .child(
+            UiDocumentNode::new(OBJECT_SETTINGS_TITLE)
+                .text("Object Settings")
+                .layout(UiLayout::column().width_full().shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 13.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new(OBJECT_SETTINGS_SCROLL)
+                .layout(UiLayout {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_height: UiDimension::Length(0.0),
+                    ..UiLayout::column().width_full()
+                })
+                .scroll()
+                .child(
+                    UiDocumentNode::new(OBJECT_SETTINGS_LIST)
+                        .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0)),
+                ),
+        );
+
     let mut root = UiDocumentNode::new(ROOT)
         .layout(UiLayout::row().width_full().height_full())
         .style(UiStyle::default())
         .child(marker)
         .child(transform_toolbar)
         .child(transform_hud)
+        .child(object_settings)
         .child(topbar)
         .child(
             UiDocumentNode::new(OUTLINER)
@@ -1225,7 +1348,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 })
                 .style(UiStyle::default().class("panel"))
                 .child(
-                    UiDocumentNode::new(format!("{OUTLINER_BODY}_frame"))
+                    UiDocumentNode::new(OUTLINER_FRAME)
                         .layout(
                             UiLayout::column()
                                 .width_full()
@@ -1249,7 +1372,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             700.0,
             780.0,
         ))
-        .child(build_add_import_panel())
+        .child(build_add_shape_panel())
+        .child(build_import_model_panel())
         .child(help_dialog(
             HELP_SHORTCUTS,
             "Keyboard shortcuts",
@@ -1271,7 +1395,10 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Ctrl+Z / Ctrl+Y", "Undo or redo"),
                 ("Delete", "Delete the selected item"),
                 ("F", "Focus the selected scene entity"),
-                ("P", "Isolate the selected entity or model"),
+                (
+                    "P",
+                    "Isolate the selected object by hiding all other scene objects; press P again or Show All to restore them",
+                ),
                 (
                     "1 / 2 / 3",
                     "Select the Move, Rotate, or Scale transform tool",
@@ -1743,381 +1870,6 @@ fn add_shape_display_label(shape: &SceneShape) -> &'static str {
         .unwrap_or("Shape")
 }
 
-struct AddShapeField {
-    key: &'static str,
-    label: &'static str,
-    integer: bool,
-    value: String,
-}
-
-fn add_shape_fields(shape: &SceneShape) -> Vec<AddShapeField> {
-    let number = |value: f32| chrome::format_number(value as f64).to_string();
-    let count = |value: u32| value.to_string();
-    let mut fields = Vec::new();
-    let mut push = |key, label, integer, value: String| {
-        fields.push(AddShapeField {
-            key,
-            label,
-            integer,
-            value,
-        });
-    };
-    match shape {
-        SceneShape::Plane { size, subdivisions } => {
-            push("size_x", "Size X", false, number(size[0]));
-            push("size_y", "Size Z", false, number(size[1]));
-            push("subdivisions", "Subdivisions", true, count(*subdivisions));
-        }
-        SceneShape::Box { size } => {
-            push("size_x", "Size X", false, number(size[0]));
-            push("size_y", "Size Y", false, number(size[1]));
-            push("size_z", "Size Z", false, number(size[2]));
-        }
-        SceneShape::UvSphere {
-            radius,
-            segments,
-            rings,
-        } => {
-            push("radius", "Radius", false, number(*radius));
-            push("segments", "Segments", true, count(*segments));
-            push("rings", "Rings", true, count(*rings));
-        }
-        SceneShape::Icosphere {
-            radius,
-            subdivisions,
-        } => {
-            push("radius", "Radius", false, number(*radius));
-            push("subdivisions", "Subdivisions", true, count(*subdivisions));
-        }
-        SceneShape::Cylinder {
-            radius,
-            height,
-            segments,
-        }
-        | SceneShape::Cone {
-            radius,
-            height,
-            segments,
-        } => {
-            push("radius", "Radius", false, number(*radius));
-            push("height", "Height", false, number(*height));
-            push("segments", "Segments", true, count(*segments));
-        }
-        SceneShape::Torus {
-            major_radius,
-            minor_radius,
-            major_segments,
-            minor_segments,
-        } => {
-            push("major_radius", "Major radius", false, number(*major_radius));
-            push("minor_radius", "Minor radius", false, number(*minor_radius));
-            push(
-                "major_segments",
-                "Major segments",
-                true,
-                count(*major_segments),
-            );
-            push(
-                "minor_segments",
-                "Minor segments",
-                true,
-                count(*minor_segments),
-            );
-        }
-        SceneShape::Capsule {
-            radius,
-            height,
-            segments,
-            rings,
-        } => {
-            push("radius", "Radius", false, number(*radius));
-            push("height", "Height", false, number(*height));
-            push("segments", "Segments", true, count(*segments));
-            push("rings", "Rings", true, count(*rings));
-        }
-        SceneShape::Disk { radius, segments } => {
-            push("radius", "Radius", false, number(*radius));
-            push("segments", "Segments", true, count(*segments));
-        }
-        SceneShape::Terrain {
-            width,
-            depth,
-            height,
-            subdivisions,
-            seed,
-        } => {
-            push("width", "Width", false, number(*width));
-            push("depth", "Depth", false, number(*depth));
-            push("height", "Height", false, number(*height));
-            push("subdivisions", "Subdivisions", true, count(*subdivisions));
-            push("seed", "Seed", true, count(*seed));
-        }
-        SceneShape::Grid {
-            width,
-            depth,
-            cols,
-            rows,
-        } => {
-            push("width", "Width", false, number(*width));
-            push("depth", "Depth", false, number(*depth));
-            push("cols", "Columns", true, count(*cols));
-            push("rows", "Rows", true, count(*rows));
-        }
-    }
-    fields
-}
-
-fn set_add_shape_field(shape: &mut SceneShape, field: &str, raw: &str) {
-    let float = || {
-        raw.trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .map(|value| value.max(0.001))
-    };
-    let count = || {
-        raw.trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .map(|value| value.round().max(1.0) as u32)
-    };
-    match shape {
-        SceneShape::Plane { size, subdivisions } => match field {
-            "size_x" => {
-                if let Some(value) = float() {
-                    size[0] = value;
-                }
-            }
-            "size_y" => {
-                if let Some(value) = float() {
-                    size[1] = value;
-                }
-            }
-            "subdivisions" => {
-                if let Some(value) = count() {
-                    *subdivisions = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Box { size } => match field {
-            "size_x" => {
-                if let Some(value) = float() {
-                    size[0] = value;
-                }
-            }
-            "size_y" => {
-                if let Some(value) = float() {
-                    size[1] = value;
-                }
-            }
-            "size_z" => {
-                if let Some(value) = float() {
-                    size[2] = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::UvSphere {
-            radius,
-            segments,
-            rings,
-        } => match field {
-            "radius" => {
-                if let Some(value) = float() {
-                    *radius = value;
-                }
-            }
-            "segments" => {
-                if let Some(value) = count() {
-                    *segments = value;
-                }
-            }
-            "rings" => {
-                if let Some(value) = count() {
-                    *rings = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Icosphere {
-            radius,
-            subdivisions,
-        } => match field {
-            "radius" => {
-                if let Some(value) = float() {
-                    *radius = value;
-                }
-            }
-            "subdivisions" => {
-                if let Some(value) = count() {
-                    *subdivisions = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Cylinder {
-            radius,
-            height,
-            segments,
-        }
-        | SceneShape::Cone {
-            radius,
-            height,
-            segments,
-        } => match field {
-            "radius" => {
-                if let Some(value) = float() {
-                    *radius = value;
-                }
-            }
-            "height" => {
-                if let Some(value) = float() {
-                    *height = value;
-                }
-            }
-            "segments" => {
-                if let Some(value) = count() {
-                    *segments = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Torus {
-            major_radius,
-            minor_radius,
-            major_segments,
-            minor_segments,
-        } => match field {
-            "major_radius" => {
-                if let Some(value) = float() {
-                    *major_radius = value;
-                }
-            }
-            "minor_radius" => {
-                if let Some(value) = float() {
-                    *minor_radius = value;
-                }
-            }
-            "major_segments" => {
-                if let Some(value) = count() {
-                    *major_segments = value;
-                }
-            }
-            "minor_segments" => {
-                if let Some(value) = count() {
-                    *minor_segments = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Capsule {
-            radius,
-            height,
-            segments,
-            rings,
-        } => match field {
-            "radius" => {
-                if let Some(value) = float() {
-                    *radius = value;
-                }
-            }
-            "height" => {
-                if let Some(value) = float() {
-                    *height = value;
-                }
-            }
-            "segments" => {
-                if let Some(value) = count() {
-                    *segments = value;
-                }
-            }
-            "rings" => {
-                if let Some(value) = count() {
-                    *rings = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Disk { radius, segments } => match field {
-            "radius" => {
-                if let Some(value) = float() {
-                    *radius = value;
-                }
-            }
-            "segments" => {
-                if let Some(value) = count() {
-                    *segments = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Terrain {
-            width,
-            depth,
-            height,
-            subdivisions,
-            seed,
-        } => match field {
-            "width" => {
-                if let Some(value) = float() {
-                    *width = value;
-                }
-            }
-            "depth" => {
-                if let Some(value) = float() {
-                    *depth = value;
-                }
-            }
-            "height" => {
-                if let Some(value) = float() {
-                    *height = value;
-                }
-            }
-            "subdivisions" => {
-                if let Some(value) = count() {
-                    *subdivisions = value;
-                }
-            }
-            "seed" => {
-                if let Some(value) = count() {
-                    *seed = value;
-                }
-            }
-            _ => {}
-        },
-        SceneShape::Grid {
-            width,
-            depth,
-            cols,
-            rows,
-        } => match field {
-            "width" => {
-                if let Some(value) = float() {
-                    *width = value;
-                }
-            }
-            "depth" => {
-                if let Some(value) = float() {
-                    *depth = value;
-                }
-            }
-            "cols" => {
-                if let Some(value) = count() {
-                    *cols = value;
-                }
-            }
-            "rows" => {
-                if let Some(value) = count() {
-                    *rows = value;
-                }
-            }
-            _ => {}
-        },
-    }
-}
-
 fn draft_material_snapshot() -> PbrMaterialSnapshot {
     static SNAPSHOT: std::sync::OnceLock<PbrMaterialSnapshot> = std::sync::OnceLock::new();
     SNAPSHOT
@@ -2323,12 +2075,26 @@ fn build_model_preview_content() -> UiDocumentNode {
                         .align_items(ignit_ui::UiAlign::Center)
                         .shrink(0.0),
                 )
-                .child(chrome::button("editor_app_preview_isolate", "Isolate View"))
+                .child(chrome::button(
+                    "editor_app_preview_isolate",
+                    "Isolate Selected",
+                ))
                 .child(chrome::button("editor_app_preview_reload", "Reload")),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_preview_isolate_hint")
+                .text("Isolate hides every other scene object so only the selected object is shown and framed. Press P or Show All to restore the scene.")
+                .layout(UiLayout::column().width_full().shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::Word,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
         )
 }
 
-fn build_add_import_content() -> UiDocumentNode {
+fn build_add_shape_content() -> UiDocumentNode {
     let shape_kind = chrome::dropdown(
         ADD_IMPORT_SHAPE_KIND,
         ADD_SHAPE_OPTIONS
@@ -2338,7 +2104,41 @@ fn build_add_import_content() -> UiDocumentNode {
         1,
         220.0,
     );
-    let import_buttons = UiDocumentNode::new("editor_app_add_import_buttons")
+    UiDocumentNode::new(ADD_SHAPE_CONTENT)
+        .layout(UiLayout::column().width_full().gap(8.0).shrink(0.0))
+        .child(
+            chrome::section("Procedural shape", "editor_app_add_shape_header")
+                .style(UiStyle::default()),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_add_shape_row")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(28.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(channel_label("editor_app_add_shape_label", "Shape"))
+                .child(fill_width(shape_kind)),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_add_shape_hint")
+                .text("Adds the primitive at the view target and selects it. Adjust shape, transform, and material in the Object Settings panel.")
+                .layout(UiLayout::column().width_full().shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::Word,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(chrome::button(ADD_SHAPE_BUTTON, "Add Shape"))
+}
+
+fn build_import_model_content() -> UiDocumentNode {
+    let import_buttons = UiDocumentNode::new("editor_app_import_model_buttons")
         .layout(
             UiLayout::row()
                 .width_full()
@@ -2349,61 +2149,11 @@ fn build_add_import_content() -> UiDocumentNode {
         )
         .child(chrome::button(ADD_IMPORT_REFRESH_BUTTON, "Refresh"))
         .child(chrome::button(ADD_IMPORT_BUTTON, "Import Model"));
-    UiDocumentNode::new(ADD_IMPORT_CONTENT)
+    UiDocumentNode::new(IMPORT_MODEL_CONTENT)
         .layout(UiLayout::column().width_full().gap(8.0).shrink(0.0))
         .child(
-            chrome::section(
-                "Procedural shape",
-                "editor_app_add_import_shape_header",
-            )
-            .style(UiStyle::default()),
-        )
-        .child(
-            UiDocumentNode::new("editor_app_add_import_shape_row")
-                .layout(
-                    UiLayout::row()
-                        .width_full()
-                        .height(28.0)
-                        .gap(4.0)
-                        .align_items(ignit_ui::UiAlign::Center)
-                        .shrink(0.0),
-                )
-                .child(channel_label(
-                    "editor_app_add_import_shape_label",
-                    "Shape",
-                ))
-                .child(fill_width(shape_kind)),
-        )
-        .child(
-            UiDocumentNode::new(ADD_IMPORT_SHAPE_SETTINGS)
-                .layout(UiLayout::column().width_full().gap(2.0).shrink(0.0)),
-        )
-        .child(
-            chrome::section(
-                "Material override",
-                "editor_app_add_import_material_header",
-            )
-            .style(UiStyle::default()),
-        )
-        .child(
-            UiDocumentNode::new("editor_app_add_import_material_hint")
-                .text("Sets the new shape material, or overrides every slot when importing a glTF model.")
-                .layout(UiLayout::column().width_full().shrink(0.0))
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 11.0,
-                    wrap: ignit_ui::UiTextWrap::Word,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                })),
-        )
-        .child(build_add_material_editor())
-        .child(chrome::button(ADD_SHAPE_BUTTON, "Add Shape"))
-        .child(
-            chrome::section(
-                "Import glTF model",
-                "editor_app_add_import_gltf_header",
-            )
-            .style(UiStyle::default()),
+            chrome::section("glTF model", "editor_app_import_model_header")
+                .style(UiStyle::default()),
         )
         .child(fill_width(chrome::dropdown(
             ADD_IMPORT_ASSET_DROPDOWN,
@@ -2423,21 +2173,38 @@ fn build_add_import_content() -> UiDocumentNode {
                     ..Default::default()
                 })),
         )
+        .child(
+            chrome::section("Material override", "editor_app_import_material_header")
+                .style(UiStyle::default()),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_import_material_hint")
+                .text("When non-empty, these PBR settings override every material slot of the imported model.")
+                .layout(UiLayout::column().width_full().shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::Word,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(build_add_material_editor())
 }
 
-fn build_add_import_panel() -> UiDocumentNode {
-    let mut panel = chrome::panel(
-        ADD_IMPORT,
-        "Add / Import",
-        ADD_IMPORT_CONTENT,
-        build_add_import_content(),
-        540.0,
-        820.0,
-    );
+fn build_floating_dialog(
+    id: &str,
+    title: &str,
+    content_id: &str,
+    content: UiDocumentNode,
+    rect: UiRect,
+) -> UiDocumentNode {
+    let mut panel = chrome::panel(id, title, content_id, content, rect.width, rect.height);
+    panel.layout.width = UiDimension::Length(rect.width);
+    panel.layout.height = UiDimension::Length(rect.height);
     panel.layout.inset = UiEdges {
-        left: UiDimension::Length(140.0),
+        left: UiDimension::Length(rect.x),
         right: UiDimension::Auto,
-        top: UiDimension::Length(64.0),
+        top: UiDimension::Length(rect.y),
         bottom: UiDimension::Auto,
     };
     panel.style.visible = Some(false);
@@ -2445,6 +2212,26 @@ fn build_add_import_panel() -> UiDocumentNode {
         *open = false;
     }
     panel
+}
+
+fn build_add_shape_panel() -> UiDocumentNode {
+    build_floating_dialog(
+        ADD_SHAPE_WINDOW,
+        "Add Shape",
+        ADD_SHAPE_CONTENT,
+        build_add_shape_content(),
+        UiRect::new(150.0, 72.0, 360.0, 190.0),
+    )
+}
+
+fn build_import_model_panel() -> UiDocumentNode {
+    build_floating_dialog(
+        IMPORT_MODEL_WINDOW,
+        "Import Model",
+        IMPORT_MODEL_CONTENT,
+        build_import_model_content(),
+        UiRect::new(180.0, 84.0, 500.0, 620.0),
+    )
 }
 
 /// Touch-friendly button shown while the editor overlay is hidden on mobile.
@@ -2658,9 +2445,9 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
             }
             UiEvent::ValueChanged { id, value, .. } | UiEvent::Submit { id, value, .. } => {
                 let submit = matches!(event, UiEvent::Submit { .. });
-                if id.as_str() == TRANSFORM_ORIENTATION_DROPDOWN {
-                    if let Ok(index) = value.trim().parse::<usize>() {
-                        set_scene_orientation(state, TransformOrientation::from_index(index));
+                if id.as_str() == SCENE_SEARCH {
+                    if state.outliner_filter != *value {
+                        state.outliner_filter = value.clone();
                     }
                 } else if id.as_str() == ADD_IMPORT_SHAPE_KIND {
                     if let Ok(index) = value.trim().parse::<usize>() {
@@ -2669,11 +2456,7 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
                             .map(|(kind, _)| *kind)
                             .unwrap_or("Cube");
                         state.add_shape = default_add_shape(kind);
-                        state.add_shape_settings_signature.clear();
                     }
-                } else if let Some(field) = id.as_str().strip_prefix(ADD_IMPORT_SHAPE_FIELD_PREFIX)
-                {
-                    set_add_shape_field(&mut state.add_shape, field, value);
                 } else if let Some(field) = id.as_str().strip_prefix(ADD_CHANNEL_PREFIX) {
                     apply_add_material_channel_event(state, field, value);
                 } else if let Some(property) = id.as_str().strip_prefix(INSPECTOR_PREFIX) {
@@ -2811,7 +2594,10 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "scene.tool.move" => set_scene_tool(state, SceneTransformTool::Move),
         "scene.tool.rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
         "scene.tool.scale" => set_scene_tool(state, SceneTransformTool::Scale),
-        "scene.add_import" | "preview.add_import" => show_add_import_window(world, state),
+        "scene.add_shape" => show_add_shape_window(world, state),
+        "scene.import_model" | "scene.add_import" | "preview.add_import" => {
+            show_import_model_window(world, state)
+        }
         "scene.orientation.world" => set_scene_orientation(state, TransformOrientation::World),
         "scene.orientation.local" => set_scene_orientation(state, TransformOrientation::Local),
         "scene.orientation.view" => set_scene_orientation(state, TransformOrientation::View),
@@ -3025,8 +2811,17 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_tool_move" => set_scene_tool(state, SceneTransformTool::Move),
         "editor_app_tool_rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
         "editor_app_tool_scale" => set_scene_tool(state, SceneTransformTool::Scale),
+        "editor_app_orientation_world" => set_scene_orientation(state, TransformOrientation::World),
+        "editor_app_orientation_local" => set_scene_orientation(state, TransformOrientation::Local),
+        "editor_app_orientation_view" => set_scene_orientation(state, TransformOrientation::View),
+        SCENE_SEARCH_CLEAR => {
+            state.outliner_filter.clear();
+            set_text_field_value(world, SCENE_SEARCH, "");
+            ignit_ui::blur(world);
+        }
         "editor_app_open_model_preview" => show_model_preview(world, state),
-        OUTLINER_ADD_BUTTON | OUTLINER_IMPORT_BUTTON => show_add_import_window(world, state),
+        OUTLINER_ADD_BUTTON => show_add_shape_window(world, state),
+        OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
         ADD_IMPORT_BUTTON => import_model_from_preview(world, state),
         ADD_IMPORT_REFRESH_BUTTON => {
@@ -3408,7 +3203,7 @@ fn pointer_over_transform_overlay(world: &World, pointer: UiPoint) -> bool {
         let id = hit.id.as_str();
         id == TRANSFORM_TOOLBAR
             || id == TRANSFORM_HUD
-            || id == TRANSFORM_ORIENTATION_DROPDOWN
+            || id.starts_with(ORIENTATION_BUTTON_PREFIX)
             || id.starts_with("editor_app_tool_")
     })
 }
@@ -4224,7 +4019,7 @@ fn update_preview_channel_zoom(world: &mut World) {
     set_node_visible(world, PREVIEW_CHANNEL_ZOOM, true);
 }
 
-fn sync_add_import_panel(world: &mut World, state: &mut EditorAppState) {
+fn sync_import_model_panel(world: &mut World, state: &mut EditorAppState) {
     if !state.preview_assets_loaded {
         refresh_preview_assets(state);
     }
@@ -4279,43 +4074,6 @@ fn sync_add_import_panel(world: &mut World, state: &mut EditorAppState) {
         shape_labels,
         add_shape_kind_index(&state.add_shape),
     );
-    let kind = add_shape_kind_name(&state.add_shape);
-    if state.add_shape_settings_signature != kind {
-        state.add_shape_settings_signature = kind.to_string();
-        if let Some(container) = ui_entity(world, ADD_IMPORT_SHAPE_SETTINGS) {
-            clear_children(world, container);
-            for field in add_shape_fields(&state.add_shape) {
-                let id = format!("{ADD_IMPORT_SHAPE_FIELD_PREFIX}{}", field.key);
-                let input = if field.integer {
-                    chrome::integer_field(id.clone(), field.value, 140.0, Some(1.0), None)
-                } else {
-                    chrome::number_field(id.clone(), field.value, 140.0, 0.1, Some(0.001), None)
-                };
-                let row = UiDocumentNode::new(format!("{id}_row"))
-                    .layout(
-                        UiLayout::row()
-                            .width_full()
-                            .height(28.0)
-                            .gap(4.0)
-                            .align_items(ignit_ui::UiAlign::Center)
-                            .shrink(0.0),
-                    )
-                    .child(
-                        UiDocumentNode::new(format!("{id}_label"))
-                            .text(field.label)
-                            .layout(UiLayout::default().width(120.0).shrink(0.0))
-                            .style(UiStyle::default().padding_text(UiTextStyle {
-                                size: 12.0,
-                                wrap: ignit_ui::UiTextWrap::NoWrap,
-                                color: UiColor::token("text_muted"),
-                                ..Default::default()
-                            })),
-                    )
-                    .child(fill_width(input));
-                ignit_ui::spawn_subtree(world, &row, container);
-            }
-        }
-    }
     let snapshot = draft_material_snapshot();
     update_material_channel_controls(
         world,
@@ -5247,9 +5005,9 @@ fn toggle_preview_isolation(world: &mut World, state: &mut EditorAppState) {
     let isolated = state.scene_view.toggle_isolated_selection(world);
     if let Some(id) = isolated {
         let _ = state.scene_view.focus_selection(world);
-        state.status = format!("Isolating {id}");
+        state.status = format!("Isolating {id} (P to show all)");
     } else if state.scene_view.isolated().is_none() {
-        state.status = "Isolation cleared".to_string();
+        state.status = "Isolation cleared (all objects visible)".to_string();
     }
 }
 
@@ -5418,8 +5176,8 @@ fn import_model_from_preview(world: &mut World, state: &mut EditorAppState) {
     }
 }
 
-fn show_add_import_window(world: &mut World, state: &mut EditorAppState) {
-    let Some(entity) = ui_entity(world, ADD_IMPORT) else {
+fn show_floating_dialog(world: &mut World, state: &mut EditorAppState, id: &str, status: &str) {
+    let Some(entity) = ui_entity(world, id) else {
         return;
     };
     if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>() {
@@ -5430,8 +5188,17 @@ fn show_add_import_window(world: &mut World, state: &mut EditorAppState) {
             *open = true;
         }
     }
-    set_node_visible(world, ADD_IMPORT, true);
-    state.status = "Add / Import".to_string();
+    set_node_visible(world, id, true);
+    ignit_ui::raise_window(world, &UiId::from(id));
+    state.status = status.to_string();
+}
+
+fn show_add_shape_window(world: &mut World, state: &mut EditorAppState) {
+    show_floating_dialog(world, state, ADD_SHAPE_WINDOW, "Add Shape");
+}
+
+fn show_import_model_window(world: &mut World, state: &mut EditorAppState) {
+    show_floating_dialog(world, state, IMPORT_MODEL_WINDOW, "Import Model");
 }
 
 fn add_shape_from_dialog(world: &mut World, state: &mut EditorAppState) {
@@ -5448,9 +5215,8 @@ fn add_shape_from_dialog(world: &mut World, state: &mut EditorAppState) {
         metallic: 0.0,
         roughness: 0.5,
     };
-    let material_override = (!state.add_material.is_empty()).then(|| state.add_material.clone());
     match edit_scene_document(world, "Add shape", |document| {
-        document.add_procedural_entity(label, shape, material, material_override, transform);
+        document.add_procedural_entity(label, shape, material, None, transform);
         Ok(())
     }) {
         Ok(()) => {
@@ -5458,7 +5224,8 @@ fn add_shape_from_dialog(world: &mut World, state: &mut EditorAppState) {
             state.preview_data = None;
             state.preview_summary_signature.clear();
             state.preview_materials_signature.clear();
-            state.status = format!("Added {label}");
+            state.inspector_signature.clear();
+            state.status = format!("Added {label} — adjust in Object Settings");
         }
         Err(error) => state.status = error,
     }
@@ -5567,15 +5334,28 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
             shell.outliner(),
         )
     };
+    let filter = state.outliner_filter.trim().to_lowercase();
     if active == state.outliner_document
         && revision == state.outliner_revision
         && selection == state.outliner_selection
+        && filter == state.outliner_screen_filter_signature
     {
         return;
     }
+    let rows: Vec<_> = if filter.is_empty() {
+        rows
+    } else {
+        rows.into_iter()
+            .filter(|row| {
+                row.id.to_lowercase().contains(&filter)
+                    || row.label.to_lowercase().contains(&filter)
+            })
+            .collect()
+    };
     state.outliner_document = active;
     state.outliner_revision = revision;
     state.outliner_selection = selection.clone();
+    state.outliner_screen_filter_signature = filter;
     state.outliner_map = rows.iter().map(|row| row.id.clone()).collect();
     let Some(list) = ui_entity(world, OUTLINER_LIST) else {
         return;
@@ -5596,15 +5376,24 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
-    let (active, selection, properties) = {
+    let (active, selection, properties, is_scene) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return;
         };
-        (shell.active_id(), shell.selection(), shell.properties())
+        let is_scene = shell
+            .active_document()
+            .is_some_and(|document| document.as_any().is::<SceneEditorDocument>());
+        (
+            shell.active_id(),
+            shell.selection(),
+            shell.properties(),
+            is_scene,
+        )
     };
     let signature = format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{}",
         active.map(|id| id.0).unwrap_or(0),
+        is_scene,
         selection.primary().unwrap_or(""),
         properties
             .iter()
@@ -5617,12 +5406,35 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
     }
     state.inspector_signature = signature;
     state.inspector_kinds.clear();
-    let Some(list) = ui_entity(world, INSPECTOR_LIST) else {
+    state.show_object_settings = is_scene;
+    set_node_visible(world, INSPECTOR_BODY, !is_scene);
+    set_node_visible(world, OBJECT_SETTINGS, state.show_object_settings);
+    let list_id = if is_scene {
+        OBJECT_SETTINGS_LIST
+    } else {
+        INSPECTOR_LIST
+    };
+    let Some(list) = ui_entity(world, list_id) else {
         return;
     };
     clear_children(world, list);
+    if is_scene && properties.is_empty() {
+        let empty = UiDocumentNode::new("editor_app_object_settings_empty")
+            .text("Select an object to edit its properties. Add Shape places a new primitive and opens it here.")
+            .layout(UiLayout::column().width_full().shrink(0.0))
+            .style(UiStyle::default().padding_text(UiTextStyle {
+                size: 12.0,
+                wrap: ignit_ui::UiTextWrap::Word,
+                color: UiColor::token("text_muted"),
+                ..Default::default()
+            }));
+        ignit_ui::spawn_subtree(world, &empty, list);
+        return;
+    }
     let mut group = String::new();
-    for property in properties {
+    let mut index = 0;
+    while index < properties.len() {
+        let property = &properties[index];
         if property.group != group {
             group = property.group.clone();
             let header = chrome::section(
@@ -5631,10 +5443,23 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
             );
             ignit_ui::spawn_subtree(world, &header, list);
         }
+        if let Some((prefix, label)) = vector_group_for(&property.id)
+            && let Some(end) = vector_group_end(&properties, index, prefix)
+        {
+            for grouped in &properties[index..end] {
+                state
+                    .inspector_kinds
+                    .insert(grouped.id.clone(), grouped.kind.clone());
+            }
+            let row = inspector_vector_row(label, &properties[index..end]);
+            ignit_ui::spawn_subtree(world, &row, list);
+            index = end;
+            continue;
+        }
         state
             .inspector_kinds
             .insert(property.id.clone(), property.kind.clone());
-        let input = inspector_input(&property);
+        let input = inspector_input(property);
         let row = chrome::property_row(
             format!(
                 "editor_app_inspector_row_{}",
@@ -5644,20 +5469,131 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
             input,
         );
         ignit_ui::spawn_subtree(world, &row, list);
+        index += 1;
     }
 }
 
+fn vector_group_for(id: &str) -> Option<(&'static str, &'static str)> {
+    const GROUPS: [(&str, &str); 7] = [
+        ("scene.position.", "Position"),
+        ("scene.rotation_euler.", "Rotation"),
+        ("scene.scale.", "Scale"),
+        ("scene.light.position.", "Position"),
+        ("scene.light.direction.", "Direction"),
+        ("scene.camera.position.", "Position"),
+        ("scene.camera.rotation_euler.", "Rotation"),
+    ];
+    GROUPS
+        .iter()
+        .find(|(prefix, _)| id.starts_with(prefix))
+        .map(|(prefix, label)| (*prefix, *label))
+}
+
+fn vector_group_end(
+    properties: &[PropertyDescriptor],
+    start: usize,
+    prefix: &str,
+) -> Option<usize> {
+    let axes = ["x", "y", "z"];
+    if start + axes.len() > properties.len() {
+        return None;
+    }
+    let group = &properties[start].group;
+    for (offset, axis) in axes.iter().enumerate() {
+        let property = &properties[start + offset];
+        if property.group != *group || property.id != format!("{prefix}{axis}") {
+            return None;
+        }
+    }
+    Some(start + axes.len())
+}
+
+fn inspector_vector_row(label: &str, properties: &[PropertyDescriptor]) -> UiDocumentNode {
+    let first_id = properties
+        .first()
+        .map(|property| property.id.as_str())
+        .unwrap_or("vector");
+    let mut fields = UiDocumentNode::new(format!(
+        "editor_app_inspector_vector_fields_{}",
+        chrome::widget_safe(first_id)
+    ))
+    .layout(
+        UiLayout::row()
+            .grow()
+            .height(28.0)
+            .gap(3.0)
+            .align_items(ignit_ui::UiAlign::Center)
+            .shrink(1.0),
+    );
+    for (property, axis) in properties.iter().zip(["X", "Y", "Z"]) {
+        let field = inspector_input_with_width(property, 72.0);
+        let prefix = property
+            .id
+            .rsplit_once('.')
+            .map(|(prefix, _)| prefix)
+            .unwrap_or(property.id.as_str());
+        fields = fields
+            .child(
+                UiDocumentNode::new(format!(
+                    "editor_app_inspector_axis_{}_{}",
+                    chrome::widget_safe(prefix),
+                    axis.to_lowercase()
+                ))
+                .text(axis)
+                .layout(UiLayout::default().width(10.0).shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 10.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+            )
+            .child(fill_width(field));
+    }
+    UiDocumentNode::new(format!(
+        "editor_app_inspector_row_{}",
+        chrome::widget_safe(first_id)
+    ))
+    .layout(
+        UiLayout::row()
+            .width_full()
+            .height(32.0)
+            .gap(6.0)
+            .align_items(ignit_ui::UiAlign::Center)
+            .shrink(0.0),
+    )
+    .child(
+        UiDocumentNode::new(format!(
+            "editor_app_inspector_vector_label_{}",
+            chrome::widget_safe(first_id)
+        ))
+        .text(label)
+        .layout(UiLayout::default().width(56.0).shrink(0.0))
+        .style(UiStyle::default().padding_text(UiTextStyle {
+            size: 12.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            color: UiColor::token("text_muted"),
+            ..Default::default()
+        })),
+    )
+    .child(fields)
+}
+
 fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
+    inspector_input_with_width(property, 190.0)
+}
+
+fn inspector_input_with_width(property: &PropertyDescriptor, width: f32) -> UiDocumentNode {
     let id = format!("{INSPECTOR_PREFIX}{}", property.id);
     match &property.kind {
         PropertyKind::Text => {
-            chrome::text_field(id, property.value.text().unwrap_or_default(), false, 190.0)
+            chrome::text_field(id, property.value.text().unwrap_or_default(), false, width)
         }
         PropertyKind::Bool => chrome::checkbox(id, property.value.bool().unwrap_or(false), 24.0),
         PropertyKind::Number { min, max, step } => chrome::number_field(
             id,
             chrome::format_number(property.value.number().unwrap_or(0.0)),
-            190.0,
+            width,
             (*step as f32).max(0.001),
             min.map(|value| value as f32),
             max.map(|value| value as f32),
@@ -5665,13 +5601,13 @@ fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
         PropertyKind::Integer { min, max } => chrome::integer_field(
             id,
             chrome::format_number(property.value.number().unwrap_or(0.0)),
-            190.0,
+            width,
             min.map(|value| value as f32),
             max.map(|value| value as f32),
         ),
         PropertyKind::Color => {
             let color = property.value.color().unwrap_or([1.0, 1.0, 1.0, 1.0]);
-            chrome::text_field(id, chrome::format_hex(color), false, 130.0)
+            chrome::text_field(id, chrome::format_hex(color), false, width.min(130.0))
         }
         PropertyKind::Choice { options } => {
             let selected = property
@@ -5679,7 +5615,7 @@ fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
                 .text()
                 .and_then(|value| options.iter().position(|option| option == value))
                 .unwrap_or(0);
-            chrome::dropdown(id, options.clone(), selected, 190.0)
+            chrome::dropdown(id, options.clone(), selected, width)
         }
         PropertyKind::Vector2 => chrome::text_field(
             id,
@@ -5689,7 +5625,7 @@ fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
                 .map(|value| format!("{}, {}", value[0], value[1]))
                 .unwrap_or_default(),
             false,
-            190.0,
+            width,
         ),
     }
 }
@@ -5767,10 +5703,53 @@ fn update_toolbar(world: &mut World, state: &EditorAppState) {
     set_label(world, STATUS, &text);
 }
 
+fn sync_scene_panel_chrome(world: &mut World) {
+    let Some(scene) = ui_entity(world, OUTLINER) else {
+        return;
+    };
+    let docked = world
+        .get_component_store::<ignit_ui::UiDocked>()
+        .is_some_and(|store| store.get_component(scene.index).is_some());
+    let Some(frame) = ui_entity(world, OUTLINER_FRAME) else {
+        return;
+    };
+    let target = if docked { 4.0 } else { 36.0 };
+    let Some(mut layout) = world
+        .get_component_store::<UiLayout>()
+        .and_then(|store| store.get_component(frame.index).cloned())
+    else {
+        return;
+    };
+    let current = match layout.padding.top {
+        ignit_ui::UiLengthPercentage::Length(value) => value,
+        _ => -1.0,
+    };
+    if (current - target).abs() < 0.01 {
+        return;
+    }
+    layout.padding.top = ignit_ui::UiLengthPercentage::Length(target);
+    let _ = world.attach_component(&frame, layout);
+    mark_ui_dirty(world, frame, UiDirty::LAYOUT | UiDirty::PAINT);
+}
+
+fn update_isolate_button(world: &mut World, state: &EditorAppState) {
+    let active = state.scene_view.isolated().is_some();
+    set_label(
+        world,
+        "editor_app_preview_isolate_label",
+        if active {
+            "Show All"
+        } else {
+            "Isolate Selected"
+        },
+    );
+}
+
 fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: bool) {
     if !visible {
         set_node_visible(world, TRANSFORM_TOOLBAR, false);
         set_node_visible(world, TRANSFORM_HUD, false);
+        set_node_visible(world, OBJECT_SETTINGS, false);
         return;
     }
     let Some(viewport) = world
@@ -5779,6 +5758,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     else {
         set_node_visible(world, TRANSFORM_TOOLBAR, false);
         set_node_visible(world, TRANSFORM_HUD, false);
+        set_node_visible(world, OBJECT_SETTINGS, false);
         return;
     };
     let floating = world
@@ -5795,6 +5775,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     if let Some(parent) = parent.as_ref() {
         reparent_overlay(world, TRANSFORM_TOOLBAR, parent);
         reparent_overlay(world, TRANSFORM_HUD, parent);
+        reparent_overlay(world, OBJECT_SETTINGS, parent);
     }
     let adjust = |x: f32, y: f32| {
         if floating {
@@ -5816,21 +5797,19 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         36.0,
     );
     set_node_visible(world, TRANSFORM_TOOLBAR, true);
-    set_dropdown_state(
-        world,
-        TRANSFORM_ORIENTATION_DROPDOWN,
-        TransformOrientation::OPTIONS
-            .iter()
-            .map(|label| (*label).to_string())
-            .collect(),
-        state.scene_view.orientation.index(),
-    );
     for (id, tool) in [
         ("editor_app_tool_move", SceneTransformTool::Move),
         ("editor_app_tool_rotate", SceneTransformTool::Rotate),
         ("editor_app_tool_scale", SceneTransformTool::Scale),
     ] {
         set_tool_button_active(world, id, state.scene_view.tool == tool);
+    }
+    for (id, orientation) in [
+        ("editor_app_orientation_world", TransformOrientation::World),
+        ("editor_app_orientation_local", TransformOrientation::Local),
+        ("editor_app_orientation_view", TransformOrientation::View),
+    ] {
+        set_tool_button_active(world, id, state.scene_view.orientation == orientation);
     }
 
     if let Some((text, tone)) = state.scene_view.hud() {
@@ -5853,6 +5832,24 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     } else {
         set_node_visible(world, TRANSFORM_HUD, false);
     }
+
+    let settings_width = 332.0_f32.min((viewport.width - 20.0).max(160.0));
+    let settings_height = (viewport.height * 0.56)
+        .clamp(200.0, 480.0)
+        .min((viewport.height - 20.0).max(120.0));
+    let (settings_x, settings_y) = adjust(
+        viewport.x + 10.0,
+        viewport.y + (viewport.height - settings_height - 10.0).max(0.0),
+    );
+    set_overlay_layout(
+        world,
+        OBJECT_SETTINGS,
+        settings_x,
+        settings_y,
+        settings_width,
+        settings_height,
+    );
+    set_node_visible(world, OBJECT_SETTINGS, state.show_object_settings);
 }
 
 fn reparent_overlay(world: &mut World, id: &str, parent: &UiId) {
@@ -6184,14 +6181,52 @@ mod tests {
             MODEL_PREVIEW_SUMMARY,
             MODEL_PREVIEW_MATERIALS,
             ADD_IMPORT_ASSET_DROPDOWN,
-            TRANSFORM_ORIENTATION_DROPDOWN,
+            ADD_SHAPE_WINDOW,
+            IMPORT_MODEL_WINDOW,
+            ADD_IMPORT_SHAPE_KIND,
+            ADD_MATERIAL_EDITOR,
+            OBJECT_SETTINGS,
+            OBJECT_SETTINGS_LIST,
+            "editor_app_preview_isolate_hint",
+            "editor_app_orientation_world",
+            "editor_app_orientation_local",
+            "editor_app_orientation_view",
         ] {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
         }
-        let viewport = world.get_resource::<UiViewportRect>().unwrap();
+        drop(forest);
+        let viewport = world.get_resource::<UiViewportRect>().unwrap().clone();
         assert!(viewport.valid);
         assert!(viewport.width > 0.0);
         assert!(viewport.height > 0.0);
+
+        let state = EditorAppState::default();
+        update_viewport_overlay(&mut world, &state, true);
+        ignit_ui::update(&mut world, &mut text);
+        let group_rect = |world: &World, id: &str| {
+            let entity = ui_entity(world, id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .unwrap()
+                .rect
+        };
+        let tools = group_rect(&world, "editor_app_tool_group");
+        let orientation = group_rect(&world, "editor_app_orientation_group");
+        assert!(
+            orientation.x >= tools.x + tools.width + 4.0,
+            "orientation buttons are spaced away from the transform tools: {tools:?} vs {orientation:?}"
+        );
+        let texts: Vec<String> = world
+            .get_component_store::<UiText>()
+            .unwrap()
+            .components
+            .iter()
+            .map(|text| text.value.clone())
+            .collect();
+        for symbol in ["⊕", "❖", "○"] {
+            assert!(texts.iter().any(|text| text == symbol), "missing {symbol}");
+        }
     }
 
     #[test]
@@ -6673,7 +6708,260 @@ mod tests {
     }
 
     #[test]
-    fn outliner_add_import_window_opens_and_shows_shape_and_material_controls() {
+    fn scene_search_filters_outliner_rows_and_clears() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut doc = starter_scene();
+        let model_id = doc.add_model_from_path("Models/Fox.glb").unwrap();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(doc), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        rebuild_outliner(&mut world, &mut state);
+        let all = state.outliner_map.len();
+        assert!(all >= 3);
+
+        let entity = world.spawn_entity();
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::ValueChanged {
+                entity,
+                id: SCENE_SEARCH.into(),
+                value: "fox".into(),
+            }],
+        );
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map, vec![model_id]);
+
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity,
+                id: SCENE_SEARCH_CLEAR.into(),
+            }],
+        );
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.len(), all);
+        assert!(state.outliner_filter.is_empty());
+    }
+
+    #[test]
+    fn scene_outliner_scroll_reaches_trailing_rows() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut scene = SceneBuilder::new();
+        scene.add_material(
+            "gray",
+            SceneMaterial::Color {
+                albedo: [0.5, 0.5, 0.5, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        for index in 0..80 {
+            scene.add_entity(EntityDescriptor {
+                physics: None,
+                id: Some(format!("entity_{index}")),
+                label: Some(format!("Entity {index}")),
+                shape: SceneShape::Box {
+                    size: [1.0, 1.0, 1.0],
+                },
+                material: "gray".into(),
+                transform: TransformDef::default(),
+                material_override: None,
+            });
+        }
+        let mut doc = SceneEditorDocument::new(scene);
+        let model_id = doc.add_model_from_path("Models/DamagedHelmet.glb").unwrap();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(doc), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        close_orphaned_windows(&mut world, false);
+        ignit_ui::update(&mut world, &mut text);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.last(), Some(&model_id));
+        ignit_ui::update(&mut world, &mut text);
+        ignit_ui::update(&mut world, &mut text);
+        sync_scene_panel_chrome(&mut world);
+        ignit_ui::update(&mut world, &mut text);
+        let scroll_entity = ui_entity(&world, OUTLINER_OUTER_SCROLL).unwrap();
+        let computed = world
+            .get_component_store::<UiComputed>()
+            .and_then(|store| store.get_component(scroll_entity.index).copied())
+            .unwrap();
+        let scroll = world
+            .get_component_store::<ignit_ui::UiScroll>()
+            .and_then(|store| store.get_component(scroll_entity.index).copied())
+            .unwrap();
+        assert!(
+            scroll.content_size.height > scroll.viewport_size.height,
+            "outliner content should overflow its scroll viewport"
+        );
+        let pointer = UiPoint::new(
+            computed.rect.x + computed.rect.width * 0.5,
+            computed.rect.y + 30.0,
+        );
+        world.insert_resource(UiInputState {
+            pointer,
+            wheel: UiPoint::new(0.0, 160.0),
+            ..Default::default()
+        });
+        ignit_ui::update(&mut world, &mut text);
+        ignit_ui::update(&mut world, &mut text);
+        let scroll = world
+            .get_component_store::<ignit_ui::UiScroll>()
+            .and_then(|store| store.get_component(scroll_entity.index).copied())
+            .unwrap();
+        assert!(
+            scroll.offset.y > 0.0,
+            "wheel scrolling over the Scene list should advance it"
+        );
+    }
+
+    #[test]
+    fn object_settings_panel_replaces_scene_inspector_and_groups_transforms() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut doc = starter_scene();
+        doc.set_selection(ignit_editor::Selection::single("cube"));
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(doc), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        sync_scene_panel_chrome(&mut world);
+        rebuild_inspector(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let visible = |world: &World, id: &str| {
+            world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| {
+                    store
+                        .get_component(ui_entity(world, id).unwrap().index)
+                        .cloned()
+                })
+                .and_then(|style| style.visible)
+        };
+        assert_eq!(visible(&world, OBJECT_SETTINGS), Some(true));
+        assert_eq!(visible(&world, INSPECTOR_BODY), Some(false));
+        for (id, label) in [
+            ("editor_app_inspector_row_scene_position_x", "Position"),
+            (
+                "editor_app_inspector_row_scene_rotation_euler_x",
+                "Rotation",
+            ),
+            ("editor_app_inspector_row_scene_scale_x", "Scale"),
+        ] {
+            let row = ui_entity(&world, id).unwrap_or_else(|| panic!("missing {id}"));
+            let computed = world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(row.index).copied())
+                .unwrap();
+            assert!(computed.visible, "{id} is visible");
+            assert!(
+                world
+                    .get_component_store::<UiText>()
+                    .unwrap()
+                    .components
+                    .iter()
+                    .any(|text| text.value == label),
+                "missing grouped label {label}"
+            );
+        }
+        for id in [
+            "editor_app_inspector_scene.position.x",
+            "editor_app_inspector_scene.rotation_euler.y",
+            "editor_app_inspector_scene.scale.z",
+            "editor_app_inspector_axis_scene_position_x",
+            "editor_app_inspector_axis_scene_rotation_euler_y",
+            "editor_app_inspector_axis_scene_scale_z",
+        ] {
+            assert!(ui_entity(&world, id).is_some(), "missing {id}");
+        }
+        assert!(
+            ui_entity(&world, "editor_app_inspector_scene.rotation.x").is_none(),
+            "raw quaternion fields are not shown"
+        );
+    }
+
+    #[test]
+    fn object_settings_stays_visible_without_a_selection() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(starter_scene()), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        rebuild_inspector(&mut world, &mut state);
+        update_viewport_overlay(&mut world, &state, true);
+        ignit_ui::update(&mut world, &mut text);
+        let visible = |world: &World, id: &str| {
+            world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| {
+                    store
+                        .get_component(ui_entity(world, id).unwrap().index)
+                        .cloned()
+                })
+                .and_then(|style| style.visible)
+        };
+        assert_eq!(visible(&world, OBJECT_SETTINGS), Some(true));
+        assert_eq!(visible(&world, INSPECTOR_BODY), Some(false));
+        assert!(ui_entity(&world, "editor_app_object_settings_empty").is_some());
+        assert!(
+            world
+                .get_component_store::<UiText>()
+                .unwrap()
+                .components
+                .iter()
+                .any(|text| text.value.contains("Select an object")),
+            "placeholder explains how to populate Object Settings"
+        );
+    }
+
+    #[test]
+    fn scene_panel_frame_padding_follows_dock_floating_state() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
         let mut dock = UiDockState::default();
@@ -6686,15 +6974,46 @@ mod tests {
         UiBuilder::new().root(root).build(&mut world).unwrap();
         let mut text = ignit_ui::UiFallbackTextMeasure;
         ignit_ui::update(&mut world, &mut text);
+        sync_scene_panel_chrome(&mut world);
+        ignit_ui::update(&mut world, &mut text);
+        let frame = ui_entity(&world, OUTLINER_FRAME).unwrap();
+        let layout = world
+            .get_component_store::<UiLayout>()
+            .and_then(|store| store.get_component(frame.index).cloned())
+            .unwrap();
+        assert_eq!(
+            layout.padding.top,
+            ignit_ui::UiLengthPercentage::Length(4.0),
+            "docked Scene tab content sits close to the tab strip"
+        );
+    }
+
+    #[test]
+    fn scene_panel_buttons_open_separate_add_and_import_dialogs() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        dock.set_non_dockable(UiId::from(ADD_SHAPE_WINDOW), true);
+        dock.set_non_dockable(UiId::from(IMPORT_MODEL_WINDOW), true);
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
         for id in [
             OUTLINER_ADD_BUTTON,
             OUTLINER_IMPORT_BUTTON,
-            ADD_IMPORT,
+            SCENE_SEARCH,
+            ADD_SHAPE_WINDOW,
             ADD_IMPORT_SHAPE_KIND,
-            ADD_IMPORT_SHAPE_SETTINGS,
+            ADD_SHAPE_BUTTON,
+            IMPORT_MODEL_WINDOW,
             ADD_IMPORT_ASSET_DROPDOWN,
             ADD_MATERIAL_EDITOR,
-            ADD_SHAPE_BUTTON,
             ADD_IMPORT_BUTTON,
         ] {
             assert!(ui_entity(&world, id).is_some(), "missing {id}");
@@ -6703,39 +7022,60 @@ mod tests {
             ui_entity(&world, "editor_app_preview_import_header").is_none(),
             "import controls must not remain under Model Preview"
         );
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(dock.is_non_dockable(&UiId::from(ADD_SHAPE_WINDOW)));
+        assert!(dock.is_non_dockable(&UiId::from(IMPORT_MODEL_WINDOW)));
+        assert!(dock.dock_locked(&UiId::from(ADD_SHAPE_WINDOW)));
+        drop(dock);
         let mut state = EditorAppState::default();
-        sync_add_import_panel(&mut world, &mut state);
+        sync_import_model_panel(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
-        assert!(
-            ui_entity(&world, "editor_app_add_import_shape_field_size_x").is_some(),
-            "default Cube shape settings should be built"
-        );
-        assert!(
+        let visible = |world: &World, id: &str| {
             world
-                .get_component_store::<ignit_ui::UiStyle>()
-                .and_then(|store| store
-                    .get_component(ui_entity(&world, ADD_IMPORT).unwrap().index)
-                    .cloned())
+                .get_component_store::<UiStyle>()
+                .and_then(|store| {
+                    store
+                        .get_component(ui_entity(world, id).unwrap().index)
+                        .cloned()
+                })
                 .and_then(|style| style.visible)
-                == Some(false),
-            "Add / Import starts hidden"
-        );
+        };
+        assert_eq!(visible(&world, ADD_SHAPE_WINDOW), Some(false));
+        assert_eq!(visible(&world, IMPORT_MODEL_WINDOW), Some(false));
 
         handle_toolbar(&mut world, &mut state, OUTLINER_ADD_BUTTON);
-        let style = world
-            .get_component_store::<ignit_ui::UiStyle>()
+        assert_eq!(visible(&world, ADD_SHAPE_WINDOW), Some(true));
+        assert_eq!(visible(&world, IMPORT_MODEL_WINDOW), Some(false));
+        assert_eq!(state.status, "Add Shape");
+        let add_raise = world
+            .get_component_store::<ignit_ui::UiWidget>()
             .and_then(|store| {
                 store
-                    .get_component(ui_entity(&world, ADD_IMPORT).unwrap().index)
-                    .cloned()
+                    .get_component(ui_entity(&world, ADD_SHAPE_WINDOW).unwrap().index)
+                    .map(|widget| widget.raise)
             })
             .unwrap();
-        assert_eq!(style.visible, Some(true));
-        assert_eq!(state.status, "Add / Import");
+        assert!(
+            add_raise > 0,
+            "opening a dialog raises it above other windows"
+        );
+
+        handle_toolbar(&mut world, &mut state, OUTLINER_IMPORT_BUTTON);
+        assert_eq!(visible(&world, IMPORT_MODEL_WINDOW), Some(true));
+        assert_eq!(state.status, "Import Model");
+        let import_raise = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(ui_entity(&world, IMPORT_MODEL_WINDOW).unwrap().index)
+                    .map(|widget| widget.raise)
+            })
+            .unwrap();
+        assert!(import_raise > add_raise);
     }
 
     #[test]
-    fn add_shape_dialog_uses_shape_settings_and_material_override() {
+    fn add_shape_creates_selected_shape_and_uses_object_settings() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
         let mut shell = EditorShell::new();
@@ -6754,60 +7094,13 @@ mod tests {
                 },
                 UiEvent::ValueChanged {
                     entity,
-                    id: format!("{ADD_IMPORT_SHAPE_FIELD_PREFIX}radius").into(),
-                    value: "1.5".into(),
-                },
-                UiEvent::ValueChanged {
-                    entity,
-                    id: format!("{ADD_IMPORT_SHAPE_FIELD_PREFIX}height").into(),
-                    value: "2.5".into(),
-                },
-                UiEvent::ValueChanged {
-                    entity,
-                    id: format!("{ADD_IMPORT_SHAPE_FIELD_PREFIX}segments").into(),
-                    value: "24".into(),
-                },
-                UiEvent::ValueChanged {
-                    entity,
                     id: format!("{ADD_CHANNEL_PREFIX}base_color_value").into(),
                     value: "#FF0000FF".into(),
                 },
-                UiEvent::ValueChanged {
-                    entity,
-                    id: format!("{ADD_CHANNEL_PREFIX}metallic_value").into(),
-                    value: "0.4".into(),
-                },
             ],
         );
-        match &state.add_shape {
-            SceneShape::Cylinder {
-                radius,
-                height,
-                segments,
-            } => {
-                assert!((*radius - 1.5).abs() < 1.0e-5);
-                assert!((*height - 2.5).abs() < 1.0e-5);
-                assert_eq!(*segments, 24);
-            }
-            other => panic!("expected Cylinder, got {other:?}"),
-        }
-        let base = state
-            .add_material
-            .base_color
-            .as_ref()
-            .expect("base color override");
-        assert!(base.value[0] > 0.99 && base.value[1] < 0.01);
-        assert!(
-            (state
-                .add_material
-                .metallic
-                .as_ref()
-                .expect("metallic")
-                .value
-                - 0.4)
-                .abs()
-                < 1.0e-5
-        );
+        assert!(matches!(state.add_shape, SceneShape::Cylinder { .. }));
+        assert!(state.add_material.base_color.is_some());
 
         handle_toolbar(&mut world, &mut state, ADD_SHAPE_BUTTON);
         let shell = world.get_resource::<EditorShell>().unwrap();
@@ -6821,18 +7114,18 @@ mod tests {
         assert!(matches!(
             entity.shape,
             SceneShape::Cylinder {
-                radius: 1.5,
-                height: 2.5,
-                segments: 24
+                radius: 0.5,
+                height: 1.0,
+                segments: 16
             }
         ));
-        let material = entity
-            .material_override
-            .as_ref()
-            .expect("material override");
-        assert!(material.base_color.is_some());
+        assert!(entity.material_override.is_none());
         assert!(document.scene().materials.contains_key(&entity.material));
         assert_eq!(document.selection().primary(), entity.id.as_deref());
+        assert!(
+            state.status.contains("Object Settings"),
+            "status points at the adjustment panel"
+        );
     }
 
     #[test]
@@ -6880,7 +7173,7 @@ mod tests {
     }
 
     #[test]
-    fn transform_orientation_menu_and_dropdown_update_the_viewport() {
+    fn transform_orientation_buttons_and_menu_update_the_viewport() {
         let menus = editor_menus();
         let scene = menus
             .iter()
@@ -6904,20 +7197,11 @@ mod tests {
         assert_eq!(state.scene_view.orientation, TransformOrientation::Local);
         assert!(state.status.contains("Local"));
 
-        let entity = world.spawn_entity();
-        handle_events(
-            &mut world,
-            &mut state,
-            &[UiEvent::ValueChanged {
-                entity,
-                id: TRANSFORM_ORIENTATION_DROPDOWN.into(),
-                value: "2".into(),
-            }],
-        );
+        handle_toolbar(&mut world, &mut state, "editor_app_orientation_view");
         assert_eq!(state.scene_view.orientation, TransformOrientation::View);
         assert!(state.status.contains("View"));
 
-        handle_menu_action(&mut world, &mut state, "scene.orientation.world");
+        handle_toolbar(&mut world, &mut state, "editor_app_orientation_world");
         assert_eq!(state.scene_view.orientation, TransformOrientation::World);
     }
 
@@ -6979,6 +7263,7 @@ mod tests {
             .and_then(|store| store.get_component(zoom.index).copied())
             .unwrap()
             .rect;
+        assert_eq!(PREVIEW_CHANNEL_ZOOM_SIZE, 320.0);
         assert!((zoom_rect.width - PREVIEW_CHANNEL_ZOOM_SIZE).abs() < 0.5);
         assert!((zoom_rect.height - PREVIEW_CHANNEL_ZOOM_SIZE).abs() < 0.5);
         assert!(zoom_rect.x >= -0.5 && zoom_rect.x + zoom_rect.width <= 600.5);

@@ -51,6 +51,11 @@
 //! and scene visibility. With docking disabled, the scene keeps the full-window
 //! fast path. The reserved IDs and helpers are exported from [`dock`].
 //!
+//! [`UiDockState::set_non_dockable`] marks windows that must always float:
+//! they never show the dock-lock toggle and a drop keeps them floating.
+//! [`raise_window`] brings a floating window to the front programmatically,
+//! for example when a menu opens a dialog.
+//!
 //! ## Example
 //!
 //! ```
@@ -145,7 +150,7 @@ pub use style::{
 pub use widgets::{
     FLOATING_WINDOW_TITLE_HEIGHT, MIN_FLOATING_WINDOW_HEIGHT, MIN_FLOATING_WINDOW_WIDTH,
     UiDropdownExtras, UiGraphSeries, UiGraphStyle, UiResizeHandle, UiWidget, UiWidgetSpec,
-    UiWindowOrder, append_widget_commands, update_widgets,
+    UiWindowOrder, append_widget_commands, raise_window, update_widgets,
 };
 
 use std::time::Instant;

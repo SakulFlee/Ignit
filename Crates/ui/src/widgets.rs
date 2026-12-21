@@ -552,7 +552,8 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         widget.numeric_drag_moved = true;
                     }
                     if widget.numeric_drag_moved {
-                        let delta = dx / NUMERIC_DRAG_PIXELS_PER_STEP * step;
+                        let multiplier = if input.modifiers.shift { 4.0 } else { 1.0 };
+                        let delta = dx / NUMERIC_DRAG_PIXELS_PER_STEP * step * multiplier;
                         let next = if *drag_integer {
                             clamp((widget.drag_base.0 + delta).round())
                         } else {
@@ -1484,16 +1485,50 @@ fn top_floating_at(world: &World, point: crate::geometry::UiPoint) -> Option<usi
 }
 
 fn raise_floating(world: &mut World, entity: Entity, widget: &mut UiWidget) {
-    let next = if let Some(mut order) = world.get_resource_mut::<UiWindowOrder>() {
-        order.next = order.next.saturating_add(10_000);
-        order.next
-    } else {
-        widget.raise.saturating_add(10_000)
-    };
+    let next = next_raise_order(world, widget.raise);
     if widget.raise != next {
         widget.raise = next;
         mark_dirty(world, entity, UiDirty::LAYOUT);
     }
+}
+
+fn next_raise_order(world: &mut World, current: i32) -> i32 {
+    if let Some(mut order) = world.get_resource_mut::<UiWindowOrder>() {
+        order.next = order.next.saturating_add(10_000);
+        order.next
+    } else {
+        current.saturating_add(10_000)
+    }
+}
+
+/// Raises a floating window above the other floating windows and returns
+/// whether `id` names a floating window.
+///
+/// This is intended for programmatic focus, such as opening a dialog from a
+/// menu or toolbar button. It does not change dock state.
+pub fn raise_window(world: &mut World, id: &UiId) -> bool {
+    let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(id))
+    else {
+        return false;
+    };
+    let Some(mut widget) = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+    else {
+        return false;
+    };
+    if !matches!(widget.spec, UiWidgetSpec::FloatingWindow { .. }) {
+        return false;
+    }
+    let next = next_raise_order(world, widget.raise);
+    if widget.raise != next {
+        widget.raise = next;
+        let _ = world.attach_component(&entity, widget);
+        mark_dirty(world, entity, UiDirty::LAYOUT);
+    }
+    true
 }
 
 /// The resize handle at `point`, if it falls inside a floating window's edge

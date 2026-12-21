@@ -25,13 +25,15 @@ paths follow the same rule. Opaque `dock_layout` and `editor_state` strings
 inside a project keep their own encoding.
 
 `ignit_editor_app` composes the document-specific crates into one application.
-It opens both document types in one `EditorShell`, keeps a
-shared scene panel that combines the outliner and inspector side by side in one left dock column, and switches the
-centre view between the 3D scene and the UI preview canvas. Undo/redo is scoped
-to the active document by the shell. The editor also adopts the standalone
-debug ECS panel alongside the document panels: the Outliner and Inspector edit
-the scene document, while the ECS panel lists every attached ECS component and
-field preview for checking realization, animation, and runtime state directly.
+It opens both document types in one `EditorShell` and switches the centre view
+between the 3D scene and the UI preview canvas. Undo/redo is scoped to the
+active document by the shell. The Scene window lists the active scene outliner
+with a search filter, and scene properties are edited in a persistent
+bottom-left **Object Settings** viewport overlay instead of the right-hand
+Inspector column; UI documents keep the docked Inspector column beside the
+preview canvas. The editor also adopts the standalone debug ECS panel alongside
+the document panels: the ECS panel lists every attached ECS component and field
+preview for checking realization, animation, and runtime state directly.
 
 `EditorAppSettings::toggle_key` turns the editor into an in-game overlay, like
 the debug UI. The templates add it after `DebugUiModule` and start it hidden on
@@ -51,16 +53,29 @@ top-right corner, so the overlay does not depend on a function key.
 
 The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus,
 alongside a Preview button and the document tabs. The active viewport has a
-centered sticky horizontal Move/Rotate/Scale icon toolbar and a transform
-shortcut HUD overlay; both stay inside the docked or floating viewport
-rectangle. `View` toggles the viewport, floats it, opens the dockable Model
-Preview, and opens the optional Outliner, Inspector, and debug panel windows;
-F2–F7 and F10 remain shortcuts for the debug panels, with ECS on F6. The
-default Scene dock column is 38% wide so the side-by-side outliner and
-inspector fields fit comfortably.
+centered sticky horizontal toolbar with Move/Rotate/Scale icon buttons and a
+separate group of World/Local/View orientation icon buttons (`⊕`/`❖`/`○`)
+spaced away from the transform tools, plus a transform shortcut HUD overlay;
+these stay inside the docked or floating viewport rectangle. `View` toggles the
+viewport, floats it, opens the dockable Model Preview, and opens the optional
+Outliner, Inspector, and debug panel windows; F2–F7 and F10 remain shortcuts
+for the debug panels, with ECS on F6. The Scene window has a search field and
+Clear button above Add/Import Model, scrolls its full row list (including
+models trailing after procedural entities), and removes the floating title-bar
+padding when docked under a tab strip. The default Scene dock column is 38%
+wide so the outliner fields fit comfortably.
 `Help` opens in-editor Shortcuts and About dialogs. The menu model and submenu
 handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
 on hover, while top-level menus switch only when clicked.
+
+The viewport **Object Settings** panel stays anchored bottom-left inside the
+active scene viewport, shows a short placeholder when nothing is selected, and
+lists the selected object's grouped properties. Transform vectors render as
+labeled inline **Position**, **Rotation**, and **Scale** rows with X/Y/Z fields;
+rotation is edited in Euler X/Y/Z degrees and converted to the stored
+quaternion. The panel scrolls vertically and follows the viewport when it is
+docked or floating. UI documents hide this overlay and use the docked
+Inspector column instead.
 
 Scene/UI load failures, save failures, and save-all failures also post a
 `UiNotifications` card and write to the Console log, so a broken asset path is
@@ -170,13 +185,15 @@ without changing the shared scene material table. The panel can:
 - edit scene placement separately with `Place at View Target`, which moves the
   scene transform to the orbit pivot or free-flight target, and `Reset Scene
   Transform`, which resets only the scene placement transform;
-- isolate the selected model and focus the viewport camera on it; `Isolate View`
-  hides every other preview object and frames the selected object;
+- isolate the selected model and focus the viewport camera on it; the button
+  reads **Isolate Selected** and switches to **Show All** while active, and an
+  inline hint explains that isolation hides every other scene object until
+  **Show All** or `P` restores the scene;
 - select a material slot (imported glTF part/slot or the procedural entity's
   material) and inspect its effective PBR channels. Each channel is one
   compact row: channel name, Value/Texture mode dropdown, value field or
   texture-selection dropdown, and a 24 px texture thumbnail in Texture mode
-  when a texture exists. Hovering that thumbnail shows a 248 px preview popup
+  when a texture exists. Hovering that thumbnail shows a 320 px preview popup
   above the docked panels near the pointer; moving away hides it. Dropdown rows
   show per-option thumbnails and full asset names; the closed selector header
   keeps a short basename so narrow dock columns do not clip it, and the open
@@ -192,21 +209,25 @@ without changing the shared scene material table. The panel can:
 ## Adding shapes and importing models
 
 The top of the Scene list (outliner) has **Add** and **Import Model** buttons;
-`Scene → Add Shape / Import Model…` opens the same dialog. Both open the
-floating **Add / Import** window, which contains:
+`Scene → Add Shape…` and `Scene → Import Model…` open the same two separate
+flows. Both dialogs are permanently floating (registered through
+`UiDockState::set_non_dockable`, so they have no dock-lock toggle and stay
+floating if dragged) and are raised to the front with `raise_window` when
+opened.
 
-- a **Procedural shape** section with a shape selector (Plane, Cube, UV
+- **Add Shape** contains a **Procedural shape** selector (Plane, Cube, UV
   Sphere, Icosphere, Cylinder, Cone, Torus, Capsule, Disk, Terrain, Grid) and
-  editable settings for the selected shape. Adding creates a new entity at the
-  viewport placement target, a uniquely named scene material entry, and selects
-  the entity. The shared scene material table is not modified;
-- a **Material override** channel editor using the same compact PBR controls
-  and hover thumbnail preview as Model Preview. Non-empty overrides become the
-  new shape entity's `material_override`; for a glTF import, the override is
-  applied to every material slot reported by the inspected asset;
-- an **Import glTF model** section listing assets discovered under `Models/`
-  (`FileManager::list_asset_dir`), with refresh and import. The selected asset
-  is inspected before adding; missing files, decoder errors, and empty geometry
+  an **Add Shape** button. Adding creates a new entity at the viewport placement
+  target with a uniquely named scene material entry, selects it, and opens its
+  properties in the bottom-left Object Settings panel, where its shape,
+  transform, and material channels are adjusted. The shared scene material
+  table is not modified.
+- **Import Model** lists glTF assets discovered under `Models/`
+  (`FileManager::list_asset_dir`), with Refresh and Import Model buttons, plus
+  a **Material override** channel editor using the same compact PBR controls
+  and hover thumbnail preview as Model Preview. Non-empty overrides are applied
+  to every material slot reported by the inspected asset. The selected asset is
+  inspected before adding; missing files, decoder errors, and empty geometry
   are rejected with a notification instead of creating an empty placement. A
   successful import is placed at the view target with fit corrections stored in
   `import_adjustments` and selected for adjustment. Imported animated glTF
@@ -225,8 +246,9 @@ tool: Move uses arrow/plane/center handles, Rotate uses three orthogonal rings
 plus a view-facing outer ring, and Scale uses axis markers with plane/center
 handles.
 
-The gizmo and constrained transforms use a transform orientation selector in
-the centered viewport toolbar and the `Scene → Transform Orientation` submenu:
+The gizmo and constrained transforms use the three orientation icon buttons
+(`⊕` World, `❖` Local, `○` View) grouped apart from Move/Rotate/Scale in the
+centered viewport toolbar, and the `Scene → Transform Orientation` submenu:
 
 - **World** aligns handles with world X/Y/Z;
 - **Local** aligns them with the selected model or entity's rotation, so a
@@ -240,8 +262,8 @@ scale only, scaling along a non-local oriented axis projects the scale factor
 onto local scale components and drops shear and rotation change.
 
 The active tool is chosen with the centered viewport toolbar (compact `↔`, `↻`,
-`↗` buttons), `Scene` menu, or `1`/`2`/`3`; the selected toolbar button is
-highlighted.
+`↗` buttons), `Scene` menu, or `1`/`2`/`3`; the selected tool and orientation
+buttons are highlighted.
 
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
@@ -265,8 +287,8 @@ compact HUD above the viewport shows
 the active command (for example `GX5`, `RY90°`, `S2`): incomplete/invalid input
 is red, a valid active command is white, committed commands turn green, and
 cancelled or completed commands disappear after a short timeout. The live
-preview and Inspector stay in sync during the gesture, and the whole operation
-is one undo entry.
+preview and Object Settings stay in sync during the gesture, and the whole
+operation is one undo entry.
 
 Single-clicking picks in the viewport and selects the matching outliner row;
 double-clicking an object in the viewport or a Scene panel row selects and
@@ -279,14 +301,18 @@ screen-space bounding boxes stealing clicks from nearby objects.
 `P` (or `Scene → Isolate Selection`) toggles isolation for the selected scene
 node, hiding other preview geometry while the viewport camera frames it.
 Selecting another scene node while isolation is active follows the selection.
+The Model Preview button reads **Isolate Selected** while isolation is off and
+**Show All** while it is active, with an inline explanation beneath the
+controls.
 
-Numeric fields in the Inspector and Model Preview support mouse-wheel stepping
-and click-drag adjustment like an invisible horizontal slider; a plain click
-still focuses the field for text entry. The wheel adjusts a fraction of a step
-per notch, dragging spans one step per 24 logical pixels, and Shift speeds both
-up. Integer properties impose the extra field flag that rounds wheel and drag
-changes so they stay whole numbers. Bounds and steps come from the
-property/channel metadata, and drags stay in one undo group until release.
+Numeric fields in Object Settings, the Inspector, and Model Preview support
+mouse-wheel stepping and click-drag adjustment like an invisible horizontal
+slider; a plain click still focuses the field for text entry. The wheel adjusts
+a fraction of a step per notch, dragging spans one step per 24 logical pixels,
+and holding Shift accelerates both wheel and drag by 4×. Integer properties
+impose the extra field flag that rounds wheel and drag changes so they stay
+whole numbers. Bounds and steps come from the property/channel metadata, and
+drags stay in one undo group until release.
 
 Orbit mode is left-drag pan on empty space + right-drag orbit + wheel zoom +
 `F` focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or

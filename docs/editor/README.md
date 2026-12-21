@@ -25,18 +25,21 @@ cargo run -p ignit_editor_demo
 ```
 
 The editor opens UI documents (`.ui.ron`, `.ui.json`, `.ui.toml`, `.ui.yaml`)
-and procedural scenes. Both are edited in one window with shared outliner and
-inspector panels; undo/redo is scoped per document.
+and procedural scenes. Both are edited in one window with a shared searchable
+outliner; UI documents keep the docked inspector, while scene documents edit
+the selected object in a persistent bottom-left viewport **Object Settings**
+panel. Undo/redo is scoped per document.
 
 ## What it does
 
 - **UI editing** — outliner, preview canvas, inspector, theme editor, and
   docking, using `spawn_document` so the preview materializes documents the same
   way a running game does.
-- **Scene editing** — outliner, transform/shape/material/light/camera/environment
-  editing, and picking in a docked or floating 3D viewport. The viewport uses
-  the normal render path, so AA, bloom, volumetrics, and resize behaviour match
-  the game.
+- **Scene editing** — outliner, bottom-left Object Settings with grouped
+  Position/Rotation/Scale rows and Euler XYZ rotation degrees, separate floating
+  Add Shape and Import Model dialogs, and picking in a docked or floating 3D
+  viewport. The viewport uses the normal render path, so AA, bloom, volumetrics,
+  and resize behaviour match the game.
 - **Docking and layout** — the scene viewport and panels are ordinary dock
   items; layouts persist in the document's format of choice.
 - **Overlay mode** — when the editor is an in-game overlay, hiding it restores
