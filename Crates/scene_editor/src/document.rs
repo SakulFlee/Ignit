@@ -322,6 +322,57 @@ impl SceneEditorDocument {
         self.add_model_placement(path, TransformDef::default())
     }
 
+    /// Adds a procedural shape entity with its own new scene material entry.
+    ///
+    /// The material is inserted under a unique name so shared scene materials
+    /// are never mutated by the add/import dialog. `material_override` stores
+    /// any edited PBR channel values on the entity, and the new entity is
+    /// selected for immediate editing.
+    pub fn add_procedural_entity(
+        &mut self,
+        label: impl Into<String>,
+        shape: SceneShape,
+        material: SceneMaterial,
+        material_override: Option<ignit_shader_pbr::PbrMaterialOverride>,
+        transform: TransformDef,
+    ) -> String {
+        let id = self.unique_id("shape");
+        let label = label.into();
+        let label = if label.trim().is_empty() {
+            "Shape".to_string()
+        } else {
+            label
+        };
+        let material_name = self.unique_material_name("material");
+        self.scene.materials.insert(material_name.clone(), material);
+        self.scene.entities.push(EntityDescriptor {
+            physics: None,
+            id: Some(id.clone()),
+            label: Some(label),
+            shape,
+            material: material_name,
+            transform,
+            material_override: material_override.filter(|override_| !override_.is_empty()),
+        });
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        id
+    }
+
+    fn unique_material_name(&self, base: &str) -> String {
+        if !self.scene.materials.contains_key(base) {
+            return base.to_string();
+        }
+        for index in 2.. {
+            let candidate = format!("{base}_{index}");
+            if !self.scene.materials.contains_key(&candidate) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
     /// The entity descriptor at `index`, if it exists.
     pub fn entity(&self, index: usize) -> Option<&EntityDescriptor> {
         self.scene.entities.get(index)

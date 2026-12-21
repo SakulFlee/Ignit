@@ -172,14 +172,6 @@ without changing the shared scene material table. The panel can:
   Transform`, which resets only the scene placement transform;
 - isolate the selected model and focus the viewport camera on it; `Isolate View`
   hides every other preview object and frames the selected object;
-- import a glTF/GLB model from the asset list discovered under `Models/`
-  (`FileManager::list_asset_dir`), with refresh. The selected asset is inspected
-  before adding; missing files, decoder errors, and empty geometry are rejected
-  with a notification instead of creating an empty placement. A successful
-  import is placed at the view target with its fit corrections stored in
-  `import_adjustments` and selected for adjustment. Imported animated glTF
-  assets keep their skins, skeleton, animation clips, and playing animation
-  player in the editor preview;
 - select a material slot (imported glTF part/slot or the procedural entity's
   material) and inspect its effective PBR channels. Each channel is one
   compact row: channel name, Value/Texture mode dropdown, value field or
@@ -193,7 +185,33 @@ without changing the shared scene material table. The panel can:
   downscaled to 256 px during inspection and uploaded from `UiEmbeddedTextures`,
   while file textures use `asset:` keys; `ui_render` loads and unregisters both
   kinds as UI nodes request them. `Reset Material` clears the sparse override
-  and restores the inherited material.
+  and restores the inherited material. Material edits mark both viewport-owned
+  and adopted host entities dirty immediately, so adopted pure-colour scene
+  materials update without waiting for the object to move.
+
+## Adding shapes and importing models
+
+The top of the Scene list (outliner) has **Add** and **Import Model** buttons;
+`Scene → Add Shape / Import Model…` opens the same dialog. Both open the
+floating **Add / Import** window, which contains:
+
+- a **Procedural shape** section with a shape selector (Plane, Cube, UV
+  Sphere, Icosphere, Cylinder, Cone, Torus, Capsule, Disk, Terrain, Grid) and
+  editable settings for the selected shape. Adding creates a new entity at the
+  viewport placement target, a uniquely named scene material entry, and selects
+  the entity. The shared scene material table is not modified;
+- a **Material override** channel editor using the same compact PBR controls
+  and hover thumbnail preview as Model Preview. Non-empty overrides become the
+  new shape entity's `material_override`; for a glTF import, the override is
+  applied to every material slot reported by the inspected asset;
+- an **Import glTF model** section listing assets discovered under `Models/`
+  (`FileManager::list_asset_dir`), with refresh and import. The selected asset
+  is inspected before adding; missing files, decoder errors, and empty geometry
+  are rejected with a notification instead of creating an empty placement. A
+  successful import is placed at the view target with fit corrections stored in
+  `import_adjustments` and selected for adjustment. Imported animated glTF
+  assets keep their skins, skeleton, animation clips, and playing animation
+  player in the editor preview.
 
 ## Scene transforms and camera
 
@@ -237,10 +255,13 @@ dragging the center performs a free transform.
 
 `G`/`R`/`S` with a scene selection starts a modal Grab, Rotate, or Scale
 operation. While it is active, `X`/`Y`/`Z` constrain to an axis,
-`Shift+X`/`Shift+Y`/`Shift+Z` constrain to a plane, typing digits (with `.`
-or `-`) applies an exact numeric value, `Enter` or a primary click confirms,
-`Backspace` edits the numeric entry, and `Esc` or a secondary click cancels
-and restores the pre-transform snapshot. A compact HUD above the viewport shows
+`Shift+X`/`Shift+Y`/`Shift+Z` constrain to a plane, arrow keys nudge the
+transform (`Left`/`Down` decrease, `Right`/`Up` increase; default steps are
+0.1 units for Move, 1° for Rotate, and 0.05 for Scale, with Shift using
+larger steps), typing digits (with `.` or `-`) applies an exact numeric value,
+`Enter` or a primary click confirms, `Backspace` edits the numeric entry, and
+`Esc` or a secondary click cancels and restores the pre-transform snapshot. A
+compact HUD above the viewport shows
 the active command (for example `GX5`, `RY90°`, `S2`): incomplete/invalid input
 is red, a valid active command is white, committed commands turn green, and
 cancelled or completed commands disappear after a short timeout. The live

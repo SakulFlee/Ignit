@@ -776,6 +776,9 @@ impl SceneViewport {
                         materials: vec![material],
                     },
                 );
+                // An adopted host entity may already be realized. Mark it dirty
+                // so material/shape edits re-realize without needing a move.
+                let _ = world.attach_component(&world_entity, ModelDirty(true));
                 update_preview_instance(world, world_entity, instance, transform);
                 next.push(PreviewModel {
                     id: entity.id.clone(),
@@ -1635,6 +1638,12 @@ impl SceneViewport {
                     UiKey::Backspace => {
                         drag.numeric.pop();
                     }
+                    UiKey::ArrowLeft | UiKey::ArrowDown => {
+                        nudge_modal_numeric(drag, -1.0, input.modifiers.shift);
+                    }
+                    UiKey::ArrowRight | UiKey::ArrowUp => {
+                        nudge_modal_numeric(drag, 1.0, input.modifiers.shift);
+                    }
                     UiKey::Enter => confirm = true,
                     UiKey::Escape => cancel = true,
                     _ => {}
@@ -2493,6 +2502,68 @@ fn publish_gizmo_lines(
     } else {
         world.insert_resource(SceneGizmoLines { lines });
     }
+}
+
+fn modal_numeric_default(mode: SceneDragMode) -> f32 {
+    match mode {
+        SceneDragMode::Scale => 1.0,
+        SceneDragMode::Move | SceneDragMode::Rotate => 0.0,
+    }
+}
+
+fn modal_numeric_step(mode: SceneDragMode, boost: bool) -> f32 {
+    match mode {
+        SceneDragMode::Move => {
+            if boost {
+                1.0
+            } else {
+                0.1
+            }
+        }
+        SceneDragMode::Rotate => {
+            if boost {
+                15.0
+            } else {
+                1.0
+            }
+        }
+        SceneDragMode::Scale => {
+            if boost {
+                0.25
+            } else {
+                0.05
+            }
+        }
+    }
+}
+
+fn format_modal_numeric(value: f32) -> String {
+    let rounded = (value as f64 * 1000.0).round() / 1000.0;
+    let mut text = format!("{rounded:.3}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    if text == "-0" || text.is_empty() {
+        "0".to_string()
+    } else {
+        text
+    }
+}
+
+fn nudge_modal_numeric(drag: &mut SceneDrag, direction: f32, boost: bool) {
+    let current = drag
+        .numeric
+        .parse::<f32>()
+        .unwrap_or_else(|_| modal_numeric_default(drag.mode));
+    let step = modal_numeric_step(drag.mode, boost);
+    let mut next = current + direction * step;
+    if drag.mode == SceneDragMode::Scale {
+        next = next.clamp(0.02, 100.0);
+    }
+    drag.numeric = format_modal_numeric(next);
 }
 
 fn drag_hud_text(drag: &SceneDrag) -> String {
@@ -4102,6 +4173,136 @@ mod tests {
         let rotated = actual * Vector3::unit_x();
         let expected_rotated = expected * Vector3::unit_x();
         assert!((rotated - expected_rotated).magnitude() < 1.0e-5);
+    }
+
+    #[test]
+    fn material_override_marks_adopted_entity_dirty_without_moving() {
+        let mut world = World::new();
+        let scene = test_scene("a");
+        let built = scene.build();
+        let (mesh, material, transform) = built.into_iter().next().expect("built entity");
+        let existing = world.spawn_entity();
+        world
+            .attach_component(
+                &existing,
+                ModelDescriptor {
+                    label: "a".into(),
+                    mesh: std::sync::Arc::new(mesh),
+                    materials: vec![material],
+                },
+            )
+            .unwrap();
+        let mut instances = ModelInstances::new();
+        instances.add_instance(transform);
+        world.attach_component(&existing, instances).unwrap();
+        let mut viewport = SceneViewport::default();
+        viewport.sync(&mut world, &scene, 1);
+        assert_eq!(viewport.preview.models[0].entity, existing);
+        let _ = world.attach_component(&existing, ModelDirty(false));
+
+        let mut edited = scene.clone();
+        edited.entities[0].material_override = Some(ignit_shader_pbr::PbrMaterialOverride {
+            base_color: Some(ignit_shader_pbr::PbrColorChannelOverride {
+                mode: ignit_shader_pbr::PbrChannelMode::Value,
+                value: [0.0, 0.0, 1.0, 1.0],
+                texture: None,
+            }),
+            ..Default::default()
+        });
+        viewport.sync(&mut world, &edited, 2);
+        let dirty = world
+            .get_component_store::<ModelDirty>()
+            .and_then(|store| store.get_component(existing.index).copied())
+            .map(|dirty| dirty.0)
+            .unwrap_or(false);
+        assert!(
+            dirty,
+            "material edit must mark adopted entity dirty immediately"
+        );
+        let material = world
+            .get_component_store::<ModelDescriptor>()
+            .and_then(|store| store.get_component(existing.index).cloned())
+            .and_then(|descriptor| descriptor.materials.first().cloned())
+            .expect("patched material");
+        let snapshot = ignit_shader_pbr::inspect_pbr_material(material.as_ref())
+            .expect("patched PBR material");
+        assert!(snapshot.base_color[2] > 0.9 && snapshot.base_color[0] < 0.01);
+    }
+
+    #[test]
+    fn arrow_keys_nudge_modal_move_rotate_and_scale() {
+        let mut world = viewport_world();
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(test_scene("a"))),
+            None,
+        );
+        shell.select_one("a");
+        world.insert_resource(shell);
+        let mut viewport = SceneViewport::default();
+        let pointer = UiPoint::new(400.0, 300.0);
+        let mut input = viewport_input(pointer);
+
+        input.keys_pressed = vec![UiKey::Character('g')];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::Character('x'), UiKey::ArrowLeft];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::ArrowLeft];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::Enter];
+        viewport.handle_input(&mut world, &input);
+        let position = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<crate::document::SceneEditorDocument>()
+                .unwrap();
+            document.entity(0).unwrap().transform.position
+        };
+        assert!((position[0] + 0.2).abs() < 1.0e-4);
+
+        input.keys_pressed = vec![UiKey::Character('r')];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::Character('y'), UiKey::ArrowUp];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::Enter];
+        viewport.handle_input(&mut world, &input);
+        let rotation = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<crate::document::SceneEditorDocument>()
+                .unwrap();
+            transform_quaternion(document.entity(0).unwrap().transform.rotation)
+        };
+        let expected = Quaternion::from_axis_angle(Vector3::unit_y(), Rad(1.0_f32.to_radians()));
+        let actual = rotation * Vector3::unit_x();
+        let expected_rotated = expected * Vector3::unit_x();
+        assert!((actual - expected_rotated).magnitude() < 1.0e-4);
+
+        input.keys_pressed = vec![UiKey::Character('s')];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::Character('z'), UiKey::ArrowRight];
+        viewport.handle_input(&mut world, &input);
+        input.keys_pressed = vec![UiKey::Enter];
+        viewport.handle_input(&mut world, &input);
+        let scale = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<crate::document::SceneEditorDocument>()
+                .unwrap();
+            document.entity(0).unwrap().transform.scale
+        };
+        assert!((scale[2] - 1.05).abs() < 1.0e-4);
+        assert!((scale[0] - 1.0).abs() < 1.0e-4);
+        assert!((scale[1] - 1.0).abs() < 1.0e-4);
     }
 
     #[test]

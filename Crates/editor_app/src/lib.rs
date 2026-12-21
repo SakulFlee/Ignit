@@ -26,6 +26,9 @@
 //! - The centre view follows the active document kind: UI documents show the
 //!   interactive UI preview canvas, while scene documents show the reusable
 //!   [`ignit_scene_editor::SceneViewport`] with orbit and free-flight cameras.
+//! - Scene-panel **Add** / **Import Model** buttons open a floating Add /
+//!   Import dialog for creating procedural shapes with editable settings or
+//!   importing glTF models, with a shared PBR material override editor.
 //! - When `manage_debug_ui` is enabled and debug panels are present, their
 //!   windows are adopted into the editor's dock and shown/hidden with it.
 //! - `EditorAppSettings::toggle_key` turns the editor into a toggleable in-game
