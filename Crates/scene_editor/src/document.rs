@@ -611,7 +611,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in ["x", "y", "z", "w"].iter().zip(t.rotation) {
+        for (axis, value) in [
+            ("x", t.rotation[1]),
+            ("y", t.rotation[2]),
+            ("z", t.rotation[3]),
+            ("w", t.rotation[0]),
+        ] {
             out.push(number(
                 format!("scene.rotation.{axis}"),
                 format!("R{axis}"),
@@ -791,7 +796,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in ["x", "y", "z", "w"].iter().zip(camera.rotation) {
+        for (axis, value) in [
+            ("x", camera.rotation[1]),
+            ("y", camera.rotation[2]),
+            ("z", camera.rotation[3]),
+            ("w", camera.rotation[0]),
+        ] {
             out.push(number(
                 format!("scene.camera.rotation.{axis}"),
                 format!("R{axis}"),
@@ -1188,10 +1198,10 @@ fn number(
 fn set_axis4(target: &mut [f32; 4], axis: &str, value: &PropertyValue) -> Result<(), String> {
     let number = value.number().ok_or("expected a number")? as f32;
     let index = match axis {
-        "x" => 0,
-        "y" => 1,
-        "z" => 2,
-        "w" => 3,
+        "w" => 0,
+        "x" => 1,
+        "y" => 2,
+        "z" => 3,
         _ => return Err(format!("unknown axis '{axis}'")),
     };
     target[index] = number;
