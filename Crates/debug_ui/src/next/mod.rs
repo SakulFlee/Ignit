@@ -45,7 +45,7 @@ const MOBILE_ROOT_ID: &str = "debug_next_mobile_root";
 const MOBILE_BUTTON_ID: &str = "debug_next_mobile_toggle";
 const MOBILE_TOGGLE_ACTION: &str = "debug_next_mobile_toggle";
 
-/// Window IDs of the five debug panels, in toolbar order.
+/// Window IDs of the seven debug panels, in toolbar order.
 ///
 /// Editors that host the panels in their own dock use these IDs to place and
 /// reparent the existing floating windows.
@@ -2610,6 +2610,7 @@ mod tests {
         let mut world = World::new();
         let mut state = DebugUiState::new(KeyCode::F1);
         state.next_visible = true;
+        state.next_panels[PanelId::Performance.index()] = true;
         world.insert_resource(state);
         let _ = build_document(&mut world).expect("document");
 

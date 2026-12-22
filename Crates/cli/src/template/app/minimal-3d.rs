@@ -145,6 +145,7 @@ impl Module for GameModule {
             },
             material: "floor".into(),
             transform: TransformDef::default(),
+            material_override: None,
         });
         scene.add_entity(EntityDescriptor {
             physics: None,
@@ -158,6 +159,7 @@ impl Module for GameModule {
                 position: [0.0, 0.5, 0.0],
                 ..Default::default()
             },
+            material_override: None,
         });
 
         // Spawn the generated meshes as renderable entities

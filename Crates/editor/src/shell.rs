@@ -440,6 +440,21 @@ impl EditorShell {
         self.pending = None;
     }
 
+    /// Discards an open live edit by restoring the document snapshot captured
+    /// by [`begin_edit`](Self::begin_edit), without creating an undo entry.
+    ///
+    /// Returns `true` when a pending edit existed and was restored.
+    pub fn revert_pending(&mut self) -> bool {
+        let Some(pending) = self.pending.take() else {
+            return false;
+        };
+        if let Some(entry) = self.documents.get_mut(&pending.document) {
+            let _ = entry.document.restore(pending.before);
+            return true;
+        }
+        false
+    }
+
     /// Runs `edit` as one undoable command on the active document.
     ///
     /// Commits any existing pending edit first, then brackets the closure with

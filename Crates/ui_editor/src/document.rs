@@ -288,6 +288,10 @@ impl UiEditorDocument {
                 placeholder: "Type here".to_string(),
                 multiline: false,
                 numeric: false,
+                drag_step: None,
+                drag_min: None,
+                drag_max: None,
+                drag_integer: false,
             }),
             "progress" | "ProgressBar" => Some(UiWidgetSpec::ProgressBar { value: 0.5 }),
             "dropdown" | "Dropdown" => Some(UiWidgetSpec::Dropdown {
@@ -327,12 +331,10 @@ impl UiEditorDocument {
         let layout = self.selected_layout_mut()?;
         match id {
             "layout.x" => {
-                layout.position = UiPosition::Absolute;
                 layout.inset.left = UiDimension::Length(number);
                 layout.inset.right = UiDimension::Auto;
             }
             "layout.y" => {
-                layout.position = UiPosition::Absolute;
                 layout.inset.top = UiDimension::Length(number);
                 layout.inset.bottom = UiDimension::Auto;
             }
@@ -1158,6 +1160,7 @@ fn widget_properties(
             placeholder,
             multiline,
             numeric,
+            ..
         } => vec![
             (
                 "widget.value",
@@ -1561,6 +1564,23 @@ mod tests {
             .find(|property| property.id == "widget.label")
             .unwrap();
         assert_eq!(label.value, PropertyValue::Text("Apply".into()));
+    }
+
+    #[test]
+    fn dragging_a_relative_node_keeps_its_layout_position_mode() {
+        let mut document = document();
+        let id = document.document().roots[0].id.as_str().to_string();
+        document.set_selection(ignit_editor::Selection::single(id));
+        document
+            .set_property("layout.x", PropertyValue::Number(12.0))
+            .unwrap();
+        document
+            .set_property("layout.y", PropertyValue::Number(8.0))
+            .unwrap();
+        let node = document.selected_node().unwrap();
+        assert_eq!(node.layout.position, ignit_ui::UiPosition::Relative);
+        assert_eq!(node.layout.inset.left, UiDimension::Length(12.0));
+        assert_eq!(node.layout.inset.top, UiDimension::Length(8.0));
     }
 
     #[test]

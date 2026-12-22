@@ -171,6 +171,25 @@ impl Default for UiImageStyle {
     }
 }
 
+/// Raw RGBA8 pixels for a UI image whose texture is supplied in memory.
+///
+/// Used by `ignit_ui_render` for `UiImage` and dropdown thumbnail keys prefixed
+/// with `embed:`; the pixels are uploaded directly without reading an asset
+/// file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiEmbeddedTexture {
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Tightly packed RGBA8 pixels, `width * height * 4` bytes.
+    pub pixels: Vec<u8>,
+}
+
+/// In-memory texture table addressed by `embed:` UI image keys.
+#[derive(Clone, Debug, Default)]
+pub struct UiEmbeddedTextures(pub HashMap<String, UiEmbeddedTexture>);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 /// Cursor icon requested when the pointer is over a node.
 pub enum UiCursorIcon {

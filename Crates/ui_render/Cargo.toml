@@ -15,6 +15,7 @@ ignit_ecs = { path = "../ecs", version = "1.9.0" }
 ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0" }
 ignit_ui = { path = "../ui", version = "1.9.0" }
 ignit_ui_text = { path = "../ui_text", version = "1.9.0" }
+ignit_texture = { path = "../texture", version = "1.9.0" }
 log = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }

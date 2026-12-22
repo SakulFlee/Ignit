@@ -18,6 +18,8 @@ use ignit_ui::{
     UiTextStyle, UiTextWrap, UiView, UiWidget, UiWidgetSpec, filtered_indices,
 };
 
+/// Root paint order high enough to cover editor floating windows.
+const QUICK_MENU_ORDER: i32 = 100_000;
 const ROOT_ID: &str = "__quick_menu_root";
 const PANEL_ID: &str = "__quick_menu_panel";
 const TITLE_ID: &str = "__quick_menu_title";
@@ -414,7 +416,7 @@ fn build_ui(world: &mut World) -> Option<BuiltQuickMenu> {
     root.view = Some(UiView {
         size: UiSize::new(view_width, view_height),
         scale,
-        order: 100,
+        order: QUICK_MENU_ORDER,
         ..Default::default()
     });
     let root = UiBuilder::new()
@@ -505,13 +507,13 @@ fn sync_layout(world: &mut World, ui: &QuickMenuUi) {
             (view.size.width - view_width).abs() > 0.5
                 || (view.size.height - view_height).abs() > 0.5
                 || (view.scale - scale).abs() > 0.001
-                || view.order != 100
+                || view.order != QUICK_MENU_ORDER
         });
         if differs {
             let mut view = current.unwrap_or_else(|| UiView::new(view_width, view_height));
             view.size = UiSize::new(view_width, view_height);
             view.scale = scale;
-            view.order = 100;
+            view.order = QUICK_MENU_ORDER;
             root.set_view(world, view);
         }
     }

@@ -15,7 +15,7 @@ use crate::document::UiEditorDocument;
 /// An in-progress canvas drag of an absolutely positioned node.
 #[derive(Clone, Debug)]
 pub enum CanvasDrag {
-    /// Moves a node by updating its `layout.x` and `layout.y`.
+    /// Moves a node by updating its `layout.x` and `layout.y` inset offsets.
     Move {
         /// ID of the dragged document node.
         id: String,
@@ -118,12 +118,10 @@ pub fn apply_preview_layout_property(
     let number = number as f32;
     match property {
         "layout.x" => {
-            layout.position = ignit_ui::UiPosition::Absolute;
             layout.inset.left = UiDimension::Length(number);
             layout.inset.right = UiDimension::Auto;
         }
         "layout.y" => {
-            layout.position = ignit_ui::UiPosition::Absolute;
             layout.inset.top = UiDimension::Length(number);
             layout.inset.bottom = UiDimension::Auto;
         }
@@ -229,16 +227,18 @@ pub fn start_drag(
             base: [width, height],
         });
     }
-    // Relative nodes become absolute on the first layout.x/layout.y update.
-    // Their flow position is converted to parent-local coordinates first.
-    let local = local_origin(world, id);
-    let x = match node.layout.inset.left {
-        UiDimension::Length(value) => value,
-        _ => local.map(|point| point.x).unwrap_or(0.0),
+    // Relative nodes keep participating in layout; dragging adjusts their
+    // relative inset offset from the flow position. Absolute nodes use their
+    // current position for nodes that were not absolutely positioned yet.
+    let x = match (node.layout.position, node.layout.inset.left) {
+        (_, UiDimension::Length(value)) => value,
+        (ignit_ui::UiPosition::Relative, _) => 0.0,
+        _ => local_origin(world, id).map(|point| point.x).unwrap_or(0.0),
     };
-    let y = match node.layout.inset.top {
-        UiDimension::Length(value) => value,
-        _ => local.map(|point| point.y).unwrap_or(0.0),
+    let y = match (node.layout.position, node.layout.inset.top) {
+        (_, UiDimension::Length(value)) => value,
+        (ignit_ui::UiPosition::Relative, _) => 0.0,
+        _ => local_origin(world, id).map(|point| point.y).unwrap_or(0.0),
     };
     Some(CanvasDrag::Move {
         id: id.to_string(),
@@ -346,7 +346,7 @@ mod tests {
         let entity = forest.find(&"node".into()).unwrap();
         let layouts = world.get_component_store::<UiLayout>().unwrap();
         let layout = layouts.get_component(entity.index).unwrap();
-        assert_eq!(layout.position, ignit_ui::UiPosition::Absolute);
+        assert_eq!(layout.position, ignit_ui::UiPosition::Relative);
         assert_eq!(layout.inset.left, UiDimension::Length(14.0));
         assert_eq!(layout.width, UiDimension::Length(80.0));
     }
