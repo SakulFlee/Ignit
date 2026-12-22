@@ -18,10 +18,10 @@ desktop build and runtime dependencies without installing them on the host.
 
 ## Quick start
 
-From the repository root:
+From the repository root, where `distrobox.ini` is picked up automatically:
 
 ```shell
-distrobox assemble create --file distrobox.ini
+distrobox assemble create
 distrobox enter ignit
 ```
 
@@ -102,7 +102,7 @@ The manifest uses the `latest` image tag. To recreate the container from the
 current image, which pulls it again:
 
 ```shell
-distrobox assemble create --replace --file distrobox.ini
+distrobox assemble create --replace
 ```
 
 Replacing the container keeps files under `$HOME`, but discards packages and
@@ -112,7 +112,7 @@ other changes made to the container filesystem. Pin a release tag instead of
 Remove the container with:
 
 ```shell
-distrobox assemble rm --file distrobox.ini
+distrobox assemble rm
 ```
 
 ## Customising
