@@ -3613,7 +3613,6 @@ mod tests {
             &mut last_visible,
             &mut saved,
         ));
-
     }
 
     #[test]
