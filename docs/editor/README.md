@@ -42,7 +42,7 @@ panel. Undo/redo is scoped per document.
   and resize behaviour match the game.
 - **Project Explorer** — bottom-docked split browser with a collapsible,
   indented folder hierarchy tree and direct-child asset-card grid (texture image
-  previews plus textured geometry-rendered glTF model thumbnails that play
+  previews plus PBR-shaded geometry-rendered glTF model thumbnails that play
   their first animation clip on hover), a single toolbar with Refresh and
   clickable chevron path breadcrumbs aligned to the grid column, inline `×`
   search clear, footer asset count, catalog-backed search across the whole

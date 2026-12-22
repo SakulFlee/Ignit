@@ -12,8 +12,8 @@
 //! - [`preview`] inspects glTF models for the model preview and material editor:
 //!   geometry statistics, world bounds, effective PBR material values/textures,
 //!   import validation, a fit transform for import adjustments, and small
-//!   CPU-shaded model thumbnails plus skinned hover-animation frames for editor
-//!   asset cards.
+//!   CPU PBR-shaded model thumbnails plus skinned hover-animation frames for
+//!   editor asset cards.
 //! - [`SceneViewport`] is the reusable 3D preview and camera controller shared
 //!   with the unified editor application. It spawns preview entities for the
 //!   active scene, provides orbit and free-flight cameras, draws an

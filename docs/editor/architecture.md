@@ -288,12 +288,13 @@ asset choice. The grid shows only the selected folder's direct children
 (folder cards and file cards), avoiding recursive scans on large projects.
 Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`, `AUD`, `MAT`,
 `FILE`); texture cards render live image previews, glTF model cards render a
-cached CPU-shaded geometry thumbnail with sampled embedded albedo and emissive
-textures and fall back to their `GLTF` badge when the model has no usable
-geometry, and other assets use a type badge. Hovering an animated glTF card
+cached CPU PBR thumbnail with sampled embedded albedo, metallic-roughness,
+normal, occlusion, and emissive textures and fall back to their `GLTF` badge
+when the model has no usable geometry, and other assets use a type badge.
+Hovering an animated glTF card
 plays its primary clip in the card preview by lazily rendering and caching a
-short loop of skinned CPU thumbnails; leaving the card restores the still
-thumbnail. Folder
+short loop of skinned CPU thumbnails and updating the stable embedded texture
+in place; leaving the card restores the still thumbnail. Folder
 navigation, filtering, selection, and existence checks are rebuilt
 incrementally from the cached catalog. Starting a drag selects the dragged
 asset visually so it cannot be confused with a previously clicked item.
@@ -454,11 +455,11 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Per-selection editor wireframe was removed from Model Preview; wireframe
   rendering remains available as the global debug-render setting in Quick
   Settings and the Rendering panel.
-- Project Explorer renders glTF thumbnails with a small CPU rasterizer from
-  imported geometry and embedded base-colour/emissive textures; file-backed
-  material textures are approximated with material factors, hover animation
-  previews play the first animation clip only, and other non-texture asset
-  kinds still use type badges.
+- Project Explorer renders glTF thumbnails with a small CPU PBR rasterizer from
+  imported geometry and embedded albedo, metallic-roughness, normal, occlusion,
+  and emissive textures; file-backed material textures are approximated with
+  material factors, hover animation previews play the first animation clip
+  only, and other non-texture asset kinds still use type badges.
 - The transform gizmo supports World, Local, and View orientations. Picking
   uses mesh triangles in their stored geometry, so baked/skinned imported
   meshes are not deformed by animation during picking; scaling along a

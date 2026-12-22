@@ -6196,10 +6196,6 @@ fn project_thumbnail_key(path: &str, stamp: &str) -> String {
     format!("{PROJECT_THUMBNAIL_EMBED_PREFIX}{path}:{stamp}")
 }
 
-fn project_animation_frame_key(path: &str, stamp: &str, frame: usize) -> String {
-    format!("{PROJECT_THUMBNAIL_EMBED_PREFIX}{path}:{stamp}:frame{frame}")
-}
-
 fn asset_entry_stamp(index: &ProjectAssetIndex, path: &str) -> String {
     index
         .catalog()
@@ -6214,6 +6210,25 @@ fn asset_entry_stamp(index: &ProjectAssetIndex, path: &str) -> String {
         .unwrap_or_else(|| "scan".to_string())
 }
 
+fn project_thumbnail_preview<'a>(
+    state: &'a EditorAppState,
+    path: &str,
+    thumbnail: &'a ProjectThumbnail,
+) -> Option<&'a EmbeddedTexturePreview> {
+    if state.project_hovered_model.as_deref() == Some(path)
+        && let Some(frame) = state.project_hover_frame
+        && let Some(animation) = state
+            .project_animations
+            .get(path)
+            .filter(|cache| cache.stamp == thumbnail.stamp)
+            .and_then(|cache| cache.animation.as_ref())
+        && let Some(preview) = animation.frames.get(frame)
+    {
+        return Some(preview);
+    }
+    thumbnail.preview.as_ref()
+}
+
 fn sync_project_embedded_textures(world: &mut World, state: &EditorAppState) {
     let mut textures = world
         .get_resource::<UiEmbeddedTextures>()
@@ -6221,35 +6236,13 @@ fn sync_project_embedded_textures(world: &mut World, state: &EditorAppState) {
         .unwrap_or_default();
     textures.retain(|key, _| !key.starts_with(PROJECT_THUMBNAIL_EMBED_PREFIX));
     for (path, thumbnail) in &state.project_thumbnails {
-        if let Some(preview) = &thumbnail.preview {
+        if let Some(preview) = project_thumbnail_preview(state, path, thumbnail) {
             textures.insert(
                 project_thumbnail_key(path, &thumbnail.stamp),
                 UiEmbeddedTexture {
                     width: preview.width,
                     height: preview.height,
                     pixels: preview.pixels.clone(),
-                },
-            );
-        }
-    }
-    for (path, cache) in &state.project_animations {
-        let Some(animation) = &cache.animation else {
-            continue;
-        };
-        if state
-            .project_thumbnails
-            .get(path)
-            .is_none_or(|thumbnail| thumbnail.stamp != cache.stamp)
-        {
-            continue;
-        }
-        for (frame_index, frame) in animation.frames.iter().enumerate() {
-            textures.insert(
-                project_animation_frame_key(path, &cache.stamp, frame_index),
-                UiEmbeddedTexture {
-                    width: frame.width,
-                    height: frame.height,
-                    pixels: frame.pixels.clone(),
                 },
             );
         }
@@ -6307,18 +6300,6 @@ fn sync_project_thumbnails(world: &mut World, state: &mut EditorAppState) {
 
 fn project_model_texture_key(state: &EditorAppState, path: &str) -> Option<String> {
     let thumbnail = state.project_thumbnails.get(path)?;
-    if state.project_hovered_model.as_deref() == Some(path)
-        && let Some(frame) = state.project_hover_frame
-        && state.project_animations.get(path).is_some_and(|cache| {
-            cache.stamp == thumbnail.stamp
-                && cache
-                    .animation
-                    .as_ref()
-                    .is_some_and(|animation| frame < animation.frames.len())
-        })
-    {
-        return Some(project_animation_frame_key(path, &thumbnail.stamp, frame));
-    }
     thumbnail
         .preview
         .as_ref()
@@ -6338,30 +6319,6 @@ fn project_item_texture_key(state: &EditorAppState, item: &ProjectExplorerItem) 
     }
 }
 
-fn update_project_card_images(world: &mut World, state: &EditorAppState) {
-    for (index, item) in state.project_grid.iter().enumerate() {
-        let Some(texture) = project_item_texture_key(state, item) else {
-            continue;
-        };
-        let Some(entity) = ui_entity(
-            world,
-            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}_preview"),
-        ) else {
-            continue;
-        };
-        let current = world.get_component_store::<UiImage>().and_then(|store| {
-            store
-                .get_component(entity.index)
-                .map(|image| image.texture.clone())
-        });
-        if current.as_deref() == Some(texture.as_str()) {
-            continue;
-        }
-        let _ = world.attach_component(&entity, UiImage::new(texture));
-        mark_ui_dirty(world, entity, UiDirty::PAINT);
-    }
-}
-
 fn update_project_thumbnail_hover(
     world: &mut World,
     state: &mut EditorAppState,
@@ -6374,7 +6331,7 @@ fn update_project_thumbnail_hover(
             state.project_hovered_model = None;
             state.project_hover_started = None;
             state.project_hover_frame = None;
-            update_project_card_images(world, state);
+            sync_project_embedded_textures(world, state);
         }
         return;
     }
@@ -6416,7 +6373,6 @@ fn update_project_thumbnail_hover(
                     animation,
                 },
             );
-            sync_project_embedded_textures(world, state);
         }
         if let Some(animation) = state
             .project_animations
@@ -6439,7 +6395,7 @@ fn update_project_thumbnail_hover(
     let frame_changed = frame_index != state.project_hover_frame;
     if hover_changed || frame_changed {
         state.project_hover_frame = frame_index;
-        update_project_card_images(world, state);
+        sync_project_embedded_textures(world, state);
     }
 }
 
@@ -9916,6 +9872,13 @@ mod tests {
         };
         let still_key = format!("embed:explorer:{path}:scan");
         assert_eq!(texture(&world), still_key);
+        let pixel = |world: &World| {
+            world
+                .get_resource::<UiEmbeddedTextures>()
+                .and_then(|textures| textures.0.get(&still_key).map(|texture| texture.pixels[0]))
+                .unwrap_or(0)
+        };
+        assert_eq!(pixel(&world), 64);
 
         let hover_pointer = UiPoint::new(
             card_rect.x + card_rect.width * 0.5,
@@ -9929,10 +9892,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(
-            texture(&world),
-            format!("embed:explorer:{path}:scan:frame0")
-        );
+        assert_eq!(texture(&world), still_key);
+        assert_eq!(pixel(&world), 80);
 
         state.project_hover_started = Some(Instant::now() - Duration::from_millis(600));
         update_project_thumbnail_hover(
@@ -9943,10 +9904,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(
-            texture(&world),
-            format!("embed:explorer:{path}:scan:frame1")
-        );
+        assert_eq!(pixel(&world), 160);
 
         update_project_thumbnail_hover(
             &mut world,
@@ -9956,6 +9914,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        assert_eq!(pixel(&world), 64);
         assert_eq!(texture(&world), still_key);
         assert!(state.project_hovered_model.is_none());
     }
