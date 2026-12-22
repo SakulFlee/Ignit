@@ -41,13 +41,14 @@ panel. Undo/redo is scoped per document.
   viewport. The viewport uses the normal render path, so AA, bloom, volumetrics,
   and resize behaviour match the game.
 - **Project Explorer** — bottom-docked split browser with a collapsible,
-  indented folder hierarchy tree and wrapping asset-card grid (including
-  texture image previews), backed by the platform-agnostic asset catalog
-  (including manifest-backed logical paths for web), with folder navigation,
-  search, classification badges, Deselect, Refresh and metadata/mtime
-  invalidation, plus drag-and-drop import of glTF models and textures onto
-  material slots or previews. Texture and model pickers provide **Browse…**
-  buttons backed by the explorer while keeping quick dropdowns.
+  indented folder hierarchy tree and direct-child asset-card grid (including
+  texture image previews), a single toolbar with Refresh and clickable path
+  breadcrumbs, inline `×` search clear, footer asset count, and catalog-backed
+  search across the whole project. Backed by the platform-agnostic asset
+  catalog (including manifest-backed logical paths for web), with metadata/mtime
+  invalidation and drag-and-drop import of glTF models and textures onto
+  material slots or previews. Object Settings exposes an `×` deselect button;
+  `D` and `Esc` also clear selection.
 - **Docking and layout** — the scene viewport and panels are ordinary dock
   items; layouts persist in the document's format of choice.
 - **Overlay mode** — when the editor is an in-game overlay, hiding it restores

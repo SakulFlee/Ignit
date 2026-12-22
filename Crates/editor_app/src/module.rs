@@ -39,7 +39,7 @@ use ignit_ui_editor::chrome;
 use winit::keyboard::KeyCode;
 
 use crate::project_explorer::{
-    AssetEntry, AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex,
+    AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
     TEXTURE_CHANNELS, resolve_drop,
 };
 
@@ -92,7 +92,7 @@ const ADD_IMPORT_BUTTON: &str = "editor_app_add_import_import";
 const ADD_IMPORT_REFRESH_BUTTON: &str = "editor_app_add_import_refresh";
 const OUTLINER_ADD_BUTTON: &str = "editor_app_open_add_import";
 const OUTLINER_IMPORT_BUTTON: &str = "editor_app_open_import_model";
-const OUTLINER_DESELECT_BUTTON: &str = "editor_app_deselect_outliner";
+const OBJECT_SETTINGS_DESELECT_BUTTON: &str = "editor_app_object_settings_deselect";
 const OUTLINER_OUTER_SCROLL: &str = "editor_app_outliner_scroll";
 const OUTLINER_FRAME: &str = "editor_app_outliner_body_frame";
 const SCENE_SEARCH: &str = "editor_app_scene_search";
@@ -105,11 +105,9 @@ const PROJECT_EXPLORER_TREE: &str = "editor_app_project_tree";
 const PROJECT_EXPLORER_GRID_SCROLL: &str = "editor_app_project_grid_scroll";
 const PROJECT_EXPLORER_GRID: &str = "editor_app_project_grid";
 const PROJECT_EXPLORER_BREADCRUMBS: &str = "editor_app_project_breadcrumbs";
-const PROJECT_EXPLORER_UP: &str = "editor_app_project_up";
 const PROJECT_EXPLORER_SEARCH: &str = "editor_app_project_search";
 const PROJECT_EXPLORER_SEARCH_CLEAR: &str = "editor_app_project_search_clear";
 const PROJECT_EXPLORER_REFRESH: &str = "editor_app_project_refresh";
-const PROJECT_EXPLORER_DESELECT: &str = "editor_app_project_deselect";
 const PROJECT_EXPLORER_STATUS: &str = "editor_app_project_status";
 const PROJECT_EXPLORER_FOLDER_PREFIX: &str = "editor_app_project_folder_";
 const PROJECT_EXPLORER_FOLDER_TOGGLE_PREFIX: &str = "editor_app_project_folder_toggle_";
@@ -240,7 +238,7 @@ pub struct EditorAppState {
     project_selected: Option<String>,
     project_collapsed: HashSet<String>,
     project_folders: Vec<AssetFolder>,
-    project_grid: Vec<AssetEntry>,
+    project_grid: Vec<ProjectExplorerItem>,
     project_items_signature: String,
     project_breadcrumbs_signature: String,
     project_picker: Option<ExplorerPicker>,
@@ -1255,45 +1253,14 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                             UiLayout::row()
                                 .width_full()
                                 .height(28.0)
-                                .gap(4.0)
                                 .align_items(ignit_ui::UiAlign::Center)
                                 .shrink(0.0),
                         )
-                        .child(
-                            UiDocumentNode::new(SCENE_SEARCH)
-                                .layout(
-                                    UiLayout {
-                                        flex_grow: 1.0,
-                                        height: UiDimension::Length(24.0),
-                                        ..Default::default()
-                                    }
-                                    .padding_edges(UiEdges {
-                                        left: ignit_ui::UiLengthPercentage::Length(6.0),
-                                        right: ignit_ui::UiLengthPercentage::Length(6.0),
-                                        top: ignit_ui::UiLengthPercentage::Zero,
-                                        bottom: ignit_ui::UiLengthPercentage::Zero,
-                                    }),
-                                )
-                                .widget(ignit_ui::UiWidgetSpec::TextBox {
-                                    value: String::new(),
-                                    placeholder: "Search scene…".into(),
-                                    multiline: false,
-                                    numeric: false,
-                                    drag_step: None,
-                                    drag_min: None,
-                                    drag_max: None,
-                                    drag_integer: false,
-                                })
-                                .focusable()
-                                .style(UiStyle::default().class("panel").padding_text(
-                                    UiTextStyle {
-                                        size: 12.0,
-                                        wrap: ignit_ui::UiTextWrap::NoWrap,
-                                        ..Default::default()
-                                    },
-                                )),
-                        )
-                        .child(chrome::button(SCENE_SEARCH_CLEAR, "Clear")),
+                        .child(search_box_with_clear(
+                            SCENE_SEARCH,
+                            SCENE_SEARCH_CLEAR,
+                            "Search scene…",
+                        )),
                 )
                 .child(
                     UiDocumentNode::new("editor_app_outliner_actions")
@@ -1306,8 +1273,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                                 .shrink(0.0),
                         )
                         .child(chrome::button(OUTLINER_ADD_BUTTON, "Add"))
-                        .child(chrome::button(OUTLINER_IMPORT_BUTTON, "Import Model"))
-                        .child(project_compact_button(OUTLINER_DESELECT_BUTTON, "Deselect")),
+                        .child(chrome::button(OUTLINER_IMPORT_BUTTON, "Import Model")),
                 )
                 .child(
                     UiDocumentNode::new(OUTLINER_OUTER_SCROLL)
@@ -1460,14 +1426,26 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .style(UiStyle::default().class("panel").radius(8.0).visible(false))
         .child(
-            UiDocumentNode::new(OBJECT_SETTINGS_TITLE)
-                .text("Object Settings")
-                .layout(UiLayout::column().width_full().shrink(0.0))
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 13.0,
-                    weight: 600,
-                    ..Default::default()
-                })),
+            UiDocumentNode::new("editor_app_object_settings_header")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(24.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(
+                    UiDocumentNode::new(OBJECT_SETTINGS_TITLE)
+                        .text("Object Settings")
+                        .layout(UiLayout::default().grow().shrink(1.0))
+                        .style(UiStyle::default().padding_text(UiTextStyle {
+                            size: 13.0,
+                            weight: 600,
+                            ..Default::default()
+                        })),
+                )
+                .child(project_compact_button(OBJECT_SETTINGS_DESELECT_BUTTON, "×")),
         )
         .child(
             UiDocumentNode::new(OBJECT_SETTINGS_SCROLL)
@@ -1575,6 +1553,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     "4 / 5 / 6",
                     "Switch the transform orientation between World, Local, and View",
                 ),
+                ("D", "Deselect the current object or asset (Esc also clears it)"),
                 (
                     "G / R / S",
                     "Grab, rotate, or scale the selected object; press X/Y/Z for an axis, Shift+X/Y/Z for a plane, nudge with arrow keys (Shift for larger steps), type a number, then Enter",
@@ -1654,77 +1633,87 @@ fn project_compact_button(id: &str, label: &str) -> UiDocumentNode {
         )
 }
 
-fn project_search_field(id: &str, placeholder: &str) -> UiDocumentNode {
-    UiDocumentNode::new(id)
+fn search_box_with_clear(field_id: &str, clear_id: &str, placeholder: &str) -> UiDocumentNode {
+    UiDocumentNode::new(format!("{field_id}_box"))
         .layout(
-            UiLayout {
-                flex_grow: 1.0,
-                height: UiDimension::Length(24.0),
-                ..Default::default()
-            }
-            .padding_edges(UiEdges {
-                left: ignit_ui::UiLengthPercentage::Length(6.0),
-                right: ignit_ui::UiLengthPercentage::Length(6.0),
-                top: ignit_ui::UiLengthPercentage::Zero,
-                bottom: ignit_ui::UiLengthPercentage::Zero,
-            }),
+            UiLayout::row()
+                .grow()
+                .shrink(1.0)
+                .height(28.0)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(6.0),
+                    right: ignit_ui::UiLengthPercentage::Length(2.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                })
+                .gap(2.0)
+                .align_items(ignit_ui::UiAlign::Center),
         )
-        .widget(ignit_ui::UiWidgetSpec::TextBox {
-            value: String::new(),
-            placeholder: placeholder.to_string(),
-            multiline: false,
-            numeric: false,
-            drag_step: None,
-            drag_min: None,
-            drag_max: None,
-            drag_integer: false,
-        })
-        .focusable()
-        .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
-            size: 12.0,
-            wrap: ignit_ui::UiTextWrap::NoWrap,
-            ..Default::default()
-        }))
+        .style(UiStyle::default().class("panel").radius(4.0))
+        .child(
+            UiDocumentNode::new(field_id)
+                .layout(UiLayout {
+                    flex_grow: 1.0,
+                    min_width: UiDimension::Length(0.0),
+                    height: UiDimension::Length(24.0),
+                    ..Default::default()
+                })
+                .widget(ignit_ui::UiWidgetSpec::TextBox {
+                    value: String::new(),
+                    placeholder: placeholder.to_string(),
+                    multiline: false,
+                    numeric: false,
+                    drag_step: None,
+                    drag_min: None,
+                    drag_max: None,
+                    drag_integer: false,
+                })
+                .focusable()
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new(clear_id)
+                .layout(
+                    UiLayout::row()
+                        .size(20.0, 20.0)
+                        .justify(ignit_ui::UiJustify::Center)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .focusable()
+                .style(UiStyle::default().radius(3.0))
+                .child(
+                    UiDocumentNode::new(format!("{clear_id}_label"))
+                        .text("×")
+                        .style(UiStyle::default().padding_text(UiTextStyle {
+                            size: 13.0,
+                            wrap: ignit_ui::UiTextWrap::NoWrap,
+                            color: UiColor::token("text_muted"),
+                            ..Default::default()
+                        })),
+                ),
+        )
 }
 
 fn build_project_explorer_panel() -> UiDocumentNode {
-    let breadcrumbs = UiDocumentNode::new(PROJECT_EXPLORER_BREADCRUMBS).layout(
-        UiLayout::row()
-            .grow()
-            .height(28.0)
-            .gap(4.0)
-            .align_items(ignit_ui::UiAlign::Center)
-            .shrink(1.0),
-    );
-    let navigation = UiDocumentNode::new("editor_app_project_nav")
-        .layout(
-            UiLayout::row()
-                .width_full()
-                .height(28.0)
-                .gap(4.0)
-                .align_items(ignit_ui::UiAlign::Center)
-                .shrink(0.0),
-        )
-        .child(project_compact_button(PROJECT_EXPLORER_UP, "Up"))
-        .child(breadcrumbs);
     let search = UiDocumentNode::new("editor_app_project_search_row")
         .layout(
             UiLayout::row()
                 .width_full()
                 .height(28.0)
-                .gap(4.0)
                 .align_items(ignit_ui::UiAlign::Center)
                 .shrink(0.0),
         )
-        .child(project_search_field(
+        .child(search_box_with_clear(
             PROJECT_EXPLORER_SEARCH,
-            "Search assets…",
-        ))
-        .child(project_compact_button(
             PROJECT_EXPLORER_SEARCH_CLEAR,
-            "Clear",
+            "Search assets…",
         ));
-    let actions = UiDocumentNode::new("editor_app_project_actions")
+    let toolbar = UiDocumentNode::new("editor_app_project_toolbar")
         .layout(
             UiLayout::row()
                 .width_full()
@@ -1734,21 +1723,18 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                 .shrink(0.0),
         )
         .child(project_compact_button(PROJECT_EXPLORER_REFRESH, "Refresh"))
-        .child(project_compact_button(
-            PROJECT_EXPLORER_DESELECT,
-            "Deselect",
-        ))
         .child(
-            UiDocumentNode::new(PROJECT_EXPLORER_STATUS)
-                .text("Assets not scanned yet")
-                .layout(UiLayout::default().grow().shrink(1.0))
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 11.0,
-                    wrap: ignit_ui::UiTextWrap::NoWrap,
-                    ellipsis: true,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                })),
+            UiDocumentNode::new("editor_app_project_toolbar_spacer")
+                .layout(UiLayout::default().grow().shrink(1.0)),
+        )
+        .child(
+            UiDocumentNode::new(PROJECT_EXPLORER_BREADCRUMBS).layout(
+                UiLayout::row()
+                    .height(28.0)
+                    .gap(4.0)
+                    .align_items(ignit_ui::UiAlign::Center)
+                    .shrink(0.0),
+            ),
         );
     let picker_bar = UiDocumentNode::new(PROJECT_EXPLORER_PICKER_BAR)
         .layout(
@@ -1833,11 +1819,34 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                 })
                 .gap(4.0),
         )
-        .child(navigation)
         .child(search)
-        .child(actions)
+        .child(toolbar)
         .child(picker_bar)
-        .child(split);
+        .child(split)
+        .child(
+            UiDocumentNode::new(PROJECT_EXPLORER_STATUS)
+                .text("0 asset(s)")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(18.0)
+                        .padding_edges(UiEdges {
+                            left: ignit_ui::UiLengthPercentage::Length(4.0),
+                            right: ignit_ui::UiLengthPercentage::Length(4.0),
+                            top: ignit_ui::UiLengthPercentage::Zero,
+                            bottom: ignit_ui::UiLengthPercentage::Zero,
+                        })
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ellipsis: true,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        );
     UiDocumentNode::new(PROJECT_EXPLORER)
         .layout(
             UiLayout::default()
@@ -2861,6 +2870,14 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
     {
         toggle_preview_isolation(world, state);
     }
+    if !text_input
+        && !ctrl
+        && !state.scene_view.is_flying()
+        && (input.key_pressed(UiKey::Character('d')) || input.key_pressed(UiKey::Character('D')))
+        && has_any_selection(world, state)
+    {
+        deselect_all(world, state);
+    }
     if !text_input && !ctrl {
         for (key, orientation) in [
             ('4', TransformOrientation::World),
@@ -3300,10 +3317,10 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
             set_text_field_value(world, SCENE_SEARCH, "");
             ignit_ui::blur(world);
         }
+        OBJECT_SETTINGS_DESELECT_BUTTON => deselect_all(world, state),
         "editor_app_open_model_preview" => show_model_preview(world, state),
         OUTLINER_ADD_BUTTON => show_add_shape_window(world, state),
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
-        OUTLINER_DESELECT_BUTTON => deselect_all(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
         ADD_IMPORT_BUTTON => import_model_from_preview(world, state),
         ADD_IMPORT_BROWSE_BUTTON => start_model_picker(world, state),
@@ -5941,14 +5958,27 @@ fn project_folder_row(
 
 fn project_asset_card(
     index: usize,
-    entry: &AssetEntry,
+    item: &ProjectExplorerItem,
     selected: bool,
     show_path: bool,
 ) -> UiDocumentNode {
     let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}");
     let mut style = UiStyle::default().class("panel").radius(5.0);
     style.background = selected.then(|| UiColor::token("surface_alt"));
-    let preview = if entry.kind == AssetKind::Texture {
+    let (badge, label, texture) = match item {
+        ProjectExplorerItem::Folder { name, .. } => ("DIR", format!("{name}/"), None),
+        ProjectExplorerItem::File(entry) => {
+            let label = if show_path {
+                entry.path.clone()
+            } else {
+                entry.name.clone()
+            };
+            let texture =
+                (entry.kind == AssetKind::Texture).then(|| format!("asset:{}", entry.path));
+            (entry.kind.badge(), label, texture)
+        }
+    };
+    let preview = if let Some(texture) = texture {
         UiDocumentNode::new(format!("{id}_preview"))
             .layout(UiLayout::default().size(76.0, 76.0).shrink(0.0))
             .style(
@@ -5957,7 +5987,7 @@ fn project_asset_card(
                     .radius(3.0)
                     .image(UiImageStyle::default()),
             )
-            .image(UiImage::new(format!("asset:{}", entry.path)))
+            .image(UiImage::new(texture))
     } else {
         UiDocumentNode::new(format!("{id}_preview"))
             .layout(
@@ -5970,7 +6000,7 @@ fn project_asset_card(
             .style(UiStyle::default().class("panel").radius(3.0))
             .child(
                 UiDocumentNode::new(format!("{id}_badge"))
-                    .text(entry.kind.badge())
+                    .text(badge)
                     .style(UiStyle::default().padding_text(UiTextStyle {
                         size: 16.0,
                         weight: 600,
@@ -5994,11 +6024,7 @@ fn project_asset_card(
         .child(preview)
         .child(
             UiDocumentNode::new(format!("{id}_label"))
-                .text(if show_path {
-                    entry.path.clone()
-                } else {
-                    entry.name.clone()
-                })
+                .text(label)
                 .layout(UiLayout::column().width_full().height(22.0).shrink(0.0))
                 .style(UiStyle::default().padding_text(UiTextStyle {
                     size: 11.0,
@@ -6034,7 +6060,7 @@ fn folder_visible_in_tree(path: &str, collapsed: &HashSet<String>) -> bool {
 fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     let index = Arc::clone(&state.project_assets);
     let folders = index.folders();
-    let grid = index.files_for_view(&state.project_folder, &state.project_filter);
+    let grid = index.items_for_view(&state.project_folder, &state.project_filter);
     let filter_active = !state.project_filter.trim().is_empty();
     let mut collapsed: Vec<&str> = state.project_collapsed.iter().map(String::as_str).collect();
     collapsed.sort_unstable();
@@ -6092,9 +6118,10 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
                     }));
                 ignit_ui::spawn_subtree(world, &empty, grid_entity);
             } else {
-                for (card_index, entry) in state.project_grid.iter().enumerate() {
-                    let selected = state.project_selected.as_deref() == Some(entry.path.as_str());
-                    let card = project_asset_card(card_index, entry, selected, filter_active);
+                for (card_index, item) in state.project_grid.iter().enumerate() {
+                    let selected =
+                        !item.is_folder() && state.project_selected.as_deref() == Some(item.path());
+                    let card = project_asset_card(card_index, item, selected, filter_active);
                     ignit_ui::spawn_subtree(world, &card, grid_entity);
                 }
             }
@@ -6104,17 +6131,14 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     sync_project_explorer_picker(world, state);
     let status = if let Some(error) = index.error() {
         format!("Error: {error}")
-    } else if let Some(selected) = &state.project_selected {
-        format!("Selected: {selected}")
     } else if filter_active {
-        format!("{} match(es)", state.project_grid.len())
+        format!(
+            "{} match(es) · {} asset(s)",
+            state.project_grid.len(),
+            index.entries().len()
+        )
     } else {
-        let folder = if state.project_folder.is_empty() {
-            "Assets"
-        } else {
-            state.project_folder.as_str()
-        };
-        format!("{} asset(s) · {folder}", state.project_grid.len())
+        format!("{} asset(s)", index.entries().len())
     };
     set_label(world, PROJECT_EXPLORER_STATUS, &status);
 }
@@ -6136,6 +6160,22 @@ fn rebuild_project_explorer_breadcrumbs(world: &mut World, state: &mut EditorApp
         .filter(|segment| !segment.is_empty())
         .enumerate()
     {
+        let separator =
+            UiDocumentNode::new(format!("{PROJECT_EXPLORER_CRUMB_PREFIX}separator_{index}"))
+                .text("/")
+                .layout(
+                    UiLayout::row()
+                        .height(28.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                }));
+        ignit_ui::spawn_subtree(world, &separator, crumbs);
         let crumb = project_compact_button(
             &format!("{PROJECT_EXPLORER_CRUMB_PREFIX}{}", index + 1),
             segment,
@@ -6216,7 +6256,16 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
     if let Some(index) = id.strip_prefix(PROJECT_EXPLORER_CARD_PREFIX)
         && let Ok(index) = index.parse::<usize>()
     {
-        let Some(entry) = state.project_grid.get(index).cloned() else {
+        let Some(item) = state.project_grid.get(index).cloned() else {
+            return true;
+        };
+        if item.is_folder() {
+            let path = item.path().to_string();
+            navigate_project_folder(world, state, &path);
+            state.status = format!("Opened {path}");
+            return true;
+        }
+        let ProjectExplorerItem::File(entry) = item else {
             return true;
         };
         let path = entry.path;
@@ -6266,23 +6315,6 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
         return true;
     }
     match id {
-        PROJECT_EXPLORER_UP => {
-            let parent = state
-                .project_folder
-                .rsplit_once('/')
-                .map(|(parent, _)| parent.to_string())
-                .unwrap_or_default();
-            navigate_project_folder(world, state, &parent);
-            state.status = format!(
-                "Opened {}",
-                if parent.is_empty() {
-                    "Assets"
-                } else {
-                    parent.as_str()
-                }
-            );
-            true
-        }
         PROJECT_EXPLORER_SEARCH_CLEAR => {
             state.project_filter.clear();
             state.project_selected = None;
@@ -6294,10 +6326,6 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             let count = refresh_project_assets_manual(state);
             state.status = format!("Refreshed {count} asset(s)");
             ignit_ui::blur(world);
-            true
-        }
-        PROJECT_EXPLORER_DESELECT => {
-            deselect_all(world, state);
             true
         }
         PROJECT_EXPLORER_PICKER_CANCEL => {
@@ -6493,7 +6521,7 @@ fn handle_explorer_press(state: &mut EditorAppState, events: &[UiEvent], input: 
         else {
             continue;
         };
-        if let Some(entry) = state.project_grid.get(index) {
+        if let Some(ProjectExplorerItem::File(entry)) = state.project_grid.get(index) {
             state.project_drag = Some(AssetDrag {
                 path: entry.path.clone(),
                 kind: entry.kind,
@@ -8391,10 +8419,10 @@ mod tests {
                 .rect
         };
         let explorer_window = computed(&world, PROJECT_EXPLORER);
-        let up_button = computed(&world, PROJECT_EXPLORER_UP);
+        let search = computed(&world, PROJECT_EXPLORER_SEARCH);
         assert!(
-            up_button.y >= explorer_window.y + ignit_ui::FLOATING_WINDOW_TITLE_HEIGHT - 0.5,
-            "Project Explorer navigation clears the title bar: {explorer_window:?} vs {up_button:?}"
+            search.y >= explorer_window.y + ignit_ui::FLOATING_WINDOW_TITLE_HEIGHT - 0.5,
+            "Project Explorer search clears the title bar: {explorer_window:?} vs {search:?}"
         );
         let mut state = EditorAppState {
             project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
@@ -8428,14 +8456,16 @@ mod tests {
             state
                 .project_grid
                 .iter()
-                .map(|entry| entry.path.as_str())
+                .map(ProjectExplorerItem::path)
                 .collect::<Vec<_>>(),
-            vec![
-                "Art/Textures/plate.png",
-                "Models/Crate.glb",
-                "Models/Robots/Drone.glb",
-                "Scenes/demo.ron"
-            ]
+            vec!["Art", "Models", "Scenes"],
+            "the Assets folder shows only its direct children (folders here)"
+        );
+        assert!(
+            state
+                .project_grid
+                .iter()
+                .all(ProjectExplorerItem::is_folder)
         );
         for index in 0..state.project_folders.len() {
             let id = format!("{PROJECT_EXPLORER_FOLDER_PREFIX}{index}");
@@ -8445,26 +8475,6 @@ mod tests {
             let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}");
             assert!(ui_entity(&world, &id).is_some(), "missing card {id}");
         }
-        let plate_card = state
-            .project_grid
-            .iter()
-            .position(|entry| entry.path == "Art/Textures/plate.png")
-            .unwrap();
-        let preview = ui_entity(
-            &world,
-            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{plate_card}_preview"),
-        )
-        .unwrap();
-        let card_texture = world.get_component_store::<UiImage>().and_then(|store| {
-            store
-                .get_component(preview.index)
-                .map(|image| image.texture.clone())
-        });
-        assert_eq!(
-            card_texture.as_deref(),
-            Some("asset:Art/Textures/plate.png"),
-            "texture cards render an image preview"
-        );
 
         // Nested folder rows are visibly indented, and the root arrow toggles
         // collapse/expand without navigating away.
@@ -8516,7 +8526,8 @@ mod tests {
         rebuild_project_explorer(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
         assert!(state.project_collapsed.is_empty());
-        // Clicking the Models folder tree row filters the grid to that subtree.
+
+        // Clicking the Models folder tree row shows only its direct children.
         let models_index = state
             .project_folders
             .iter()
@@ -8534,12 +8545,23 @@ mod tests {
             state
                 .project_grid
                 .iter()
-                .map(|entry| entry.path.as_str())
+                .map(ProjectExplorerItem::path)
                 .collect::<Vec<_>>(),
-            vec!["Models/Crate.glb", "Models/Robots/Drone.glb"]
+            vec!["Models/Robots", "Models/Crate.glb"]
         );
+        let crate_index = state
+            .project_grid
+            .iter()
+            .position(|item| item.path() == "Models/Crate.glb")
+            .unwrap();
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{crate_index}"),
+        );
+        assert_eq!(state.project_selected.as_deref(), Some("Models/Crate.glb"));
 
-        // Breadcrumb 0 returns to Assets.
+        // Breadcrumb buttons in the single toolbar navigate back to Assets.
         handle_toolbar(
             &mut world,
             &mut state,
@@ -8547,9 +8569,15 @@ mod tests {
         );
         rebuild_project_explorer(&mut world, &mut state);
         assert!(state.project_folder.is_empty());
-        assert_eq!(state.project_grid.len(), 4);
+        assert_eq!(state.project_grid.len(), 3);
 
-        // Search runs recursively across the cached index and Clear restores rows.
+        // Search runs across every folder regardless of current directory.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_FOLDER_PREFIX}{models_index}"),
+        );
+        rebuild_project_explorer(&mut world, &mut state);
         let entity = world.spawn_entity();
         handle_events(
             &mut world,
@@ -8557,7 +8585,7 @@ mod tests {
             &[UiEvent::ValueChanged {
                 entity,
                 id: PROJECT_EXPLORER_SEARCH.into(),
-                value: "drone".into(),
+                value: "plate".into(),
             }],
         );
         rebuild_project_explorer(&mut world, &mut state);
@@ -8566,25 +8594,40 @@ mod tests {
             state
                 .project_grid
                 .iter()
-                .map(|entry| entry.path.as_str())
+                .map(ProjectExplorerItem::path)
                 .collect::<Vec<_>>(),
-            vec!["Models/Robots/Drone.glb"]
+            vec!["Art/Textures/plate.png"]
         );
         handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_SEARCH_CLEAR);
         rebuild_project_explorer(&mut world, &mut state);
         assert!(state.project_filter.is_empty());
-        assert_eq!(state.project_grid.len(), 4);
+        assert_eq!(state.project_grid.len(), 2);
 
-        // Selecting a grid card records it and updates the status.
-        let plate_index = state
-            .project_grid
-            .iter()
-            .position(|entry| entry.path == "Art/Textures/plate.png")
-            .unwrap();
+        // Selecting Art/Textures shows its direct file with a live texture preview.
         handle_toolbar(
             &mut world,
             &mut state,
-            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{plate_index}"),
+            &format!("{PROJECT_EXPLORER_FOLDER_PREFIX}{textures_index}"),
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(state.project_folder, "Art/Textures");
+        let preview =
+            ui_entity(&world, &format!("{PROJECT_EXPLORER_CARD_PREFIX}0_preview")).unwrap();
+        let card_texture = world.get_component_store::<UiImage>().and_then(|store| {
+            store
+                .get_component(preview.index)
+                .map(|image| image.texture.clone())
+        });
+        assert_eq!(
+            card_texture.as_deref(),
+            Some("asset:Art/Textures/plate.png"),
+            "texture cards render an image preview"
+        );
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}0"),
         );
         assert_eq!(
             state.project_selected.as_deref(),
@@ -8989,7 +9032,14 @@ mod tests {
         update_viewport_overlay(&mut world, &state, true);
         ignit_ui::update(&mut world, &mut text);
         assert_eq!(visible(&world, OBJECT_SETTINGS), Some(true));
-        handle_toolbar(&mut world, &mut state, OUTLINER_DESELECT_BUTTON);
+        handle_shortcuts(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                keys_pressed: vec![UiKey::Character('d')],
+                ..Default::default()
+            },
+        );
         assert!(
             world
                 .get_resource::<EditorShell>()
@@ -9003,6 +9053,29 @@ mod tests {
         ignit_ui::update(&mut world, &mut text);
         assert_eq!(visible(&world, OBJECT_SETTINGS), Some(false));
         assert_eq!(state.status, "Deselected");
+
+        {
+            let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
+            shell.select_one("cube");
+        }
+        state.inspector_signature.clear();
+        rebuild_inspector(&mut world, &mut state);
+        update_viewport_overlay(&mut world, &state, true);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(visible(&world, OBJECT_SETTINGS), Some(true));
+        handle_toolbar(&mut world, &mut state, OBJECT_SETTINGS_DESELECT_BUTTON);
+        assert!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary()
+                .is_none()
+        );
+        rebuild_inspector(&mut world, &mut state);
+        update_viewport_overlay(&mut world, &state, true);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(visible(&world, OBJECT_SETTINGS), Some(false));
     }
 
     #[test]

@@ -83,8 +83,9 @@ action and shortcut; orientation shortcuts are `4` (World), `5` (Local), and
 `6` (View). `View` toggles the viewport, floats it, opens the dockable Model
 Preview, and opens the optional Outliner, Inspector, and debug panel windows;
 F2–F7 and F10 remain shortcuts for the debug panels, with ECS on F6. The Scene
-window has a search field and Clear button above Add/Import Model and scrolls
-its full row list (including models trailing after procedural entities).
+window has a search field with an inline `×` clear control above Add/Import
+Model and scrolls its full row list (including models trailing after procedural
+entities).
 Window title/tab-strip clearance is handled globally by the layout engine:
 floating-window content automatically starts below the title bar unless the
 window is in a docked tab group, where the dock strip already owns that space.
@@ -102,10 +103,11 @@ labeled inline **Position**, **Rotation**, and **Scale** rows with X/Y/Z fields;
 rotation is edited in Euler X/Y/Z degrees and converted to the stored
 quaternion. The panel widens enough for full transform rows and expands to its
 actual content height; it only clamps and scrolls when the content would
-exceed the viewport. Metallic and roughness properties are bounded to
-`0.0..=1.0` both in their editor metadata and on typed input. The panel follows
-the viewport when it is docked or floating. UI documents hide this overlay and
-use the docked Inspector column instead.
+exceed the viewport. Its header has an `×` deselect button in the upper-right
+corner. Metallic and roughness properties are bounded to `0.0..=1.0` both in
+their editor metadata and on typed input. The panel follows the viewport when
+it is docked or floating. UI documents hide this overlay and use the docked
+Inspector column instead.
 
 Scene/UI load failures, save failures, and save-all failures also post a
 `UiNotifications` card and write to the Console log, so a broken asset path is
@@ -274,20 +276,24 @@ opened.
 The Project Explorer uses a split layout: a narrow folder hierarchy tree on
 the left, and a wide wrapping asset-card grid on the right. The tree indents
 nested folders and gives folders with children a clickable `▾`/`▸` collapse
-arrow (the root `Assets` arrow hides or reveals the whole tree). The toolbar
-keeps clickable `Assets / …` breadcrumbs, an **Up** button, a recursive search
-field with **Clear**, **Refresh**, **Deselect**, and a status count, plus a
-picker bar with **Cancel** while a texture slot or model import field is
-waiting for an asset choice. Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`,
-`AUD`, `MAT`, `FILE`); texture cards render live image previews, while other
-assets use a type badge. Selecting a folder filters the grid to its subtree;
-searching scans the whole catalog. Folder navigation, filtering, selection, and
-existence checks are rebuilt incrementally from the cached catalog. Starting a
-drag selects the dragged asset visually so it cannot be confused with a
-previously clicked item. Previews and glTF imports resolve the selected logical
-path through `FileManager` asset APIs rather than reading host files directly;
-preloaded manifest-backed backends can therefore answer synchronous reads on
-the UI thread without blocking filesystem or network work.
+arrow (the root `Assets` arrow hides or reveals the whole tree). Directly below
+the search field is a single toolbar: **Refresh**, a flexible spacer, then one
+breadcrumb button per path section (for example `Assets / Models / Character`)
+that navigates to that path. The search field has an inline `×` clear control
+and searches every file in the project regardless of the current folder. The
+asset count sits bottom-left in the panel footer, and a picker bar with
+**Cancel** appears while a texture slot or model import field is waiting for an
+asset choice. The grid shows only the selected folder's direct children
+(folder cards and file cards), avoiding recursive scans on large projects.
+Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`, `AUD`, `MAT`,
+`FILE`); texture cards render live image previews, while other assets use a
+type badge. Folder navigation, filtering, selection, and existence checks are
+rebuilt incrementally from the cached catalog. Starting a drag selects the
+dragged asset visually so it cannot be confused with a previously clicked item.
+Previews and glTF imports resolve the selected logical path through
+`FileManager` asset APIs rather than reading host files directly; preloaded
+manifest-backed backends can therefore answer synchronous reads on the UI
+thread without blocking filesystem or network work.
 
 Asset usage supports editor-level pointer drag-and-drop built on the shared UI
 hit-testing and press/release events (no separate UI payload stack is needed):
@@ -307,10 +313,10 @@ hit-testing and press/release events (no separate UI payload stack is needed):
   status message and do not mutate the scene.
 
 A small drag ghost follows the pointer during a drag and drops are suppressed
-from triggering viewport picking or UI clicks beneath them. **Deselect**
-buttons in the Scene and Project Explorer action rows, or `Esc` when no modal
-dialog, picker, transform, or free-flight camera is active, clear the current
-object/asset selection and hide Object Settings.
+from triggering viewport picking or UI clicks beneath them. The Object Settings
+header `×` button, `D`, or `Esc` (when no modal dialog, picker, transform, or
+free-flight camera is active) clears the current object/asset selection and
+hides Object Settings.
 
 ## Scene transforms and camera
 
