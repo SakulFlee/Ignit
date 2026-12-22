@@ -2184,7 +2184,6 @@ mod tests {
         assert_eq!(shell.undo().unwrap().as_deref(), Some("Move object"));
         // All three live property families were part of the same pending edit.
         assert!(!shell.can_undo());
-
     }
 
     #[test]
