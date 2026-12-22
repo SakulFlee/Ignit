@@ -47,3 +47,9 @@ between runs.
 To build the image locally, use `docker build -f Containerfile -t ignit-cli .`
 or `podman build -t ignit-cli .`, then pass `ignit-cli` instead of the registry
 image in the commands above.
+
+## Distrobox
+
+For a persistent shell environment integrated with the host home directory,
+display, audio, and GPU, use the repository `distrobox.ini` manifest instead of
+running one-off containers. See [Distrobox](distrobox.md).

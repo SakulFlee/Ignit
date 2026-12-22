@@ -45,6 +45,20 @@ const DEBUG_ROOT: &str = "debug_next_root";
 const MOBILE_ROOT: &str = "editor_app_mobile_root";
 const MOBILE_TOGGLE: &str = "editor_app_mobile_toggle";
 
+/// Debug panels hosted by the editor.
+///
+/// The standalone ECS debug panel duplicates the document Outliner and
+/// Inspector, so the editor keeps a single document-backed hierarchy panel
+/// instead of adopting that runtime inspector as well.
+const EDITOR_DEBUG_PANELS: [&str; 6] = [
+    ignit_debug_ui::EDITOR_PANEL_IDS[0],
+    ignit_debug_ui::EDITOR_PANEL_IDS[1],
+    ignit_debug_ui::EDITOR_PANEL_IDS[2],
+    ignit_debug_ui::EDITOR_PANEL_IDS[3],
+    ignit_debug_ui::EDITOR_PANEL_IDS[5],
+    ignit_debug_ui::EDITOR_PANEL_IDS[6],
+];
+
 /// Configuration for the unified editor application.
 #[derive(Clone, Debug)]
 pub struct EditorAppSettings {
@@ -421,7 +435,7 @@ fn adopt_debug_panels(world: &mut World) {
     let Some(host) = ui_entity(world, ROOT) else {
         return;
     };
-    for id in ignit_debug_ui::EDITOR_PANEL_IDS {
+    for id in EDITOR_DEBUG_PANELS {
         let Some(entity) = ui_entity(world, id) else {
             continue;
         };
@@ -470,7 +484,7 @@ fn function_key_number(key: KeyCode) -> Option<u8> {
 }
 
 fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
-    const FUNCTIONS: [u8; 7] = [2, 3, 4, 5, 6, 7, 10];
+    const FUNCTIONS: [u8; 6] = [2, 3, 4, 5, 7, 10];
     if !input.modifiers.is_empty() {
         return;
     }
@@ -482,7 +496,7 @@ fn handle_panel_shortcuts(world: &mut World, state: &mut EditorAppState, input: 
 }
 
 fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize) {
-    let Some(panel) = ignit_debug_ui::EDITOR_PANEL_IDS.get(index) else {
+    let Some(panel) = EDITOR_DEBUG_PANELS.get(index) else {
         return;
     };
     let window = UiId::from(*panel);
@@ -501,12 +515,13 @@ fn toggle_debug_panel(world: &mut World, state: &mut EditorAppState, index: usiz
     }
 }
 
-/// Debug-state slot for an index into [`ignit_debug_ui::EDITOR_PANEL_IDS`].
+/// Debug-state slot for an index into [`EDITOR_DEBUG_PANELS`].
 ///
 /// The editor orders its panels Performance, Console, Rendering, Animation,
-/// ECS, Pipeline, but `PanelId`'s slots are Performance, ECS, Console,
+/// Pipeline, Audio, but `PanelId`'s slots are Performance, ECS, Console,
 /// Rendering, Animation, Pipeline. Using the editor index directly toggled a
-/// different window.
+/// different window. The editor omits the runtime ECS panel because the
+/// document Outliner and Inspector already cover scene editing.
 fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
     use ignit_debug_ui::state::PanelId;
 
@@ -515,9 +530,8 @@ fn debug_panel_id(index: usize) -> Option<ignit_debug_ui::state::PanelId> {
         1 => Some(PanelId::Console),
         2 => Some(PanelId::Rendering),
         3 => Some(PanelId::Animation),
-        4 => Some(PanelId::Ecs),
-        5 => Some(PanelId::Pipeline),
-        6 => Some(PanelId::Audio),
+        4 => Some(PanelId::Pipeline),
+        5 => Some(PanelId::Audio),
         _ => None,
     }
 }
@@ -547,7 +561,7 @@ fn hide_debug_panel(
 }
 
 fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize) {
-    let Some(panel) = ignit_debug_ui::EDITOR_PANEL_IDS.get(index) else {
+    let Some(panel) = EDITOR_DEBUG_PANELS.get(index) else {
         return;
     };
     let window = UiId::from(*panel);
@@ -558,7 +572,7 @@ fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize)
     // A pinned window keeps its floating placement. Docking it again because
     // it is missing from the tree would undo the user's lock.
     if !layout.contains(&window) && !layout.is_locked(&window) {
-        let debug_ids: HashSet<UiId> = ignit_debug_ui::EDITOR_PANEL_IDS
+        let debug_ids: HashSet<UiId> = EDITOR_DEBUG_PANELS
             .iter()
             .map(|id| UiId::from(*id))
             .collect();
@@ -570,9 +584,12 @@ fn show_debug_panel(world: &mut World, state: &mut EditorAppState, index: usize)
             .map(|leaf| leaf.path.clone());
         let added = match anchor {
             Some(path) => layout.add_tab(&path, window.clone()).is_ok(),
-            None => layout
-                .dock_into_viewport(window.clone(), UiDockSide::Bottom)
-                .is_ok(),
+            None => {
+                layout
+                    .dock_into_viewport(window.clone(), UiDockSide::Bottom)
+                    .is_ok()
+                    || layout.dock_root(window.clone(), UiDockSide::Right).is_ok()
+            }
         };
         if !added {
             return;
@@ -617,7 +634,7 @@ fn sync_docked_panel_flags(world: &mut World) {
             return;
         };
         let mut open = [false; ignit_debug_ui::state::PANEL_COUNT];
-        for (index, id) in ignit_debug_ui::EDITOR_PANEL_IDS.iter().enumerate() {
+        for (index, id) in EDITOR_DEBUG_PANELS.iter().enumerate() {
             let Some(panel) = debug_panel_id(index) else {
                 continue;
             };
@@ -644,7 +661,7 @@ fn close_hidden_docked_panels(world: &mut World) {
         ) else {
             return;
         };
-        ignit_debug_ui::EDITOR_PANEL_IDS
+        EDITOR_DEBUG_PANELS
             .iter()
             .enumerate()
             .filter(|(index, _)| {
@@ -720,11 +737,7 @@ fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
 fn editor_window_ids(debug_docked: bool) -> HashSet<UiId> {
     let mut keep: HashSet<UiId> = [OUTLINER, INSPECTOR].into_iter().map(UiId::from).collect();
     if debug_docked {
-        keep.extend(
-            ignit_debug_ui::EDITOR_PANEL_IDS
-                .iter()
-                .map(|id| UiId::from(*id)),
-        );
+        keep.extend(EDITOR_DEBUG_PANELS.iter().map(|id| UiId::from(*id)));
     }
     keep
 }
@@ -769,14 +782,14 @@ fn mode_layout_path(base: &str, standalone: bool) -> String {
 fn default_layout() -> UiDockLayout {
     UiDockLayout::new(UiDockNode::split_with(
         UiDockAxis::Horizontal,
-        0.2,
-        UiDockNode::tabs([OUTLINER]),
+        0.24,
         UiDockNode::split_with(
-            UiDockAxis::Horizontal,
-            0.78,
-            UiDockNode::viewport(),
+            UiDockAxis::Vertical,
+            0.45,
+            UiDockNode::tabs([OUTLINER]),
             UiDockNode::tabs([INSPECTOR]),
         ),
+        UiDockNode::viewport(),
     ))
 }
 
@@ -814,6 +827,7 @@ fn editor_menus() -> Vec<UiMenu> {
             items: vec![
                 UiMenuItem::action("Viewport", "view.viewport"),
                 UiMenuItem::action("Float Viewport", "view.viewport_float"),
+                UiMenuItem::action("Reset Layout", "view.reset_layout"),
                 UiMenuItem::action("Outliner", "view.outliner"),
                 UiMenuItem::action("Inspector", "view.inspector"),
                 UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
@@ -824,7 +838,6 @@ fn editor_menus() -> Vec<UiMenu> {
                         UiMenuItem::action("Console", "view.console").shortcut("F3"),
                         UiMenuItem::action("Rendering", "view.rendering").shortcut("F4"),
                         UiMenuItem::action("Animation", "view.animation").shortcut("F5"),
-                        UiMenuItem::action("ECS", "view.ecs").shortcut("F6"),
                         UiMenuItem::action("Pipeline", "view.pipeline").shortcut("F7"),
                         UiMenuItem::action("Audio", "view.audio").shortcut("F10"),
                     ],
@@ -994,8 +1007,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             &[
                 ("F1", "Show or hide the editor"),
                 (
-                    "F2 – F7, F10",
-                    "Toggle the Performance, Console, Rendering, Animation, ECS, Pipeline and Audio panels",
+                    "F2 – F5, F7, F10",
+                    "Toggle the Performance, Console, Rendering, Animation, Pipeline and Audio panels",
                 ),
                 (
                     "`",
@@ -1311,6 +1324,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         }
         "view.viewport" => toggle_viewport(world, state),
         "view.viewport_float" => toggle_floating_viewport(world, state),
+        "view.reset_layout" => reset_layout(world, state),
         "view.outliner" => focus_dock_window(world, OUTLINER),
         "view.inspector" => focus_dock_window(world, INSPECTOR),
         "view.fly" => {
@@ -1323,9 +1337,8 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "view.console" => toggle_debug_panel(world, state, 1),
         "view.rendering" => toggle_debug_panel(world, state, 2),
         "view.animation" => toggle_debug_panel(world, state, 3),
-        "view.ecs" => toggle_debug_panel(world, state, 4),
-        "view.pipeline" => toggle_debug_panel(world, state, 5),
-        "view.audio" => toggle_debug_panel(world, state, 6),
+        "view.pipeline" => toggle_debug_panel(world, state, 4),
+        "view.audio" => toggle_debug_panel(world, state, 5),
         "editor.help.shortcuts" => open_help(world, state, HELP_SHORTCUTS),
         "editor.help.about" => open_help(world, state, HELP_ABOUT),
         _ => {}
@@ -1365,6 +1378,19 @@ fn toggle_floating_viewport(world: &mut World, state: &mut EditorAppState) {
     };
 }
 
+fn reset_layout(world: &mut World, state: &mut EditorAppState) {
+    let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
+        return;
+    };
+    dock.set_layout(default_layout());
+    drop(dock);
+    close_orphaned_windows(world, state.debug_docked);
+    if state.debug_docked {
+        sync_docked_panel_flags(world);
+    }
+    state.status = "Reset layout".to_string();
+}
+
 fn focus_dock_window(world: &mut World, window: &str) {
     let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
         return;
@@ -1377,12 +1403,7 @@ fn focus_dock_window(world: &mut World, window: &str) {
         }
         return;
     }
-    let side = if window == OUTLINER {
-        UiDockSide::Left
-    } else {
-        UiDockSide::Right
-    };
-    if layout.dock_root(id, side).is_ok() {
+    if layout.dock_root(id, UiDockSide::Left).is_ok() {
         dock.set_layout(layout);
     }
 }
@@ -1666,6 +1687,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             state.scene_view.hide_content(world);
             hide_marker(world);
             if revision != state.ui_revision
+                && state.ui_drag.is_none()
                 && let Some(document) = active_ui(world)
             {
                 sync_ui_preview(world, state, &document, revision);
@@ -1888,9 +1910,14 @@ fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInpu
     if let Some(drag) = state.ui_drag.clone()
         && input.primary_down
     {
-        let updates = drag.updates(input.pointer, zoom);
-        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-            for (property, value) in updates {
+        let (id, updates) = match &drag {
+            CanvasDrag::Move { id, .. } | CanvasDrag::Resize { id, .. } => {
+                (id.clone(), drag.updates(input.pointer, zoom))
+            }
+        };
+        for (property, value) in updates {
+            canvas::apply_preview_layout_property(world, &id, property, &value);
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
                 let _ = shell.set_property_live(property, value);
             }
         }
@@ -2514,17 +2541,18 @@ mod tests {
         let mut state = EditorAppState::default();
 
         // Editor shortcut order: F2 Performance, F3 Console, F4 Rendering,
-        // F5 Animation, F6 ECS.
+        // F5 Animation, F7 Pipeline, F10 Audio.
         let expected = [
             PanelId::Performance,
             PanelId::Console,
             PanelId::Rendering,
             PanelId::Animation,
-            PanelId::Ecs,
+            PanelId::Pipeline,
+            PanelId::Audio,
         ];
 
         for (index, panel) in expected.into_iter().enumerate() {
-            let window = UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[index]);
+            let window = UiId::from(EDITOR_DEBUG_PANELS[index]);
             show_debug_panel(&mut world, &mut state, index);
 
             let debug = world.get_resource::<DebugUiState>().unwrap();
@@ -2542,7 +2570,7 @@ mod tests {
                 &mut state,
                 index,
                 &window,
-                ignit_debug_ui::EDITOR_PANEL_IDS[index],
+                EDITOR_DEBUG_PANELS[index],
             );
             let debug = world.get_resource::<DebugUiState>().unwrap();
             assert!(debug.next_panels.iter().all(|open| !open));
@@ -2669,6 +2697,69 @@ mod tests {
     }
 
     #[test]
+    fn debug_panels_open_while_the_viewport_is_floating() {
+        use ignit_debug_ui::state::{DebugUiState, PanelId};
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.floating_viewport = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut state = EditorAppState::default();
+
+        toggle_floating_viewport(&mut world, &mut state);
+        assert!(
+            world
+                .get_resource::<UiDockState>()
+                .unwrap()
+                .viewport_floating()
+        );
+
+        show_debug_panel(&mut world, &mut state, 0);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(
+            dock.layout
+                .contains(&UiId::from(ignit_debug_ui::EDITOR_PANEL_IDS[0])),
+            "a floating viewport must not block opening debug panels"
+        );
+        drop(dock);
+        let debug = world.get_resource::<DebugUiState>().unwrap();
+        assert!(debug.next_panels[PanelId::Performance.index()]);
+    }
+
+    #[test]
+    fn resetting_the_layout_restores_the_default_workspace() {
+        use ignit_debug_ui::state::DebugUiState;
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.floating_viewport = true;
+        dock.layout = UiDockLayout::new(UiDockNode::empty());
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut state = EditorAppState::default();
+
+        handle_menu_action(&mut world, &mut state, "view.reset_layout");
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        assert!(dock.layout.has_viewport());
+        assert!(dock.layout.contains(&UiId::from(OUTLINER)));
+        assert!(dock.layout.contains(&UiId::from(INSPECTOR)));
+        assert_eq!(dock.layout.viewport_mode, ignit_ui::UiViewportMode::Docked);
+    }
+
+    #[test]
     fn floating_the_viewport_toggles_docked_and_floating() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
@@ -2733,6 +2824,44 @@ mod tests {
         world.insert_resource(UiViewportRect::default());
 
         assert!(viewport_rect(&world).is_none());
+    }
+
+    #[test]
+    fn default_layout_has_one_left_column_without_an_ecs_duplicate() {
+        let layout = default_layout();
+        let regions = layout.regions(UiRect::new(0.0, 0.0, 1440.0, 900.0));
+        let leaf = |id: &str| {
+            regions
+                .leaves
+                .iter()
+                .find(|leaf| leaf.tabs.iter().any(|window| window.as_str() == id))
+                .expect("panel leaf")
+        };
+        let outliner = leaf(OUTLINER);
+        let inspector = leaf(INSPECTOR);
+        let viewport = regions.viewport.expect("viewport");
+        assert!((outliner.rect.x - inspector.rect.x).abs() < 0.01);
+        assert!((outliner.rect.width - inspector.rect.width).abs() < 0.01);
+        assert!(inspector.rect.y > outliner.rect.y);
+        assert!(outliner.rect.x + outliner.rect.width <= viewport.x + 0.01);
+        assert!(
+            !EDITOR_DEBUG_PANELS.contains(&ignit_debug_ui::EDITOR_PANEL_IDS[4]),
+            "the ECS debug panel duplicates Outliner + Inspector"
+        );
+        let menus = editor_menus();
+        let view = menus
+            .iter()
+            .find(|menu| menu.title == "View")
+            .expect("View menu");
+        let debug = view
+            .items
+            .iter()
+            .find(|item| item.label == "Debug Panels")
+            .expect("Debug Panels submenu");
+        assert!(
+            !debug.children.iter().any(|item| item.label == "ECS"),
+            "editor should not expose the duplicate ECS panel"
+        );
     }
 
     #[test]

@@ -83,6 +83,15 @@ const ALL_LAST_COLOR: [f32; 4] = [0.30, 0.85, 1.00, 1.0];
 const ALL_MIN_COLOR: [f32; 4] = [0.72, 0.45, 1.00, 1.0];
 const ALL_MAX_COLOR: [f32; 4] = [1.00, 0.55, 0.25, 1.0];
 
+/// Legend entries for the `All` metric, matching the plotted series order and
+/// colours in [`graph_plot_view`].
+const ALL_LEGEND: [(&str, [f32; 4]); 4] = [
+    ("Last", ALL_LAST_COLOR),
+    ("Avg", AVG_COLOR),
+    ("Min", ALL_MIN_COLOR),
+    ("Max", ALL_MAX_COLOR),
+];
+
 const METRICS: [GraphMetric; 5] = [
     GraphMetric::Last,
     GraphMetric::Avg,
@@ -809,7 +818,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                 .layout(
                     UiLayout::column()
                         .width_full()
-                        .height(126.0)
+                        .height(146.0)
                         .gap(2.0)
                         .shrink(0.0),
                 )
@@ -819,6 +828,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                         .text("--")
                         .style(small_style(false)),
                 )
+                .child(graph_legend(slot))
                 .child(
                     UiDocumentNode::new(format!("debug_perf_graph_{slot}"))
                         .layout(UiLayout::default().width_full().height(92.0).shrink(0.0))
@@ -1030,6 +1040,7 @@ struct GraphPlot {
     axis: String,
     y_labels: Vec<String>,
     x_labels: Vec<String>,
+    show_legend: bool,
 }
 
 /// Builds the plotted series for one graph.
@@ -1140,6 +1151,7 @@ fn graph_plot_view(
         ),
         y_labels,
         x_labels: time_tick_labels(window_secs),
+        show_legend: matches!(metric, GraphMetric::All),
     }
 }
 
@@ -1455,16 +1467,24 @@ impl PhysicsBackend {
 fn timing_rows_from_frame(
     timings: &FrameTimings,
     graph_series: &BTreeSet<GraphSeries>,
+    window_secs: f64,
 ) -> Vec<TimingRow> {
+    let start = timings.window_start(window_secs);
+    let times = timings.history_times();
+    let history = timings.history();
     timings
         .samples()
         .iter()
         .enumerate()
         .map(|(index, sample)| {
-            let (value, color) =
-                timing_row_values(sample.last_ms, sample.avg_ms, sample.max_ms, || {
-                    graph_health_color(GraphSeries::Stage(index), sample.last_ms as f32)
-                });
+            let (last, avg, max) = windowed_timing_stats_f64(
+                history.iter().skip(start).zip(times.iter().skip(start)),
+                |frame| frame.get(index).copied(),
+            )
+            .unwrap_or((sample.last_ms, sample.avg_ms, sample.max_ms));
+            let (value, color) = timing_row_values(last, avg, max, || {
+                graph_health_color(GraphSeries::Stage(index), last as f32)
+            });
             let pinned = graph_series.contains(&GraphSeries::Stage(index));
             (sample.name.to_string(), value, color, pinned)
         })
@@ -1475,27 +1495,85 @@ fn timing_rows_from_physics(
     history: Option<&PhysicsTimingHistory>,
     backend: PhysicsBackend,
     graph_series: &BTreeSet<GraphSeries>,
+    window_secs: f64,
 ) -> Vec<TimingRow> {
     let Some(history) = history else {
         return Vec::new();
     };
-
+    let start = history.window_start(window_secs);
+    let times = history.history_times();
+    let frames = history.history();
     PhysicsTimingMetric::ALL
         .iter()
         .enumerate()
         .map(|(index, metric)| {
             let sample = history.samples().get(index).copied().unwrap_or_default();
-            let series = backend.series(index);
-            let (value, color) = timing_row_values(
+            let (last, avg, max) = windowed_timing_stats_f32(
+                frames.iter().skip(start).zip(times.iter().skip(start)),
+                |frame| frame.get(index).copied(),
+            )
+            .unwrap_or((
                 sample.last_ms as f64,
                 sample.avg_ms as f64,
                 sample.max_ms as f64,
-                || graph_health_color(series, sample.last_ms),
-            );
+            ));
+            let series = backend.series(index);
+            let (value, color) =
+                timing_row_values(last, avg, max, || graph_health_color(series, last as f32));
             let pinned = graph_series.contains(&series);
             (metric.label().to_string(), value, color, pinned)
         })
         .collect()
+}
+
+/// Last, mean, and maximum of one `f64` metric over the retained graph frames
+/// inside the selected time window.
+///
+/// Returns `None` when no usable history exists, letting callers fall back to
+/// the accumulated sample statistics. This keeps early start-up spikes from
+/// pinning the table's average or maximum forever.
+fn windowed_timing_stats_f64<'a>(
+    samples: impl Iterator<Item = (&'a Vec<f64>, &'a f64)>,
+    value: impl Fn(&[f64]) -> Option<f64>,
+) -> Option<(f64, f64, f64)> {
+    let mut count = 0u64;
+    let mut sum = 0.0;
+    let mut last = 0.0;
+    let mut max = 0.0;
+    for (frame, _) in samples {
+        let Some(sample) = value(frame).filter(|sample| sample.is_finite() && *sample >= 0.0)
+        else {
+            continue;
+        };
+        last = sample;
+        sum += sample;
+        max = if count == 0 { sample } else { max.max(sample) };
+        count += 1;
+    }
+    (count > 0).then(|| (last, sum / count as f64, max))
+}
+
+fn windowed_timing_stats_f32<'a>(
+    samples: impl Iterator<Item = (&'a Vec<f32>, &'a f64)>,
+    value: impl Fn(&[f32]) -> Option<f32>,
+) -> Option<(f64, f64, f64)> {
+    let mut count = 0u64;
+    let mut sum = 0.0;
+    let mut last = 0.0;
+    let mut max = 0.0;
+    for (frame, _) in samples {
+        let Some(sample) = value(frame)
+            .map(f64::from)
+            .filter(|sample| sample.is_finite() && *sample >= 0.0)
+        else {
+            continue;
+        };
+        last = sample;
+        sum += sample;
+        max = if count == 0 { sample } else { max.max(sample) };
+        count += 1;
+    }
+    (count > 0).then(|| (last, sum / count as f64, max))
 }
 
 fn timing_row_values(
@@ -1631,6 +1709,42 @@ fn rolling_stats(
     }
 
     (average, minimum, maximum)
+}
+
+fn graph_legend(slot: usize) -> UiDocumentNode {
+    let mut row = UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}"))
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(16.0)
+                .gap(12.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().visible(false));
+    for (index, (label, color)) in ALL_LEGEND.into_iter().enumerate() {
+        row = row.child(
+            UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_item_{index}"))
+                .layout(
+                    UiLayout::row()
+                        .height(14.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_swatch_{index}"))
+                        .layout(UiLayout::default().size(10.0, 10.0).shrink(0.0))
+                        .style(UiStyle::default().background(ignit_ui::UiColor::Rgba(color))),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_label_{index}"))
+                        .text(label)
+                        .style(small_style(true)),
+                ),
+        );
+    }
+    row
 }
 
 fn small_style(muted: bool) -> UiStyle {
@@ -1918,17 +2032,19 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
         };
 
         let rows = timings.as_deref().map_or_else(Vec::new, |timings| {
-            timing_rows_from_frame(timings, &graph_series)
+            timing_rows_from_frame(timings, &graph_series, window_secs)
         });
         let physics_2d_rows = timing_rows_from_physics(
             physics_2d.map(|diagnostics| &diagnostics.history),
             PhysicsBackend::TwoD,
             &graph_series,
+            window_secs,
         );
         let physics_3d_rows = timing_rows_from_physics(
             physics_3d.map(|diagnostics| &diagnostics.history),
             PhysicsBackend::ThreeD,
             &graph_series,
+            window_secs,
         );
         let physics_2d_text = physics_2d
             .map(|diagnostics| (diagnostics.counts_summary(), diagnostics.work_summary()));
@@ -1972,6 +2088,11 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
                         &format!("debug_perf_graph_axis_{slot}"),
                         plot.axis.clone(),
                     );
+                    set_visible_by_id(
+                        world,
+                        &format!("debug_perf_graph_legend_{slot}"),
+                        plot.show_legend,
+                    );
                     set_graph(
                         world,
                         &format!("debug_perf_graph_{slot}"),
@@ -1983,7 +2104,10 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
                     );
                     set_visible_by_id(world, &slot_id, true);
                 }
-                None => set_visible_by_id(world, &slot_id, false),
+                None => {
+                    set_visible_by_id(world, &slot_id, false);
+                    set_visible_by_id(world, &format!("debug_perf_graph_legend_{slot}"), false);
+                }
             }
         }
         set_visible_by_id(world, "debug_perf_graph_empty", plots.is_empty());
@@ -3336,6 +3460,33 @@ mod tests {
     }
 
     #[test]
+    fn table_statistics_age_out_of_the_selected_window() {
+        let mut timings = FrameTimings::new();
+        let config = TimingsHistoryConfig {
+            enabled: true,
+            window_secs: 150.0,
+        };
+        let mut durations = vec![0.0; ignit_ecs_bridge::TIMING_STAGES.len()];
+        for (index, value) in [(0, 100.0), (5, 2.0), (15, 4.0)] {
+            durations[0] = value;
+            timings.record_at(&durations, index as f64, 16.0, config);
+        }
+
+        let rows = timing_rows_from_frame(&timings, &BTreeSet::new(), 10.0);
+        let values = rows[0]
+            .1
+            .split_whitespace()
+            .map(|value| value.parse::<f64>().expect("number"))
+            .collect::<Vec<_>>();
+        assert_eq!(values, vec![4.0, 3.0, 4.0]);
+        assert!(
+            !rows[0].1.contains("100"),
+            "the expired start-up spike must not pin the table: {}",
+            rows[0].1
+        );
+    }
+
+    #[test]
     fn graph_plot_builds_the_all_band_from_rolling_stats() {
         let mut timings = FrameTimings::new();
         let config = TimingsHistoryConfig {
@@ -3462,6 +3613,72 @@ mod tests {
             &mut last_visible,
             &mut saved,
         ));
+
+    }
+
+    #[test]
+    fn all_metrics_graph_shows_a_colour_legend() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let _ = build_document(&mut world).expect("document");
+        world.insert_resource(FrameTimings::new());
+        crate::handle_debug_message_world(
+            DebugMessage::ToggleGraphSeries(GraphSeries::Fps),
+            &mut world,
+        );
+        crate::handle_debug_message_world(
+            DebugMessage::SetGraphMetric(GraphMetric::All),
+            &mut world,
+        );
+
+        refresh_performance(&mut world, true);
+
+        let legend = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_legend_0".into()))
+            .expect("legend row");
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(legend.index).cloned())
+            .expect("legend style");
+        assert_eq!(style.visible, Some(true));
+
+        for (index, (label, color)) in ALL_LEGEND.into_iter().enumerate() {
+            let label_entity = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| {
+                    forest.find(&format!("debug_perf_graph_legend_0_label_{index}").into())
+                })
+                .expect("legend label");
+            let text = world
+                .get_component_store::<UiText>()
+                .and_then(|store| store.get_component(label_entity.index).cloned())
+                .expect("legend text");
+            assert_eq!(text.value, label);
+
+            let swatch = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| {
+                    forest.find(&format!("debug_perf_graph_legend_0_swatch_{index}").into())
+                })
+                .expect("legend swatch");
+            let style = world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(swatch.index).cloned())
+                .expect("swatch style");
+            assert_eq!(style.background, Some(ignit_ui::UiColor::Rgba(color)));
+        }
+
+        crate::handle_debug_message_world(
+            DebugMessage::SetGraphMetric(GraphMetric::Last),
+            &mut world,
+        );
+        refresh_performance(&mut world, true);
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(legend.index).cloned())
+            .expect("legend style");
+        assert_eq!(style.visible, Some(false));
     }
 
     #[test]
