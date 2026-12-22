@@ -27,3 +27,6 @@ pub use grid::*;
 
 mod icosphere;
 pub use icosphere::*;
+
+mod terrain;
+pub use terrain::*;

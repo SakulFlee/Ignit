@@ -1235,6 +1235,12 @@ fn shape_extents(shape: &SceneShape) -> Vector3<f32> {
             Vector3::new(*radius, height * 0.5 + *radius, *radius)
         }
         SceneShape::Disk { radius, .. } => Vector3::new(*radius, THIN, *radius),
+        SceneShape::Terrain {
+            width,
+            depth,
+            height,
+            ..
+        } => Vector3::new(width * 0.5, height * 0.5, depth * 0.5),
         SceneShape::Grid { width, depth, .. } => Vector3::new(width * 0.5, THIN, depth * 0.5),
     }
 }
@@ -1287,6 +1293,12 @@ fn shape_radius(shape: &SceneShape) -> f32 {
             minor_radius,
             ..
         } => *major_radius + *minor_radius,
+        SceneShape::Terrain {
+            width,
+            depth,
+            height,
+            ..
+        } => (*width).max(*depth).max(*height) * 0.5,
         SceneShape::Grid { width, depth, .. } => (*width).max(*depth) * 0.5,
     }
 }

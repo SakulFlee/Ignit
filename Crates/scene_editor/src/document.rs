@@ -1221,6 +1221,7 @@ fn shape_kind(shape: &SceneShape) -> &'static str {
         SceneShape::Torus { .. } => "Torus",
         SceneShape::Capsule { .. } => "Capsule",
         SceneShape::Disk { .. } => "Disk",
+        SceneShape::Terrain { .. } => "Terrain",
         SceneShape::Grid { .. } => "Grid",
     }
 }
@@ -1236,6 +1237,7 @@ fn shape_kinds() -> Vec<&'static str> {
         "Torus",
         "Capsule",
         "Disk",
+        "Terrain",
         "Grid",
     ]
 }
@@ -1283,6 +1285,13 @@ fn default_shape(kind: &str) -> Result<SceneShape, String> {
         "Disk" => SceneShape::Disk {
             radius: 0.5,
             segments: 16,
+        },
+        "Terrain" => SceneShape::Terrain {
+            width: 20.0,
+            depth: 20.0,
+            height: 3.0,
+            subdivisions: 32,
+            seed: 1,
         },
         "Grid" => SceneShape::Grid {
             width: 2.0,
@@ -1463,6 +1472,29 @@ fn shape_properties(shape: &SceneShape) -> Vec<PropertyDescriptor> {
                 *segments as f64,
             ));
         }
+        SceneShape::Terrain {
+            width,
+            depth,
+            height,
+            subdivisions,
+            seed,
+        } => {
+            properties.push(number("scene.shape.width", "Width", "Shape", *width as f64));
+            properties.push(number("scene.shape.depth", "Depth", "Shape", *depth as f64));
+            properties.push(number(
+                "scene.shape.height",
+                "Height",
+                "Shape",
+                *height as f64,
+            ));
+            properties.push(number(
+                "scene.shape.subdivisions",
+                "Subdivisions",
+                "Shape",
+                *subdivisions as f64,
+            ));
+            properties.push(number("scene.shape.seed", "Seed", "Shape", *seed as f64));
+        }
         SceneShape::Grid {
             width,
             depth,
@@ -1567,6 +1599,20 @@ fn set_shape_property(
         SceneShape::Disk { radius, segments } => match id {
             "scene.shape.radius" => *radius = number()? as f32,
             "scene.shape.segments" => *segments = integer()?,
+            _ => return Err(format!("unknown shape property '{id}'")),
+        },
+        SceneShape::Terrain {
+            width,
+            depth,
+            height,
+            subdivisions,
+            seed,
+        } => match id {
+            "scene.shape.width" => *width = number()? as f32,
+            "scene.shape.depth" => *depth = number()? as f32,
+            "scene.shape.height" => *height = number()? as f32,
+            "scene.shape.subdivisions" => *subdivisions = integer()?,
+            "scene.shape.seed" => *seed = integer()?,
             _ => return Err(format!("unknown shape property '{id}'")),
         },
         SceneShape::Grid {
