@@ -137,6 +137,15 @@ impl SceneEditorDocument {
         })
     }
 
+    /// Index of the selected glTF model in [`scene`](Self::scene)'s model list.
+    pub fn selected_model(&self) -> Option<usize> {
+        let id = self.selection.primary()?;
+        self.scene
+            .models
+            .iter()
+            .position(|model| model.id.as_deref().is_some_and(|candidate| candidate == id))
+    }
+
     /// Index of the selected light in [`scene`](Self::scene)'s light list.
     pub fn selected_light(&self) -> Option<usize> {
         let id = self.selection.primary()?;
@@ -369,10 +378,25 @@ impl EditorDocument for SceneEditorDocument {
                 .filter(|label| !label.is_empty())
                 .unwrap_or(id);
             let mut item = OutlinerItem::new(id, format!("{id} · {label}"), 0);
-            item.is_last = self.scene.lights.is_empty()
+            item.is_last = self.scene.models.is_empty()
+                && self.scene.lights.is_empty()
                 && self.scene.camera.is_none()
                 && self.scene.environment.is_none()
                 && index + 1 == self.scene.entities.len();
+            items.push(item);
+        }
+        for (index, model) in self.scene.models.iter().enumerate() {
+            let id = model.id.as_deref().unwrap_or("model");
+            let label = model
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .unwrap_or(id);
+            let mut item = OutlinerItem::new(id, format!("[model] {id} · {label}"), 0);
+            item.is_last = self.scene.lights.is_empty()
+                && self.scene.camera.is_none()
+                && self.scene.environment.is_none()
+                && index + 1 == self.scene.models.len();
             items.push(item);
         }
         for (index, light) in self.scene.lights.iter().enumerate() {
@@ -411,6 +435,8 @@ impl EditorDocument for SceneEditorDocument {
         let mut properties = Vec::new();
         if let Some(index) = self.selected_entity() {
             self.entity_properties(index, &mut properties);
+        } else if let Some(index) = self.selected_model() {
+            self.model_properties(index, &mut properties);
         } else if let Some(index) = self.selected_light() {
             self.light_properties(index, &mut properties);
         } else if self.is_camera_selected() {
@@ -423,6 +449,7 @@ impl EditorDocument for SceneEditorDocument {
 
     fn set_property(&mut self, id: &str, value: PropertyValue) -> Result<(), String> {
         let handled = self.set_entity_property(id, &value)?
+            || self.set_model_property(id, &value)?
             || self.set_light_property(id, &value)?
             || self.set_camera_property(id, &value)?
             || self.set_environment_property(id, &value)?;
@@ -470,6 +497,8 @@ impl EditorDocument for SceneEditorDocument {
             EditorCommand::RemoveSelection => {
                 if let Some(index) = self.selected_entity() {
                     self.scene.entities.remove(index);
+                } else if let Some(index) = self.selected_model() {
+                    self.scene.models.remove(index);
                 } else if let Some(index) = self.selected_light() {
                     self.scene.lights.remove(index);
                 } else if self.is_camera_selected() {
@@ -487,6 +516,12 @@ impl EditorDocument for SceneEditorDocument {
                     let id = self.unique_id("entity");
                     copy.id = Some(id.clone());
                     self.scene.entities.insert(index + 1, copy);
+                    self.selection = Selection::single(id);
+                } else if let Some(index) = self.selected_model() {
+                    let mut copy = self.scene.models[index].clone();
+                    let id = self.unique_id("model");
+                    copy.id = Some(id.clone());
+                    self.scene.models.insert(index + 1, copy);
                     self.selection = Selection::single(id);
                 } else if let Some(index) = self.selected_light() {
                     let mut copy = self.scene.lights[index].clone();
@@ -507,6 +542,15 @@ impl EditorDocument for SceneEditorDocument {
                     };
                     if let Some(target) = target {
                         self.scene.entities.swap(index, target);
+                    }
+                } else if let Some(index) = self.selected_model() {
+                    let target = if command == EditorCommand::MoveUp {
+                        index.checked_sub(1)
+                    } else {
+                        (index + 1 < self.scene.models.len()).then_some(index + 1)
+                    };
+                    if let Some(target) = target {
+                        self.scene.models.swap(index, target);
                     }
                 } else if let Some(index) = self.selected_light() {
                     let target = if command == EditorCommand::MoveUp {
@@ -613,6 +657,53 @@ impl SceneEditorDocument {
                 "Roughness",
                 "Material",
                 *roughness as f64,
+            ));
+        }
+    }
+
+    fn model_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
+        let model = &self.scene.models[index];
+        out.push(text(
+            "scene.id",
+            "ID",
+            "Identity",
+            model.id.clone().unwrap_or_default(),
+        ));
+        out.push(text(
+            "scene.label",
+            "Label",
+            "Identity",
+            model.label.clone().unwrap_or_default(),
+        ));
+        out.push(text(
+            "scene.model.path",
+            "Path",
+            "Identity",
+            model.path.clone(),
+        ));
+        let t = &model.transform;
+        for (axis, value) in ["x", "y", "z"].iter().zip(t.position) {
+            out.push(number(
+                format!("scene.position.{axis}"),
+                axis.to_uppercase(),
+                "Transform",
+                value as f64,
+            ));
+        }
+        for (axis, value) in ["x", "y", "z", "w"].iter().zip(t.rotation) {
+            out.push(number(
+                format!("scene.rotation.{axis}"),
+                format!("R{axis}"),
+                "Transform",
+                value as f64,
+            ));
+        }
+        for (axis, value) in ["x", "y", "z"].iter().zip(t.scale) {
+            out.push(number(
+                format!("scene.scale.{axis}"),
+                format!("S{axis}"),
+                "Transform",
+                value as f64,
             ));
         }
     }
@@ -867,6 +958,64 @@ impl SceneEditorDocument {
         Ok(false)
     }
 
+    fn set_model_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
+        let Some(index) = self.selected_model() else {
+            return Ok(false);
+        };
+        if id == "scene.id" {
+            let new_id = value.text().unwrap_or_default().trim().to_string();
+            if new_id.is_empty() {
+                return Err("scene ID cannot be empty".to_string());
+            }
+            let mut ids = HashSet::new();
+            collect_ids(&self.scene, &mut ids);
+            if ids.contains(&new_id) && self.scene.models[index].id.as_deref() != Some(&new_id) {
+                return Err(format!("duplicate scene ID '{new_id}'"));
+            }
+            self.scene.models[index].id = Some(new_id.clone());
+            self.selection = Selection::single(new_id);
+            return Ok(true);
+        }
+        if id == "scene.label" {
+            let label = value.text().unwrap_or_default().trim().to_string();
+            self.scene.models[index].label = (!label.is_empty()).then_some(label);
+            return Ok(true);
+        }
+        if id == "scene.model.path" {
+            let path = value.text().unwrap_or_default().trim().to_string();
+            if path.is_empty() {
+                return Err("model path cannot be empty".to_string());
+            }
+            self.scene.models[index].path = path;
+            return Ok(true);
+        }
+        if id.starts_with("scene.position.") {
+            set_axis3(
+                &mut self.scene.models[index].transform.position,
+                id.strip_prefix("scene.position.").unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
+        if id.starts_with("scene.rotation.") {
+            set_axis4(
+                &mut self.scene.models[index].transform.rotation,
+                id.strip_prefix("scene.rotation.").unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
+        if id.starts_with("scene.scale.") {
+            set_axis3(
+                &mut self.scene.models[index].transform.scale,
+                id.strip_prefix("scene.scale.").unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn set_light_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
         let Some(index) = self.selected_light() else {
             return Ok(false);
@@ -1082,6 +1231,7 @@ fn shape_kind(shape: &SceneShape) -> &'static str {
         SceneShape::Torus { .. } => "Torus",
         SceneShape::Capsule { .. } => "Capsule",
         SceneShape::Disk { .. } => "Disk",
+        SceneShape::Terrain { .. } => "Terrain",
         SceneShape::Grid { .. } => "Grid",
     }
 }
@@ -1097,6 +1247,7 @@ fn shape_kinds() -> Vec<&'static str> {
         "Torus",
         "Capsule",
         "Disk",
+        "Terrain",
         "Grid",
     ]
 }
@@ -1144,6 +1295,13 @@ fn default_shape(kind: &str) -> Result<SceneShape, String> {
         "Disk" => SceneShape::Disk {
             radius: 0.5,
             segments: 16,
+        },
+        "Terrain" => SceneShape::Terrain {
+            width: 20.0,
+            depth: 20.0,
+            height: 3.0,
+            subdivisions: 32,
+            seed: 1,
         },
         "Grid" => SceneShape::Grid {
             width: 2.0,
@@ -1324,6 +1482,29 @@ fn shape_properties(shape: &SceneShape) -> Vec<PropertyDescriptor> {
                 *segments as f64,
             ));
         }
+        SceneShape::Terrain {
+            width,
+            depth,
+            height,
+            subdivisions,
+            seed,
+        } => {
+            properties.push(number("scene.shape.width", "Width", "Shape", *width as f64));
+            properties.push(number("scene.shape.depth", "Depth", "Shape", *depth as f64));
+            properties.push(number(
+                "scene.shape.height",
+                "Height",
+                "Shape",
+                *height as f64,
+            ));
+            properties.push(number(
+                "scene.shape.subdivisions",
+                "Subdivisions",
+                "Shape",
+                *subdivisions as f64,
+            ));
+            properties.push(number("scene.shape.seed", "Seed", "Shape", *seed as f64));
+        }
         SceneShape::Grid {
             width,
             depth,
@@ -1428,6 +1609,20 @@ fn set_shape_property(
         SceneShape::Disk { radius, segments } => match id {
             "scene.shape.radius" => *radius = number()? as f32,
             "scene.shape.segments" => *segments = integer()?,
+            _ => return Err(format!("unknown shape property '{id}'")),
+        },
+        SceneShape::Terrain {
+            width,
+            depth,
+            height,
+            subdivisions,
+            seed,
+        } => match id {
+            "scene.shape.width" => *width = number()? as f32,
+            "scene.shape.depth" => *depth = number()? as f32,
+            "scene.shape.height" => *height = number()? as f32,
+            "scene.shape.subdivisions" => *subdivisions = integer()?,
+            "scene.shape.seed" => *seed = integer()?,
             _ => return Err(format!("unknown shape property '{id}'")),
         },
         SceneShape::Grid {
@@ -1538,6 +1733,36 @@ mod tests {
         let parsed = SceneEditorDocument::from_ron(&source).unwrap();
         assert_eq!(parsed.scene.lights[0].intensity, 3.5);
         assert_eq!(parsed.scene.environment.unwrap().intensity, 0.8);
+    }
+
+    #[test]
+    fn models_appear_in_the_outliner_and_edit_like_scene_nodes() {
+        let mut scene = scene().scene().clone();
+        scene.models.push(ignit_procgeo::scene::SceneModel {
+            id: Some("fox".into()),
+            label: Some("Fox".into()),
+            path: "Models/Fox.glb".into(),
+            transform: TransformDef::default(),
+        });
+        let mut document = SceneEditorDocument::new(scene);
+        assert!(document.outliner().iter().any(|item| item.id == "fox"));
+        document.set_selection(Selection::single("fox"));
+        assert!(
+            document
+                .properties()
+                .iter()
+                .any(|p| p.id == "scene.model.path")
+        );
+        document
+            .set_property("scene.position.x", PropertyValue::Number(7.0))
+            .unwrap();
+        assert_eq!(document.scene().models[0].transform.position[0], 7.0);
+        assert!(document.selected_model().is_some());
+
+        document.command(EditorCommand::DuplicateSelection).unwrap();
+        assert_eq!(document.scene().models.len(), 2);
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert_eq!(document.scene().models.len(), 1);
     }
 
     #[test]
