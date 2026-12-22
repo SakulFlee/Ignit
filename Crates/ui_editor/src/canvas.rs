@@ -6,7 +6,8 @@
 use ignit_ecs::World;
 use ignit_editor::{PreviewSurface, PropertyValue};
 use ignit_ui::{
-    UiComputed, UiDimension, UiDocument, UiDocumentNode, UiForest, UiPoint, UiRect, UiSize, UiView,
+    UiComputed, UiDimension, UiDirty, UiDocument, UiDocumentNode, UiForest, UiLayout, UiPoint,
+    UiRect, UiSize, UiView,
 };
 
 use crate::document::UiEditorDocument;
@@ -83,6 +84,63 @@ impl CanvasDrag {
                 ),
             ],
         }
+    }
+}
+
+/// Applies a live layout edit directly to a spawned preview node.
+///
+/// The canvas updates the document and the preview entity together during a
+/// drag so the preview does not have to be despawned and respawned on every
+/// pointer frame. The normal document-to-preview sync runs when the drag ends
+/// and replaces any temporary state with the committed document values.
+pub fn apply_preview_layout_property(
+    world: &mut World,
+    id: &str,
+    property: &str,
+    value: &PropertyValue,
+) {
+    let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(&id.into()))
+    else {
+        return;
+    };
+    let Some(mut layout) = world
+        .get_component_store::<UiLayout>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .or_else(|| Some(UiLayout::default()))
+    else {
+        return;
+    };
+    let Some(number) = value.number() else {
+        return;
+    };
+    let number = number as f32;
+    match property {
+        "layout.x" => {
+            layout.position = ignit_ui::UiPosition::Absolute;
+            layout.inset.left = UiDimension::Length(number);
+            layout.inset.right = UiDimension::Auto;
+        }
+        "layout.y" => {
+            layout.position = ignit_ui::UiPosition::Absolute;
+            layout.inset.top = UiDimension::Length(number);
+            layout.inset.bottom = UiDimension::Auto;
+        }
+        "layout.width" => layout.width = UiDimension::Length(number.max(0.0)),
+        "layout.height" => layout.height = UiDimension::Length(number.max(0.0)),
+        _ => return,
+    }
+    let _ = world.attach_component(&entity, layout);
+    if let Some(store) = world.get_component_store_mut::<UiDirty>() {
+        let store = store.get_mut_store();
+        let next = store
+            .get_component(entity.index)
+            .copied()
+            .unwrap_or_default()
+            | UiDirty::LAYOUT
+            | UiDirty::PAINT;
+        store.attach(entity.index, next);
     }
 }
 
@@ -267,6 +325,30 @@ mod tests {
         let updates = resize.updates(UiPoint::new(-100.0, -100.0), 1.0);
         assert_eq!(updates[0].1.number(), Some(8.0));
         assert_eq!(updates[1].1.number(), Some(8.0));
+    }
+
+    #[test]
+    fn preview_property_updates_the_spawned_layout_in_place() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        ignit_ui::UiBuilder::new()
+            .root(UiDocumentNode::new("node").layout(UiLayout::default().size(40.0, 20.0)))
+            .build(&mut world)
+            .unwrap();
+        apply_preview_layout_property(&mut world, "node", "layout.x", &PropertyValue::Number(14.0));
+        apply_preview_layout_property(
+            &mut world,
+            "node",
+            "layout.width",
+            &PropertyValue::Number(80.0),
+        );
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let entity = forest.find(&"node".into()).unwrap();
+        let layouts = world.get_component_store::<UiLayout>().unwrap();
+        let layout = layouts.get_component(entity.index).unwrap();
+        assert_eq!(layout.position, ignit_ui::UiPosition::Absolute);
+        assert_eq!(layout.inset.left, UiDimension::Length(14.0));
+        assert_eq!(layout.width, UiDimension::Length(80.0));
     }
 
     #[test]
