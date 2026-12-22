@@ -36,7 +36,8 @@ docker run --rm -it -v "$PWD:/workspace" \
 ```
 
 See [Containers](../ci/containers.md) for build commands, ownership, GPU
-passthrough, and Android cache notes.
+passthrough, and Android cache notes. For an integrated shell environment, see
+[Distrobox](../ci/distrobox.md).
 
 ## Create and run a project
 

@@ -1,0 +1,109 @@
+# Distrobox
+
+[Distrobox](https://distrobox.it/) creates a mutable Linux environment on top of
+Podman or Docker that is tightly integrated with the host. It shares your home
+directory, display, audio, and GPU, and creates a user matching your host UID
+and GID. It is intended as a development environment, not as a sandbox.
+
+The repository includes a `distrobox.ini` manifest based on the published
+`ignit-cli` image. It provides the CLI, the pinned Rust toolchain, and the
+desktop build and runtime dependencies without installing them on the host.
+
+## Prerequisites
+
+- Linux with Distrobox installed and a working rootless Podman or Docker
+  setup.
+- An x86_64 host. The published `ignit-cli` image is currently built for
+  `linux/amd64`.
+
+## Quick start
+
+From the repository root:
+
+```shell
+distrobox assemble create --file distrobox.ini
+distrobox enter ignit
+```
+
+The container shares `$HOME`, so a checkout under your home directory is
+available at the same path inside the container. Run the examples from there:
+
+```shell
+cargo run -p template_minimal_3d
+cargo run -p template_all_in_one
+```
+
+If the checkout is outside `$HOME`, add a bind mount at the same path to
+`distrobox.ini` before creating the container, then recreate it:
+
+```ini
+[ignit]
+image=registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest
+volume="/path/to/Ignit:/path/to/Ignit"
+```
+
+You can also create and run a generated project inside the container:
+
+```shell
+ignit init my-game --template all-in-one
+cd my-game
+ignit run
+```
+
+Projects and caches created under `$HOME` persist on the host. The container
+itself is mutable and persistent until it is removed or replaced.
+
+## Graphics, audio, and Blender
+
+Distrobox forwards the host display sockets and audio devices. Intel and AMD
+GPUs are available through `/dev/dri` and the Mesa drivers in the image;
+software Vulkan (`llvmpipe`) is also included.
+
+For NVIDIA, set `nvidia=true` in `distrobox.ini` before creating the
+container, or recreate an existing container after changing it:
+
+```ini
+[ignit]
+image=registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest
+nvidia=true
+```
+
+The image does not include Blender. When `ignit convert` or a build needs to
+convert assets, the CLI downloads its pinned Blender build into
+`~/.cache/Ignit/blender`, which is shared through `$HOME`. The manifest adds
+the extra `libsm6` and `libice6` libraries that Blender needs. Normal builds
+of the shipped templates and examples use finished assets and do not need
+Blender. For non-interactive asset conversion, set
+`IGNIT_BLENDER_AUTO_INSTALL=1`.
+
+## Updating and removing
+
+The manifest uses the `latest` image tag. To recreate the container from the
+current image, which pulls it again:
+
+```shell
+distrobox assemble create --replace --file distrobox.ini
+```
+
+Replacing the container keeps files under `$HOME`, but discards packages and
+other changes made to the container filesystem. Pin a release tag instead of
+`latest` if you want a fixed environment.
+
+Remove the container with:
+
+```shell
+distrobox assemble rm --file distrobox.ini
+```
+
+## Customising
+
+Edit `additional_packages` in `distrobox.ini` to install extra Debian packages
+when the container is created. You can also point `image` at a local build of
+the repository `Containerfile`:
+
+```shell
+podman build -f Containerfile -t ignit-cli .
+```
+
+Then set `image=ignit-cli` and `pull=false` in the manifest. Use the same
+container manager (Podman or Docker) that Distrobox is configured to use.
