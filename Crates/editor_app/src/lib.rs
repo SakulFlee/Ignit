@@ -23,8 +23,8 @@
 //!   through the Scene window search field. UI documents edit the selected
 //!   item's properties in the docked Inspector column; scene documents use a
 //!   persistent bottom-left **Object Settings** overlay in the active viewport,
-//!   with grouped inline Position/Rotation/Scale rows and Euler XYZ rotation
-//!   degrees.
+//!   with grouped inline Position/Rotation/Scale rows, Euler XYZ rotation
+//!   degrees, and swatch-driven RGBA color picking.
 //! - Diagnostics are shown through the shared shell.
 //! - The centre view follows the active document kind: UI documents show the
 //!   interactive UI preview canvas, while scene documents show the reusable

@@ -27,9 +27,12 @@ use ignit_world_environment::WorldEnvironmentDescriptor;
 
 use crate::UiEditorPanels;
 use crate::canvas::{CanvasDrag, near_resize_grip, preview_rect, preview_view};
+use crate::color_picker;
 use crate::document::UiEditorDocument;
 use crate::install_dock_state;
 use crate::ui as chrome;
+
+const INSPECTOR_INPUT_PREFIX: &str = "inspector_input_";
 
 /// Configuration for the standalone UI editor.
 #[derive(Clone, Debug)]
@@ -109,6 +112,8 @@ pub struct EditorUiState {
     pub inspector_signature: String,
     /// Property kinds keyed by property ID for parsing inspector input.
     pub inspector_kinds: HashMap<String, PropertyKind>,
+    /// Floating color picker currently open from an inspector swatch.
+    pub color_picker: Option<color_picker::ColorPickerState>,
     /// Document state revision last shown in the outliner.
     pub outliner_revision: u64,
     /// Selection last shown in the outliner.
@@ -153,6 +158,7 @@ impl Default for EditorUiState {
             last_selection: None,
             inspector_signature: String::new(),
             inspector_kinds: HashMap::new(),
+            color_picker: None,
             outliner_revision: u64::MAX,
             outliner_selection: None,
             outliner_map: Vec::new(),
@@ -572,12 +578,19 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
     let mut toolbar: Vec<String> = Vec::new();
     let mut properties: Vec<(String, String)> = Vec::new();
     let mut theme_events: Vec<(String, String)> = Vec::new();
+    let mut picker_clicked: Option<String> = None;
+    let mut picker_close = false;
+    let mut picker_events: Vec<(String, String)> = Vec::new();
 
     for event in events {
         match event {
             UiEvent::Click { id, .. } => {
                 let id = id.as_str();
-                if let Some(index) = id.strip_prefix("outliner_row_") {
+                if color_picker::is_swatch(id) {
+                    picker_clicked = Some(id.to_string());
+                } else if color_picker::is_close(chrome::COLOR_PICKER_PREFIX, id) {
+                    picker_close = true;
+                } else if let Some(index) = id.strip_prefix("outliner_row_") {
                     if let Ok(index) = index.parse::<usize>()
                         && let Some(node) = state.outliner_map.get(index)
                     {
@@ -609,7 +622,9 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
             }
             UiEvent::ValueChanged { id, value, .. } | UiEvent::Submit { id, value, .. } => {
                 let id = id.as_str();
-                if let Some(property) = id.strip_prefix("inspector_input_") {
+                if id.starts_with(&format!("{}_", chrome::COLOR_PICKER_PREFIX)) {
+                    picker_events.push((id.to_string(), value.clone()));
+                } else if let Some(property) = id.strip_prefix(INSPECTOR_INPUT_PREFIX) {
                     properties.push((property.to_string(), value.clone()));
                 } else if id == chrome::THEME_PATH_INPUT {
                     state.theme_path = Some(value.clone());
@@ -638,13 +653,26 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
         state.inspector_signature.clear();
         state.force_preview = false;
     }
-
+    if picker_close {
+        color_picker::close(world, &mut state.color_picker, chrome::COLOR_PICKER_PREFIX);
+    }
+    if let Some(swatch) = picker_clicked {
+        color_picker::open_from_swatch(
+            world,
+            &mut state.color_picker,
+            chrome::COLOR_PICKER_PREFIX,
+            chrome::ROOT,
+            INSPECTOR_INPUT_PREFIX,
+            &swatch,
+        );
+    }
     for (property, raw) in properties {
         let Some(kind) = state.inspector_kinds.get(&property).cloned() else {
             continue;
         };
         match parse_property(&kind, &raw) {
             Ok(value) => {
+                let color = value.color();
                 let result = world
                     .get_resource_mut::<EditorShell>()
                     .map(|mut shell| shell.set_property_live(&property, value))
@@ -652,9 +680,29 @@ fn handle_events(world: &mut World, state: &mut EditorUiState, events: &[UiEvent
                 if let Err(error) = result {
                     state.status = error;
                 }
+                if let Some(color) = color {
+                    color_picker::sync(
+                        world,
+                        &mut state.color_picker,
+                        chrome::COLOR_PICKER_PREFIX,
+                        INSPECTOR_INPUT_PREFIX,
+                        &property,
+                        color,
+                    );
+                }
             }
             Err(error) => state.status = format!("{property}: {error}"),
         }
+    }
+    for (id, raw) in picker_events {
+        color_picker::handle_event(
+            world,
+            &mut state.color_picker,
+            chrome::COLOR_PICKER_PREFIX,
+            INSPECTOR_INPUT_PREFIX,
+            &id,
+            &raw,
+        );
     }
 
     for (id, raw) in theme_events {
@@ -1469,6 +1517,13 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorUiState) {
         };
         (shell.selection(), shell.properties())
     };
+    if state.color_picker.as_ref().is_some_and(|picker| {
+        !properties
+            .iter()
+            .any(|property| property.id == picker.property)
+    }) {
+        color_picker::close(world, &mut state.color_picker, chrome::COLOR_PICKER_PREFIX);
+    }
     let signature = format!(
         "{}|{}",
         selection.primary().unwrap_or(""),
@@ -1511,7 +1566,7 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorUiState) {
 }
 
 fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
-    let id = format!("inspector_input_{}", property.id);
+    let id = format!("{INSPECTOR_INPUT_PREFIX}{}", property.id);
     match &property.kind {
         PropertyKind::Text => {
             chrome::text_field(id, property.value.text().unwrap_or_default(), false, 190.0)
@@ -1531,7 +1586,7 @@ fn inspector_input(property: &PropertyDescriptor) -> UiDocumentNode {
         ),
         PropertyKind::Color => {
             let color = property.value.color().unwrap_or([1.0, 1.0, 1.0, 1.0]);
-            chrome::text_field(id, format_hex(color), false, 130.0)
+            color_picker::field(&id, color, 130.0)
         }
         PropertyKind::Choice { options } => {
             let selected = property
@@ -2062,6 +2117,74 @@ mod tests {
         let document = starter_document(None);
         assert!(!document.document().roots.is_empty());
         assert!(!document.document().roots[0].children.is_empty());
+    }
+
+    #[test]
+    fn color_picker_swatch_opens_and_edits_background_color() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let root = chrome::build_editor_root(1200.0, 800.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut shell = EditorShell::new();
+        let document = shell.open_document(Box::new(starter_document(None)), None);
+        let node = shell.outliner().first().expect("starter root").id.clone();
+        shell.select_one(node);
+        world.insert_resource(shell);
+        let mut state = EditorUiState {
+            document: Some(document),
+            ..Default::default()
+        };
+        rebuild_inspector(&mut world, &mut state);
+
+        let input_id = format!("{INSPECTOR_INPUT_PREFIX}style.background");
+        let swatch = format!("{input_id}_swatch");
+        assert!(ui_entity(&world, &swatch).is_some());
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: swatch.into(),
+            }],
+        );
+        assert!(state.color_picker.is_some());
+        let panel = ui_entity(&world, &color_picker::panel_id(chrome::COLOR_PICKER_PREFIX))
+            .expect("color picker panel");
+        let visible = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(panel.index)
+                .and_then(|style| style.visible)
+        });
+        assert_eq!(visible, Some(true));
+
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::ValueChanged {
+                entity: Entity::new(0, 0),
+                id: format!("{}_red", chrome::COLOR_PICKER_PREFIX).into(),
+                value: "0.75".into(),
+            }],
+        );
+        let color = world
+            .get_resource::<EditorShell>()
+            .unwrap()
+            .properties()
+            .into_iter()
+            .find(|property| property.id == "style.background")
+            .and_then(|property| property.value.color())
+            .expect("background color");
+        assert!((color[0] - 0.75).abs() < 1.0e-6);
+
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: color_picker::close_id(chrome::COLOR_PICKER_PREFIX).into(),
+            }],
+        );
+        assert!(state.color_picker.is_none());
     }
 
     #[test]
