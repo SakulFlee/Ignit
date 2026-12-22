@@ -82,6 +82,15 @@ const ALL_LAST_COLOR: [f32; 4] = [0.30, 0.85, 1.00, 1.0];
 const ALL_MIN_COLOR: [f32; 4] = [0.72, 0.45, 1.00, 1.0];
 const ALL_MAX_COLOR: [f32; 4] = [1.00, 0.55, 0.25, 1.0];
 
+/// Legend entries for the `All` metric, matching the plotted series order and
+/// colours in [`graph_plot_view`].
+const ALL_LEGEND: [(&str, [f32; 4]); 4] = [
+    ("Last", ALL_LAST_COLOR),
+    ("Avg", AVG_COLOR),
+    ("Min", ALL_MIN_COLOR),
+    ("Max", ALL_MAX_COLOR),
+];
+
 const METRICS: [GraphMetric; 5] = [
     GraphMetric::Last,
     GraphMetric::Avg,
@@ -765,7 +774,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                 .layout(
                     UiLayout::column()
                         .width_full()
-                        .height(126.0)
+                        .height(146.0)
                         .gap(2.0)
                         .shrink(0.0),
                 )
@@ -775,6 +784,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                         .text("--")
                         .style(small_style(false)),
                 )
+                .child(graph_legend(slot))
                 .child(
                     UiDocumentNode::new(format!("debug_perf_graph_{slot}"))
                         .layout(UiLayout::default().width_full().height(92.0).shrink(0.0))
@@ -986,6 +996,7 @@ struct GraphPlot {
     axis: String,
     y_labels: Vec<String>,
     x_labels: Vec<String>,
+    show_legend: bool,
 }
 
 /// Builds the plotted series for one graph.
@@ -1096,6 +1107,7 @@ fn graph_plot_view(
         ),
         y_labels,
         x_labels: time_tick_labels(window_secs),
+        show_legend: matches!(metric, GraphMetric::All),
     }
 }
 
@@ -1655,6 +1667,42 @@ fn rolling_stats(
     (average, minimum, maximum)
 }
 
+fn graph_legend(slot: usize) -> UiDocumentNode {
+    let mut row = UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}"))
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(16.0)
+                .gap(12.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().visible(false));
+    for (index, (label, color)) in ALL_LEGEND.into_iter().enumerate() {
+        row = row.child(
+            UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_item_{index}"))
+                .layout(
+                    UiLayout::row()
+                        .height(14.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_swatch_{index}"))
+                        .layout(UiLayout::default().size(10.0, 10.0).shrink(0.0))
+                        .style(UiStyle::default().background(ignit_ui::UiColor::Rgba(color))),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_label_{index}"))
+                        .text(label)
+                        .style(small_style(true)),
+                ),
+        );
+    }
+    row
+}
+
 fn small_style(muted: bool) -> UiStyle {
     UiStyle::default().padding_text(ignit_ui::UiTextStyle {
         size: 11.0,
@@ -1996,6 +2044,11 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
                         &format!("debug_perf_graph_axis_{slot}"),
                         plot.axis.clone(),
                     );
+                    set_visible_by_id(
+                        world,
+                        &format!("debug_perf_graph_legend_{slot}"),
+                        plot.show_legend,
+                    );
                     set_graph(
                         world,
                         &format!("debug_perf_graph_{slot}"),
@@ -2007,7 +2060,10 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
                     );
                     set_visible_by_id(world, &slot_id, true);
                 }
-                None => set_visible_by_id(world, &slot_id, false),
+                None => {
+                    set_visible_by_id(world, &slot_id, false);
+                    set_visible_by_id(world, &format!("debug_perf_graph_legend_{slot}"), false);
+                }
             }
         }
         set_visible_by_id(world, "debug_perf_graph_empty", plots.is_empty());
@@ -3466,6 +3522,71 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(toggle.spec, UiWidgetSpec::Toggle { on: true }));
+    }
+
+    #[test]
+    fn all_metrics_graph_shows_a_colour_legend() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let _ = build_document(&mut world).expect("document");
+        world.insert_resource(FrameTimings::new());
+        crate::handle_debug_message_world(
+            DebugMessage::ToggleGraphSeries(GraphSeries::Fps),
+            &mut world,
+        );
+        crate::handle_debug_message_world(
+            DebugMessage::SetGraphMetric(GraphMetric::All),
+            &mut world,
+        );
+
+        refresh_performance(&mut world, true);
+
+        let legend = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_legend_0".into()))
+            .expect("legend row");
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(legend.index).cloned())
+            .expect("legend style");
+        assert_eq!(style.visible, Some(true));
+
+        for (index, (label, color)) in ALL_LEGEND.into_iter().enumerate() {
+            let label_entity = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| {
+                    forest.find(&format!("debug_perf_graph_legend_0_label_{index}").into())
+                })
+                .expect("legend label");
+            let text = world
+                .get_component_store::<UiText>()
+                .and_then(|store| store.get_component(label_entity.index).cloned())
+                .expect("legend text");
+            assert_eq!(text.value, label);
+
+            let swatch = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| {
+                    forest.find(&format!("debug_perf_graph_legend_0_swatch_{index}").into())
+                })
+                .expect("legend swatch");
+            let style = world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(swatch.index).cloned())
+                .expect("swatch style");
+            assert_eq!(style.background, Some(ignit_ui::UiColor::Rgba(color)));
+        }
+
+        crate::handle_debug_message_world(
+            DebugMessage::SetGraphMetric(GraphMetric::Last),
+            &mut world,
+        );
+        refresh_performance(&mut world, true);
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(legend.index).cloned())
+            .expect("legend style");
+        assert_eq!(style.visible, Some(false));
     }
 
     #[test]
