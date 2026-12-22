@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use cgmath::Vector3;
+use cgmath::{InnerSpace, Vector3};
 use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
 use ignit_material_shader::MaterialShaderDescriptor;
 use ignit_math::Transform;
@@ -434,6 +434,276 @@ fn scaled(vector: Vector3<f32>, scale: Vector3<f32>) -> Vector3<f32> {
     Vector3::new(vector.x * scale.x, vector.y * scale.y, vector.z * scale.z)
 }
 
+/// Maximum edge length of a model thumbnail rendered from geometry.
+pub const MODEL_THUMBNAIL_MAX_SIZE: u32 = 512;
+
+#[derive(Clone)]
+struct ThumbnailMaterial {
+    base_color: [f32; 4],
+    emissive: [f32; 3],
+    base_texture: Option<EmbeddedTexturePreview>,
+}
+
+impl ThumbnailMaterial {
+    fn from_descriptor(descriptor: &MaterialShaderDescriptor) -> Self {
+        let snapshot = inspect_pbr_material(descriptor);
+        let base_color = snapshot
+            .as_ref()
+            .map_or([0.72, 0.74, 0.78, 1.0], |pbr| pbr.base_color);
+        let emissive = snapshot.as_ref().map_or([0.0, 0.0, 0.0], |pbr| {
+            [pbr.emissive[0], pbr.emissive[1], pbr.emissive[2]]
+        });
+        let base_texture = pbr_texture_descriptors(descriptor)
+            .and_then(|textures| embedded_texture_preview(&textures[1]));
+        Self {
+            base_color,
+            emissive,
+            base_texture,
+        }
+    }
+
+    fn sample(&self, uv: cgmath::Vector2<f32>) -> [f32; 3] {
+        let factor = [
+            self.base_color[0].clamp(0.0, 1.0),
+            self.base_color[1].clamp(0.0, 1.0),
+            self.base_color[2].clamp(0.0, 1.0),
+        ];
+        let Some(texture) = &self.base_texture else {
+            return [
+                factor[0] + self.emissive[0],
+                factor[1] + self.emissive[1],
+                factor[2] + self.emissive[2],
+            ];
+        };
+        let u = uv.x.rem_euclid(1.0);
+        let v = uv.y.rem_euclid(1.0);
+        let x = ((u * texture.width as f32).floor() as u32).min(texture.width.saturating_sub(1));
+        let y = ((v * texture.height as f32).floor() as u32).min(texture.height.saturating_sub(1));
+        let offset = ((y * texture.width + x) * 4) as usize;
+        let pixels = &texture.pixels;
+        if offset + 4 > pixels.len() {
+            return factor;
+        }
+        let texel = [
+            (pixels[offset] as f32 / 255.0).powi(2) * factor[0],
+            (pixels[offset + 1] as f32 / 255.0).powi(2) * factor[1],
+            (pixels[offset + 2] as f32 / 255.0).powi(2) * factor[2],
+        ];
+        [
+            texel[0] + self.emissive[0],
+            texel[1] + self.emissive[1],
+            texel[2] + self.emissive[2],
+        ]
+    }
+}
+
+fn linear_channel_to_srgb(value: f32) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    let encoded = if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round() as u8
+}
+
+/// Renders a small software-shaded RGBA8 thumbnail for a glTF model asset.
+///
+/// The thumbnail is generated from the imported mesh geometry without GPU
+/// access, so it can be shown in Project Explorer cards and cached by the UI.
+/// Models without usable geometry return an error and callers fall back to the
+/// asset-kind badge.
+pub fn render_model_thumbnail(
+    path: impl Into<String>,
+    size: u32,
+) -> Result<EmbeddedTexturePreview, String> {
+    let path = path.into();
+    if path.trim().is_empty() {
+        return Err("model path is empty".to_string());
+    }
+    if !model_path_exists(&path) {
+        return Err(format!("model file not found: {path}"));
+    }
+    let result = GltfImporter::import(GltfImportTask {
+        file: path.clone(),
+        import: GltfImport::WholeFile,
+    });
+    if result.models.is_empty() {
+        let errors = result
+            .errors
+            .iter()
+            .map(|error| error.to_string())
+            .collect::<Vec<_>>();
+        return Err(if errors.is_empty() {
+            format!("model contains no meshes: {path}")
+        } else {
+            errors.join("; ")
+        });
+    }
+    render_descriptors_thumbnail(&result.models, size)
+}
+
+fn render_descriptors_thumbnail(
+    descriptors: &[ModelDescriptor],
+    size: u32,
+) -> Result<EmbeddedTexturePreview, String> {
+    let size = size.clamp(8, MODEL_THUMBNAIL_MAX_SIZE);
+    let mut instances = Vec::new();
+    let mut min = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut max = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let mut triangle_count = 0_usize;
+    for descriptor in descriptors {
+        if descriptor.mesh.vertices.is_empty() || descriptor.mesh.indices.len() < 3 {
+            continue;
+        }
+        let transforms = if descriptor.transforms.is_empty() {
+            vec![Transform::identity()]
+        } else {
+            descriptor.transforms.values().copied().collect()
+        };
+        for transform in &transforms {
+            for vertex in &descriptor.mesh.vertices {
+                let world = transform.position
+                    + transform.rotation * scaled(vertex.position, transform.scale);
+                min.x = min.x.min(world.x);
+                min.y = min.y.min(world.y);
+                min.z = min.z.min(world.z);
+                max.x = max.x.max(world.x);
+                max.y = max.y.max(world.y);
+                max.z = max.z.max(world.z);
+            }
+            triangle_count += descriptor.mesh.indices.len() / 3;
+        }
+        let material = descriptor
+            .materials
+            .first()
+            .map(|material| ThumbnailMaterial::from_descriptor(material))
+            .unwrap_or(ThumbnailMaterial {
+                base_color: [0.72, 0.74, 0.78, 1.0],
+                emissive: [0.0; 3],
+                base_texture: None,
+            });
+        instances.push((descriptor, transforms, material));
+    }
+    if triangle_count == 0 || !min.x.is_finite() {
+        return Err("model contains no usable geometry".to_string());
+    }
+
+    let center = (min + max) * 0.5;
+    let half_extent =
+        ((max.x - min.x).max(max.y - min.y).max(max.z - min.z) * 0.5).max(1.0e-4) * 1.12;
+    let camera_dir = Vector3::new(0.95, 0.65, 1.35).normalize();
+    let forward = -camera_dir;
+    let right = forward.cross(Vector3::unit_y()).normalize();
+    let up = right.cross(forward);
+    let light_dir = Vector3::new(-0.25, 0.8, 0.55).normalize();
+
+    let mut pixels = vec![0_u8; (size * size * 4) as usize];
+    for y in 0..size {
+        let t = y as f32 / (size - 1).max(1) as f32;
+        let shade = 26.0 + (1.0 - t) * 12.0;
+        for x in 0..size {
+            let offset = ((y * size + x) * 4) as usize;
+            pixels[offset] = shade as u8;
+            pixels[offset + 1] = (shade + 2.0) as u8;
+            pixels[offset + 2] = (shade + 7.0) as u8;
+            pixels[offset + 3] = 255;
+        }
+    }
+    let mut depths = vec![f32::INFINITY; (size * size) as usize];
+
+    let project = |point: Vector3<f32>| -> ([f32; 2], f32) {
+        let relative = point - center;
+        let x = relative.dot(right) / half_extent;
+        let y = relative.dot(up) / half_extent;
+        let screen_x = (x * 0.5 + 0.5) * size as f32;
+        let screen_y = (0.5 - y * 0.5) * size as f32;
+        ([screen_x, screen_y], relative.dot(forward))
+    };
+
+    for (descriptor, transforms, material) in &instances {
+        let vertices = &descriptor.mesh.vertices;
+        for transform in transforms {
+            let world = |vertex: &ignit_vertex::Vertex| {
+                transform.position + transform.rotation * scaled(vertex.position, transform.scale)
+            };
+            for triangle in descriptor.mesh.indices.as_chunks::<3>().0 {
+                let (i0, i1, i2) = (
+                    triangle[0] as usize,
+                    triangle[1] as usize,
+                    triangle[2] as usize,
+                );
+                if i0 >= vertices.len() || i1 >= vertices.len() || i2 >= vertices.len() {
+                    continue;
+                }
+                let p0 = world(&vertices[i0]);
+                let p1 = world(&vertices[i1]);
+                let p2 = world(&vertices[i2]);
+                let mut normal = (p1 - p0).cross(p2 - p0);
+                let length = normal.magnitude();
+                if length <= 1.0e-8 {
+                    continue;
+                }
+                normal /= length;
+                if normal.dot(camera_dir) < 0.0 {
+                    normal = -normal;
+                }
+                let diffuse = normal.dot(light_dir).max(0.0);
+                let lighting = 0.24 + 0.76 * diffuse;
+                let (s0, d0) = project(p0);
+                let (s1, d1) = project(p1);
+                let (s2, d2) = project(p2);
+                let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
+                if area.abs() <= 1.0e-6 {
+                    continue;
+                }
+                let min_x = s0[0].min(s1[0]).min(s2[0]).floor().max(0.0) as i32;
+                let max_x = s0[0].max(s1[0]).max(s2[0]).ceil().min((size - 1) as f32) as i32;
+                let min_y = s0[1].min(s1[1]).min(s2[1]).floor().max(0.0) as i32;
+                let max_y = s0[1].max(s1[1]).max(s2[1]).ceil().min((size - 1) as f32) as i32;
+                let uv0 = vertices[i0].uv;
+                let uv1 = vertices[i1].uv;
+                let uv2 = vertices[i2].uv;
+                for py in min_y..=max_y {
+                    for px in min_x..=max_x {
+                        let sample_x = px as f32 + 0.5;
+                        let sample_y = py as f32 + 0.5;
+                        let w0 = ((s1[0] - sample_x) * (s2[1] - sample_y)
+                            - (s1[1] - sample_y) * (s2[0] - sample_x))
+                            / area;
+                        let w1 = ((s2[0] - sample_x) * (s0[1] - sample_y)
+                            - (s2[1] - sample_y) * (s0[0] - sample_x))
+                            / area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 < -1.0e-4 || w1 < -1.0e-4 || w2 < -1.0e-4 {
+                            continue;
+                        }
+                        let depth = w0 * d0 + w1 * d1 + w2 * d2;
+                        let index = (py as u32 * size + px as u32) as usize;
+                        if depth >= depths[index] {
+                            continue;
+                        }
+                        depths[index] = depth;
+                        let uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+                        let base = material.sample(uv);
+                        let offset = index * 4;
+                        pixels[offset] = linear_channel_to_srgb(base[0] * lighting);
+                        pixels[offset + 1] = linear_channel_to_srgb(base[1] * lighting);
+                        pixels[offset + 2] = linear_channel_to_srgb(base[2] * lighting);
+                        pixels[offset + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(EmbeddedTexturePreview {
+        width: size,
+        height: size,
+        pixels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -509,6 +779,21 @@ mod tests {
         assert_eq!((preview.width, preview.height), (256, 128));
         assert_eq!(preview.pixels.len(), 256 * 128 * 4);
         assert!(preview.pixels.iter().all(|value| *value == 200));
+    }
+
+    #[test]
+    fn model_thumbnail_renders_lit_geometry() {
+        let thumbnail =
+            render_descriptors_thumbnail(&[model_with_bounds()], 64).expect("thumbnail renders");
+        assert_eq!((thumbnail.width, thumbnail.height), (64, 64));
+        assert_eq!(thumbnail.pixels.len(), 64 * 64 * 4);
+        assert!(
+            thumbnail
+                .pixels
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 80 && pixel[1] > 80 && pixel[2] > 80),
+            "at least some model pixels are shaded brighter than the background"
+        );
     }
 
     #[test]

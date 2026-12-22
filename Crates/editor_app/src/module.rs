@@ -16,8 +16,9 @@ use ignit_procgeo::scene::{
     EntityDescriptor, SceneBuilder, SceneMaterial, SceneShape, TransformDef,
 };
 use ignit_scene_editor::{
-    MaterialPreview, ModelPreviewData, SceneEditorDocument, SceneTransformTool, SceneViewport,
-    TransformOrientation, ViewportPick, inspect_material_preview, inspect_model,
+    EmbeddedTexturePreview, MaterialPreview, ModelPreviewData, SceneEditorDocument,
+    SceneTransformTool, SceneViewport, TransformOrientation, ViewportPick,
+    inspect_material_preview, inspect_model, render_model_thumbnail,
 };
 use ignit_shader_pbr::{
     PbrAlphaMode, PbrChannelMode, PbrColorChannelOverride, PbrMaterialOverride,
@@ -40,7 +41,8 @@ use winit::keyboard::KeyCode;
 
 use crate::project_explorer::{
     AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
-    TEXTURE_CHANNELS, resolve_drop,
+    TEXTURE_CHANNELS, create_asset_folder, delete_asset_path, move_asset_path, rename_asset_path,
+    resolve_drop,
 };
 
 const ROOT: &str = "editor_app_root";
@@ -108,6 +110,17 @@ const PROJECT_EXPLORER_BREADCRUMBS: &str = "editor_app_project_breadcrumbs";
 const PROJECT_EXPLORER_SEARCH: &str = "editor_app_project_search";
 const PROJECT_EXPLORER_SEARCH_CLEAR: &str = "editor_app_project_search_clear";
 const PROJECT_EXPLORER_REFRESH: &str = "editor_app_project_refresh";
+const PROJECT_EXPLORER_NEW_FOLDER: &str = "editor_app_project_new_folder";
+const PROJECT_EXPLORER_RENAME: &str = "editor_app_project_rename";
+const PROJECT_EXPLORER_DELETE: &str = "editor_app_project_delete";
+const PROJECT_EXPLORER_CUT: &str = "editor_app_project_cut";
+const PROJECT_EXPLORER_PASTE: &str = "editor_app_project_paste";
+const PROJECT_EXPLORER_RENAME_BAR: &str = "editor_app_project_rename_bar";
+const PROJECT_EXPLORER_RENAME_LABEL: &str = "editor_app_project_rename_caption";
+const PROJECT_EXPLORER_RENAME_INPUT: &str = "editor_app_project_rename_input";
+const PROJECT_EXPLORER_RENAME_CONFIRM: &str = "editor_app_project_rename_confirm";
+const PROJECT_EXPLORER_RENAME_CANCEL: &str = "editor_app_project_rename_cancel";
+const PROJECT_EXPLORER_FILE_ACTIONS: &str = "editor_app_project_file_actions";
 const PROJECT_EXPLORER_STATUS: &str = "editor_app_project_status";
 const PROJECT_EXPLORER_FOLDER_PREFIX: &str = "editor_app_project_folder_";
 const PROJECT_EXPLORER_FOLDER_TOGGLE_PREFIX: &str = "editor_app_project_folder_toggle_";
@@ -237,8 +250,11 @@ pub struct EditorAppState {
     project_filter: String,
     project_selected: Option<String>,
     project_collapsed: HashSet<String>,
+    project_rename: Option<ProjectRenameAction>,
+    project_clipboard: Option<ProjectClipboard>,
     project_folders: Vec<AssetFolder>,
     project_grid: Vec<ProjectExplorerItem>,
+    project_thumbnails: HashMap<String, (String, Option<EmbeddedTexturePreview>)>,
     project_items_signature: String,
     project_breadcrumbs_signature: String,
     project_picker: Option<ExplorerPicker>,
@@ -268,6 +284,17 @@ struct AssetDrag {
     kind: AssetKind,
     start: UiPoint,
     active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProjectRenameAction {
+    NewFolder,
+    Rename(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProjectClipboard {
+    path: String,
 }
 
 struct DetectedDropTarget {
@@ -324,8 +351,11 @@ impl Default for EditorAppState {
             project_filter: String::new(),
             project_selected: None,
             project_collapsed: HashSet::new(),
+            project_rename: None,
+            project_clipboard: None,
             project_folders: Vec::new(),
             project_grid: Vec::new(),
+            project_thumbnails: HashMap::new(),
             project_items_signature: String::new(),
             project_breadcrumbs_signature: String::new(),
             project_picker: None,
@@ -586,7 +616,10 @@ impl UiSystem for EditorAppSystem {
             });
             set_modal_visible(world, HELP_SHORTCUTS, false);
             set_modal_visible(world, HELP_ABOUT, false);
-            if state.project_picker.is_some() {
+            if state.project_rename.is_some() {
+                cancel_project_rename(world, &mut state);
+                state.status = "Rename cancelled".to_string();
+            } else if state.project_picker.is_some() {
                 state.project_picker = None;
                 state.status = "Picker cancelled".to_string();
             } else if !modal_open && has_any_selection(world, &state) {
@@ -1445,7 +1478,27 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                             ..Default::default()
                         })),
                 )
-                .child(project_compact_button(OBJECT_SETTINGS_DESELECT_BUTTON, "×")),
+                .child(
+                    UiDocumentNode::new(OBJECT_SETTINGS_DESELECT_BUTTON)
+                        .layout(
+                            UiLayout::row()
+                                .size(20.0, 20.0)
+                                .justify(ignit_ui::UiJustify::Center)
+                                .align_items(ignit_ui::UiAlign::Center)
+                                .shrink(0.0),
+                        )
+                        .focusable()
+                        .style(UiStyle::default().class("panel").radius(4.0))
+                        .child(
+                            UiDocumentNode::new(format!("{OBJECT_SETTINGS_DESELECT_BUTTON}_label"))
+                                .text("×")
+                                .style(UiStyle::default().padding_text(UiTextStyle {
+                                    size: 12.0,
+                                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                                    ..Default::default()
+                                })),
+                        ),
+                ),
         )
         .child(
             UiDocumentNode::new(OBJECT_SETTINGS_SCROLL)
@@ -1699,6 +1752,40 @@ fn search_box_with_clear(field_id: &str, clear_id: &str, placeholder: &str) -> U
         )
 }
 
+fn project_rename_field() -> UiDocumentNode {
+    UiDocumentNode::new(PROJECT_EXPLORER_RENAME_INPUT)
+        .layout(
+            UiLayout {
+                flex_grow: 1.0,
+                min_width: UiDimension::Length(0.0),
+                height: UiDimension::Length(24.0),
+                ..Default::default()
+            }
+            .padding_edges(UiEdges {
+                left: ignit_ui::UiLengthPercentage::Length(6.0),
+                right: ignit_ui::UiLengthPercentage::Length(6.0),
+                top: ignit_ui::UiLengthPercentage::Zero,
+                bottom: ignit_ui::UiLengthPercentage::Zero,
+            }),
+        )
+        .widget(ignit_ui::UiWidgetSpec::TextBox {
+            value: String::new(),
+            placeholder: "Name".into(),
+            multiline: false,
+            numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
+            size: 12.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ..Default::default()
+        }))
+}
+
 fn build_project_explorer_panel() -> UiDocumentNode {
     let search = UiDocumentNode::new("editor_app_project_search_row")
         .layout(
@@ -1718,22 +1805,34 @@ fn build_project_explorer_panel() -> UiDocumentNode {
             UiLayout::row()
                 .width_full()
                 .height(28.0)
-                .gap(4.0)
+                .gap(0.0)
                 .align_items(ignit_ui::UiAlign::Center)
                 .shrink(0.0),
         )
-        .child(project_compact_button(PROJECT_EXPLORER_REFRESH, "Refresh"))
         .child(
-            UiDocumentNode::new("editor_app_project_toolbar_spacer")
-                .layout(UiLayout::default().grow().shrink(1.0)),
+            UiDocumentNode::new("editor_app_project_toolbar_left")
+                .layout(
+                    UiLayout::row()
+                        .width(160.0)
+                        .height(28.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(project_compact_button(PROJECT_EXPLORER_REFRESH, "Refresh")),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_project_toolbar_gap")
+                .layout(UiLayout::default().width(8.0).height(28.0).shrink(0.0)),
         )
         .child(
             UiDocumentNode::new(PROJECT_EXPLORER_BREADCRUMBS).layout(
                 UiLayout::row()
+                    .grow()
+                    .shrink(1.0)
                     .height(28.0)
-                    .gap(4.0)
+                    .gap(2.0)
                     .align_items(ignit_ui::UiAlign::Center)
-                    .shrink(0.0),
+                    .justify(ignit_ui::UiJustify::Start),
             ),
         );
     let picker_bar = UiDocumentNode::new(PROJECT_EXPLORER_PICKER_BAR)
@@ -1764,6 +1863,36 @@ fn build_project_explorer_panel() -> UiDocumentNode {
         )
         .child(project_compact_button(
             PROJECT_EXPLORER_PICKER_CANCEL,
+            "Cancel",
+        ));
+    let rename_bar = UiDocumentNode::new(PROJECT_EXPLORER_RENAME_BAR)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(28.0)
+                .gap(4.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().visible(false))
+        .child(
+            UiDocumentNode::new(PROJECT_EXPLORER_RENAME_LABEL)
+                .text("Rename")
+                .layout(UiLayout::default().width(78.0).shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(project_rename_field())
+        .child(project_compact_button(
+            PROJECT_EXPLORER_RENAME_CONFIRM,
+            "OK",
+        ))
+        .child(project_compact_button(
+            PROJECT_EXPLORER_RENAME_CANCEL,
             "Cancel",
         ));
     let tree = UiDocumentNode::new(PROJECT_EXPLORER_TREE)
@@ -1822,30 +1951,61 @@ fn build_project_explorer_panel() -> UiDocumentNode {
         .child(search)
         .child(toolbar)
         .child(picker_bar)
+        .child(rename_bar)
         .child(split)
         .child(
-            UiDocumentNode::new(PROJECT_EXPLORER_STATUS)
-                .text("0 asset(s)")
+            UiDocumentNode::new("editor_app_project_footer")
                 .layout(
                     UiLayout::row()
                         .width_full()
-                        .height(18.0)
-                        .padding_edges(UiEdges {
-                            left: ignit_ui::UiLengthPercentage::Length(4.0),
-                            right: ignit_ui::UiLengthPercentage::Length(4.0),
-                            top: ignit_ui::UiLengthPercentage::Zero,
-                            bottom: ignit_ui::UiLengthPercentage::Zero,
-                        })
+                        .height(28.0)
+                        .gap(8.0)
                         .align_items(ignit_ui::UiAlign::Center)
                         .shrink(0.0),
                 )
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 11.0,
-                    wrap: ignit_ui::UiTextWrap::NoWrap,
-                    ellipsis: true,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                })),
+                .child(
+                    UiDocumentNode::new(PROJECT_EXPLORER_STATUS)
+                        .text("0 asset(s)")
+                        .layout(
+                            UiLayout::row()
+                                .grow()
+                                .shrink(1.0)
+                                .height(24.0)
+                                .padding_edges(UiEdges {
+                                    left: ignit_ui::UiLengthPercentage::Length(4.0),
+                                    right: ignit_ui::UiLengthPercentage::Length(4.0),
+                                    top: ignit_ui::UiLengthPercentage::Zero,
+                                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                                })
+                                .align_items(ignit_ui::UiAlign::Center),
+                        )
+                        .style(UiStyle::default().padding_text(UiTextStyle {
+                            size: 11.0,
+                            wrap: ignit_ui::UiTextWrap::NoWrap,
+                            ellipsis: true,
+                            color: UiColor::token("text_muted"),
+                            ..Default::default()
+                        })),
+                )
+                .child(
+                    UiDocumentNode::new(PROJECT_EXPLORER_FILE_ACTIONS)
+                        .layout(
+                            UiLayout::row()
+                                .height(28.0)
+                                .gap(4.0)
+                                .align_items(ignit_ui::UiAlign::Center)
+                                .shrink(0.0),
+                        )
+                        .style(UiStyle::default().visible(false))
+                        .child(project_compact_button(
+                            PROJECT_EXPLORER_NEW_FOLDER,
+                            "New Folder",
+                        ))
+                        .child(project_compact_button(PROJECT_EXPLORER_RENAME, "Rename"))
+                        .child(project_compact_button(PROJECT_EXPLORER_DELETE, "Delete"))
+                        .child(project_compact_button(PROJECT_EXPLORER_CUT, "Cut"))
+                        .child(project_compact_button(PROJECT_EXPLORER_PASTE, "Paste")),
+                ),
         );
     UiDocumentNode::new(PROJECT_EXPLORER)
         .layout(
@@ -2908,6 +3068,7 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
     let mut preview_adjust_events = Vec::new();
     let mut preview_commit = false;
     let mut actions = Vec::new();
+    let mut rename_submit: Option<String> = None;
     for event in events {
         match event {
             UiEvent::Action { action, .. } => actions.push(action.name.clone()),
@@ -2934,6 +3095,8 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
                     if state.outliner_filter != *value {
                         state.outliner_filter = value.clone();
                     }
+                } else if id.as_str() == PROJECT_EXPLORER_RENAME_INPUT && submit {
+                    rename_submit = Some(value.clone());
                 } else if id.as_str() == PROJECT_EXPLORER_SEARCH {
                     if state.project_filter != *value {
                         state.project_filter = value.clone();
@@ -2979,6 +3142,10 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
             }
             _ => {}
         }
+    }
+    if let Some(value) = rename_submit {
+        set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, &value);
+        submit_project_rename(world, state);
     }
     if let Some(index) = activate {
         let document = world
@@ -3958,6 +4125,13 @@ fn preview_embedded_key(
 
 fn sync_preview_embedded_textures(world: &mut World, data: Option<&ModelPreviewData>) {
     let mut textures = HashMap::new();
+    if let Some(existing) = world.get_resource::<UiEmbeddedTextures>() {
+        for (key, texture) in &existing.0 {
+            if key.starts_with(PROJECT_THUMBNAIL_EMBED_PREFIX) {
+                textures.insert(key.clone(), texture.clone());
+            }
+        }
+    }
     if let Some(data) = data {
         for material in &data.materials {
             for (channel, preview) in &material.embedded_textures {
@@ -4116,7 +4290,7 @@ fn sync_preview_lists_from_index(state: &mut EditorAppState) {
     if state
         .project_selected
         .as_deref()
-        .is_some_and(|selected| !index.contains(selected))
+        .is_some_and(|selected| !index.path_exists(selected))
     {
         state.project_selected = None;
     }
@@ -5956,11 +6130,80 @@ fn project_folder_row(
         )
 }
 
+const PROJECT_THUMBNAIL_EMBED_PREFIX: &str = "embed:explorer:";
+
+fn project_thumbnail_key(path: &str, stamp: &str) -> String {
+    format!("{PROJECT_THUMBNAIL_EMBED_PREFIX}{path}:{stamp}")
+}
+
+fn asset_entry_stamp(index: &ProjectAssetIndex, path: &str) -> String {
+    index
+        .catalog()
+        .entry(path)
+        .and_then(|entry| entry.modified)
+        .map(
+            |modified| match modified.duration_since(std::time::UNIX_EPOCH) {
+                Ok(duration) => duration.as_nanos().to_string(),
+                Err(error) => error.duration().as_nanos().to_string(),
+            },
+        )
+        .unwrap_or_else(|| "scan".to_string())
+}
+
+fn sync_project_thumbnails(world: &mut World, state: &mut EditorAppState) {
+    let models: Vec<(String, String)> = state
+        .project_grid
+        .iter()
+        .filter_map(|item| match item {
+            ProjectExplorerItem::File(entry) if entry.kind == AssetKind::Model => Some((
+                entry.path.clone(),
+                asset_entry_stamp(&state.project_assets, &entry.path),
+            )),
+            _ => None,
+        })
+        .collect();
+    state
+        .project_thumbnails
+        .retain(|path, _| state.project_assets.catalog().exists(path));
+    for (path, stamp) in &models {
+        if state
+            .project_thumbnails
+            .get(path)
+            .is_some_and(|(cached, _)| cached == stamp)
+        {
+            continue;
+        }
+        let preview = render_model_thumbnail(path.clone(), 128).ok();
+        state
+            .project_thumbnails
+            .insert(path.clone(), (stamp.clone(), preview));
+    }
+    let mut textures = world
+        .get_resource::<UiEmbeddedTextures>()
+        .map(|textures| textures.0.clone())
+        .unwrap_or_default();
+    textures.retain(|key, _| !key.starts_with(PROJECT_THUMBNAIL_EMBED_PREFIX));
+    for (path, (stamp, preview)) in &state.project_thumbnails {
+        if let Some(preview) = preview {
+            textures.insert(
+                project_thumbnail_key(path, stamp),
+                UiEmbeddedTexture {
+                    width: preview.width,
+                    height: preview.height,
+                    pixels: preview.pixels.clone(),
+                },
+            );
+        }
+    }
+    world.insert_resource(UiEmbeddedTextures(textures));
+}
+
 fn project_asset_card(
     index: usize,
     item: &ProjectExplorerItem,
     selected: bool,
     show_path: bool,
+    thumbnail_key: Option<&str>,
 ) -> UiDocumentNode {
     let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}");
     let mut style = UiStyle::default().class("panel").radius(5.0);
@@ -5973,8 +6216,13 @@ fn project_asset_card(
             } else {
                 entry.name.clone()
             };
-            let texture =
-                (entry.kind == AssetKind::Texture).then(|| format!("asset:{}", entry.path));
+            let texture = if entry.kind == AssetKind::Texture {
+                Some(format!("asset:{}", entry.path))
+            } else if entry.kind == AssetKind::Model {
+                thumbnail_key.map(str::to_string)
+            } else {
+                None
+            };
             (entry.kind.badge(), label, texture)
         }
     };
@@ -6077,6 +6325,7 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
         state.project_items_signature = signature;
         state.project_folders = folders;
         state.project_grid = grid;
+        sync_project_thumbnails(world, state);
         if let Some(tree) = ui_entity(world, PROJECT_EXPLORER_TREE) {
             clear_children(world, tree);
             for (row_index, folder) in state.project_folders.iter().enumerate() {
@@ -6119,9 +6368,25 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
                 ignit_ui::spawn_subtree(world, &empty, grid_entity);
             } else {
                 for (card_index, item) in state.project_grid.iter().enumerate() {
-                    let selected =
-                        !item.is_folder() && state.project_selected.as_deref() == Some(item.path());
-                    let card = project_asset_card(card_index, item, selected, filter_active);
+                    let selected = state.project_selected.as_deref() == Some(item.path());
+                    let thumbnail = match item {
+                        ProjectExplorerItem::File(entry) if entry.kind == AssetKind::Model => state
+                            .project_thumbnails
+                            .get(&entry.path)
+                            .and_then(|(stamp, preview)| {
+                                preview
+                                    .as_ref()
+                                    .map(|_| project_thumbnail_key(&entry.path, stamp))
+                            }),
+                        _ => None,
+                    };
+                    let card = project_asset_card(
+                        card_index,
+                        item,
+                        selected,
+                        filter_active,
+                        thumbnail.as_deref(),
+                    );
                     ignit_ui::spawn_subtree(world, &card, grid_entity);
                 }
             }
@@ -6129,6 +6394,7 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     }
     rebuild_project_explorer_breadcrumbs(world, state);
     sync_project_explorer_picker(world, state);
+    sync_project_explorer_mutation_controls(world, state);
     let status = if let Some(error) = index.error() {
         format!("Error: {error}")
     } else if filter_active {
@@ -6162,19 +6428,26 @@ fn rebuild_project_explorer_breadcrumbs(world: &mut World, state: &mut EditorApp
     {
         let separator =
             UiDocumentNode::new(format!("{PROJECT_EXPLORER_CRUMB_PREFIX}separator_{index}"))
-                .text("/")
                 .layout(
                     UiLayout::row()
+                        .width(10.0)
                         .height(28.0)
+                        .justify(ignit_ui::UiJustify::Center)
                         .align_items(ignit_ui::UiAlign::Center)
                         .shrink(0.0),
                 )
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 11.0,
-                    wrap: ignit_ui::UiTextWrap::NoWrap,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                }));
+                .child(
+                    UiDocumentNode::new(format!(
+                        "{PROJECT_EXPLORER_CRUMB_PREFIX}separator_{index}_label"
+                    ))
+                    .text("›")
+                    .style(UiStyle::default().padding_text(UiTextStyle {
+                        size: 12.0,
+                        wrap: ignit_ui::UiTextWrap::NoWrap,
+                        color: UiColor::token("text_muted"),
+                        ..Default::default()
+                    })),
+                );
         ignit_ui::spawn_subtree(world, &separator, crumbs);
         let crumb = project_compact_button(
             &format!("{PROJECT_EXPLORER_CRUMB_PREFIX}{}", index + 1),
@@ -6203,6 +6476,23 @@ fn sync_project_explorer_picker(world: &mut World, state: &EditorAppState) {
     }
 }
 
+fn sync_project_explorer_mutation_controls(world: &mut World, state: &EditorAppState) {
+    let can_mutate = state.project_assets.catalog().can_mutate();
+    set_node_visible(world, PROJECT_EXPLORER_FILE_ACTIONS, can_mutate);
+    let rename_open = state.project_rename.is_some();
+    set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, rename_open);
+    if let Some(action) = &state.project_rename {
+        set_label(
+            world,
+            PROJECT_EXPLORER_RENAME_LABEL,
+            match action {
+                ProjectRenameAction::NewFolder => "New folder",
+                ProjectRenameAction::Rename(_) => "Rename",
+            },
+        );
+    }
+}
+
 fn channel_display_name(channel: &str) -> &'static str {
     match channel {
         "base_color" => "Base colour",
@@ -6221,7 +6511,9 @@ fn navigate_project_folder(world: &mut World, state: &mut EditorAppState, folder
     state.project_selected = None;
     state.project_filter.clear();
     state.last_explorer_click = None;
+    state.project_rename = None;
     set_text_field_value(world, PROJECT_EXPLORER_SEARCH, "");
+    ignit_ui::blur(world);
 }
 
 fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState, id: &str) -> bool {
@@ -6259,19 +6551,14 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
         let Some(item) = state.project_grid.get(index).cloned() else {
             return true;
         };
-        if item.is_folder() {
-            let path = item.path().to_string();
-            navigate_project_folder(world, state, &path);
-            state.status = format!("Opened {path}");
-            return true;
-        }
-        let ProjectExplorerItem::File(entry) = item else {
-            return true;
-        };
-        let path = entry.path;
-        let kind = entry.kind;
+        let path = item.path().to_string();
+        let kind = item.kind();
         if let Some(picker) = state.project_picker.clone() {
-            if Some(kind) != Some(picker.kind) {
+            let Some(kind) = kind else {
+                state.status = format!("Pick a {} file, not a folder", picker.kind.label());
+                return true;
+            };
+            if kind != picker.kind {
                 state.status = format!("Pick a {} asset", picker.kind.label());
                 return true;
             }
@@ -6288,6 +6575,16 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             });
         state.last_explorer_click = Some((path.clone(), now));
         state.project_selected = Some(path.clone());
+        if item.is_folder() {
+            if double_click {
+                navigate_project_folder(world, state, &path);
+                state.status = format!("Opened {path}");
+            } else {
+                state.status = format!("Selected folder {path}");
+            }
+            return true;
+        }
+        let kind = kind.unwrap_or(AssetKind::Other);
         state.status = format!("Selected {path} ({})", kind.label());
         if double_click && kind == AssetKind::Model {
             import_model_from_explorer(world, state, &path);
@@ -6323,9 +6620,43 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             true
         }
         PROJECT_EXPLORER_REFRESH => {
+            cancel_project_rename(world, state);
             let count = refresh_project_assets_manual(state);
             state.status = format!("Refreshed {count} asset(s)");
             ignit_ui::blur(world);
+            true
+        }
+        PROJECT_EXPLORER_NEW_FOLDER => {
+            begin_project_rename(world, state, ProjectRenameAction::NewFolder);
+            true
+        }
+        PROJECT_EXPLORER_RENAME => {
+            let Some(path) = state.project_selected.clone() else {
+                state.status = "Select a file or folder to rename".to_string();
+                return true;
+            };
+            begin_project_rename(world, state, ProjectRenameAction::Rename(path));
+            true
+        }
+        PROJECT_EXPLORER_DELETE => {
+            delete_selected_asset(world, state);
+            true
+        }
+        PROJECT_EXPLORER_CUT => {
+            cut_selected_asset(state);
+            true
+        }
+        PROJECT_EXPLORER_PASTE => {
+            paste_cut_asset(state);
+            true
+        }
+        PROJECT_EXPLORER_RENAME_CONFIRM => {
+            submit_project_rename(world, state);
+            true
+        }
+        PROJECT_EXPLORER_RENAME_CANCEL => {
+            cancel_project_rename(world, state);
+            state.status = "Rename cancelled".to_string();
             true
         }
         PROJECT_EXPLORER_PICKER_CANCEL => {
@@ -6334,6 +6665,213 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             true
         }
         _ => false,
+    }
+}
+
+fn cancel_project_rename(world: &mut World, state: &mut EditorAppState) {
+    if state.project_rename.take().is_some() {
+        set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, "");
+        set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+        ignit_ui::blur(world);
+    }
+}
+
+fn project_rename_input_value(world: &World) -> String {
+    ui_entity(world, PROJECT_EXPLORER_RENAME_INPUT).map_or_else(String::new, |entity| {
+        world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(entity.index)
+                    .and_then(|widget| match &widget.spec {
+                        ignit_ui::UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+                        _ => None,
+                    })
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn begin_project_rename(
+    world: &mut World,
+    state: &mut EditorAppState,
+    action: ProjectRenameAction,
+) {
+    if !state.project_assets.catalog().can_mutate() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    let initial = match &action {
+        ProjectRenameAction::NewFolder => "New Folder".to_string(),
+        ProjectRenameAction::Rename(path) => {
+            path.rsplit('/').next().unwrap_or(path.as_str()).to_string()
+        }
+    };
+    state.status = match &action {
+        ProjectRenameAction::NewFolder => "Enter a name for the new folder".to_string(),
+        ProjectRenameAction::Rename(path) => format!("Rename {path}"),
+    };
+    state.project_rename = Some(action);
+    set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, &initial);
+    sync_project_explorer_mutation_controls(world, state);
+    if let Some(entity) = ui_entity(world, PROJECT_EXPLORER_RENAME_INPUT) {
+        ignit_ui::focus_entity(world, entity);
+    }
+}
+
+fn submit_project_rename(world: &mut World, state: &mut EditorAppState) {
+    let Some(action) = state.project_rename.clone() else {
+        return;
+    };
+    let name = project_rename_input_value(world);
+    let Ok(manager) = ignit_file_manager::FileManager::global() else {
+        state.status = "Asset file manager is unavailable".to_string();
+        return;
+    };
+    if !manager.asset_mutations_supported() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    match action {
+        ProjectRenameAction::NewFolder => {
+            match create_asset_folder(manager, &state.project_folder, &name) {
+                Ok(path) => {
+                    state.project_rename = None;
+                    state.project_selected = Some(path.clone());
+                    set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, "");
+                    set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+                    ignit_ui::blur(world);
+                    refresh_project_assets_manual(state);
+                    state.status = format!("Created folder {path}");
+                }
+                Err(error) => state.status = error,
+            }
+        }
+        ProjectRenameAction::Rename(path) => match rename_asset_path(manager, &path, &name) {
+            Ok(destination) => {
+                let was_folder = !state.project_assets.contains(&path);
+                state.project_rename = None;
+                set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, "");
+                set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+                ignit_ui::blur(world);
+                state.project_selected = Some(destination.clone());
+                if was_folder {
+                    if state.project_folder == path {
+                        state.project_folder = destination.clone();
+                    } else if let Some(rest) =
+                        state.project_folder.strip_prefix(&format!("{path}/"))
+                    {
+                        state.project_folder = format!("{destination}/{rest}");
+                    }
+                    state.project_collapsed = state
+                        .project_collapsed
+                        .drain()
+                        .map(|folder| rebase_asset_path(&folder, &path, &destination))
+                        .collect();
+                    if let Some(clipboard) = &mut state.project_clipboard {
+                        clipboard.path = rebase_asset_path(&clipboard.path, &path, &destination);
+                    }
+                }
+                refresh_project_assets_manual(state);
+                state.status = format!("Renamed {path} to {destination}");
+            }
+            Err(error) => state.status = error,
+        },
+    }
+}
+
+fn rebase_asset_path(path: &str, from: &str, to: &str) -> String {
+    if path == from {
+        to.to_string()
+    } else if let Some(rest) = path.strip_prefix(&format!("{from}/")) {
+        format!("{to}/{rest}")
+    } else {
+        path.to_string()
+    }
+}
+
+fn delete_selected_asset(world: &mut World, state: &mut EditorAppState) {
+    let Some(path) = state.project_selected.clone() else {
+        state.status = "Select a file or folder to delete".to_string();
+        return;
+    };
+    let Ok(manager) = ignit_file_manager::FileManager::global() else {
+        state.status = "Asset file manager is unavailable".to_string();
+        return;
+    };
+    if !manager.asset_mutations_supported() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    match delete_asset_path(manager, &path) {
+        Ok(()) => {
+            state.project_selected = None;
+            if state.project_folder == path || state.project_folder.starts_with(&format!("{path}/"))
+            {
+                state.project_folder = path
+                    .rsplit_once('/')
+                    .map(|(parent, _)| parent.to_string())
+                    .unwrap_or_default();
+            }
+            state
+                .project_collapsed
+                .retain(|folder| folder != &path && !folder.starts_with(&format!("{path}/")));
+            if state.project_clipboard.as_ref().is_some_and(|clipboard| {
+                clipboard.path == path || clipboard.path.starts_with(&format!("{path}/"))
+            }) {
+                state.project_clipboard = None;
+            }
+            state.project_rename = None;
+            set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+            refresh_project_assets_manual(state);
+            state.status = format!("Deleted {path}");
+        }
+        Err(error) => state.status = error,
+    }
+}
+
+fn cut_selected_asset(state: &mut EditorAppState) {
+    if !state.project_assets.catalog().can_mutate() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    let Some(path) = state.project_selected.clone() else {
+        state.status = "Select a file or folder to cut".to_string();
+        return;
+    };
+    state.project_clipboard = Some(ProjectClipboard { path: path.clone() });
+    state.status = format!("Cut {path}; open a folder and press Paste");
+}
+
+fn paste_cut_asset(state: &mut EditorAppState) {
+    let Some(clipboard) = state.project_clipboard.clone() else {
+        state.status = "Nothing to paste".to_string();
+        return;
+    };
+    let Ok(manager) = ignit_file_manager::FileManager::global() else {
+        state.status = "Asset file manager is unavailable".to_string();
+        return;
+    };
+    if !manager.asset_mutations_supported() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    match move_asset_path(manager, &clipboard.path, &state.project_folder) {
+        Ok(destination) => {
+            let was_folder = !state.project_assets.contains(&clipboard.path);
+            if was_folder {
+                state.project_collapsed = state
+                    .project_collapsed
+                    .drain()
+                    .map(|folder| rebase_asset_path(&folder, &clipboard.path, &destination))
+                    .collect();
+            }
+            state.project_clipboard = None;
+            state.project_selected = Some(destination.clone());
+            refresh_project_assets_manual(state);
+            state.status = format!("Moved {} to {destination}", clipboard.path);
+        }
+        Err(error) => state.status = error,
     }
 }
 
@@ -7172,7 +7710,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
             })
         })
         .unwrap_or(0.0);
-    let title_height = ui_entity(world, OBJECT_SETTINGS_TITLE)
+    let header_height = ui_entity(world, "editor_app_object_settings_header")
         .and_then(|entity| {
             world.get_component_store::<UiComputed>().and_then(|store| {
                 store
@@ -7180,9 +7718,9 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
                     .map(|computed| computed.rect.height)
             })
         })
-        .unwrap_or(20.0);
+        .unwrap_or(24.0);
     let desired_height = if content_height > 0.0 {
-        16.0 + title_height + 4.0 + content_height
+        16.0 + header_height + 4.0 + content_height + 8.0
     } else {
         (viewport.height * 0.56).clamp(200.0, 480.0)
     };
@@ -8437,6 +8975,26 @@ mod tests {
         };
         rebuild_project_explorer(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
+        let actions_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| {
+                store
+                    .get_component(
+                        ui_entity(&world, PROJECT_EXPLORER_FILE_ACTIONS)
+                            .unwrap()
+                            .index,
+                    )
+                    .cloned()
+            })
+            .and_then(|style| style.visible);
+        assert_eq!(
+            actions_visible,
+            Some(false),
+            "immutable catalogs hide file mutation actions"
+        );
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_NEW_FOLDER);
+        assert!(state.project_rename.is_none());
+        assert!(state.status.contains("read-only"));
         assert_eq!(
             state
                 .project_folders
@@ -8541,6 +9099,26 @@ mod tests {
         rebuild_project_explorer(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
         assert_eq!(state.project_folder, "Models");
+        let crumbs = computed(&world, PROJECT_EXPLORER_BREADCRUMBS);
+        let grid_scroll = computed(&world, PROJECT_EXPLORER_GRID_SCROLL);
+        assert!(
+            (crumbs.x - grid_scroll.x).abs() < 1.0,
+            "breadcrumbs start past the folder tree column: {crumbs:?} vs {grid_scroll:?}"
+        );
+        let separator = ui_entity(
+            &world,
+            &format!("{PROJECT_EXPLORER_CRUMB_PREFIX}separator_0_label"),
+        )
+        .expect("breadcrumb separator label");
+        assert!(
+            world
+                .get_component_store::<UiText>()
+                .and_then(|store| store
+                    .get_component(separator.index)
+                    .map(|text| text.value.clone()))
+                .is_some_and(|value| value == "›"),
+            "breadcrumbs use a chevron separator instead of a slash"
+        );
         assert_eq!(
             state
                 .project_grid
@@ -8634,6 +9212,102 @@ mod tests {
             Some("Art/Textures/plate.png")
         );
         assert!(state.status.contains("Texture"));
+    }
+
+    #[test]
+    fn project_explorer_file_actions_create_cut_paste_rename_and_delete_folders() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let rel = format!("ignit_editor_ops_{}_{}", std::process::id(), stamp);
+        let disk_root = Path::new("Assets").join(&rel);
+        std::fs::create_dir_all(&disk_root).expect("create temp asset root");
+        let manager = ignit_file_manager::FileManager::global().expect("global manager");
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::scan(manager)),
+            project_folder: rel.clone(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let actions_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| {
+                store
+                    .get_component(
+                        ui_entity(&world, PROJECT_EXPLORER_FILE_ACTIONS)
+                            .unwrap()
+                            .index,
+                    )
+                    .cloned()
+            })
+            .and_then(|style| style.visible);
+        assert_eq!(actions_visible, Some(true));
+
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_NEW_FOLDER);
+        set_text_field_value(&mut world, PROJECT_EXPLORER_RENAME_INPUT, "");
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_RENAME_CONFIRM);
+        assert!(state.project_rename.is_some());
+        assert!(state.status.contains("invalid"));
+        set_text_field_value(&mut world, PROJECT_EXPLORER_RENAME_INPUT, "Props");
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_RENAME_CONFIRM);
+        let props = format!("{rel}/Props");
+        assert!(manager.asset_exists(&props));
+        assert_eq!(state.project_selected.as_deref(), Some(props.as_str()));
+
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_NEW_FOLDER);
+        set_text_field_value(&mut world, PROJECT_EXPLORER_RENAME_INPUT, "Art");
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_RENAME_CONFIRM);
+        let art = format!("{rel}/Art");
+        assert!(manager.asset_exists(&art));
+
+        state.project_selected = Some(props.clone());
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CUT);
+        assert_eq!(
+            state
+                .project_clipboard
+                .as_ref()
+                .map(|clipboard| clipboard.path.as_str()),
+            Some(props.as_str())
+        );
+        navigate_project_folder(&mut world, &mut state, &art);
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_PASTE);
+        let moved = format!("{rel}/Art/Props");
+        assert!(manager.asset_exists(&moved));
+        assert!(!manager.asset_exists(&props));
+        assert_eq!(state.project_selected.as_deref(), Some(moved.as_str()));
+        assert!(state.project_clipboard.is_none());
+
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_RENAME);
+        set_text_field_value(&mut world, PROJECT_EXPLORER_RENAME_INPUT, "Actors");
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_RENAME_CONFIRM);
+        let renamed = format!("{rel}/Art/Actors");
+        assert!(manager.asset_exists(&renamed));
+        assert!(!manager.asset_exists(&moved));
+        assert_eq!(state.project_selected.as_deref(), Some(renamed.as_str()));
+
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_DELETE);
+        assert!(!manager.asset_exists(&renamed));
+        assert!(manager.asset_exists(&art));
+        assert!(state.project_selected.is_none());
+
+        let _ = std::fs::remove_dir_all(&disk_root);
+        let _ = std::fs::remove_dir(Path::new("Assets"));
     }
 
     #[test]
@@ -9152,10 +9826,15 @@ mod tests {
         }
         ignit_ui::update(&mut world, &mut text);
         let settings = computed(&world, OBJECT_SETTINGS);
-        let title = computed(&world, OBJECT_SETTINGS_TITLE);
+        let header = computed(&world, "editor_app_object_settings_header");
         let list = computed(&world, OBJECT_SETTINGS_LIST);
+        let deselect = computed(&world, OBJECT_SETTINGS_DESELECT_BUTTON);
         let viewport = viewport_rect(&world).unwrap();
-        let expected = (16.0 + title.height + 4.0 + list.height).min(viewport.height - 20.0);
+        assert!(
+            deselect.height < header.height,
+            "the deselect button box is shorter than the header: {deselect:?} vs {header:?}"
+        );
+        let expected = (16.0 + header.height + 4.0 + list.height + 8.0).min(viewport.height - 20.0);
         assert!(
             (settings.height - expected).abs() < 1.5,
             "Object Settings expands to its content: {} vs expected {expected}",

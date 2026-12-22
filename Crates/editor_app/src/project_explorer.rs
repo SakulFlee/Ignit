@@ -206,6 +206,11 @@ impl ProjectAssetIndex {
         &self.catalog
     }
 
+    /// Whether `path` exists as a file or an explicit/derived folder.
+    pub fn path_exists(&self, path: &str) -> bool {
+        self.contains(path) || self.folders().iter().any(|folder| folder.path == path)
+    }
+
     /// Last scan error, if the asset backend could not be listed.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -322,6 +327,9 @@ impl ProjectAssetIndex {
     pub fn folders(&self) -> Vec<AssetFolder> {
         let mut folders = BTreeSet::new();
         folders.insert(String::new());
+        for folder in self.catalog.folders() {
+            folders.insert(folder.clone());
+        }
         for entry in &self.entries {
             let mut current = String::new();
             let segments: Vec<&str> = entry.path.split('/').collect();
@@ -404,6 +412,17 @@ impl ProjectAssetIndex {
             } else {
                 format!("{folder}/")
             };
+            for candidate in self.folders() {
+                if candidate.path == folder {
+                    continue;
+                }
+                let Some(rest) = candidate.path.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if !rest.is_empty() && !rest.contains('/') {
+                    folders.insert(candidate.path);
+                }
+            }
             for entry in &self.entries {
                 let Some(rest) = entry.path.strip_prefix(&prefix) else {
                     continue;
@@ -438,6 +457,99 @@ fn normalize_folder(folder: &str) -> String {
         .trim_matches('/')
         .trim()
         .to_string()
+}
+
+fn validate_asset_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.contains('\0')
+    {
+        return Err(format!("invalid asset name '{name}'"));
+    }
+    Ok(name)
+}
+
+fn join_asset_path(folder: &str, name: &str) -> String {
+    let folder = normalize_folder(folder);
+    if folder.is_empty() {
+        name.to_string()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// Creates a folder under `folder` on a mutable asset backend.
+pub fn create_asset_folder(
+    manager: &FileManager,
+    folder: &str,
+    name: &str,
+) -> Result<String, String> {
+    let name = validate_asset_name(name)?;
+    let path = join_asset_path(folder, name);
+    if manager.asset_exists(&path) {
+        return Err(format!("'{path}' already exists"));
+    }
+    manager
+        .create_asset_dir(&path)
+        .map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+/// Renames the final component of `path` on a mutable asset backend.
+pub fn rename_asset_path(
+    manager: &FileManager,
+    path: &str,
+    new_name: &str,
+) -> Result<String, String> {
+    let new_name = validate_asset_name(new_name)?;
+    let parent = path
+        .rsplit_once('/')
+        .map(|(parent, _)| parent)
+        .unwrap_or("");
+    let destination = join_asset_path(parent, new_name);
+    if destination == path {
+        return Err("name is unchanged".to_string());
+    }
+    if manager.asset_exists(&destination) {
+        return Err(format!("'{destination}' already exists"));
+    }
+    manager
+        .rename_asset(path, &destination)
+        .map_err(|error| error.to_string())?;
+    Ok(destination)
+}
+
+/// Removes a file or folder from a mutable asset backend.
+pub fn delete_asset_path(manager: &FileManager, path: &str) -> Result<(), String> {
+    manager
+        .remove_asset(path)
+        .map_err(|error| error.to_string())
+}
+
+/// Moves a file or folder into `target_folder` on a mutable asset backend.
+pub fn move_asset_path(
+    manager: &FileManager,
+    path: &str,
+    target_folder: &str,
+) -> Result<String, String> {
+    let name = path
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("invalid asset path '{path}'"))?;
+    let destination = join_asset_path(target_folder, name);
+    if destination == path {
+        return Err("already in this folder".to_string());
+    }
+    manager
+        .rename_asset(path, &destination)
+        .map_err(|error| error.to_string())?;
+    Ok(destination)
 }
 
 /// Drop target categories resolved by the editor.
@@ -804,6 +916,58 @@ mod tests {
         ]);
         assert!(index.error().is_some());
         assert!(index.entries().is_empty());
+    }
+
+    #[test]
+    fn file_operations_create_rename_move_and_delete_on_mutable_backends() {
+        let root = temp_dir("file_ops");
+        let assets = root.join("Assets");
+        let storage = DirStorage::new(assets.clone());
+        storage
+            .write_bytes("Models/Crate.glb", b"model")
+            .expect("write model");
+        let manager = FileManager::new(
+            Box::new(DesktopAssetSource::with_base_dir(assets.clone())),
+            Box::new(DirStorage::new(root.clone())),
+        );
+        assert!(manager.asset_mutations_supported());
+        assert_eq!(
+            create_asset_folder(&manager, "", "Characters").unwrap(),
+            "Characters"
+        );
+        assert!(create_asset_folder(&manager, "", "Characters").is_err());
+        assert!(create_asset_folder(&manager, "", "../escape").is_err());
+        let index = ProjectAssetIndex::scan(&manager);
+        assert!(index.path_exists("Characters"));
+        assert!(
+            index
+                .items_for_view("", "")
+                .iter()
+                .any(|item| { item.is_folder() && item.path() == "Characters" })
+        );
+        assert_eq!(
+            move_asset_path(&manager, "Characters", "Models").unwrap(),
+            "Models/Characters"
+        );
+        assert!(manager.asset_exists("Models/Characters"));
+        assert_eq!(
+            rename_asset_path(&manager, "Models/Crate.glb", "Box.glb").unwrap(),
+            "Models/Box.glb"
+        );
+        assert!(rename_asset_path(&manager, "Models/Box.glb", "Box.glb").is_err());
+        assert!(manager.asset_exists("Models/Box.glb"));
+        assert_eq!(
+            move_asset_path(&manager, "Models/Box.glb", "Characters").unwrap(),
+            "Characters/Box.glb"
+        );
+        assert!(manager.asset_exists("Characters/Box.glb"));
+        assert!(manager.asset_exists("Models/Characters"));
+        assert!(move_asset_path(&manager, "Characters/Box.glb", "Characters").is_err());
+        delete_asset_path(&manager, "Characters").unwrap();
+        assert!(!manager.asset_exists("Characters"));
+        assert!(delete_asset_path(&manager, "").is_err());
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

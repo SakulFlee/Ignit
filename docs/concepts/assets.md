@@ -29,9 +29,13 @@ ignit convert --check                      # report stale outputs only
 from `Assets/` on desktop, the APK on Android, and the bundle on iOS.
 
 - Use its `*_asset_*` methods for read-only game data.
-- Use its storage and cache methods for writable data.
-- Never write into the asset directory; runtime writes belong in storage or
-  cache locations.
+- Use its storage and cache methods for writable runtime data such as saves,
+  logs, and caches.
+- Editor asset operations use the capability-gated mutation APIs
+  (`asset_mutations_supported`, `create_asset_dir`, `rename_asset`, and
+  `remove_asset`). Desktop backends support mutation; packaged mobile and
+  static web backends stay read-only. Gameplay code should not write into the
+  asset directory directly.
 
 ## Runtime asset catalog
 
@@ -45,6 +49,9 @@ contain absolute filesystem paths or storage URLs.
 - Desktop, Android, and iOS backends can be scanned into a catalog; the
   cached entry metadata includes an optional modification time (mobile
   backends report `None`).
+- Manifests list files and may also list explicit empty `folders`; desktop
+  scans report subdirectories directly, so a folder created in the Project
+  Explorer appears before it contains files.
 - Manifest-backed targets such as static web builds can provide a prebuilt
   JSON catalog with `format_version`, optional `build_id`, and entries carrying
   logical path, optional URL, size, content hash, and type metadata. URLs stay
@@ -53,8 +60,10 @@ contain absolute filesystem paths or storage URLs.
   collisions so web URLs, Windows, and case-sensitive hosts agree. Authoring
   inputs under `Assets/Sources/` are always excluded from the runtime catalog.
 - `AssetCatalogCapabilities` records whether a backend can mutate assets and
-  whether it was built from live directory listing; explorer mutations can be
-  gated on this, and static web targets remain read-only.
+  whether it was built from live directory listing; explorer file operations
+  are gated on this, and static web targets remain read-only. Desktop
+  mutations create, delete, rename, and cut/paste/move files and folders under
+  the runtime `Assets/` root while rejecting unsafe paths and `Sources/`.
 
 ```rust
 use ignit_file_manager::FileManager;

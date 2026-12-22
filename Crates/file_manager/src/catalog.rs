@@ -5,7 +5,7 @@
 //! and future web backends can either scan their [`AssetSource`] or return a
 //! prebuilt catalog from a build-generated manifest.
 
-use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};
+use std::collections::{BTreeSet, HashMap, HashSet, hash_map::DefaultHasher};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::time::SystemTime;
@@ -142,6 +142,11 @@ pub struct AssetCatalogManifest {
     /// Runtime assets in deterministic logical-path order.
     #[serde(default)]
     pub assets: Vec<AssetCatalogEntry>,
+    /// Runtime subdirectories in deterministic logical-path order. Empty
+    /// directories are listed here so mutable backends can expose newly
+    /// created folders before files are moved into them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
 }
 
 /// Platform-agnostic runtime asset catalog.
@@ -150,6 +155,7 @@ pub struct AssetCatalog {
     format_version: u32,
     build_id: Option<String>,
     entries: Vec<AssetCatalogEntry>,
+    folders: Vec<String>,
     capabilities: AssetCatalogCapabilities,
 }
 
@@ -159,6 +165,7 @@ impl Default for AssetCatalog {
             format_version: ASSET_CATALOG_FORMAT_VERSION,
             build_id: None,
             entries: Vec::new(),
+            folders: Vec::new(),
             capabilities: AssetCatalogCapabilities::default(),
         }
     }
@@ -171,11 +178,23 @@ impl AssetCatalog {
         build_id: Option<String>,
         capabilities: AssetCatalogCapabilities,
     ) -> Result<Self, AssetCatalogError> {
+        Self::from_entries_with_folders(entries, Vec::new(), build_id, capabilities)
+    }
+
+    /// Builds and validates a catalog from entries and explicit subdirectories.
+    pub fn from_entries_with_folders(
+        entries: impl IntoIterator<Item = AssetCatalogEntry>,
+        folders: impl IntoIterator<Item = String>,
+        build_id: Option<String>,
+        capabilities: AssetCatalogCapabilities,
+    ) -> Result<Self, AssetCatalogError> {
         let entries = validate_entries(entries)?;
+        let folders = validate_folders(folders, &entries)?;
         Ok(Self {
             format_version: ASSET_CATALOG_FORMAT_VERSION,
             build_id,
             entries,
+            folders,
             capabilities,
         })
     }
@@ -208,11 +227,13 @@ impl AssetCatalog {
             entry.modified = source.modified(&logical_path);
             entries.push(entry);
         }
-        Self::from_entries(
+        let folders = source.list_dirs("")?;
+        Self::from_entries_with_folders(
             entries,
+            folders,
             None,
             AssetCatalogCapabilities {
-                can_mutate: false,
+                can_mutate: source.can_mutate(),
                 has_directory_listing: true,
             },
         )
@@ -228,10 +249,12 @@ impl AssetCatalog {
             ));
         }
         let entries = validate_entries(manifest.assets)?;
+        let folders = validate_folders(manifest.folders, &entries)?;
         Ok(Self {
             format_version: manifest.format_version,
             build_id: manifest.build_id,
             entries,
+            folders,
             capabilities: AssetCatalogCapabilities {
                 can_mutate: false,
                 has_directory_listing: false,
@@ -245,6 +268,7 @@ impl AssetCatalog {
             format_version: self.format_version,
             build_id: self.build_id.clone(),
             assets: self.entries.clone(),
+            folders: self.folders.clone(),
         };
         let mut source = serde_json::to_string_pretty(&manifest)
             .map_err(|error| AssetCatalogError::SerializeManifest(error.to_string()))?;
@@ -291,6 +315,14 @@ impl AssetCatalog {
         self.entry(logical_path).is_some()
     }
 
+    /// Explicit runtime subdirectories in deterministic logical-path order.
+    ///
+    /// Directory parents are included by the validator, so nested folders are
+    /// present even when they contain no files yet.
+    pub fn folders(&self) -> &[String] {
+        &self.folders
+    }
+
     /// Returns every entry under `dir`, recursively, in deterministic order.
     ///
     /// An empty `dir` returns the whole catalog. Paths in the result remain
@@ -318,6 +350,9 @@ impl AssetCatalog {
         self.build_id.hash(&mut hasher);
         self.capabilities.can_mutate.hash(&mut hasher);
         self.capabilities.has_directory_listing.hash(&mut hasher);
+        for folder in &self.folders {
+            folder.hash(&mut hasher);
+        }
         for entry in &self.entries {
             entry.logical_path.hash(&mut hasher);
             entry.url.hash(&mut hasher);
@@ -368,6 +403,36 @@ fn validate_entries(
         }
     }
     Ok(normalized)
+}
+
+fn validate_folders(
+    folders: impl IntoIterator<Item = String>,
+    entries: &[AssetCatalogEntry],
+) -> Result<Vec<String>, AssetCatalogError> {
+    let mut normalized = BTreeSet::new();
+    let mut add_with_parents = |path: &str| -> Result<(), AssetCatalogError> {
+        let Some(path) = normalize_catalog_path(path)? else {
+            return Ok(());
+        };
+        let mut current = String::new();
+        for segment in path.split('/') {
+            if !current.is_empty() {
+                current.push('/');
+            }
+            current.push_str(segment);
+            normalized.insert(current.clone());
+        }
+        Ok(())
+    };
+    for folder in folders {
+        add_with_parents(&folder)?;
+    }
+    for entry in entries {
+        if let Some((parent, _)) = entry.logical_path.rsplit_once('/') {
+            add_with_parents(parent)?;
+        }
+    }
+    Ok(normalized.into_iter().collect())
 }
 
 fn safe_lookup_path(raw: &str) -> Option<String> {

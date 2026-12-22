@@ -277,19 +277,29 @@ The Project Explorer uses a split layout: a narrow folder hierarchy tree on
 the left, and a wide wrapping asset-card grid on the right. The tree indents
 nested folders and gives folders with children a clickable `▾`/`▸` collapse
 arrow (the root `Assets` arrow hides or reveals the whole tree). Directly below
-the search field is a single toolbar: **Refresh**, a flexible spacer, then one
-breadcrumb button per path section (for example `Assets / Models / Character`)
-that navigates to that path. The search field has an inline `×` clear control
-and searches every file in the project regardless of the current folder. The
+the search field is a single toolbar: **Refresh** sits above the folder tree
+column on the left, and one breadcrumb button per path section (for example
+`Assets › Models › Character`) starts past that column above the card grid and
+navigates to that path. The search field has an inline `×` clear control and
+searches every file in the project regardless of the current folder. The
 asset count sits bottom-left in the panel footer, and a picker bar with
 **Cancel** appears while a texture slot or model import field is waiting for an
 asset choice. The grid shows only the selected folder's direct children
 (folder cards and file cards), avoiding recursive scans on large projects.
 Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`, `AUD`, `MAT`,
-`FILE`); texture cards render live image previews, while other assets use a
-type badge. Folder navigation, filtering, selection, and existence checks are
-rebuilt incrementally from the cached catalog. Starting a drag selects the
-dragged asset visually so it cannot be confused with a previously clicked item.
+`FILE`); texture cards render live image previews, glTF model cards render a
+cached CPU-shaded geometry thumbnail and fall back to their `GLTF` badge when
+the model has no usable geometry, and other assets use a type badge. Folder
+navigation, filtering, selection, and existence checks are rebuilt
+incrementally from the cached catalog. Starting a drag selects the dragged
+asset visually so it cannot be confused with a previously clicked item.
+
+On mutable backends (desktop) the footer exposes **New Folder**, **Rename**,
+**Delete**, **Cut**, and **Paste** actions for files and folders, with a
+compact inline name field for folder creation and rename. The catalog records
+explicit empty folders alongside asset files so a newly created folder appears
+immediately and can receive cut assets. Packaged mobile and manifest-backed web
+backends remain read-only and hide the mutation actions.
 Previews and glTF imports resolve the selected logical path through
 `FileManager` asset APIs rather than reading host files directly; preloaded
 manifest-backed backends can therefore answer synchronous reads on the UI
@@ -438,8 +448,10 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Per-selection editor wireframe was removed from Model Preview; wireframe
   rendering remains available as the global debug-render setting in Quick
   Settings and the Rendering panel.
-- Project Explorer asset cards render live previews for texture files; glTF
-  and other assets currently use type badges rather than rendered thumbnails.
+- Project Explorer renders glTF thumbnails with a small CPU rasterizer from
+  imported geometry and embedded base-colour textures; file-backed material
+  textures are approximated with material factors, and other non-texture asset
+  kinds still use type badges.
 - The transform gizmo supports World, Local, and View orientations. Picking
   uses mesh triangles in their stored geometry, so baked/skinned imported
   meshes are not deformed by animation during picking; scaling along a

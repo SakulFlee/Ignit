@@ -1,9 +1,11 @@
 //! Cross-platform file access abstraction for Ignit.
 //!
 //! Splits I/O into two namespaces:
-//! - **Assets**: read-only, bundled resources (e.g. `"Models/foo.glb"`,
+//! - **Assets**: bundled resources (e.g. `"Models/foo.glb"`,
 //!   `"Shaders/pbr.wgsl"`). Paths are relative to the asset root and carry no
-//!   `Assets/` prefix.
+//!   `Assets/` prefix. Packaged mobile assets are read-only; desktop builds can
+//!   opt into capability-gated editor mutations (create folders, rename, move,
+//!   remove) through the `*_asset*` mutation methods.
 //! - **Storage**: read-write application data (IBL cache, saved scenes, logs).
 //!
 //! Platform behavior:
@@ -65,7 +67,7 @@ use std::{
     sync::OnceLock,
 };
 
-/// Read-only, bundled asset access.
+/// Bundled asset access, with optional capability-gated runtime mutations.
 pub trait AssetSource: Send + Sync {
     /// Reads the full contents of an asset as bytes.
     fn read_bytes(&self, path: &str) -> Result<Vec<u8>, FsError>;
@@ -74,6 +76,13 @@ pub trait AssetSource: Send + Sync {
     /// Lists the files under `dir`, recursively, as forward-slash paths
     /// relative to `dir` itself (e.g. `"sub/foo.wgsl"`).
     fn list_dir(&self, dir: &str) -> Result<Vec<String>, FsError>;
+    /// Lists the subdirectories under `dir`, recursively, as forward-slash
+    /// paths relative to `dir` itself. Backends without directory entries
+    /// return an empty list.
+    fn list_dirs(&self, dir: &str) -> Result<Vec<String>, FsError> {
+        let _ = dir;
+        Ok(Vec::new())
+    }
     /// Whether the given asset path exists.
     fn path_exists(&self, path: &str) -> bool;
     /// Last modification time of the asset, when the backend can report one.
@@ -88,6 +97,29 @@ pub trait AssetSource: Send + Sync {
     /// Backends that return `None` are scanned through [`Self::list_dir`].
     fn catalog(&self) -> Option<AssetCatalog> {
         None
+    }
+    /// Whether this backend supports runtime asset mutation such as creating
+    /// folders, renaming, cutting/moving, and deleting assets.
+    ///
+    /// Packaged mobile and static web assets are read-only; desktop editing
+    /// returns `true`.
+    fn can_mutate(&self) -> bool {
+        false
+    }
+    /// Creates a directory under the asset root.
+    fn create_dir(&self, path: &str) -> Result<(), FsError> {
+        let _ = path;
+        Err(FsError::Unsupported("create directory".to_string()))
+    }
+    /// Removes a file or directory under the asset root.
+    fn remove(&self, path: &str) -> Result<(), FsError> {
+        let _ = path;
+        Err(FsError::Unsupported("remove asset".to_string()))
+    }
+    /// Renames or moves a file or directory under the asset root.
+    fn rename(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let _ = (from, to);
+        Err(FsError::Unsupported("rename asset".to_string()))
     }
 }
 
@@ -118,6 +150,36 @@ pub trait Storage: Send + Sync {
     fn write_cache_bytes(&self, path: &str, data: &[u8]) -> Result<(), FsError>;
     /// Whether the given cached path exists.
     fn cache_path_exists(&self, path: &str) -> bool;
+}
+
+fn validate_mutation_path(path: &str) -> Result<String, FsError> {
+    if path.is_empty()
+        || path != path.trim()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains('\0')
+    {
+        return Err(FsError::InvalidPath(path.to_string()));
+    }
+    let mut segments = Vec::new();
+    for segment in path.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.contains(':')
+            || segment.contains('\0')
+        {
+            return Err(FsError::InvalidPath(path.to_string()));
+        }
+        segments.push(segment);
+    }
+    if segments
+        .first()
+        .is_some_and(|first| first.eq_ignore_ascii_case("Sources"))
+    {
+        return Err(FsError::InvalidPath(path.to_string()));
+    }
+    Ok(segments.join("/"))
 }
 
 /// The process-wide file manager.
@@ -207,6 +269,12 @@ impl FileManager {
         self.assets.list_dir(dir)
     }
 
+    /// Lists subdirectories under an asset directory (recursively, relative
+    /// paths). Backends without directory entries return an empty list.
+    pub fn list_asset_directories(&self, dir: &str) -> Result<Vec<String>, FsError> {
+        self.assets.list_dirs(dir)
+    }
+
     /// Builds the platform-agnostic runtime asset catalog.
     ///
     /// Uses the backend's prebuilt catalog when it provides one (for example
@@ -218,6 +286,57 @@ impl FileManager {
             return Ok(catalog);
         }
         AssetCatalog::from_source(&*self.assets)
+    }
+
+    /// Whether runtime asset mutations are available on this backend.
+    pub fn asset_mutations_supported(&self) -> bool {
+        self.assets.can_mutate()
+    }
+
+    /// Creates a directory under the runtime asset root.
+    pub fn create_asset_dir(&self, path: &str) -> Result<(), FsError> {
+        let path = validate_mutation_path(path)?;
+        if !self.assets.can_mutate() {
+            return Err(FsError::Unsupported("create directory".to_string()));
+        }
+        if self.assets.path_exists(&path) {
+            return Err(FsError::Io(
+                path,
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination exists"),
+            ));
+        }
+        self.assets.create_dir(&path)
+    }
+
+    /// Removes a file or directory under the runtime asset root.
+    pub fn remove_asset(&self, path: &str) -> Result<(), FsError> {
+        let path = validate_mutation_path(path)?;
+        if !self.assets.can_mutate() {
+            return Err(FsError::Unsupported("remove asset".to_string()));
+        }
+        self.assets.remove(&path)
+    }
+
+    /// Renames or moves a file or directory under the runtime asset root.
+    pub fn rename_asset(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let from = validate_mutation_path(from)?;
+        let to = validate_mutation_path(to)?;
+        if !self.assets.can_mutate() {
+            return Err(FsError::Unsupported("rename asset".to_string()));
+        }
+        if to == from || to.starts_with(&format!("{from}/")) {
+            return Err(FsError::InvalidPath(to));
+        }
+        if !self.assets.path_exists(&from) {
+            return Err(FsError::NotFound(from));
+        }
+        if self.assets.path_exists(&to) {
+            return Err(FsError::Io(
+                to.clone(),
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination exists"),
+            ));
+        }
+        self.assets.rename(&from, &to)
     }
 
     /// Whether an asset exists.

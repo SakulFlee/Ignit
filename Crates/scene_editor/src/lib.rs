@@ -11,7 +11,8 @@
 //!   diagnostics panel, and a central 3D viewport.
 //! - [`preview`] inspects glTF models for the model preview and material editor:
 //!   geometry statistics, world bounds, effective PBR material values/textures,
-//!   import validation, and a fit transform for import adjustments.
+//!   import validation, a fit transform for import adjustments, and small
+//!   CPU-shaded model thumbnails for editor asset cards.
 //! - [`SceneViewport`] is the reusable 3D preview and camera controller shared
 //!   with the unified editor application. It spawns preview entities for the
 //!   active scene, provides orbit and free-flight cameras, draws an
@@ -62,7 +63,7 @@ pub use gizmo::{SceneGizmoLines, register_scene_gizmo_overlay};
 pub use module::{SceneEditorModule, SceneEditorSettings, SceneEditorState};
 pub use preview::{
     EmbeddedTexturePreview, MaterialPreview, ModelPreviewData, ModelPreviewPart,
-    inspect_material_preview, inspect_model,
+    inspect_material_preview, inspect_model, render_model_thumbnail,
 };
 pub use viewport::{
     FlyCamera, HudTone, OrbitCamera, SceneTransformTool, SceneViewport, TransformOrientation,

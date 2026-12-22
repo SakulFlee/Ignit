@@ -64,6 +64,23 @@ fn desktop_asset_source_lists_nested_folders_recursively() {
         source.list_dir("Art/Env").expect("list nested folder"),
         vec!["Sky/cliff.dds"]
     );
+    storage
+        .create_dir_all("Empty/Nested")
+        .expect("create empty folder");
+    let mut dirs = source.list_dirs("").expect("list directories");
+    dirs.sort();
+    assert_eq!(
+        dirs,
+        vec![
+            "Art",
+            "Art/Env",
+            "Art/Env/Sky",
+            "Empty",
+            "Empty/Nested",
+            "Props",
+            "Props/Nested"
+        ]
+    );
     assert!(source.path_exists("Props/Nested/Crate.glb"));
     assert!(source.modified("Props/Nested/Crate.glb").is_some());
 
@@ -84,6 +101,9 @@ fn asset_catalog_matches_recursive_listing_and_excludes_sources() {
     storage
         .write_bytes("Sources/Raw/Crate.blend", b"source")
         .expect("write source");
+    storage
+        .create_dir_all("Empty/Nested")
+        .expect("create empty folder");
     let manager = FileManager::new(
         Box::new(DesktopAssetSource::with_base_dir(assets.clone())),
         Box::new(ignit_file_manager::DirStorage::new(root.clone())),
@@ -105,8 +125,15 @@ fn asset_catalog_matches_recursive_listing_and_excludes_sources() {
             .collect::<Vec<_>>(),
         expected
     );
-    assert!(!catalog.capabilities().can_mutate);
+    assert!(catalog.capabilities().can_mutate);
     assert!(catalog.capabilities().has_directory_listing);
+    assert!(manager.asset_mutations_supported());
+    assert!(
+        catalog
+            .folders()
+            .iter()
+            .any(|folder| folder == "Empty/Nested")
+    );
     assert!(
         catalog
             .entries()
@@ -194,8 +221,44 @@ fn catalog_and_refresh_do_not_require_mtimes() {
     let manifest = catalog.to_manifest_json().expect("manifest");
     let restored = ignit_file_manager::AssetCatalog::from_manifest_json(&manifest).expect("parse");
     assert_eq!(restored.entries(), catalog.entries());
+    assert_eq!(restored.folders(), catalog.folders());
     assert!(restored.exists("Props/Robot.glb"));
     assert!(!restored.exists("https://cdn.example/Props/Robot.glb"));
+}
+
+#[test]
+fn desktop_asset_mutations_create_rename_move_and_remove_nested_paths() {
+    let root = temp_dir("asset_mutations");
+    let assets = root.join("Assets");
+    let manager = FileManager::new(
+        Box::new(DesktopAssetSource::with_base_dir(assets.clone())),
+        Box::new(ignit_file_manager::DirStorage::new(root.clone())),
+    );
+    manager.create_asset_dir("Props").expect("create folder");
+    assert!(manager.asset_exists("Props"));
+    std::fs::write(assets.join("Props/old.txt"), b"data").expect("write asset");
+    manager
+        .rename_asset("Props/old.txt", "Art/Textures/new.txt")
+        .expect("move asset creates parent");
+    assert!(!manager.asset_exists("Props/old.txt"));
+    assert!(manager.asset_exists("Art/Textures/new.txt"));
+    assert!(
+        manager
+            .rename_asset("Art/Textures/new.txt", "Art/Textures/new.txt")
+            .is_err()
+    );
+    std::fs::write(assets.join("Art/Textures/other.txt"), b"other").expect("write destination");
+    assert!(
+        manager
+            .rename_asset("Art/Textures/new.txt", "Art/Textures/other.txt")
+            .is_err()
+    );
+    assert!(manager.remove_asset("Art").is_ok());
+    assert!(!manager.asset_exists("Art"));
+    assert!(manager.remove_asset("../escape").is_err());
+    assert!(manager.create_asset_dir("Sources").is_err());
+
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
