@@ -47,7 +47,7 @@ panel. Undo/redo is scoped per document.
   clickable chevron path breadcrumbs aligned to the grid column, inline `×`
   search clear, footer asset count, catalog-backed search across the whole
   project, and a desktop-gated right-click context menu for
-  New Folder/Rename/Delete/Cut/Paste file operations. Backed by the
+  New Folder/Rename/Delete/Cut/Copy/Paste file operations. Backed by the
   platform-agnostic asset catalog (including manifest-backed logical paths for
   web), with metadata/mtime invalidation and drag-and-drop import of glTF
   models and textures onto material slots or previews. Object Settings exposes

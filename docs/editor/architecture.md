@@ -293,17 +293,19 @@ normal, occlusion, and emissive textures and fall back to their `GLTF` badge
 when the model has no usable geometry, and other assets use a type badge.
 Hovering an animated glTF card
 plays its primary clip in the card preview by lazily rendering and caching a
-short loop of skinned CPU thumbnails and updating the stable embedded texture
-in place; leaving the card restores the still thumbnail. Folder
+loop of skinned CPU thumbnails sized from the clip duration at a 24 fps target,
+then updating the stable embedded texture in place; leaving the card restores
+the still thumbnail. Folder
 navigation, filtering, selection, and existence checks are rebuilt
 incrementally from the cached catalog. Starting a drag selects the dragged
 asset visually so it cannot be confused with a previously clicked item.
 
 On mutable backends (desktop), right-clicking a file, folder card, folder-tree
 row, or empty browser area opens a context menu with **New Folder**,
-**Rename**, **Delete**, **Cut**, and **Paste** where applicable. New Folder and
-Rename use a compact inline name field; Paste moves a cut asset into the
-targeted folder. The catalog records explicit empty folders alongside asset
+**Rename**, **Delete**, **Cut**, **Copy**, and **Paste** where applicable. New
+Folder and Rename use a compact inline name field; Paste moves a cut asset or
+copies a copied asset into the targeted folder, and Copy stays on the clipboard
+for repeated pastes. The catalog records explicit empty folders alongside asset
 files so a newly created folder appears immediately and can receive cut
 assets. Packaged mobile and manifest-backed web backends remain read-only and
 do not open the mutation context menu.

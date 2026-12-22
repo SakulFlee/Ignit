@@ -4,8 +4,8 @@
 //! - **Assets**: bundled resources (e.g. `"Models/foo.glb"`,
 //!   `"Shaders/pbr.wgsl"`). Paths are relative to the asset root and carry no
 //!   `Assets/` prefix. Packaged mobile assets are read-only; desktop builds can
-//!   opt into capability-gated editor mutations (create folders, rename, move,
-//!   remove) through the `*_asset*` mutation methods.
+//!   opt into capability-gated editor mutations (create folders, copy, rename,
+//!   move, remove) through the `*_asset*` mutation methods.
 //! - **Storage**: read-write application data (IBL cache, saved scenes, logs).
 //!
 //! Platform behavior:
@@ -120,6 +120,11 @@ pub trait AssetSource: Send + Sync {
     fn rename(&self, from: &str, to: &str) -> Result<(), FsError> {
         let _ = (from, to);
         Err(FsError::Unsupported("rename asset".to_string()))
+    }
+    /// Copies a file or directory under the asset root.
+    fn copy(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let _ = (from, to);
+        Err(FsError::Unsupported("copy asset".to_string()))
     }
 }
 
@@ -315,6 +320,28 @@ impl FileManager {
             return Err(FsError::Unsupported("remove asset".to_string()));
         }
         self.assets.remove(&path)
+    }
+
+    /// Copies a file or directory under the runtime asset root.
+    pub fn copy_asset(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let from = validate_mutation_path(from)?;
+        let to = validate_mutation_path(to)?;
+        if !self.assets.can_mutate() {
+            return Err(FsError::Unsupported("copy asset".to_string()));
+        }
+        if to == from || to.starts_with(&format!("{from}/")) {
+            return Err(FsError::InvalidPath(to));
+        }
+        if !self.assets.path_exists(&from) {
+            return Err(FsError::NotFound(from));
+        }
+        if self.assets.path_exists(&to) {
+            return Err(FsError::Io(
+                to.clone(),
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination exists"),
+            ));
+        }
+        self.assets.copy(&from, &to)
     }
 
     /// Renames or moves a file or directory under the runtime asset root.

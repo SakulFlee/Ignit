@@ -42,8 +42,8 @@ use winit::keyboard::KeyCode;
 
 use crate::project_explorer::{
     AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
-    TEXTURE_CHANNELS, create_asset_folder, delete_asset_path, move_asset_path, rename_asset_path,
-    resolve_drop,
+    TEXTURE_CHANNELS, copy_asset_path, create_asset_folder, delete_asset_path, move_asset_path,
+    rename_asset_path, resolve_drop,
 };
 
 const ROOT: &str = "editor_app_root";
@@ -121,11 +121,15 @@ const PROJECT_EXPLORER_CONTEXT_NEW_FOLDER: &str = "editor_app_project_context_ne
 const PROJECT_EXPLORER_CONTEXT_RENAME: &str = "editor_app_project_context_rename";
 const PROJECT_EXPLORER_CONTEXT_DELETE: &str = "editor_app_project_context_delete";
 const PROJECT_EXPLORER_CONTEXT_CUT: &str = "editor_app_project_context_cut";
+const PROJECT_EXPLORER_CONTEXT_COPY: &str = "editor_app_project_context_copy";
 const PROJECT_EXPLORER_CONTEXT_PASTE: &str = "editor_app_project_context_paste";
 const PROJECT_EXPLORER_CONTEXT_WIDTH: f32 = 176.0;
 const PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT: f32 = 24.0;
 const PROJECT_EXPLORER_CONTEXT_PADDING: f32 = 6.0;
 const PROJECT_EXPLORER_CONTEXT_GAP: f32 = 1.0;
+const PROJECT_ANIMATION_TARGET_FPS: f32 = 24.0;
+const PROJECT_ANIMATION_MIN_FRAMES: u32 = 12;
+const PROJECT_ANIMATION_MAX_FRAMES: u32 = 120;
 const PROJECT_EXPLORER_STATUS: &str = "editor_app_project_status";
 const PROJECT_EXPLORER_FOLDER_PREFIX: &str = "editor_app_project_folder_";
 const PROJECT_EXPLORER_FOLDER_TOGGLE_PREFIX: &str = "editor_app_project_folder_toggle_";
@@ -302,9 +306,16 @@ enum ProjectRenameAction {
     Rename(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectClipboardMode {
+    Cut,
+    Copy,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProjectClipboard {
     path: String,
+    mode: ProjectClipboardMode,
 }
 
 #[derive(Clone, Debug)]
@@ -6210,6 +6221,14 @@ fn asset_entry_stamp(index: &ProjectAssetIndex, path: &str) -> String {
         .unwrap_or_else(|| "scan".to_string())
 }
 
+fn project_animation_frame_count(duration: f32) -> u32 {
+    if !duration.is_finite() || duration <= 0.0 {
+        return PROJECT_ANIMATION_MIN_FRAMES;
+    }
+    ((duration * PROJECT_ANIMATION_TARGET_FPS).ceil() as u32)
+        .clamp(PROJECT_ANIMATION_MIN_FRAMES, PROJECT_ANIMATION_MAX_FRAMES)
+}
+
 fn project_thumbnail_preview<'a>(
     state: &'a EditorAppState,
     path: &str,
@@ -6229,11 +6248,10 @@ fn project_thumbnail_preview<'a>(
     thumbnail.preview.as_ref()
 }
 
-fn sync_project_embedded_textures(world: &mut World, state: &EditorAppState) {
-    let mut textures = world
-        .get_resource::<UiEmbeddedTextures>()
-        .map(|textures| textures.0.clone())
-        .unwrap_or_default();
+fn populate_project_embedded_textures(
+    textures: &mut HashMap<String, UiEmbeddedTexture>,
+    state: &EditorAppState,
+) {
     textures.retain(|key, _| !key.starts_with(PROJECT_THUMBNAIL_EMBED_PREFIX));
     for (path, thumbnail) in &state.project_thumbnails {
         if let Some(preview) = project_thumbnail_preview(state, path, thumbnail) {
@@ -6247,7 +6265,16 @@ fn sync_project_embedded_textures(world: &mut World, state: &EditorAppState) {
             );
         }
     }
-    world.insert_resource(UiEmbeddedTextures(textures));
+}
+
+fn sync_project_embedded_textures(world: &mut World, state: &EditorAppState) {
+    if let Some(mut textures) = world.get_resource_mut::<UiEmbeddedTextures>() {
+        populate_project_embedded_textures(&mut textures.0, state);
+    } else {
+        let mut textures = HashMap::new();
+        populate_project_embedded_textures(&mut textures, state);
+        world.insert_resource(UiEmbeddedTextures(textures));
+    }
 }
 
 fn sync_project_thumbnails(world: &mut World, state: &mut EditorAppState) {
@@ -6365,7 +6392,9 @@ fn update_project_thumbnail_hover(
             .get(&path)
             .is_none_or(|cache| cache.stamp != thumbnail.stamp);
         if needs_load {
-            let animation = render_model_thumbnail_animation(path.clone(), 96, 24).ok();
+            let frame_count =
+                project_animation_frame_count(thumbnail.animation_duration.unwrap_or(1.0));
+            let animation = render_model_thumbnail_animation(path.clone(), 96, frame_count).ok();
             state.project_animations.insert(
                 path.clone(),
                 ProjectAnimationCache {
@@ -6712,6 +6741,7 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
         rows.push((PROJECT_EXPLORER_CONTEXT_RENAME, "Rename"));
         rows.push((PROJECT_EXPLORER_CONTEXT_DELETE, "Delete"));
         rows.push((PROJECT_EXPLORER_CONTEXT_CUT, "Cut"));
+        rows.push((PROJECT_EXPLORER_CONTEXT_COPY, "Copy"));
     }
     if state.project_clipboard.is_some() {
         rows.push((PROJECT_EXPLORER_CONTEXT_PASTE, "Paste"));
@@ -7005,6 +7035,16 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             cut_selected_asset(state);
             true
         }
+        PROJECT_EXPLORER_CONTEXT_COPY => {
+            let Some(path) = project_context_menu_target(state) else {
+                state.status = "Select a file or folder to copy".to_string();
+                return true;
+            };
+            close_project_context_menu(world, state);
+            state.project_selected = Some(path);
+            copy_selected_asset(state);
+            true
+        }
         PROJECT_EXPLORER_CONTEXT_PASTE => {
             let folder = state
                 .project_context_menu
@@ -7012,7 +7052,7 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
                 .map(|menu| menu.folder.clone())
                 .unwrap_or_else(|| state.project_folder.clone());
             close_project_context_menu(world, state);
-            paste_cut_asset_into(state, folder);
+            paste_clipboard_asset_into(state, folder);
             true
         }
         PROJECT_EXPLORER_RENAME_CONFIRM => {
@@ -7213,11 +7253,30 @@ fn cut_selected_asset(state: &mut EditorAppState) {
         state.status = "Select a file or folder to cut".to_string();
         return;
     };
-    state.project_clipboard = Some(ProjectClipboard { path: path.clone() });
-    state.status = format!("Cut {path}; open a folder and press Paste");
+    state.project_clipboard = Some(ProjectClipboard {
+        path: path.clone(),
+        mode: ProjectClipboardMode::Cut,
+    });
+    state.status = format!("Cut {path}; right-click a folder and choose Paste");
 }
 
-fn paste_cut_asset_into(state: &mut EditorAppState, folder: String) {
+fn copy_selected_asset(state: &mut EditorAppState) {
+    if !state.project_assets.catalog().can_mutate() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    let Some(path) = state.project_selected.clone() else {
+        state.status = "Select a file or folder to copy".to_string();
+        return;
+    };
+    state.project_clipboard = Some(ProjectClipboard {
+        path: path.clone(),
+        mode: ProjectClipboardMode::Copy,
+    });
+    state.status = format!("Copied {path}; right-click a folder and choose Paste");
+}
+
+fn paste_clipboard_asset_into(state: &mut EditorAppState, folder: String) {
     let Some(clipboard) = state.project_clipboard.clone() else {
         state.status = "Nothing to paste".to_string();
         return;
@@ -7230,21 +7289,34 @@ fn paste_cut_asset_into(state: &mut EditorAppState, folder: String) {
         state.status = "Asset editing is read-only on this platform".to_string();
         return;
     }
-    match move_asset_path(manager, &clipboard.path, &folder) {
+    let result = match clipboard.mode {
+        ProjectClipboardMode::Cut => move_asset_path(manager, &clipboard.path, &folder),
+        ProjectClipboardMode::Copy => copy_asset_path(manager, &clipboard.path, &folder),
+    };
+    match result {
         Ok(destination) => {
-            let was_folder = !state.project_assets.contains(&clipboard.path);
-            if was_folder {
-                state.project_collapsed = state
-                    .project_collapsed
-                    .drain()
-                    .map(|folder| rebase_asset_path(&folder, &clipboard.path, &destination))
-                    .collect();
+            if clipboard.mode == ProjectClipboardMode::Cut {
+                let was_folder = !state.project_assets.contains(&clipboard.path);
+                if was_folder {
+                    state.project_collapsed = state
+                        .project_collapsed
+                        .drain()
+                        .map(|folder| rebase_asset_path(&folder, &clipboard.path, &destination))
+                        .collect();
+                }
+                state.project_clipboard = None;
             }
-            state.project_clipboard = None;
             state.project_folder = folder;
             state.project_selected = Some(destination.clone());
             refresh_project_assets_manual(state);
-            state.status = format!("Moved {} to {destination}", clipboard.path);
+            state.status = match clipboard.mode {
+                ProjectClipboardMode::Cut => {
+                    format!("Moved {} to {destination}", clipboard.path)
+                }
+                ProjectClipboardMode::Copy => {
+                    format!("Copied {} to {destination}", clipboard.path)
+                }
+            };
         }
         Err(error) => state.status = error,
     }
@@ -9680,7 +9752,7 @@ mod tests {
         rebuild_project_explorer(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
 
-        // Right-click the Props card and cut it.
+        // Copy Props into Art through the context menu and paste it.
         let props_index = state
             .project_grid
             .iter()
@@ -9707,16 +9779,101 @@ mod tests {
         assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_RENAME).is_some());
         assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_DELETE).is_some());
         assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_CUT).is_some());
+        assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_COPY).is_some());
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CONTEXT_COPY);
+        let clipboard = state.project_clipboard.clone().expect("copy clipboard");
+        assert_eq!(clipboard.path, props);
+        assert_eq!(clipboard.mode, ProjectClipboardMode::Copy);
+
+        let art_index = state
+            .project_grid
+            .iter()
+            .position(|item| item.path() == art)
+            .expect("Art card");
+        let card = computed(
+            &world,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{art_index}"),
+        );
+        update_project_context_menu(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer: UiPoint::new(card.x + card.width * 0.5, card.y + card.height * 0.5),
+                secondary_pressed: true,
+                ..Default::default()
+            },
+        );
+        assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_COPY).is_some());
+        assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_PASTE).is_some());
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CONTEXT_PASTE);
+        let copied = format!("{rel}/Art/Props");
+        assert!(manager.asset_exists(&copied));
+        assert!(manager.asset_exists(&props));
+        assert_eq!(state.project_selected.as_deref(), Some(copied.as_str()));
+        assert_eq!(
+            state
+                .project_clipboard
+                .as_ref()
+                .map(|clipboard| clipboard.mode),
+            Some(ProjectClipboardMode::Copy),
+            "copy stays on the clipboard for repeated pastes"
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+
+        // Delete the copied folder, then cut the original Props into Art.
+        let copied_index = state
+            .project_grid
+            .iter()
+            .position(|item| item.path() == copied)
+            .expect("copied card");
+        let card = computed(
+            &world,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{copied_index}"),
+        );
+        update_project_context_menu(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer: UiPoint::new(card.x + card.width * 0.5, card.y + card.height * 0.5),
+                secondary_pressed: true,
+                ..Default::default()
+            },
+        );
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CONTEXT_DELETE);
+        assert!(!manager.asset_exists(&copied));
+        assert!(manager.asset_exists(&props));
+        navigate_project_folder(&mut world, &mut state, &rel);
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+
+        let props_index = state
+            .project_grid
+            .iter()
+            .position(|item| item.path() == props)
+            .expect("Props card after copy");
+        let card = computed(
+            &world,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{props_index}"),
+        );
+        update_project_context_menu(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer: UiPoint::new(card.x + card.width * 0.5, card.y + card.height * 0.5),
+                secondary_pressed: true,
+                ..Default::default()
+            },
+        );
         handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CONTEXT_CUT);
         assert_eq!(
             state
                 .project_clipboard
                 .as_ref()
-                .map(|clipboard| clipboard.path.as_str()),
-            Some(props.as_str())
+                .map(|clipboard| clipboard.mode),
+            Some(ProjectClipboardMode::Cut)
         );
 
-        // Right-click the Art folder card and paste into it.
         let art_index = state
             .project_grid
             .iter()
@@ -9799,6 +9956,21 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&disk_root);
         let _ = std::fs::remove_dir(Path::new("Assets"));
+    }
+
+    #[test]
+    fn project_animation_frame_count_scales_with_clip_duration() {
+        assert_eq!(project_animation_frame_count(0.708_333_3), 17);
+        assert_eq!(project_animation_frame_count(1.158_333_3), 28);
+        assert_eq!(project_animation_frame_count(3.416_666_7), 82);
+        assert_eq!(
+            project_animation_frame_count(0.0),
+            PROJECT_ANIMATION_MIN_FRAMES
+        );
+        assert_eq!(
+            project_animation_frame_count(60.0),
+            PROJECT_ANIMATION_MAX_FRAMES
+        );
     }
 
     #[test]

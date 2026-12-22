@@ -854,8 +854,9 @@ pub fn render_model_thumbnail(
 ///
 /// This is intended for hover previews: callers render and cache the frames
 /// the first time a model card is hovered, then advance the frame index while
-/// the pointer remains over the card. Models without an animation clip return
-/// an error.
+/// the pointer remains over the card. Scale `frame_count` with the clip
+/// duration to keep different animations playing at a consistent frame rate.
+/// Models without an animation clip return an error.
 pub fn render_model_thumbnail_animation(
     path: impl Into<String>,
     size: u32,
@@ -865,7 +866,7 @@ pub fn render_model_thumbnail_animation(
     let result = import_thumbnail_models(&path)?;
     let clip = primary_animation(&result.animations)
         .ok_or_else(|| format!("model has no animations: {path}"))?;
-    let frame_count = frame_count.clamp(2, 32);
+    let frame_count = frame_count.clamp(2, 128);
     let duration = clip.duration;
     let models = thumbnail_models(&result.models);
     let mut frames = Vec::with_capacity(frame_count as usize);

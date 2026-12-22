@@ -107,6 +107,41 @@ impl AssetSource for DesktopAssetSource {
         }
         fs::rename(self.resolve(from), destination).map_err(|error| FsError::from_io(to, error))
     }
+
+    fn copy(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let source = self.resolve(from);
+        let destination = self.resolve(to);
+        let metadata =
+            fs::symlink_metadata(&source).map_err(|error| FsError::from_io(from, error))?;
+        if metadata.is_dir() {
+            copy_directory(&source, &destination, to)
+        } else {
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|error| FsError::from_io(to, error))?;
+            }
+            fs::copy(&source, &destination)
+                .map(|_| ())
+                .map_err(|error| FsError::from_io(to, error))
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn copy_directory(source: &Path, destination: &Path, display_path: &str) -> Result<(), FsError> {
+    fs::create_dir_all(destination).map_err(|error| FsError::from_io(display_path, error))?;
+    let entries = fs::read_dir(source).map_err(|error| FsError::from_io(display_path, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| FsError::from_io(display_path, error))?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_directory(&source_path, &destination_path, display_path)?;
+        } else {
+            fs::copy(&source_path, &destination_path)
+                .map_err(|error| FsError::from_io(display_path, error))?;
+        }
+    }
+    Ok(())
 }
 
 /// A `std::fs`-backed [`Storage`] rooted at a fixed directory.

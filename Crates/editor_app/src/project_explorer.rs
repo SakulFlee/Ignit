@@ -537,12 +537,7 @@ pub fn move_asset_path(
     path: &str,
     target_folder: &str,
 ) -> Result<String, String> {
-    let name = path
-        .rsplit('/')
-        .next()
-        .filter(|name| !name.is_empty())
-        .ok_or_else(|| format!("invalid asset path '{path}'"))?;
-    let destination = join_asset_path(target_folder, name);
+    let destination = sibling_path_in_folder(path, target_folder)?;
     if destination == path {
         return Err("already in this folder".to_string());
     }
@@ -550,6 +545,31 @@ pub fn move_asset_path(
         .rename_asset(path, &destination)
         .map_err(|error| error.to_string())?;
     Ok(destination)
+}
+
+/// Copies a file or folder into `target_folder` on a mutable asset backend.
+pub fn copy_asset_path(
+    manager: &FileManager,
+    path: &str,
+    target_folder: &str,
+) -> Result<String, String> {
+    let destination = sibling_path_in_folder(path, target_folder)?;
+    if destination == path {
+        return Err("already in this folder".to_string());
+    }
+    manager
+        .copy_asset(path, &destination)
+        .map_err(|error| error.to_string())?;
+    Ok(destination)
+}
+
+fn sibling_path_in_folder(path: &str, target_folder: &str) -> Result<String, String> {
+    let name = path
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("invalid asset path '{path}'"))?;
+    Ok(join_asset_path(target_folder, name))
 }
 
 /// Drop target categories resolved by the editor.
@@ -963,6 +983,19 @@ mod tests {
         assert!(manager.asset_exists("Characters/Box.glb"));
         assert!(manager.asset_exists("Models/Characters"));
         assert!(move_asset_path(&manager, "Characters/Box.glb", "Characters").is_err());
+        assert_eq!(
+            copy_asset_path(&manager, "Characters/Box.glb", "Models").unwrap(),
+            "Models/Box.glb"
+        );
+        assert!(manager.asset_exists("Models/Box.glb"));
+        assert!(manager.asset_exists("Characters/Box.glb"));
+        assert!(copy_asset_path(&manager, "Characters/Box.glb", "Models").is_err());
+        assert!(copy_asset_path(&manager, "Characters", "Models").is_err());
+        assert_eq!(
+            copy_asset_path(&manager, "Characters", "Archive").unwrap(),
+            "Archive/Characters"
+        );
+        assert!(manager.asset_exists("Archive/Characters/Box.glb"));
         delete_asset_path(&manager, "Characters").unwrap();
         assert!(!manager.asset_exists("Characters"));
         assert!(delete_asset_path(&manager, "").is_err());

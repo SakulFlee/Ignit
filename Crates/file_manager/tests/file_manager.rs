@@ -253,8 +253,19 @@ fn desktop_asset_mutations_create_rename_move_and_remove_nested_paths() {
             .rename_asset("Art/Textures/new.txt", "Art/Textures/other.txt")
             .is_err()
     );
+    manager
+        .copy_asset("Art/Textures/new.txt", "Art/Textures/copied.txt")
+        .expect("copy asset");
+    assert!(manager.asset_exists("Art/Textures/new.txt"));
+    assert!(manager.asset_exists("Art/Textures/copied.txt"));
+    manager.copy_asset("Art", "ArtCopy").expect("copy folder");
+    assert!(manager.asset_exists("ArtCopy/Textures/new.txt"));
+    assert!(manager.asset_exists("ArtCopy/Textures/copied.txt"));
+    assert!(manager.copy_asset("Art", "ArtCopy").is_err());
+    assert!(manager.copy_asset("Art", "Art/Inside").is_err());
     assert!(manager.remove_asset("Art").is_ok());
     assert!(!manager.asset_exists("Art"));
+    assert!(manager.remove_asset("ArtCopy").is_ok());
     assert!(manager.remove_asset("../escape").is_err());
     assert!(manager.create_asset_dir("Sources").is_err());
 

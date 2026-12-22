@@ -1369,14 +1369,13 @@ impl UiLayerRenderer {
             }
         }
         for (key, request) in requested {
-            let current_embedded = embedded
-                .as_ref()
-                .and_then(|textures| textures.0.get(&key))
-                .cloned();
+            let current_embedded = embedded.as_ref().and_then(|textures| textures.0.get(&key));
             if let Some(existing) = self.asset_textures.get(&key) {
                 let keep = match (&request, existing) {
                     (Request::Asset(_), _) | (Request::Embedded, None) => true,
-                    (Request::Embedded, Some(cached)) => cached.embedded == current_embedded,
+                    (Request::Embedded, Some(cached)) => {
+                        cached.embedded.as_ref() == current_embedded
+                    }
                 };
                 if keep {
                     continue;
@@ -1386,7 +1385,7 @@ impl UiLayerRenderer {
                 }
             }
             let cached_embedded = match &request {
-                Request::Embedded => current_embedded,
+                Request::Embedded => current_embedded.cloned(),
                 Request::Asset(_) => None,
             };
             let (descriptor, label) = match &request {
