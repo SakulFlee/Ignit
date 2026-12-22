@@ -16,6 +16,10 @@ target/
 *.log
 Logs/
 
+# Core dumps
+core
+core.*
+
 # mdbook output
 /book/
 
