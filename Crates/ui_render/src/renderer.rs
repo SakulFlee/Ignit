@@ -13,8 +13,9 @@ use ignit_texture::{
 };
 use ignit_ui::{
     DEBUG_VIEW_ATLAS_TEXTURE, SCENE_VIEWPORT_TEXTURE, UiComputed, UiDebugSettings, UiDrawCommand,
-    UiDrawList, UiDropdownExtras, UiEmbeddedTextures, UiFocusState, UiImage, UiInteraction, UiNode,
-    UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView, UiWidget, UiWidgetSpec,
+    UiDrawList, UiDropdownExtras, UiEmbeddedTexture, UiEmbeddedTextures, UiFocusState, UiImage,
+    UiInteraction, UiNode, UiPoint, UiRect, UiResolvedTextStyle, UiTextStyle, UiView, UiWidget,
+    UiWidgetSpec,
 };
 use ignit_ui_text::{GlyphAtlas, TextEngine};
 use wgpu::{
@@ -1142,7 +1143,13 @@ pub struct UiLayerRenderer {
     scene_revision: u64,
     debug_atlas_texture: Option<u64>,
     debug_atlas_revision: u64,
-    asset_textures: HashMap<String, Option<(u64, LoadedTexture)>>,
+    asset_textures: HashMap<String, Option<CachedAssetTexture>>,
+}
+
+struct CachedAssetTexture {
+    id: u64,
+    _texture: LoadedTexture,
+    embedded: Option<UiEmbeddedTexture>,
 }
 
 impl UiLayerRenderer {
@@ -1357,25 +1364,40 @@ impl UiLayerRenderer {
             .cloned()
             .collect();
         for key in stale {
-            if let Some(Some((id, _))) = self.asset_textures.remove(&key) {
-                self.renderer.unregister_texture(id);
+            if let Some(Some(cached)) = self.asset_textures.remove(&key) {
+                self.renderer.unregister_texture(cached.id);
             }
         }
         for (key, request) in requested {
-            if self.asset_textures.contains_key(&key) {
-                continue;
+            let current_embedded = embedded.as_ref().and_then(|textures| textures.0.get(&key));
+            if let Some(existing) = self.asset_textures.get(&key) {
+                let keep = match (&request, existing) {
+                    (Request::Asset(_), _) | (Request::Embedded, None) => true,
+                    (Request::Embedded, Some(cached)) => {
+                        cached.embedded.as_ref() == current_embedded
+                    }
+                };
+                if keep {
+                    continue;
+                }
+                if let Some(Some(cached)) = self.asset_textures.remove(&key) {
+                    self.renderer.unregister_texture(cached.id);
+                }
             }
-            let (descriptor, label) = match request {
+            let cached_embedded = match &request {
+                Request::Embedded => current_embedded.cloned(),
+                Request::Asset(_) => None,
+            };
+            let (descriptor, label) = match &request {
                 Request::Asset(path) => (
                     LoadedTextureDescriptor::File {
                         path: path.as_str().into(),
                         usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                     },
-                    path,
+                    path.clone(),
                 ),
                 Request::Embedded => {
-                    let Some(source) = embedded.as_ref().and_then(|textures| textures.0.get(&key))
-                    else {
+                    let Some(source) = &cached_embedded else {
                         // The pixels may be published on a later frame; retry
                         // without poisoning the cache.
                         continue;
@@ -1415,7 +1437,14 @@ impl UiLayerRenderer {
                 Ok(texture) => {
                     let view = texture.view().clone();
                     let id = self.renderer.register_texture(device, key.clone(), view);
-                    self.asset_textures.insert(key, Some((id, texture)));
+                    self.asset_textures.insert(
+                        key,
+                        Some(CachedAssetTexture {
+                            id,
+                            _texture: texture,
+                            embedded: cached_embedded,
+                        }),
+                    );
                 }
                 Err(error) => {
                     log::warn!("UI image texture '{label}' failed to load: {error}");

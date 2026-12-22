@@ -34,6 +34,16 @@
 //!   creates a procedural primitive and selects it for Object Settings;
 //!   **Import Model** picks a glTF asset and edits a shared PBR material
 //!   override.
+//! - The bottom-docked **Project Explorer** browses the recursive runtime
+//!   `Assets/` catalog through a cached
+//!   [`project_explorer::ProjectAssetIndex`] backed by
+//!   [`ignit_file_manager::AssetCatalog`], with a folder tree and wrapping
+//!   asset-card grid (texture previews included), search, classification,
+//!   Refresh, and drag-and-drop of glTF models (to the viewport) and textures
+//!   (to material channels or previews). Logical paths stay separate from
+//!   storage URLs, `Browse…` buttons open the explorer as a picker while quick
+//!   dropdowns remain available, and the layout engine reserves window title
+//!   chrome globally so docked and floating panels never clip into headers.
 //! - When `manage_debug_ui` is enabled and debug panels are present, their
 //!   windows are adopted into the editor's dock and shown/hidden with it.
 //! - `EditorAppSettings::toggle_key` turns the editor into a toggleable in-game
@@ -55,5 +65,6 @@
 //! ```
 
 pub mod module;
+pub mod project_explorer;
 
 pub use module::{EditorAppModule, EditorAppSettings, EditorAppState};
