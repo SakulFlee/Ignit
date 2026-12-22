@@ -4,6 +4,9 @@
 //! type. It owns the preview entities for the active scene document and keeps
 //! an editor camera independent from the scene's own authoring camera.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use cgmath::{InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
@@ -12,8 +15,11 @@ use ignit_ecs_bridge::{
     ModelDirty, ModelInstances, Position, Rotation,
 };
 use ignit_editor::EditorShell;
+use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
 use ignit_light::LightType;
-use ignit_procgeo::scene::{SceneBuilder, SceneShape};
+use ignit_math::Transform as MathTransform;
+use ignit_model::ModelDescriptor as ImportedModel;
+use ignit_procgeo::scene::{SceneBuilder, SceneShape, TransformDef};
 use ignit_ui::{
     FLOATING_VIEWPORT_BODY, UiDimension, UiDockState, UiEdges, UiHandle, UiId, UiInputCapture,
     UiInputState, UiKey, UiLayout, UiPoint, UiRect, UiStyle, UiViewportRect,
@@ -160,9 +166,44 @@ struct PreviewModel {
     entity: Entity,
 }
 
+#[derive(Clone, Debug)]
+struct PreviewAssetPart {
+    entity: Entity,
+    local_transforms: Vec<MathTransform>,
+    local_min: Vector3<f32>,
+    local_max: Vector3<f32>,
+}
+
+#[derive(Clone, Debug)]
+struct PreviewAssetModel {
+    id: Option<String>,
+    path: String,
+    transform: TransformDef,
+    parts: Vec<PreviewAssetPart>,
+}
+
+#[derive(Clone, Debug)]
+struct ModelPartPickBounds {
+    local_min: Vector3<f32>,
+    local_max: Vector3<f32>,
+    transforms: Vec<MathTransform>,
+}
+
+#[derive(Clone, Debug)]
+struct ModelPickBounds {
+    id: String,
+    parts: Vec<ModelPartPickBounds>,
+}
+
+/// Pick bounds for imported models in the active preview, keyed by document
+/// model ID. Rebuilt by [`SceneViewport::sync`] and read by click picking.
+#[derive(Clone, Debug, Default)]
+struct SceneModelPickBounds(Vec<ModelPickBounds>);
+
 #[derive(Clone, Debug, Default)]
 struct PreviewEntities {
     models: Vec<PreviewModel>,
+    asset_models: Vec<PreviewAssetModel>,
     lights: Vec<(ignit_procgeo::scene::SceneLight, Entity)>,
     camera: Option<Entity>,
 }
@@ -171,6 +212,7 @@ struct PreviewEntities {
 #[derive(Clone, Debug)]
 pub struct SceneViewport {
     preview: PreviewEntities,
+    imported_models: HashMap<String, Arc<Vec<ImportedModel>>>,
     revision: u64,
     /// Orbit-mode camera and pivot.
     pub orbit: OrbitCamera,
@@ -195,6 +237,7 @@ impl Default for SceneViewport {
         let orbit = OrbitCamera::default();
         Self {
             preview: PreviewEntities::default(),
+            imported_models: HashMap::new(),
             revision: u64::MAX,
             fly: FlyCamera::from_orbit(&orbit),
             orbit,
@@ -440,6 +483,8 @@ impl SceneViewport {
             }
         }
 
+        self.sync_asset_models(world, scene);
+
         if self.preview.camera.is_some() {
             self.update_camera(world);
             return;
@@ -465,6 +510,125 @@ impl SceneViewport {
         let _ = world.attach_component(&camera, EditorCamera);
         world.insert_resource(ActiveCamera(camera));
         self.preview.camera = Some(camera);
+    }
+
+    /// Rebuilds imported glTF preview entities and their pick bounds.
+    ///
+    /// Imported assets are cached by path so moving or editing a placement does
+    /// not re-decode the file. Transform-only edits reuse the existing preview
+    /// entities and update their instance transforms in place.
+    fn sync_asset_models(&mut self, world: &mut World, scene: &SceneBuilder) {
+        let mut previous = std::mem::take(&mut self.preview.asset_models);
+        let mut next = Vec::with_capacity(scene.models.len());
+        for (index, model) in scene.models.iter().enumerate() {
+            let id = model.id.clone().or(Some(format!("model_{index}")));
+            let placement = MathTransform::from(model.transform.clone());
+            if let Some(position) = previous
+                .iter()
+                .position(|entry| entry.id == id && entry.path == model.path)
+            {
+                let mut entry = previous.remove(position);
+                for part in &entry.parts {
+                    apply_asset_transform(world, part, &placement);
+                }
+                entry.transform = model.transform.clone();
+                next.push(entry);
+                continue;
+            }
+            if let Some(position) = previous.iter().position(|entry| entry.id == id) {
+                for part in previous.remove(position).parts {
+                    world.despawn_entity(&part.entity);
+                }
+            }
+            let templates = if let Some(templates) = self.imported_models.get(&model.path) {
+                Arc::clone(templates)
+            } else {
+                let result = GltfImporter::import(GltfImportTask {
+                    file: model.path.clone(),
+                    import: GltfImport::WholeFile,
+                });
+                for error in &result.errors {
+                    log::warn!(
+                        "scene editor: failed to import model '{}': {error}",
+                        model.path
+                    );
+                }
+                let templates = Arc::new(result.models);
+                self.imported_models
+                    .insert(model.path.clone(), Arc::clone(&templates));
+                templates
+            };
+            let mut parts = Vec::with_capacity(templates.len());
+            for template in templates.iter() {
+                let entity = world.spawn_entity();
+                let label = model
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| template.label.clone());
+                let _ = world.attach_component(
+                    &entity,
+                    ModelDescriptor {
+                        label,
+                        mesh: template.mesh.clone(),
+                        materials: template.materials.clone(),
+                    },
+                );
+                let local_transforms = template.transforms.values().copied().collect::<Vec<_>>();
+                let (local_min, local_max) = mesh_bounds(&template.mesh.vertices).unwrap_or((
+                    Vector3::new(-0.05, -0.05, -0.05),
+                    Vector3::new(0.05, 0.05, 0.05),
+                ));
+                let part = PreviewAssetPart {
+                    entity,
+                    local_transforms,
+                    local_min,
+                    local_max,
+                };
+                apply_asset_transform(world, &part, &placement);
+                parts.push(part);
+            }
+            next.push(PreviewAssetModel {
+                id,
+                path: model.path.clone(),
+                transform: model.transform.clone(),
+                parts,
+            });
+        }
+        for leftover in previous {
+            for part in leftover.parts {
+                world.despawn_entity(&part.entity);
+            }
+        }
+        self.preview.asset_models = next;
+        let bounds = self.model_pick_bounds();
+        world.insert_resource(bounds);
+    }
+
+    fn model_pick_bounds(&self) -> SceneModelPickBounds {
+        let mut models = Vec::new();
+        for entry in &self.preview.asset_models {
+            let Some(id) = entry.id.clone() else {
+                continue;
+            };
+            let placement = MathTransform::from(entry.transform.clone());
+            let parts = entry
+                .parts
+                .iter()
+                .map(|part| ModelPartPickBounds {
+                    local_min: part.local_min,
+                    local_max: part.local_max,
+                    transforms: part
+                        .local_transforms
+                        .iter()
+                        .map(|local| {
+                            MathTransform::from_matrix(placement.to_matrix() * local.to_matrix())
+                        })
+                        .collect(),
+                })
+                .collect();
+            models.push(ModelPickBounds { id, parts });
+        }
+        SceneModelPickBounds(models)
     }
 
     /// Makes the preview camera the active camera again after a host hid it.
@@ -611,6 +775,12 @@ impl SceneViewport {
         for model in self.preview.models.drain(..) {
             world.despawn_entity(&model.entity);
         }
+        for model in self.preview.asset_models.drain(..) {
+            for part in model.parts {
+                world.despawn_entity(&part.entity);
+            }
+        }
+        world.insert_resource(SceneModelPickBounds::default());
     }
 
     fn despawn_lights(&mut self, world: &mut World) {
@@ -955,7 +1125,90 @@ fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<Str
             ));
         }
     }
+    if let Some(bounds) = world.get_resource::<SceneModelPickBounds>()
+        && let Some((along, id)) = pick_model_bounds(&bounds, origin, direction)
+        && best
+            .as_ref()
+            .is_none_or(|(best_along, _)| along < *best_along)
+    {
+        best = Some((along, id));
+    }
     best.map(|(_, id)| id)
+}
+
+fn pick_model_bounds(
+    bounds: &SceneModelPickBounds,
+    origin: Point3<f32>,
+    direction: Vector3<f32>,
+) -> Option<(f32, String)> {
+    let mut best: Option<(f32, String)> = None;
+    for model in &bounds.0 {
+        for part in &model.parts {
+            for transform in &part.transforms {
+                let scale = Vector3::new(
+                    transform.scale.x.abs().max(1.0e-4),
+                    transform.scale.y.abs().max(1.0e-4),
+                    transform.scale.z.abs().max(1.0e-4),
+                );
+                let inverse = transform.rotation.conjugate();
+                let offset = origin
+                    - Point3::new(
+                        transform.position.x,
+                        transform.position.y,
+                        transform.position.z,
+                    );
+                let local_origin = inverse * Vector3::new(offset.x, offset.y, offset.z);
+                let local_direction = inverse * direction;
+                let local_origin = Vector3::new(
+                    local_origin.x / scale.x,
+                    local_origin.y / scale.y,
+                    local_origin.z / scale.z,
+                );
+                let local_direction = Vector3::new(
+                    local_direction.x / scale.x,
+                    local_direction.y / scale.y,
+                    local_direction.z / scale.z,
+                );
+                if let Some(along) = ray_aabb(
+                    local_origin,
+                    local_direction,
+                    part.local_min,
+                    part.local_max,
+                ) && best
+                    .as_ref()
+                    .is_none_or(|(best_along, _)| along < *best_along)
+                {
+                    best = Some((along, model.id.clone()));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn apply_asset_transform(world: &mut World, part: &PreviewAssetPart, placement: &MathTransform) {
+    let mut instances = ModelInstances::new();
+    for local in &part.local_transforms {
+        let transform = MathTransform::from_matrix(placement.to_matrix() * local.to_matrix());
+        instances.add_instance(transform);
+    }
+    let _ = world.attach_component(&part.entity, instances);
+    let _ = world.attach_component(&part.entity, ModelDirty(true));
+}
+
+fn mesh_bounds(vertices: &[ignit_vertex::Vertex]) -> Option<(Vector3<f32>, Vector3<f32>)> {
+    let first = vertices.first()?.position;
+    let mut min = first;
+    let mut max = first;
+    for vertex in &vertices[1..] {
+        min.x = min.x.min(vertex.position.x);
+        min.y = min.y.min(vertex.position.y);
+        min.z = min.z.min(vertex.position.z);
+        max.x = max.x.max(vertex.position.x);
+        max.y = max.y.max(vertex.position.y);
+        max.z = max.z.max(vertex.position.z);
+    }
+    Some((min, max))
 }
 
 /// Half-extents of the shape's local bounding box.
@@ -1063,6 +1316,20 @@ fn selected_focus(world: &World) -> Option<(Point3<f32>, f32)> {
             radius.max(0.25),
         ));
     }
+    if let Some(index) = document.selected_model() {
+        let model = &document.scene().models[index];
+        if let Some((center, radius)) = model_focus(world, model.id.as_deref()) {
+            return Some((center, radius.max(0.25)));
+        }
+        return Some((
+            Point3::new(
+                model.transform.position[0],
+                model.transform.position[1],
+                model.transform.position[2],
+            ),
+            1.0,
+        ));
+    }
     if let Some(index) = document.selected_light() {
         let light = &document.scene().lights[index];
         return Some((
@@ -1088,6 +1355,17 @@ fn selected_position(world: &World) -> Option<Point3<f32>> {
             entity.transform.position[2],
         ));
     }
+    if let Some(index) = document.selected_model() {
+        let model = &document.scene().models[index];
+        if let Some((center, _)) = model_focus(world, model.id.as_deref()) {
+            return Some(center);
+        }
+        return Some(Point3::new(
+            model.transform.position[0],
+            model.transform.position[1],
+            model.transform.position[2],
+        ));
+    }
     if let Some(index) = document.selected_light() {
         let light = &document.scene().lights[index];
         return Some(Point3::new(
@@ -1097,6 +1375,53 @@ fn selected_position(world: &World) -> Option<Point3<f32>> {
         ));
     }
     None
+}
+
+fn model_focus(world: &World, id: Option<&str>) -> Option<(Point3<f32>, f32)> {
+    let id = id?;
+    let bounds = world.get_resource::<SceneModelPickBounds>()?;
+    let model = bounds.0.iter().find(|model| model.id == id)?;
+    let mut min = Point3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut max = Point3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let mut any = false;
+    for part in &model.parts {
+        let corners = [
+            Vector3::new(part.local_min.x, part.local_min.y, part.local_min.z),
+            Vector3::new(part.local_max.x, part.local_min.y, part.local_min.z),
+            Vector3::new(part.local_min.x, part.local_max.y, part.local_min.z),
+            Vector3::new(part.local_max.x, part.local_max.y, part.local_min.z),
+            Vector3::new(part.local_min.x, part.local_min.y, part.local_max.z),
+            Vector3::new(part.local_max.x, part.local_min.y, part.local_max.z),
+            Vector3::new(part.local_min.x, part.local_max.y, part.local_max.z),
+            Vector3::new(part.local_max.x, part.local_max.y, part.local_max.z),
+        ];
+        for transform in &part.transforms {
+            for corner in corners {
+                let world =
+                    transform.position + transform.rotation * scaled(corner, transform.scale);
+                min.x = min.x.min(world.x);
+                min.y = min.y.min(world.y);
+                min.z = min.z.min(world.z);
+                max.x = max.x.max(world.x);
+                max.y = max.y.max(world.y);
+                max.z = max.z.max(world.z);
+                any = true;
+            }
+        }
+    }
+    any.then(|| {
+        let center = Point3::new(
+            (min.x + max.x) * 0.5,
+            (min.y + max.y) * 0.5,
+            (min.z + max.z) * 0.5,
+        );
+        let radius = (max - min).magnitude() * 0.5;
+        (center, radius)
+    })
+}
+
+fn scaled(vector: Vector3<f32>, scale: Vector3<f32>) -> Vector3<f32> {
+    Vector3::new(vector.x * scale.x, vector.y * scale.y, vector.z * scale.z)
 }
 
 fn set_marker_visible(world: &mut World, handle: &UiHandle, visible: bool) {
@@ -1481,6 +1806,30 @@ mod tests {
                 .dense,
             lights.as_slice()
         );
+    }
+
+    #[test]
+    fn imported_model_bounds_respect_placement_transform() {
+        let transform = MathTransform::new(
+            Vector3::new(10.0, 2.2, 0.0),
+            cgmath::Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            Vector3::new(2.0, 2.0, 2.0),
+        );
+        let bounds = SceneModelPickBounds(vec![ModelPickBounds {
+            id: "helmet".into(),
+            parts: vec![ModelPartPickBounds {
+                local_min: Vector3::new(-0.5, -0.5, -0.5),
+                local_max: Vector3::new(0.5, 0.5, 0.5),
+                transforms: vec![transform],
+            }],
+        }]);
+        let origin = Point3::new(10.0, 2.2, 10.0);
+        let direction = Vector3::new(0.0, 0.0, -1.0);
+        let (along, id) = pick_model_bounds(&bounds, origin, direction).expect("model hit");
+        assert_eq!(id, "helmet");
+        assert!((along - 9.0).abs() < 1.0e-4, "got {along}");
+
+        assert!(pick_model_bounds(&bounds, origin, Vector3::new(1.0, 0.0, 0.0),).is_none());
     }
 
     #[test]
