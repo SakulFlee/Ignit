@@ -26,3 +26,4 @@ SDK and JDK are generic Linux builds.
 
 The published CLI container works on NixOS too and avoids managing the system
 libraries in a shell. See [Containers](containers.md) for the image and commands.
+For a persistent shell environment, see [Distrobox](distrobox.md).
