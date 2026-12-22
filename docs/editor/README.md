@@ -35,7 +35,8 @@ panel. Undo/redo is scoped per document.
 - **UI editing** — outliner, preview canvas, inspector, theme editor, and
   docking, using `spawn_document` so the preview materializes documents the same
   way a running game does.
-- **Scene editing** — outliner, bottom-left Object Settings with grouped
+- **Scene editing** — outliner with expandable object rows that show their
+  attached ECS components, bottom-left Object Settings with grouped
   Position/Rotation/Scale rows and Euler XYZ rotation degrees, separate floating
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D
   viewport. The viewport uses the normal render path, so AA, bloom, volumetrics,

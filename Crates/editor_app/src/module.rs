@@ -60,6 +60,7 @@ const HELP_SHORTCUTS: &str = "editor_app_help_shortcuts";
 const HELP_ABOUT: &str = "editor_app_help_about";
 const TAB_PREFIX: &str = "editor_app_tab_";
 const OUTLINER_PREFIX: &str = "editor_app_outliner_";
+const OUTLINER_TOGGLE_PREFIX: &str = "editor_app_outliner_toggle_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
 const TRANSFORM_TOOLBAR: &str = "editor_app_transform_toolbar";
@@ -225,6 +226,8 @@ pub struct EditorAppState {
     outliner_map: Vec<String>,
     outliner_filter: String,
     outliner_screen_filter_signature: String,
+    outliner_expanded: HashSet<String>,
+    outliner_expanded_signature: String,
     inspector_signature: String,
     inspector_kinds: HashMap<String, PropertyKind>,
     tabs_signature: String,
@@ -342,6 +345,19 @@ struct DetectedDropTarget {
     channel_context: Option<(&'static str, String)>,
 }
 
+#[derive(Clone, Debug)]
+struct EditorOutlinerRow {
+    owner_id: String,
+    label: String,
+    depth: usize,
+    ancestors_last: Vec<bool>,
+    is_last: bool,
+    has_children: bool,
+    expandable: bool,
+    expanded: bool,
+    component: bool,
+}
+
 impl Default for EditorAppState {
     fn default() -> Self {
         Self {
@@ -358,6 +374,8 @@ impl Default for EditorAppState {
             outliner_map: Vec::new(),
             outliner_filter: String::new(),
             outliner_screen_filter_signature: String::new(),
+            outliner_expanded: HashSet::new(),
+            outliner_expanded_signature: String::new(),
             inspector_signature: String::new(),
             inspector_kinds: HashMap::new(),
             tabs_signature: String::new(),
@@ -3521,6 +3539,25 @@ fn close_active(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
+    if let Some(index) = id
+        .strip_prefix(OUTLINER_TOGGLE_PREFIX)
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        if let Some(owner) = state.outliner_map.get(index).cloned() {
+            let expanded = if state.outliner_expanded.remove(&owner) {
+                false
+            } else {
+                state.outliner_expanded.insert(owner.clone());
+                true
+            };
+            state.status = format!(
+                "{} {owner} components",
+                if expanded { "Expanded" } else { "Collapsed" }
+            );
+        }
+        ignit_ui::blur(world);
+        return;
+    }
     if let Some(index) = id.strip_prefix("editor_app_preview_slot_")
         && let Ok(index) = index.parse::<usize>()
     {
@@ -6069,8 +6106,14 @@ fn mark_ui_dirty(world: &mut World, entity: Entity, bits: UiDirty) {
 // Panels
 // ---------------------------------------------------------------------------
 
+fn outliner_expanded_signature(expanded: &HashSet<String>) -> String {
+    let mut ids: Vec<&str> = expanded.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    ids.join("|")
+}
+
 fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
-    let (active, revision, selection, rows) = {
+    let (active, revision, selection, base_rows, is_scene) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return;
         };
@@ -6082,45 +6125,132 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
                 .unwrap_or(0),
             shell.selection().primary().map(str::to_string),
             shell.outliner(),
+            shell
+                .active_document()
+                .is_some_and(|document| document.as_any().is::<SceneEditorDocument>()),
         )
     };
     let filter = state.outliner_filter.trim().to_lowercase();
-    if active == state.outliner_document
+    let document_changed = active != state.outliner_document;
+    if document_changed {
+        state.outliner_expanded.clear();
+    }
+    let expanded_signature = outliner_expanded_signature(&state.outliner_expanded);
+    if !document_changed
+        && active == state.outliner_document
         && revision == state.outliner_revision
         && selection == state.outliner_selection
         && filter == state.outliner_screen_filter_signature
+        && expanded_signature == state.outliner_expanded_signature
     {
         return;
     }
-    let rows: Vec<_> = if filter.is_empty() {
-        rows
-    } else {
-        rows.into_iter()
-            .filter(|row| {
-                row.id.to_lowercase().contains(&filter)
-                    || row.label.to_lowercase().contains(&filter)
-            })
-            .collect()
-    };
+    let mut rows = Vec::new();
+    for row in base_rows {
+        let label_matches = filter.is_empty()
+            || row.id.to_lowercase().contains(&filter)
+            || row.label.to_lowercase().contains(&filter);
+        if !is_scene {
+            if !label_matches {
+                continue;
+            }
+            rows.push(EditorOutlinerRow {
+                owner_id: row.id,
+                label: row.label,
+                depth: row.depth,
+                ancestors_last: row.ancestors_last,
+                is_last: row.is_last,
+                has_children: row.has_children,
+                expandable: false,
+                expanded: false,
+                component: false,
+            });
+            continue;
+        }
+        let components = state.scene_view.object_component_names(world, &row.id);
+        let component_matches: Vec<String> = components
+            .iter()
+            .filter(|component| filter.is_empty() || component.to_lowercase().contains(&filter))
+            .cloned()
+            .collect();
+        if !label_matches && component_matches.is_empty() {
+            continue;
+        }
+        let has_components = !components.is_empty();
+        let expanded = state.outliner_expanded.contains(&row.id);
+        let show_children = has_components && expanded && (filter.is_empty() || label_matches);
+        let show_matching_children =
+            has_components && !filter.is_empty() && !label_matches && !component_matches.is_empty();
+        rows.push(EditorOutlinerRow {
+            owner_id: row.id.clone(),
+            label: row.label.clone(),
+            depth: row.depth,
+            ancestors_last: row.ancestors_last.clone(),
+            is_last: row.is_last,
+            has_children: has_components || row.has_children,
+            expandable: has_components,
+            expanded: expanded || show_matching_children,
+            component: false,
+        });
+        if show_children || show_matching_children {
+            let children = if show_matching_children {
+                &component_matches
+            } else {
+                &components
+            };
+            let mut ancestors_last = row.ancestors_last.clone();
+            ancestors_last.push(row.is_last);
+            let child_depth = row.depth + 1;
+            for (index, component) in children.iter().enumerate() {
+                rows.push(EditorOutlinerRow {
+                    owner_id: row.id.clone(),
+                    label: component.clone(),
+                    depth: child_depth,
+                    ancestors_last: ancestors_last.clone(),
+                    is_last: index + 1 == children.len(),
+                    has_children: false,
+                    expandable: false,
+                    expanded: false,
+                    component: true,
+                });
+            }
+        }
+    }
     state.outliner_document = active;
     state.outliner_revision = revision;
     state.outliner_selection = selection.clone();
     state.outliner_screen_filter_signature = filter;
-    state.outliner_map = rows.iter().map(|row| row.id.clone()).collect();
+    state.outliner_expanded_signature = expanded_signature;
+    state.outliner_map = rows.iter().map(|row| row.owner_id.clone()).collect();
     let Some(list) = ui_entity(world, OUTLINER_LIST) else {
         return;
     };
     clear_children(world, list);
     for (index, row) in rows.iter().enumerate() {
-        let node = chrome::outliner_row(
-            format!("{OUTLINER_PREFIX}{index}"),
-            &row.label,
-            row.depth,
-            &row.ancestors_last,
-            row.is_last,
-            row.has_children,
-            selection.as_deref() == Some(row.id.as_str()),
-        );
+        let selected = !row.component && selection.as_deref() == Some(row.owner_id.as_str());
+        let node = if row.expandable {
+            chrome::expandable_outliner_row(
+                format!("{OUTLINER_PREFIX}{index}"),
+                &row.label,
+                row.depth,
+                &row.ancestors_last,
+                row.is_last,
+                row.has_children,
+                row.expanded,
+                selected,
+                format!("{OUTLINER_TOGGLE_PREFIX}{index}"),
+            )
+        } else {
+            chrome::outliner_row(
+                format!("{OUTLINER_PREFIX}{index}"),
+                &row.label,
+                row.depth,
+                &row.ancestors_last,
+                row.is_last,
+                row.has_children,
+                selected,
+            )
+        };
         ignit_ui::spawn_subtree(world, &node, list);
     }
 }
@@ -9224,6 +9354,114 @@ mod tests {
         rebuild_outliner(&mut world, &mut state);
         assert_eq!(state.outliner_map.len(), all);
         assert!(state.outliner_filter.is_empty());
+    }
+
+    #[test]
+    fn scene_outliner_expands_entities_to_show_attached_components() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let document = starter_scene();
+        let scene = document.scene().clone();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(document), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        state.scene_view.sync(&mut world, &scene, 1);
+
+        rebuild_outliner(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let base_len = state.outliner_map.len();
+        let cube_index = state
+            .outliner_map
+            .iter()
+            .position(|id| id == "cube")
+            .expect("cube row");
+        let toggle_id = format!("{OUTLINER_TOGGLE_PREFIX}{cube_index}");
+        let arrow_label = |world: &World| {
+            ui_entity(world, &format!("{toggle_id}_label")).and_then(|entity| {
+                world.get_component_store::<UiText>().and_then(|store| {
+                    store
+                        .get_component(entity.index)
+                        .map(|text| text.value.clone())
+                })
+            })
+        };
+        assert_eq!(arrow_label(&world).as_deref(), Some("▸"));
+
+        let components = state.scene_view.object_component_names(&world, "cube");
+        assert!(components.iter().any(|name| name == "ModelDescriptor"));
+        handle_toolbar(&mut world, &mut state, &toggle_id);
+        rebuild_outliner(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(arrow_label(&world).as_deref(), Some("▾"));
+        assert_eq!(state.outliner_map.len(), base_len + components.len());
+        assert_eq!(state.outliner_map[cube_index], "cube");
+        assert_eq!(state.outliner_map[cube_index + 1], "cube");
+        let child_label = ui_entity(
+            &world,
+            &format!("{OUTLINER_PREFIX}{}_label", cube_index + 1),
+        )
+        .unwrap();
+        assert_eq!(
+            world.get_component_store::<UiText>().and_then(|store| store
+                .get_component(child_label.index)
+                .map(|text| text.value.clone())),
+            Some(components[0].clone())
+        );
+
+        // Clicking a component row selects its owning scene object.
+        let entity = world.spawn_entity();
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity,
+                id: format!("{OUTLINER_PREFIX}{}", cube_index + 1).into(),
+            }],
+        );
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary(),
+            Some("cube")
+        );
+
+        // Collapsing restores the direct-child tree.
+        handle_toolbar(&mut world, &mut state, &toggle_id);
+        rebuild_outliner(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(arrow_label(&world).as_deref(), Some("▸"));
+        assert_eq!(state.outliner_map.len(), base_len);
+
+        // Light rows expose their own attached preview components.
+        let light_index = state
+            .outliner_map
+            .iter()
+            .position(|id| id == "key")
+            .expect("light row");
+        let light_toggle = format!("{OUTLINER_TOGGLE_PREFIX}{light_index}");
+        handle_toolbar(&mut world, &mut state, &light_toggle);
+        rebuild_outliner(&mut world, &mut state);
+        assert!(
+            state.outliner_map[light_index + 1..]
+                .iter()
+                .take(1)
+                .all(|owner| owner == "key")
+        );
+        assert!(state.outliner_map.len() > base_len);
     }
 
     #[test]
