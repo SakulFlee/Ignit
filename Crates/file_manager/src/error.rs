@@ -10,6 +10,10 @@ pub enum FsError {
     NotFound(String),
     /// The path exists but its contents are not valid UTF-8.
     Utf8(String),
+    /// The path is not a safe logical asset path.
+    InvalidPath(String),
+    /// The backend does not support the requested asset operation.
+    Unsupported(String),
     /// An underlying I/O error.
     Io(String, io::Error),
 }
@@ -33,6 +37,13 @@ impl fmt::Display for FsError {
             }
             FsError::NotFound(path) => write!(f, "Path not found: '{path}'"),
             FsError::Utf8(path) => write!(f, "Contents of '{path}' are not valid UTF-8"),
+            FsError::InvalidPath(path) => write!(f, "Invalid asset path '{path}'"),
+            FsError::Unsupported(operation) => {
+                write!(
+                    f,
+                    "Asset operation not supported on this platform: {operation}"
+                )
+            }
             FsError::Io(path, error) => write!(f, "I/O error on '{path}': {error}"),
         }
     }

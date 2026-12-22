@@ -278,6 +278,7 @@ mod tests {
 
     #[test]
     fn app_bundle_excludes_conversion_sources() {
-        assert!(PROJECT_PBXPROJ.contains("--exclude 'Sources'"));
+        assert!(PROJECT_PBXPROJ.contains("rsync -a --exclude 'Sources'"));
+        assert!(PROJECT_PBXPROJ.contains("IGNIT_ASSET_DIR"));
     }
 }

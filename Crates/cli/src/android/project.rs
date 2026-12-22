@@ -369,6 +369,8 @@ mod tests {
 
     #[test]
     fn apk_assets_exclude_conversion_sources() {
+        assert!(APP_BUILD_GRADLE.contains("tasks.register('ignitStageAssets', Sync)"));
+        assert!(APP_BUILD_GRADLE.contains("from('../../Assets')"));
         assert!(APP_BUILD_GRADLE.contains("exclude 'Sources/**'"));
         assert!(APP_BUILD_GRADLE.contains("ignitStageAssets"));
     }

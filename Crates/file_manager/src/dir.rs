@@ -64,6 +64,13 @@ impl AssetSource for DesktopAssetSource {
         Ok(out)
     }
 
+    fn list_dirs(&self, dir: &str) -> Result<Vec<String>, FsError> {
+        let root = self.resolve(dir);
+        let mut out = Vec::new();
+        collect_dirs(&root, &root, &mut out);
+        Ok(out)
+    }
+
     fn path_exists(&self, path: &str) -> bool {
         self.resolve(path).exists()
     }
@@ -73,6 +80,68 @@ impl AssetSource for DesktopAssetSource {
             .and_then(|metadata| metadata.modified())
             .ok()
     }
+
+    fn can_mutate(&self) -> bool {
+        true
+    }
+
+    fn create_dir(&self, path: &str) -> Result<(), FsError> {
+        fs::create_dir_all(self.resolve(path)).map_err(|error| FsError::from_io(path, error))
+    }
+
+    fn remove(&self, path: &str) -> Result<(), FsError> {
+        let resolved = self.resolve(path);
+        let metadata =
+            fs::symlink_metadata(&resolved).map_err(|error| FsError::from_io(path, error))?;
+        if metadata.is_dir() {
+            fs::remove_dir_all(&resolved).map_err(|error| FsError::from_io(path, error))
+        } else {
+            fs::remove_file(&resolved).map_err(|error| FsError::from_io(path, error))
+        }
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let destination = self.resolve(to);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|error| FsError::from_io(to, error))?;
+        }
+        fs::rename(self.resolve(from), destination).map_err(|error| FsError::from_io(to, error))
+    }
+
+    fn copy(&self, from: &str, to: &str) -> Result<(), FsError> {
+        let source = self.resolve(from);
+        let destination = self.resolve(to);
+        let metadata =
+            fs::symlink_metadata(&source).map_err(|error| FsError::from_io(from, error))?;
+        if metadata.is_dir() {
+            copy_directory(&source, &destination, to)
+        } else {
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|error| FsError::from_io(to, error))?;
+            }
+            fs::copy(&source, &destination)
+                .map(|_| ())
+                .map_err(|error| FsError::from_io(to, error))
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn copy_directory(source: &Path, destination: &Path, display_path: &str) -> Result<(), FsError> {
+    fs::create_dir_all(destination).map_err(|error| FsError::from_io(display_path, error))?;
+    let entries = fs::read_dir(source).map_err(|error| FsError::from_io(display_path, error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| FsError::from_io(display_path, error))?;
+        let source_path = entry.path();
+        let destination_path = destination.join(entry.file_name());
+        if source_path.is_dir() {
+            copy_directory(&source_path, &destination_path, display_path)?;
+        } else {
+            fs::copy(&source_path, &destination_path)
+                .map_err(|error| FsError::from_io(display_path, error))?;
+        }
+    }
+    Ok(())
 }
 
 /// A `std::fs`-backed [`Storage`] rooted at a fixed directory.
@@ -252,6 +321,21 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
             collect_files(root, &path, out);
         } else if let Ok(relative) = path.strip_prefix(root) {
             out.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+fn collect_dirs(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Ok(relative) = path.strip_prefix(root) {
+                out.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+            collect_dirs(root, &path, out);
         }
     }
 }

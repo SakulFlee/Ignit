@@ -19,16 +19,31 @@
 //!
 //! - The top bar hosts the File/Edit/Scene/View/Help menu, document tabs, the
 //!   active document's title and dirty marker, undo/redo labels, and status.
-//! - The shared outliner lists the active document's items; the shared
-//!   inspector edits the selected item's properties, repopulating rows whenever
-//!   the selection or property schema changes.
+//! - The shared outliner lists the active document's items and filters them
+//!   through the Scene window search field. UI documents edit the selected
+//!   item's properties in the docked Inspector column; scene documents use a
+//!   persistent bottom-left **Object Settings** overlay in the active viewport,
+//!   with grouped inline Position/Rotation/Scale rows and Euler XYZ rotation
+//!   degrees.
 //! - Diagnostics are shown through the shared shell.
 //! - The centre view follows the active document kind: UI documents show the
 //!   interactive UI preview canvas, while scene documents show the reusable
 //!   [`ignit_scene_editor::SceneViewport`] with orbit and free-flight cameras.
-//! - Scene-panel **Add** / **Import Model** buttons open a floating Add /
-//!   Import dialog for creating procedural shapes with editable settings or
-//!   importing glTF models, with a shared PBR material override editor.
+//! - Scene-panel **Add** and **Import Model** buttons open separate permanently
+//!   floating, non-dockable dialogs raised above other windows. **Add Shape**
+//!   creates a procedural primitive and selects it for Object Settings;
+//!   **Import Model** picks a glTF asset and edits a shared PBR material
+//!   override.
+//! - The bottom-docked **Project Explorer** browses the recursive runtime
+//!   `Assets/` catalog through a cached
+//!   [`project_explorer::ProjectAssetIndex`] backed by
+//!   [`ignit_file_manager::AssetCatalog`], with a folder tree and wrapping
+//!   asset-card grid (texture previews included), search, classification,
+//!   Refresh, and drag-and-drop of glTF models (to the viewport) and textures
+//!   (to material channels or previews). Logical paths stay separate from
+//!   storage URLs, `Browse…` buttons open the explorer as a picker while quick
+//!   dropdowns remain available, and the layout engine reserves window title
+//!   chrome globally so docked and floating panels never clip into headers.
 //! - When `manage_debug_ui` is enabled and debug panels are present, their
 //!   windows are adopted into the editor's dock and shown/hidden with it.
 //! - `EditorAppSettings::toggle_key` turns the editor into a toggleable in-game
@@ -50,5 +65,6 @@
 //! ```
 
 pub mod module;
+pub mod project_explorer;
 
 pub use module::{EditorAppModule, EditorAppSettings, EditorAppState};
