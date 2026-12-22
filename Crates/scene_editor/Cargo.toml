@@ -32,6 +32,8 @@ ignit_vertex = { path = "../vertex", version = "1.9.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.9.0" }
 
 [dev-dependencies]
+ignit_mesh = { path = "../mesh", version = "1.9.0" }
+ignit_vertex = { path = "../vertex", version = "1.9.0" }
 serde_json = "1"
 
 [lints]
