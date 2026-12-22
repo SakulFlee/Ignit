@@ -39,6 +39,14 @@ pub struct EntityDescriptor {
     pub material: String,
     /// Local transform relative to the scene origin.
     pub transform: TransformDef,
+    /// Optional sparse PBR material override applied on top of the selected
+    /// material in [`SceneBuilder::materials`].
+    ///
+    /// Stored per entity so procedural shapes can be inspected and textured in
+    /// the model preview without editing the shared material table. Omitted
+    /// when absent so existing scene documents parse and round-trip unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_override: Option<ignit_shader_pbr::PbrMaterialOverride>,
     /// Optional physics body/collider declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<ScenePhysics>,
@@ -258,6 +266,16 @@ pub struct TransformDef {
     pub scale: [f32; 3],
 }
 
+impl TransformDef {
+    /// Whether this transform is the identity (no translation, rotation, or
+    /// scaling).
+    pub fn is_identity(&self) -> bool {
+        self.position == [0.0; 3]
+            && self.rotation == [1.0, 0.0, 0.0, 0.0]
+            && self.scale == [1.0, 1.0, 1.0]
+    }
+}
+
 impl Default for TransformDef {
     fn default() -> Self {
         Self {
@@ -288,6 +306,23 @@ impl From<Transform> for TransformDef {
     }
 }
 
+/// Sparse PBR material override for one imported model part and material slot.
+///
+/// The importer creates one model descriptor per glTF primitive. `part` indexes
+/// those descriptors in import order and `slot` indexes the part's material
+/// list. Untouched channels stay inherited from the imported glTF material, so
+/// overrides are saved directly in scene documents without rewriting the source
+/// glTF file.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SceneModelMaterialOverride {
+    /// Imported part index in the glTF result.
+    pub part: u32,
+    /// Material slot inside that imported part.
+    pub slot: u32,
+    /// Sparse per-channel PBR override.
+    pub material: ignit_shader_pbr::PbrMaterialOverride,
+}
+
 /// A glTF asset imported into the scene.
 ///
 /// `path` is relative to the asset root managed by the file manager, so a
@@ -306,18 +341,50 @@ pub struct SceneModel {
     pub path: String,
     /// Scene-space placement composed under the glTF file's node transforms.
     pub transform: TransformDef,
+    /// Non-destructive corrections applied to the imported glTF asset before
+    /// the scene placement transform. The effective model placement is
+    /// `transform * import_adjustments`.
+    #[serde(default, skip_serializing_if = "TransformDef::is_identity")]
+    pub import_adjustments: TransformDef,
+    /// Per-part material replacements authored in the model preview.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_overrides: Vec<SceneModelMaterialOverride>,
+}
+
+impl SceneModel {
+    /// Returns the effective placement transform after composing the scene
+    /// placement with the import adjustments.
+    ///
+    /// Returns the stored transforms directly when either side is the
+    /// identity so existing scenes keep exact negative scales and avoid matrix
+    /// decomposition noise.
+    pub fn effective_transform(&self) -> TransformDef {
+        if self.import_adjustments.is_identity() {
+            return self.transform.clone();
+        }
+        if self.transform.is_identity() {
+            return self.import_adjustments.clone();
+        }
+        let scene: Transform = self.transform.clone().into();
+        let adjustments: Transform = self.import_adjustments.clone().into();
+        Transform::from_matrix(scene.to_matrix() * adjustments.to_matrix()).into()
+    }
 }
 
 /// One glTF file and the placements it should be instanced at.
 ///
 /// Produced by [`SceneBuilder::model_imports`] so references to the same asset
-/// are decoded once and then instanced at each placement.
+/// are decoded once and then instanced at each placement. Models with
+/// different material overrides use separate imports so each placement keeps
+/// its authored material edits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneModelImport {
     /// Asset path shared by all placements.
     pub path: String,
     /// Scene-space transforms for every referenced instance of the asset.
     pub placements: Vec<Transform>,
+    /// Sparse material overrides applied after import.
+    pub material_overrides: Vec<SceneModelMaterialOverride>,
 }
 
 /// Procedural mesh shape stored on a scene entity.
@@ -573,13 +640,16 @@ impl SceneBuilder {
         let mut imports: Vec<SceneModelImport> = Vec::new();
 
         for model in &self.models {
-            let placement = Transform::from(model.transform.clone());
-            if let Some(existing) = imports.iter_mut().find(|entry| entry.path == model.path) {
+            let placement = Transform::from(model.effective_transform());
+            if let Some(existing) = imports.iter_mut().find(|entry| {
+                entry.path == model.path && entry.material_overrides == model.material_overrides
+            }) {
                 existing.placements.push(placement);
             } else {
                 imports.push(SceneModelImport {
                     path: model.path.clone(),
                     placements: vec![placement],
+                    material_overrides: model.material_overrides.clone(),
                 });
             }
         }
@@ -591,6 +661,33 @@ impl SceneBuilder {
     pub fn add_material(&mut self, name: &str, material: SceneMaterial) -> &mut Self {
         self.materials.insert(name.to_string(), material);
         self
+    }
+
+    /// Resolves one entity's material into a GPU shader descriptor.
+    ///
+    /// The scene material table provides the baseline material (falling back
+    /// to neutral grey for missing names), then the entity's sparse
+    /// `material_override` patches individual PBR channels.
+    pub fn entity_material_shader(
+        &self,
+        entity: &EntityDescriptor,
+    ) -> Arc<MaterialShaderDescriptor> {
+        let material =
+            self.materials
+                .get(&entity.material)
+                .cloned()
+                .unwrap_or(SceneMaterial::Color {
+                    albedo: [0.5, 0.5, 0.5, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.5,
+                });
+        let base = material.into_material_shader();
+        match &entity.material_override {
+            Some(override_) if !override_.is_empty() => Arc::new(
+                ignit_shader_pbr::apply_pbr_material_override(base.as_ref(), override_),
+            ),
+            _ => base,
+        }
     }
 
     /// Generates meshes and material descriptors for every procedural entity.
@@ -605,18 +702,7 @@ impl SceneBuilder {
 
         for entity in &self.entities {
             let mesh = entity.shape.generate();
-
-            let material =
-                self.materials
-                    .get(&entity.material)
-                    .cloned()
-                    .unwrap_or(SceneMaterial::Color {
-                        albedo: [0.5, 0.5, 0.5, 1.0],
-                        metallic: 0.0,
-                        roughness: 0.5,
-                    });
-
-            let mat_desc = material.into_material_shader();
+            let mat_desc = self.entity_material_shader(entity);
             let transform = Transform::from(entity.transform.clone());
 
             result.push((mesh, mat_desc, transform));
@@ -778,6 +864,107 @@ SceneBuilder(
     }
 
     #[test]
+    fn entity_material_override_patches_scene_material() {
+        let mut scene = SceneBuilder::new();
+        scene.add_material(
+            "red",
+            SceneMaterial::Color {
+                albedo: [1.0, 0.0, 0.0, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        scene.add_entity(EntityDescriptor {
+            physics: None,
+            id: Some("cube".into()),
+            label: Some("Cube".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "red".into(),
+            transform: TransformDef::default(),
+            material_override: None,
+        });
+        let base = ignit_shader_pbr::inspect_pbr_material(
+            scene.entity_material_shader(&scene.entities[0]).as_ref(),
+        )
+        .expect("base PBR material");
+        assert!(base.base_color[0] > 0.9 && base.base_color[2] < 0.01);
+
+        scene.entities[0].material_override = Some(ignit_shader_pbr::PbrMaterialOverride {
+            base_color: Some(ignit_shader_pbr::PbrColorChannelOverride {
+                mode: ignit_shader_pbr::PbrChannelMode::Value,
+                value: [0.0, 0.0, 1.0, 1.0],
+                texture: None,
+            }),
+            ..Default::default()
+        });
+        let patched = ignit_shader_pbr::inspect_pbr_material(
+            scene.entity_material_shader(&scene.entities[0]).as_ref(),
+        )
+        .expect("patched PBR material");
+        assert!(patched.base_color[2] > 0.9 && patched.base_color[0] < 0.01);
+
+        let built = scene.build();
+        let built_snapshot =
+            ignit_shader_pbr::inspect_pbr_material(&built[0].1).expect("built PBR material");
+        assert!(built_snapshot.base_color[2] > 0.9);
+
+        let source = scene.to_ron().unwrap();
+        assert!(source.contains("material_override"));
+        let mut parsed = SceneBuilder::from_ron(&source).unwrap();
+        assert!(parsed.entities[0].material_override.is_some());
+
+        parsed.entities[0].material_override = None;
+        assert!(!parsed.to_ron().unwrap().contains("material_override"));
+    }
+
+    #[test]
+    fn model_import_adjustments_compose_with_scene_placement() {
+        let input = r#"
+SceneBuilder(
+    entities: [],
+    materials: {},
+    models: [
+        Model(
+            label: Some("Adjusted"),
+            path: "Models/Adjusted.glb",
+            transform: Transform(position: (10.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (2.0, 2.0, 2.0)),
+            import_adjustments: Transform(position: (1.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (0.5, 0.5, 0.5)),
+        ),
+    ],
+)
+"#;
+        let scene = SceneBuilder::from_ron(input).expect("adjusted model scene must parse");
+        let effective = scene.models[0].effective_transform();
+        assert!((effective.position[0] - 12.0).abs() < 1.0e-5);
+        assert!((effective.scale[0] - 1.0).abs() < 1.0e-5);
+        let imports = scene.model_imports();
+        assert_eq!(imports.len(), 1);
+        assert!((imports[0].placements[0].position.x - 12.0).abs() < 1.0e-5);
+        assert!((imports[0].placements[0].scale.x - 1.0).abs() < 1.0e-5);
+
+        let source = scene.to_ron().unwrap();
+        assert!(source.contains("import_adjustments"));
+        let round_trip = SceneBuilder::from_ron(&source).unwrap();
+        assert_eq!(
+            round_trip.models[0].import_adjustments.position,
+            [1.0, 0.0, 0.0]
+        );
+
+        let legacy = SceneBuilder::from_ron(
+            r#"SceneBuilder(entities: [], materials: {}, models: [Model(label: None, path: "Models/Legacy.glb", transform: Transform(position: (1.0, 2.0, 3.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, -1.0, 1.0)))])"#,
+        )
+        .expect("legacy model scene must parse");
+        assert!(legacy.models[0].import_adjustments.is_identity());
+        assert!(!legacy.to_ron().unwrap().contains("import_adjustments"));
+        assert_eq!(
+            legacy.models[0].effective_transform().scale,
+            [1.0, -1.0, 1.0]
+        );
+    }
+
+    #[test]
     fn scenes_without_models_still_parse() {
         let scene = SceneBuilder::from_ron(r#"SceneBuilder(entities: [], materials: {})"#)
             .expect("model-free scene must parse");
@@ -872,6 +1059,7 @@ SceneBuilder(
             },
             material: "grid".into(),
             transform: TransformDef::default(),
+            material_override: None,
             physics: Some(ScenePhysics {
                 motion: SceneMotion::Dynamic,
                 collider: SceneCollider::Cuboid {

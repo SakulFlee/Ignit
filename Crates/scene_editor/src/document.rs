@@ -169,6 +169,210 @@ impl SceneEditorDocument {
         self.selection.primary() == Some("__scene_environment") && self.scene.environment.is_some()
     }
 
+    /// The selected glTF model entry, if a model is selected.
+    pub fn selected_model_entry(&self) -> Option<&ignit_procgeo::scene::SceneModel> {
+        let index = self.selected_model()?;
+        self.scene.models.get(index)
+    }
+
+    /// The selected procedural entity, if an entity is selected.
+    pub fn selected_entity_entry(&self) -> Option<&EntityDescriptor> {
+        let index = self.selected_entity()?;
+        self.scene.entities.get(index)
+    }
+
+    /// Replaces or clears the selected procedural entity's sparse PBR
+    /// material override as one edit.
+    ///
+    /// An empty override is stored as `None` so untouched entities keep their
+    /// compact serialized form.
+    pub fn set_selected_entity_material_override(
+        &mut self,
+        material: Option<ignit_shader_pbr::PbrMaterialOverride>,
+    ) -> Result<(), String> {
+        let Some(index) = self.selected_entity() else {
+            return Err("no scene entity selected".to_string());
+        };
+        self.scene.entities[index].material_override =
+            material.filter(|material| !material.is_empty());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
+    /// Replaces or clears the material override for one imported model part.
+    pub fn set_selected_model_material_override(
+        &mut self,
+        part: u32,
+        slot: u32,
+        material: Option<ignit_shader_pbr::PbrMaterialOverride>,
+    ) -> Result<(), String> {
+        let Some(index) = self.selected_model() else {
+            return Err("no model selected".to_string());
+        };
+        let model = &mut self.scene.models[index];
+        let position = model
+            .material_overrides
+            .iter()
+            .position(|entry| entry.part == part && entry.slot == slot);
+        match (position, material) {
+            (Some(position), Some(material)) => {
+                model.material_overrides[position].material = material;
+            }
+            (Some(position), None) => {
+                model.material_overrides.remove(position);
+            }
+            (None, Some(material)) => {
+                model
+                    .material_overrides
+                    .push(ignit_procgeo::scene::SceneModelMaterialOverride {
+                        part,
+                        slot,
+                        material,
+                    });
+            }
+            (None, None) => return Ok(()),
+        }
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
+    /// Replaces the selected model's placement transform as one edit.
+    pub fn set_selected_model_transform(&mut self, transform: TransformDef) -> Result<(), String> {
+        let Some(index) = self.selected_model() else {
+            return Err("no model selected".to_string());
+        };
+        self.scene.models[index].transform = transform;
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
+    /// Replaces the selected model's non-destructive import adjustments as one
+    /// edit, leaving its scene placement transform untouched.
+    pub fn set_selected_model_import_adjustments(
+        &mut self,
+        adjustments: TransformDef,
+    ) -> Result<(), String> {
+        let Some(index) = self.selected_model() else {
+            return Err("no model selected".to_string());
+        };
+        self.scene.models[index].import_adjustments = adjustments;
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
+    /// Adds a validated glTF placement with explicit scene placement and
+    /// import adjustments.
+    pub fn add_model_imported(
+        &mut self,
+        path: &str,
+        transform: TransformDef,
+        import_adjustments: TransformDef,
+    ) -> Result<String, String> {
+        let id = self.add_model_placement(path, transform)?;
+        if let Some(index) = self.selected_model() {
+            self.scene.models[index].import_adjustments = import_adjustments;
+            self.touch();
+        }
+        Ok(id)
+    }
+
+    /// Adds a glTF model placement with an explicit placement transform and
+    /// selects it.
+    ///
+    /// Returns the new model's generated ID. Callers normally validate the
+    /// asset with [`crate::preview::inspect_model`] first and report import
+    /// errors before mutating the document.
+    pub fn add_model_placement(
+        &mut self,
+        path: &str,
+        transform: TransformDef,
+    ) -> Result<String, String> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("model path cannot be empty".to_string());
+        }
+        let id = self.unique_id("model");
+        let label = Path::new(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or("Model")
+            .to_string();
+        self.scene.models.push(ignit_procgeo::scene::SceneModel {
+            id: Some(id.clone()),
+            label: Some(label),
+            path: path.to_string(),
+            transform,
+            import_adjustments: TransformDef::default(),
+            material_overrides: Vec::new(),
+        });
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(id)
+    }
+
+    /// Adds a glTF model placement by asset path using the identity transform
+    /// and selects it.
+    pub fn add_model_from_path(&mut self, path: &str) -> Result<String, String> {
+        self.add_model_placement(path, TransformDef::default())
+    }
+
+    /// Adds a procedural shape entity with its own new scene material entry.
+    ///
+    /// The material is inserted under a unique name so shared scene materials
+    /// are never mutated by the add/import dialog. `material_override` stores
+    /// any edited PBR channel values on the entity, and the new entity is
+    /// selected for immediate editing.
+    pub fn add_procedural_entity(
+        &mut self,
+        label: impl Into<String>,
+        shape: SceneShape,
+        material: SceneMaterial,
+        material_override: Option<ignit_shader_pbr::PbrMaterialOverride>,
+        transform: TransformDef,
+    ) -> String {
+        let id = self.unique_id("shape");
+        let label = label.into();
+        let label = if label.trim().is_empty() {
+            "Shape".to_string()
+        } else {
+            label
+        };
+        let material_name = self.unique_material_name("material");
+        self.scene.materials.insert(material_name.clone(), material);
+        self.scene.entities.push(EntityDescriptor {
+            physics: None,
+            id: Some(id.clone()),
+            label: Some(label),
+            shape,
+            material: material_name,
+            transform,
+            material_override: material_override.filter(|override_| !override_.is_empty()),
+        });
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        id
+    }
+
+    fn unique_material_name(&self, base: &str) -> String {
+        if !self.scene.materials.contains_key(base) {
+            return base.to_string();
+        }
+        for index in 2.. {
+            let candidate = format!("{base}_{index}");
+            if !self.scene.materials.contains_key(&candidate) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
     /// The entity descriptor at `index`, if it exists.
     pub fn entity(&self, index: usize) -> Option<&EntityDescriptor> {
         self.scene.entities.get(index)
@@ -491,6 +695,7 @@ impl EditorDocument for SceneEditorDocument {
                     },
                     material,
                     transform: TransformDef::default(),
+                    material_override: None,
                 });
                 self.selection = Selection::single(id);
             }
@@ -611,14 +816,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in [
-            ("x", t.rotation[1]),
-            ("y", t.rotation[2]),
-            ("z", t.rotation[3]),
-            ("w", t.rotation[0]),
-        ] {
+        for (axis, value) in ["x", "y", "z"]
+            .iter()
+            .zip(quaternion_to_euler_degrees(t.rotation))
+        {
             out.push(number(
-                format!("scene.rotation.{axis}"),
+                format!("scene.rotation_euler.{axis}"),
                 format!("R{axis}"),
                 "Transform",
                 value as f64,
@@ -646,17 +849,23 @@ impl SceneEditorDocument {
                 PropertyValue::Color(*albedo),
                 PropertyKind::Color,
             ));
-            out.push(number(
+            out.push(bounded_number(
                 "scene.material.metallic",
                 "Metallic",
                 "Material",
                 *metallic as f64,
+                0.0,
+                1.0,
+                0.05,
             ));
-            out.push(number(
+            out.push(bounded_number(
                 "scene.material.roughness",
                 "Roughness",
                 "Material",
                 *roughness as f64,
+                0.0,
+                1.0,
+                0.05,
             ));
         }
     }
@@ -690,9 +899,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in ["x", "y", "z", "w"].iter().zip(t.rotation) {
+        for (axis, value) in ["x", "y", "z"]
+            .iter()
+            .zip(quaternion_to_euler_degrees(t.rotation))
+        {
             out.push(number(
-                format!("scene.rotation.{axis}"),
+                format!("scene.rotation_euler.{axis}"),
                 format!("R{axis}"),
                 "Transform",
                 value as f64,
@@ -796,14 +1008,12 @@ impl SceneEditorDocument {
                 value as f64,
             ));
         }
-        for (axis, value) in [
-            ("x", camera.rotation[1]),
-            ("y", camera.rotation[2]),
-            ("z", camera.rotation[3]),
-            ("w", camera.rotation[0]),
-        ] {
+        for (axis, value) in ["x", "y", "z"]
+            .iter()
+            .zip(quaternion_to_euler_degrees(camera.rotation))
+        {
             out.push(number(
-                format!("scene.camera.rotation.{axis}"),
+                format!("scene.camera.rotation_euler.{axis}"),
                 format!("R{axis}"),
                 "Transform",
                 value as f64,
@@ -915,6 +1125,14 @@ impl SceneEditorDocument {
             )?;
             return Ok(true);
         }
+        if id.starts_with("scene.rotation_euler.") {
+            set_euler_axis(
+                &mut self.scene.entities[index].transform.rotation,
+                id.strip_prefix("scene.rotation_euler.").unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
         if id.starts_with("scene.rotation.") {
             set_axis4(
                 &mut self.scene.entities[index].transform.rotation,
@@ -946,10 +1164,11 @@ impl SceneEditorDocument {
                     *albedo = value.color().ok_or("expected a colour")?;
                 }
                 "scene.material.metallic" => {
-                    *metallic = value.number().ok_or("expected a number")? as f32;
+                    *metallic = (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
                 }
                 "scene.material.roughness" => {
-                    *roughness = value.number().ok_or("expected a number")? as f32;
+                    *roughness =
+                        (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
                 }
                 _ => return Ok(false),
             }
@@ -993,6 +1212,14 @@ impl SceneEditorDocument {
             set_axis3(
                 &mut self.scene.models[index].transform.position,
                 id.strip_prefix("scene.position.").unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
+        if id.starts_with("scene.rotation_euler.") {
+            set_euler_axis(
+                &mut self.scene.models[index].transform.rotation,
+                id.strip_prefix("scene.rotation_euler.").unwrap_or_default(),
                 value,
             )?;
             return Ok(true);
@@ -1113,6 +1340,15 @@ impl SceneEditorDocument {
             )?;
             return Ok(true);
         }
+        if id.starts_with("scene.camera.rotation_euler.") {
+            set_euler_axis(
+                &mut camera.rotation,
+                id.strip_prefix("scene.camera.rotation_euler.")
+                    .unwrap_or_default(),
+                value,
+            )?;
+            return Ok(true);
+        }
         if id.starts_with("scene.camera.rotation.") {
             set_axis4(
                 &mut camera.rotation,
@@ -1195,6 +1431,25 @@ fn number(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn bounded_number(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    group: impl Into<String>,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+) -> PropertyDescriptor {
+    PropertyDescriptor::new(
+        id,
+        label,
+        group,
+        PropertyValue::Number(value),
+        PropertyKind::bounded_number(min, max, step),
+    )
+}
+
 fn set_axis4(target: &mut [f32; 4], axis: &str, value: &PropertyValue) -> Result<(), String> {
     let number = value.number().ok_or("expected a number")? as f32;
     let index = match axis {
@@ -1205,6 +1460,53 @@ fn set_axis4(target: &mut [f32; 4], axis: &str, value: &PropertyValue) -> Result
         _ => return Err(format!("unknown axis '{axis}'")),
     };
     target[index] = number;
+    Ok(())
+}
+
+fn quaternion_to_euler_degrees(rotation: [f32; 4]) -> [f32; 3] {
+    let [w, x, y, z] = rotation;
+    let sinr_cosp = 2.0 * (w * x + y * z);
+    let cosr_cosp = 1.0 - 2.0 * (x * x + y * y);
+    let roll = sinr_cosp.atan2(cosr_cosp);
+    let sinp = 2.0 * (w * y - z * x);
+    let pitch = if sinp.abs() >= 1.0 {
+        sinp.signum() * std::f32::consts::FRAC_PI_2
+    } else {
+        sinp.asin()
+    };
+    let siny_cosp = 2.0 * (w * z + x * y);
+    let cosy_cosp = 1.0 - 2.0 * (y * y + z * z);
+    let yaw = siny_cosp.atan2(cosy_cosp);
+    [roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees()]
+}
+
+fn euler_degrees_to_quaternion(euler: [f32; 3]) -> [f32; 4] {
+    let [x, y, z] = euler.map(f32::to_radians);
+    let (sx, cx) = (x * 0.5).sin_cos();
+    let (sy, cy) = (y * 0.5).sin_cos();
+    let (sz, cz) = (z * 0.5).sin_cos();
+    [
+        cx * cy * cz + sx * sy * sz,
+        sx * cy * cz - cx * sy * sz,
+        cx * sy * cz + sx * cy * sz,
+        cx * cy * sz - sx * sy * cz,
+    ]
+}
+
+fn set_euler_axis(
+    rotation: &mut [f32; 4],
+    axis: &str,
+    value: &PropertyValue,
+) -> Result<(), String> {
+    let number = value.number().ok_or("expected a number")? as f32;
+    let mut euler = quaternion_to_euler_degrees(*rotation);
+    match axis {
+        "x" => euler[0] = number,
+        "y" => euler[1] = number,
+        "z" => euler[2] = number,
+        _ => return Err(format!("unknown euler axis '{axis}'")),
+    }
+    *rotation = euler_degrees_to_quaternion(euler);
     Ok(())
 }
 
@@ -1673,6 +1975,7 @@ mod tests {
             },
             material: "red".into(),
             transform: TransformDef::default(),
+            material_override: None,
         });
         scene.lights.push(SceneLight {
             id: Some("key".into()),
@@ -1736,6 +2039,93 @@ mod tests {
     }
 
     #[test]
+    fn procedural_entity_material_overrides_are_editable_and_saved() {
+        let mut document = scene();
+        document.set_selection(Selection::single("cube"));
+        let override_ = ignit_shader_pbr::PbrMaterialOverride {
+            metallic: Some(ignit_shader_pbr::PbrScalarChannelOverride {
+                mode: ignit_shader_pbr::PbrChannelMode::Value,
+                value: 0.75,
+                texture: None,
+            }),
+            ..Default::default()
+        };
+        document
+            .set_selected_entity_material_override(Some(override_.clone()))
+            .unwrap();
+        assert_eq!(
+            document.selected_entity_entry().unwrap().material_override,
+            Some(override_.clone())
+        );
+        let source = document.to_ron().unwrap();
+        let parsed = SceneEditorDocument::from_ron(&source).unwrap();
+        assert_eq!(
+            parsed.scene().entities[0].material_override,
+            Some(override_)
+        );
+        document
+            .set_selected_entity_material_override(None)
+            .unwrap();
+        assert!(
+            document
+                .selected_entity_entry()
+                .unwrap()
+                .material_override
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn import_adjustments_are_edited_and_saved_separately_from_placement() {
+        let mut document = scene();
+        let placement = TransformDef {
+            position: [5.0, 0.0, 0.0],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let adjustments = TransformDef {
+            position: [1.0, 2.0, 3.0],
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            scale: [2.0, 2.0, 2.0],
+        };
+        let id = document
+            .add_model_imported("Models/Test.glb", placement.clone(), adjustments.clone())
+            .unwrap();
+        assert_eq!(document.selection().primary(), Some(id.as_str()));
+        let model = document.selected_model_entry().unwrap();
+        assert_eq!(model.transform, placement);
+        assert_eq!(model.import_adjustments, adjustments);
+        let effective = model.effective_transform();
+        assert!((effective.position[0] - 6.0).abs() < 1.0e-5);
+        assert!((effective.position[1] - 2.0).abs() < 1.0e-5);
+        assert!((effective.position[2] - 3.0).abs() < 1.0e-5);
+        assert!((effective.scale[0] - 2.0).abs() < 1.0e-5);
+
+        document
+            .set_selected_model_import_adjustments(TransformDef::default())
+            .unwrap();
+        assert_eq!(
+            document.selected_model_entry().unwrap().transform,
+            placement
+        );
+        assert!(
+            document
+                .selected_model_entry()
+                .unwrap()
+                .import_adjustments
+                .is_identity()
+        );
+
+        document
+            .set_selected_model_import_adjustments(adjustments.clone())
+            .unwrap();
+        let source = document.to_ron().unwrap();
+        let parsed = SceneEditorDocument::from_ron(&source).unwrap();
+        assert_eq!(parsed.scene().models[0].transform, placement);
+        assert_eq!(parsed.scene().models[0].import_adjustments, adjustments);
+    }
+
+    #[test]
     fn models_appear_in_the_outliner_and_edit_like_scene_nodes() {
         let mut scene = scene().scene().clone();
         scene.models.push(ignit_procgeo::scene::SceneModel {
@@ -1743,6 +2133,8 @@ mod tests {
             label: Some("Fox".into()),
             path: "Models/Fox.glb".into(),
             transform: TransformDef::default(),
+            import_adjustments: TransformDef::default(),
+            material_overrides: Vec::new(),
         });
         let mut document = SceneEditorDocument::new(scene);
         assert!(document.outliner().iter().any(|item| item.id == "fox"));
@@ -1763,6 +2155,138 @@ mod tests {
         assert_eq!(document.scene().models.len(), 2);
         document.command(EditorCommand::RemoveSelection).unwrap();
         assert_eq!(document.scene().models.len(), 1);
+    }
+
+    #[test]
+    fn model_import_fit_and_material_overrides_round_trip() {
+        let mut document = scene();
+        let id = document.add_model_from_path("Models/Helmet.glb").unwrap();
+        assert_eq!(document.selection().primary(), Some(id.as_str()));
+        document
+            .set_selected_model_transform(TransformDef {
+                position: [1.0, 2.0, 3.0],
+                rotation: [1.0, 0.0, 0.0, 0.0],
+                scale: [0.5, 0.5, 0.5],
+            })
+            .unwrap();
+        document
+            .set_selected_model_material_override(
+                0,
+                0,
+                Some(ignit_shader_pbr::PbrMaterialOverride {
+                    base_color: Some(ignit_shader_pbr::PbrColorChannelOverride {
+                        mode: ignit_shader_pbr::PbrChannelMode::Value,
+                        value: [0.2, 0.4, 0.6, 1.0],
+                        texture: None,
+                    }),
+                    metallic: Some(ignit_shader_pbr::PbrScalarChannelOverride {
+                        mode: ignit_shader_pbr::PbrChannelMode::Value,
+                        value: 0.5,
+                        texture: None,
+                    }),
+                    roughness: Some(ignit_shader_pbr::PbrScalarChannelOverride {
+                        mode: ignit_shader_pbr::PbrChannelMode::Value,
+                        value: 0.25,
+                        texture: None,
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            document
+                .selected_model_entry()
+                .unwrap()
+                .material_overrides
+                .iter()
+                .any(|entry| entry.part == 0 && entry.slot == 0)
+        );
+
+        let source = document.to_ron().unwrap();
+        let mut loaded = SceneEditorDocument::from_ron(&source).unwrap();
+        loaded.set_selection(Selection::single(id.clone()));
+        let model = loaded.selected_model_entry().unwrap();
+        assert_eq!(model.path, "Models/Helmet.glb");
+        assert_eq!(model.transform.position, [1.0, 2.0, 3.0]);
+        assert_eq!(model.material_overrides.len(), 1);
+
+        loaded
+            .set_selected_model_material_override(0, 0, None)
+            .unwrap();
+        assert!(
+            loaded
+                .selected_model_entry()
+                .unwrap()
+                .material_overrides
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn material_scalar_properties_are_bounded_to_unit_range() {
+        let mut document = scene();
+        document.set_selection(Selection::single("cube"));
+        let properties = document.properties();
+        for id in ["scene.material.metallic", "scene.material.roughness"] {
+            let property = properties
+                .iter()
+                .find(|property| property.id == id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(matches!(
+                property.kind,
+                PropertyKind::Number {
+                    min: Some(min),
+                    max: Some(max),
+                    ..
+                } if (min - 0.0).abs() < 1.0e-6 && (max - 1.0).abs() < 1.0e-6
+            ));
+        }
+        document
+            .set_property("scene.material.metallic", PropertyValue::Number(4.0))
+            .unwrap();
+        document
+            .set_property("scene.material.roughness", PropertyValue::Number(-2.0))
+            .unwrap();
+        let SceneMaterial::Color {
+            metallic,
+            roughness,
+            ..
+        } = document.scene().materials.get("red").unwrap()
+        else {
+            panic!("expected colour material");
+        };
+        assert!((*metallic - 1.0).abs() < 1.0e-6);
+        assert!((*roughness - 0.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn euler_rotation_properties_convert_to_quaternion() {
+        let mut document = scene();
+        document.set_selection(Selection::single("cube"));
+        let properties = document.properties();
+        assert!(
+            properties
+                .iter()
+                .any(|property| property.id == "scene.rotation_euler.y"),
+            "Euler rotation property is exposed"
+        );
+        assert!(
+            !properties
+                .iter()
+                .any(|property| property.id == "scene.rotation.x"),
+            "raw quaternion component rows are hidden"
+        );
+        document
+            .set_property("scene.rotation_euler.y", PropertyValue::Number(90.0))
+            .unwrap();
+        let rotation = document.scene.entities[0].transform.rotation;
+        assert!((rotation[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+        assert!((rotation[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+        let euler = quaternion_to_euler_degrees(rotation);
+        assert!(
+            euler[1].abs() > 89.9 && euler[1].abs() < 90.1,
+            "Y rotation round-trips as 90 degrees, got {euler:?}"
+        );
     }
 
     #[test]

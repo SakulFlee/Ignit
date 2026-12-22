@@ -14,7 +14,7 @@ use crate::draw::{UiDrawCommand, UiDrawList};
 use crate::events::UiEvent;
 use crate::focus::{self, UiFocusState};
 use crate::forest::UiForest;
-use crate::geometry::UiRect;
+use crate::geometry::{UiPoint, UiRect};
 use crate::id::UiId;
 use crate::input::UiInputState;
 use crate::layout::{UiDimension, UiLayout, UiPosition};
@@ -38,6 +38,8 @@ const FLOATING_WINDOW_RESIZE_EDGE: f32 = 6.0;
 /// Size of the square resize zone at each floating-window corner, in logical
 /// pixels.
 const FLOATING_WINDOW_RESIZE_CORNER: f32 = 14.0;
+/// Horizontal pointer travel in logical pixels for one numeric drag step.
+const NUMERIC_DRAG_PIXELS_PER_STEP: f32 = 24.0;
 
 /// One edge or corner of a floating window that can be dragged to resize it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +191,19 @@ pub enum UiWidgetSpec {
         /// Rejects characters that cannot appear in a number.
         #[serde(default)]
         numeric: bool,
+        /// Optional wheel/drag step; enables Blender-style numeric field drag
+        /// and mouse-wheel stepping.
+        #[serde(default)]
+        drag_step: Option<f32>,
+        /// Optional inclusive lower bound for wheel/drag changes.
+        #[serde(default)]
+        drag_min: Option<f32>,
+        /// Optional inclusive upper bound for wheel/drag changes.
+        #[serde(default)]
+        drag_max: Option<f32>,
+        /// Round wheel/drag changes to integer values.
+        #[serde(default)]
+        drag_integer: bool,
     },
     /// Determinate progress bar.
     ProgressBar {
@@ -238,6 +253,10 @@ pub enum UiWidgetSpec {
         content: Option<UiId>,
     },
     /// Draggable floating window with a title bar and resize handles.
+    ///
+    /// The layout engine reserves the title-bar height above normal-flow
+    /// content unless the window is in a docked tab group (`UiDockTabbed`),
+    /// where the dock tab strip already owns that space.
     FloatingWindow {
         /// Window title.
         title: String,
@@ -316,6 +335,8 @@ pub struct UiWidget {
     pub hovered_option: Option<usize>,
     /// Whether a text selection drag is in progress.
     pub text_drag: bool,
+    /// Whether a numeric field drag has passed its click threshold.
+    pub numeric_drag_moved: bool,
     /// Whether a floating-window resize drag is in progress.
     pub resizing: bool,
     /// Edge or corner currently being dragged, when [`Self::resizing`].
@@ -365,6 +386,7 @@ impl UiWidget {
             goal_x: None,
             hovered_option: None,
             text_drag: false,
+            numeric_drag_moved: false,
             resizing: false,
             resize_handle: None,
             resize_start: None,
@@ -376,6 +398,18 @@ impl UiWidget {
             dropdown_up: false,
             dropdown_visible: 0,
         }
+    }
+}
+
+fn format_numeric_text(value: f32) -> String {
+    if (value - value.round()).abs() < 1.0e-4 {
+        format!("{value:.0}")
+    } else {
+        let formatted = format!("{value:.3}");
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
     }
 }
 
@@ -416,6 +450,9 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
         else {
             continue;
         };
+        let dropdown_extras = world
+            .get_component_store::<UiDropdownExtras>()
+            .and_then(|store| store.get_component(entity.index).cloned());
         let id = world
             .get_component_store::<crate::node::UiNode>()
             .and_then(|store| {
@@ -459,6 +496,92 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
                 if input.primary_released {
                     widget.dragging = false;
+                }
+            }
+            UiWidgetSpec::TextBox {
+                value,
+                numeric: true,
+                drag_step: Some(step),
+                drag_min,
+                drag_max,
+                drag_integer,
+                ..
+            } if ((input.primary_pressed || input.wheel != UiPoint::ZERO)
+                && pointer_target == Some(entity))
+                || widget.dragging =>
+            {
+                let step = (*step).abs().max(1.0e-6);
+                let clamp = |value: f32| {
+                    let mut value = value;
+                    if let Some(minimum) = *drag_min {
+                        value = value.max(minimum);
+                    }
+                    if let Some(maximum) = *drag_max {
+                        value = value.min(maximum);
+                    }
+                    value
+                };
+                let mut changed_value: Option<String> = None;
+                if input.wheel != UiPoint::ZERO
+                    && !widget.dragging
+                    && let Ok(current) = value.trim().parse::<f32>()
+                {
+                    let direction = if input.wheel.y > 0.0 { -1.0 } else { 1.0 };
+                    let multiplier = if input.modifiers.shift { 4.0 } else { 1.0 };
+                    let next = if *drag_integer {
+                        clamp((current + direction * step * multiplier).round())
+                    } else {
+                        clamp(current + direction * step * 0.25 * multiplier)
+                    };
+                    let formatted = format_numeric_text(next);
+                    if formatted != *value {
+                        *value = formatted.clone();
+                        changed_value = Some(formatted);
+                    }
+                }
+                if input.primary_pressed && pointer_target == Some(entity) {
+                    let current = value.trim().parse::<f32>().unwrap_or(0.0);
+                    widget.dragging = true;
+                    widget.drag_start = Some((input.pointer.x, input.pointer.y));
+                    widget.drag_base = (current, 0.0);
+                    widget.numeric_drag_moved = false;
+                    widget.text_drag = false;
+                }
+                if widget.dragging
+                    && (input.primary_down || input.primary_released)
+                    && let Some((start_x, _)) = widget.drag_start
+                {
+                    let dx = input.pointer.x - start_x;
+                    if dx.abs() > 3.0 {
+                        widget.numeric_drag_moved = true;
+                    }
+                    if widget.numeric_drag_moved {
+                        let multiplier = if input.modifiers.shift { 4.0 } else { 1.0 };
+                        let delta = dx / NUMERIC_DRAG_PIXELS_PER_STEP * step * multiplier;
+                        let next = if *drag_integer {
+                            clamp((widget.drag_base.0 + delta).round())
+                        } else {
+                            clamp(widget.drag_base.0 + delta)
+                        };
+                        let formatted = format_numeric_text(next);
+                        if formatted != *value {
+                            *value = formatted.clone();
+                            changed_value = Some(formatted);
+                        }
+                    }
+                }
+                if input.primary_released && widget.dragging {
+                    widget.dragging = false;
+                    widget.drag_start = None;
+                    widget.numeric_drag_moved = false;
+                }
+                if let Some(formatted) = changed_value {
+                    text_changes.push((entity, formatted.clone()));
+                    event = Some(UiEvent::ValueChanged {
+                        entity,
+                        id: id.clone(),
+                        value: formatted,
+                    });
                 }
             }
             UiWidgetSpec::TextBox {
@@ -891,7 +1014,17 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 }
             }
             UiWidgetSpec::Dropdown { options, open, .. } => {
-                if *open && input.primary_pressed && !rect.rect.contains(input.pointer) {
+                let popup_width = dropdown_extras.as_ref().map_or(rect.rect.width, |extras| {
+                    extras.popup_width(rect.rect.width)
+                });
+                let pointer_inside = input.pointer.x >= rect.rect.x
+                    && input.pointer.x <= rect.rect.x + popup_width
+                    && input.pointer.y >= rect.rect.y
+                    && input.pointer.y <= rect.rect.y + rect.rect.height;
+                if *open
+                    && input.primary_pressed
+                    && (pointer_target != Some(entity) || !pointer_inside)
+                {
                     *open = false;
                     let header = widget.dropdown_header.max(20.0);
                     set_dropdown_layout(world, entity, header, 0, false);
@@ -910,7 +1043,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 } else {
                     None
                 };
-                if *open && input.wheel.y != 0.0 && rect.rect.contains(input.pointer) {
+                if *open && input.wheel.y != 0.0 && pointer_inside {
                     let direction = if input.wheel.y > 0.0 { 1 } else { -1 };
                     let max = options.len().saturating_sub(widget.dropdown_visible);
                     let next = (widget.dropdown_scroll as isize + direction).clamp(0, max as isize)
@@ -1111,6 +1244,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 goal_x: widget.goal_x,
                 hovered_option: widget.hovered_option,
                 text_drag: widget.text_drag,
+                numeric_drag_moved: widget.numeric_drag_moved,
                 resizing: widget.resizing,
                 resize_handle: widget.resize_handle,
                 resize_start: widget.resize_start,
@@ -1197,7 +1331,38 @@ fn set_entity_visible(world: &mut World, entity: Entity, visible: bool) {
 }
 
 /// Row height of one option in an open dropdown.
-const DROPDOWN_OPTION_HEIGHT: f32 = 24.0;
+const DROPDOWN_OPTION_HEIGHT: f32 = 32.0;
+/// Edge length of thumbnail images in dropdown rows and headers.
+const DROPDOWN_THUMBNAIL_SIZE: f32 = 22.0;
+
+/// Visual and image metadata attached to a dropdown node.
+///
+/// `UiWidgetSpec::Dropdown` only carries option labels; this optional
+/// companion component widens the open popup and supplies per-option image
+/// keys (registered with the UI renderer) so texture pickers can show
+/// thumbnails both while browsing and in the closed header.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UiDropdownExtras {
+    /// Minimum open-popup width in logical pixels; the header width is used
+    /// when this is absent or smaller.
+    pub popup_width: Option<f32>,
+    /// Optional texture key per option, aligned with the dropdown options.
+    pub images: Vec<Option<String>>,
+    /// Optional short header labels per option; open-popup rows keep using
+    /// the full option labels.
+    pub header_labels: Vec<Option<String>>,
+    /// Whether the closed header draws selected-option thumbnails.
+    pub show_header_image: bool,
+}
+
+impl UiDropdownExtras {
+    /// Width of the open option list, never narrower than the header.
+    pub fn popup_width(&self, header_width: f32) -> f32 {
+        self.popup_width
+            .map(|width| width.max(header_width))
+            .unwrap_or(header_width)
+    }
+}
 
 /// Header height, header top, and option-list top for a dropdown.
 ///
@@ -1324,16 +1489,50 @@ fn top_floating_at(world: &World, point: crate::geometry::UiPoint) -> Option<usi
 }
 
 fn raise_floating(world: &mut World, entity: Entity, widget: &mut UiWidget) {
-    let next = if let Some(mut order) = world.get_resource_mut::<UiWindowOrder>() {
-        order.next = order.next.saturating_add(10_000);
-        order.next
-    } else {
-        widget.raise.saturating_add(10_000)
-    };
+    let next = next_raise_order(world, widget.raise);
     if widget.raise != next {
         widget.raise = next;
         mark_dirty(world, entity, UiDirty::LAYOUT);
     }
+}
+
+fn next_raise_order(world: &mut World, current: i32) -> i32 {
+    if let Some(mut order) = world.get_resource_mut::<UiWindowOrder>() {
+        order.next = order.next.saturating_add(10_000);
+        order.next
+    } else {
+        current.saturating_add(10_000)
+    }
+}
+
+/// Raises a floating window above the other floating windows and returns
+/// whether `id` names a floating window.
+///
+/// This is intended for programmatic focus, such as opening a dialog from a
+/// menu or toolbar button. It does not change dock state.
+pub fn raise_window(world: &mut World, id: &UiId) -> bool {
+    let Some(entity) = world
+        .get_resource::<UiForest>()
+        .and_then(|forest| forest.find(id))
+    else {
+        return false;
+    };
+    let Some(mut widget) = world
+        .get_component_store::<UiWidget>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+    else {
+        return false;
+    };
+    if !matches!(widget.spec, UiWidgetSpec::FloatingWindow { .. }) {
+        return false;
+    }
+    let next = next_raise_order(world, widget.raise);
+    if widget.raise != next {
+        widget.raise = next;
+        let _ = world.attach_component(&entity, widget);
+        mark_dirty(world, entity, UiDirty::LAYOUT);
+    }
+    true
 }
 
 /// The resize handle at `point`, if it falls inside a floating window's edge
@@ -1494,6 +1693,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
         .map(|input| input.pointer);
     let themes = world.get_resource::<UiThemes>();
     let theme = themes.as_deref();
+    let dropdown_extras = world.get_component_store::<UiDropdownExtras>();
 
     for entity in world.entities() {
         let Some(widget) = widgets.get_component(entity.index) else {
@@ -1658,6 +1858,17 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 selected,
                 open,
             } => {
+                let extras = dropdown_extras
+                    .as_ref()
+                    .and_then(|store| store.get_component(entity.index));
+                let popup_width = extras.map_or(rect.rect.width, |extras| {
+                    extras.popup_width(rect.rect.width)
+                });
+                let option_image = |index: usize| -> Option<&str> {
+                    extras
+                        .and_then(|extras| extras.images.get(index))
+                        .and_then(|image| image.as_deref())
+                };
                 // Dropdowns are often unstyled or translucent. Give the header
                 // and the open option list an opaque surface so later content
                 // cannot bleed through the popup.
@@ -1682,7 +1893,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                     let popup = UiRect::new(
                         rect.rect.x,
                         list_top,
-                        rect.rect.width,
+                        popup_width,
                         visible as f32 * DROPDOWN_OPTION_HEIGHT,
                     );
                     draw.commands.push(UiDrawCommand::Rect {
@@ -1726,7 +1937,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                                 rect: UiRect::new(
                                     rect.rect.x,
                                     y,
-                                    rect.rect.width,
+                                    popup_width,
                                     DROPDOWN_OPTION_HEIGHT - 2.0,
                                 ),
                                 color,
@@ -1734,13 +1945,47 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                                 clip,
                             });
                         }
+                        let mut text_x = rect.rect.x + 10.0;
+                        if let Some(texture) = option_image(index) {
+                            let thumb = UiRect::new(
+                                rect.rect.x + 8.0,
+                                y + (DROPDOWN_OPTION_HEIGHT - DROPDOWN_THUMBNAIL_SIZE) * 0.5,
+                                DROPDOWN_THUMBNAIL_SIZE,
+                                DROPDOWN_THUMBNAIL_SIZE,
+                            );
+                            draw.commands.push(UiDrawCommand::Rect {
+                                entity,
+                                rect: thumb,
+                                color: token_color(theme, "bg", [0.045, 0.052, 0.075, 1.0]),
+                                radius: [3.0; 4],
+                                clip,
+                            });
+                            draw.commands.push(UiDrawCommand::Image {
+                                entity,
+                                rect: thumb,
+                                texture: texture.to_string(),
+                                tint: [1.0; 4],
+                                uv: [0.0, 0.0, 1.0, 1.0],
+                                nine_slice: None,
+                                clip,
+                            });
+                            draw.commands.push(UiDrawCommand::Border {
+                                entity,
+                                rect: thumb,
+                                width: 1.0,
+                                color: token_color(theme, "border", [0.30, 0.34, 0.42, 1.0]),
+                                radius: [3.0; 4],
+                                clip,
+                            });
+                            text_x += DROPDOWN_THUMBNAIL_SIZE + 6.0;
+                        }
                         draw.commands.push(UiDrawCommand::Text {
                             entity,
                             rect: UiRect::new(
-                                rect.rect.x + 10.0,
-                                y + 2.0,
-                                rect.rect.width - 20.0,
-                                20.0,
+                                text_x,
+                                y + 4.0,
+                                (rect.rect.x + popup_width - text_x - 10.0).max(0.0),
+                                22.0,
                             ),
                             text: option.clone(),
                             style: text_style.clone(),
@@ -1754,7 +1999,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         draw.commands.push(UiDrawCommand::Rect {
                             entity,
                             rect: UiRect::new(
-                                list_top + popup.width * 0.35,
+                                popup.x + popup.width * 0.35,
                                 list_top + 1.0,
                                 popup.width * 0.3,
                                 2.0,
@@ -1768,7 +2013,7 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                         draw.commands.push(UiDrawCommand::Rect {
                             entity,
                             rect: UiRect::new(
-                                list_top + popup.width * 0.35,
+                                popup.x + popup.width * 0.35,
                                 list_top + popup.height - 3.0,
                                 popup.width * 0.3,
                                 2.0,
@@ -1795,15 +2040,55 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 });
                 if let Some(option) = options.get(*selected) {
                     let line_height = text_style.line_height.unwrap_or(text_style.size * 1.25);
+                    let mut text_x = rect.rect.x + 10.0;
+                    let show_header_image = extras.is_some_and(|extras| extras.show_header_image);
+                    if show_header_image && let Some(texture) = option_image(*selected) {
+                        let size = 20.0_f32;
+                        let thumb = UiRect::new(
+                            rect.rect.x + 7.0,
+                            header_top + (header - size) * 0.5,
+                            size,
+                            size,
+                        );
+                        draw.commands.push(UiDrawCommand::Rect {
+                            entity,
+                            rect: thumb,
+                            color: token_color(theme, "bg", [0.045, 0.052, 0.075, 1.0]),
+                            radius: [3.0; 4],
+                            clip,
+                        });
+                        draw.commands.push(UiDrawCommand::Image {
+                            entity,
+                            rect: thumb,
+                            texture: texture.to_string(),
+                            tint: [1.0; 4],
+                            uv: [0.0, 0.0, 1.0, 1.0],
+                            nine_slice: None,
+                            clip,
+                        });
+                        draw.commands.push(UiDrawCommand::Border {
+                            entity,
+                            rect: thumb,
+                            width: 1.0,
+                            color: token_color(theme, "border", [0.30, 0.34, 0.42, 1.0]),
+                            radius: [3.0; 4],
+                            clip,
+                        });
+                        text_x += size + 10.0;
+                    }
+                    let header_text = extras
+                        .and_then(|extras| extras.header_labels.get(*selected))
+                        .and_then(|label| label.as_deref())
+                        .unwrap_or(option);
                     draw.commands.push(UiDrawCommand::Text {
                         entity,
                         rect: UiRect::new(
-                            rect.rect.x + 10.0,
+                            text_x,
                             header_top + ((header - line_height) * 0.5).max(0.0),
-                            rect.rect.width - 34.0,
+                            (rect.rect.x + rect.rect.width - text_x - 24.0).max(0.0),
                             20.0,
                         ),
-                        text: option.clone(),
+                        text: header_text.to_string(),
                         style: text_style.clone(),
                         caret: None,
                         selection: None,

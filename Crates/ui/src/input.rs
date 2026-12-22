@@ -242,13 +242,34 @@ pub fn hit_test(world: &World, point: UiPoint) -> Option<UiHit> {
     let computed = world.get_component_store::<UiComputed>()?;
     let nodes = world.get_component_store::<UiNode>()?;
     let interaction = world.get_component_store::<UiInteraction>();
+    let widgets = world.get_component_store::<crate::widgets::UiWidget>();
+    let dropdown_extras = world.get_component_store::<crate::widgets::UiDropdownExtras>();
 
     let mut best: Option<(i32, usize, UiHit)> = None;
     for entity in world.entities() {
         let Some(rect) = computed.get_component(entity.index) else {
             continue;
         };
-        if !rect.is_hit(point) {
+        let mut hit_rect = rect.rect;
+        if widgets.as_ref().is_some_and(|store| {
+            store.get_component(entity.index).is_some_and(|widget| {
+                matches!(
+                    widget.spec,
+                    crate::widgets::UiWidgetSpec::Dropdown { open: true, .. }
+                )
+            })
+        }) && let Some(width) = dropdown_extras
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .and_then(|extras| extras.popup_width)
+        {
+            hit_rect.width = width.max(hit_rect.width);
+        }
+        let width_hit = hit_rect != rect.rect
+            && rect.visible
+            && hit_rect.contains(point)
+            && rect.clip.is_none_or(|clip| clip.contains(point));
+        if !rect.is_hit(point) && !width_hit {
             continue;
         }
         if interaction
@@ -362,6 +383,22 @@ fn scroll_ancestor(world: &World, entity: Entity) -> Option<Entity> {
     None
 }
 
+fn is_numeric_drag_field(world: &World, entity: Entity) -> bool {
+    world
+        .get_component_store::<crate::widgets::UiWidget>()
+        .is_some_and(|store| {
+            store.get_component(entity.index).is_some_and(|widget| {
+                matches!(
+                    &widget.spec,
+                    crate::widgets::UiWidgetSpec::TextBox {
+                        drag_step: Some(_),
+                        ..
+                    }
+                )
+            })
+        })
+}
+
 /// Routes pointer/click/scroll input and emits UI events.
 pub fn process_pointer(
     world: &mut World,
@@ -424,6 +461,7 @@ pub fn process_pointer(
 
         if input.wheel != UiPoint::ZERO
             && !open_dropdown_at(world, hit.entity)
+            && !is_numeric_drag_field(world, hit.entity)
             && let Some(scroll_entity) = scroll_ancestor(world, hit.entity)
             && let Some(mut scroll) = world
                 .get_component_store_mut::<UiScroll>()

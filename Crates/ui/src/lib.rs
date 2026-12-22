@@ -51,6 +51,11 @@
 //! and scene visibility. With docking disabled, the scene keeps the full-window
 //! fast path. The reserved IDs and helpers are exported from [`dock`].
 //!
+//! [`UiDockState::set_non_dockable`] marks windows that must always float:
+//! they never show the dock-lock toggle and a drop keeps them floating.
+//! [`raise_window`] brings a floating window to the front programmatically,
+//! for example when a menu opens a dialog.
+//!
 //! ## Example
 //!
 //! ```
@@ -125,8 +130,8 @@ pub use layout_engine::{
 };
 pub use menu::{UiMenu, UiMenuBar, UiMenuItem};
 pub use node::{
-    UiAction, UiActionKind, UiComputed, UiDirty, UiFocusable, UiInteraction, UiNode, UiRoot,
-    UiScroll, UiScrollContainer, UiThemeScope, UiView,
+    UiAction, UiActionKind, UiComputed, UiDirty, UiFocusable, UiInteraction, UiNode, UiPaintOrder,
+    UiRoot, UiScroll, UiScrollContainer, UiThemeScope, UiView,
 };
 pub use notifications::{
     UiNotification, UiNotificationPlacement, UiNotificationSeverity, UiNotifications,
@@ -137,15 +142,15 @@ pub use quick_menu::{
     filtered_indices, fuzzy_match,
 };
 pub use style::{
-    UiBorder, UiColor, UiCorners, UiCursorIcon, UiImage, UiImageStyle, UiResolvedBorder,
-    UiResolvedImage, UiResolvedShadow, UiResolvedStyle, UiResolvedTextStyle, UiRgba, UiShadow,
-    UiState, UiStateStyles, UiStyle, UiStyleClass, UiStylePatch, UiText, UiTextStyle, UiTextWrap,
-    UiTheme, UiThemes,
+    UiBorder, UiColor, UiCorners, UiCursorIcon, UiEmbeddedTexture, UiEmbeddedTextures, UiImage,
+    UiImageStyle, UiResolvedBorder, UiResolvedImage, UiResolvedShadow, UiResolvedStyle,
+    UiResolvedTextStyle, UiRgba, UiShadow, UiState, UiStateStyles, UiStyle, UiStyleClass,
+    UiStylePatch, UiText, UiTextStyle, UiTextWrap, UiTheme, UiThemes,
 };
 pub use widgets::{
     FLOATING_WINDOW_TITLE_HEIGHT, MIN_FLOATING_WINDOW_HEIGHT, MIN_FLOATING_WINDOW_WIDTH,
-    UiGraphSeries, UiGraphStyle, UiResizeHandle, UiWidget, UiWidgetSpec, UiWindowOrder,
-    append_widget_commands, update_widgets,
+    UiDropdownExtras, UiGraphSeries, UiGraphStyle, UiResizeHandle, UiWidget, UiWidgetSpec,
+    UiWindowOrder, append_widget_commands, raise_window, update_widgets,
 };
 
 use std::time::Instant;

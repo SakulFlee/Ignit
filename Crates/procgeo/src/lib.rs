@@ -43,6 +43,7 @@
 //!     },
 //!     material: "red".into(),
 //!     transform: TransformDef::default(),
+//!     material_override: None,
 //!     physics: None,
 //! });
 //!

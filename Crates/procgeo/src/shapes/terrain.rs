@@ -48,7 +48,7 @@ pub fn terrain(
             let i1 = i0 + 1;
             let i2 = i0 + n;
             let i3 = i2 + 1;
-            indices.extend_from_slice(&[i0, i2, i1, i1, i2, i3]);
+            indices.extend_from_slice(&[i0, i3, i2, i0, i1, i3]);
         }
     }
     MeshDescriptor::new(vertices, indices)
@@ -91,5 +91,15 @@ mod tests {
                 .iter()
                 .all(|vertex| vertex.position.y >= -1.0 && vertex.position.y <= 1.0)
         );
+        for triangle in a.indices.chunks_exact(3) {
+            let p0 = a.vertices[triangle[0] as usize].position;
+            let p1 = a.vertices[triangle[1] as usize].position;
+            let p2 = a.vertices[triangle[2] as usize].position;
+            let normal = (p1 - p0).cross(p2 - p0);
+            assert!(
+                normal.y < 0.0,
+                "front-face winding must match the upward-facing plane convention: {normal:?}"
+            );
+        }
     }
 }

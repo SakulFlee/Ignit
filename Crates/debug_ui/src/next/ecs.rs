@@ -41,7 +41,7 @@ const ENTITY_ROWS: usize = 48;
 ///
 /// The selected entity can hold dozens of editable fields; the list scrolls
 /// instead of rebuilding an unbounded widget tree every refresh.
-const DETAIL_ROWS: usize = 20;
+const DETAIL_ROWS: usize = 64;
 /// How many entities the filter may inspect per refresh.
 ///
 /// A world with hundreds of thousands of entities would otherwise stall the
@@ -143,6 +143,10 @@ fn filter_row() -> UiDocumentNode {
                     placeholder: "filter (ID, label or component)".into(),
                     multiline: false,
                     numeric: false,
+                    drag_step: None,
+                    drag_min: None,
+                    drag_max: None,
+                    drag_integer: false,
                 })
                 .focusable()
                 .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -359,6 +363,10 @@ fn detail_list() -> UiDocumentNode {
                                     placeholder: "value".into(),
                                     multiline: false,
                                     numeric: true,
+                                    drag_step: None,
+                                    drag_min: None,
+                                    drag_max: None,
+                                    drag_integer: false,
                                 })
                                 .focusable()
                                 .style(field_input_style()),

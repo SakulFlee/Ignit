@@ -45,7 +45,7 @@ const MOBILE_ROOT_ID: &str = "debug_next_mobile_root";
 const MOBILE_BUTTON_ID: &str = "debug_next_mobile_toggle";
 const MOBILE_TOGGLE_ACTION: &str = "debug_next_mobile_toggle";
 
-/// Window IDs of the five debug panels, in toolbar order.
+/// Window IDs of the seven debug panels, in toolbar order.
 ///
 /// Editors that host the panels in their own dock use these IDs to place and
 /// reparent the existing floating windows.
@@ -2610,6 +2610,7 @@ mod tests {
         let mut world = World::new();
         let mut state = DebugUiState::new(KeyCode::F1);
         state.next_visible = true;
+        state.next_panels[PanelId::Performance.index()] = true;
         world.insert_resource(state);
         let _ = build_document(&mut world).expect("document");
 
@@ -3569,53 +3570,6 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_debug_ui_restores_game_debug_settings() {
-        let mut world = World::new();
-        let mut settings = DebugRenderSettings::default();
-        settings.enabled = true;
-        settings.wireframe = true;
-        world.insert_resource(DebugToggleState {
-            key: None,
-            modifiers: Default::default(),
-            was_pressed: false,
-            settings,
-        });
-        let mut last_visible = Some(false);
-        let mut saved = None;
-
-        assert!(sync_debug_render_visibility(
-            &mut world,
-            true,
-            &mut last_visible,
-            &mut saved,
-        ));
-        {
-            let mut toggle = world.get_resource_mut::<DebugToggleState>().unwrap();
-            toggle.settings.wireframe = false;
-            toggle.settings.grid_axes = true;
-            toggle.settings.enabled = false;
-        }
-        assert!(sync_debug_render_visibility(
-            &mut world,
-            false,
-            &mut last_visible,
-            &mut saved,
-        ));
-
-        let restored = world.get_resource::<DebugToggleState>().unwrap().settings;
-        assert!(restored.enabled);
-        assert!(restored.wireframe);
-        assert!(!restored.grid_axes);
-        assert!(saved.is_none());
-        assert!(!sync_debug_render_visibility(
-            &mut world,
-            false,
-            &mut last_visible,
-            &mut saved,
-        ));
-    }
-
-    #[test]
     fn all_metrics_graph_shows_a_colour_legend() {
         let mut world = World::new();
         world.insert_resource(DebugUiState::new(KeyCode::F1));
@@ -3678,6 +3632,53 @@ mod tests {
             .and_then(|store| store.get_component(legend.index).cloned())
             .expect("legend style");
         assert_eq!(style.visible, Some(false));
+    }
+
+    #[test]
+    fn closing_the_debug_ui_restores_game_debug_settings() {
+        let mut world = World::new();
+        let mut settings = DebugRenderSettings::default();
+        settings.enabled = true;
+        settings.wireframe = true;
+        world.insert_resource(DebugToggleState {
+            key: None,
+            modifiers: Default::default(),
+            was_pressed: false,
+            settings,
+        });
+        let mut last_visible = Some(false);
+        let mut saved = None;
+
+        assert!(sync_debug_render_visibility(
+            &mut world,
+            true,
+            &mut last_visible,
+            &mut saved,
+        ));
+        {
+            let mut toggle = world.get_resource_mut::<DebugToggleState>().unwrap();
+            toggle.settings.wireframe = false;
+            toggle.settings.grid_axes = true;
+            toggle.settings.enabled = false;
+        }
+        assert!(sync_debug_render_visibility(
+            &mut world,
+            false,
+            &mut last_visible,
+            &mut saved,
+        ));
+
+        let restored = world.get_resource::<DebugToggleState>().unwrap().settings;
+        assert!(restored.enabled);
+        assert!(restored.wireframe);
+        assert!(!restored.grid_axes);
+        assert!(saved.is_none());
+        assert!(!sync_debug_render_visibility(
+            &mut world,
+            false,
+            &mut last_visible,
+            &mut saved,
+        ));
     }
 
     #[test]
