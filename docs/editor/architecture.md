@@ -26,9 +26,11 @@ inside a project keep their own encoding.
 
 `ignit_editor_app` composes the document-specific crates into one application.
 It opens both document types in one `EditorShell`, keeps a
-shared outliner and inspector, and switches the centre view between the 3D
-scene and the UI preview canvas. Undo/redo is scoped to the active document by
-the shell.
+shared outliner and inspector stacked in one left dock column, and switches the
+centre view between the 3D scene and the UI preview canvas. Undo/redo is scoped
+to the active document by the shell. The editor does not adopt the standalone
+debug ECS panel because the document outliner and inspector already provide the
+same hierarchy and property editing for the scene.
 
 `EditorAppSettings::toggle_key` turns the editor into an in-game overlay, like
 the debug UI. The templates add it after `DebugUiModule` and start it hidden on

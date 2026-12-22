@@ -68,6 +68,7 @@
 - [CI and headless builds](ci/README.md)
 - [Nix and NixOS](ci/nixos.md)
 - [Containers](ci/containers.md)
+- [Distrobox](ci/distrobox.md)
 
 # Reference
 

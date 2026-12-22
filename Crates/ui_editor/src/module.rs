@@ -1074,9 +1074,14 @@ fn handle_canvas(world: &mut World, state: &mut EditorUiState, input: &UiInputSt
     if let Some(drag) = state.canvas_drag.clone()
         && input.primary_down
     {
-        let updates = drag.updates(input.pointer, preview.zoom);
-        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-            for (property, value) in updates {
+        let (id, updates) = match &drag {
+            CanvasDrag::Move { id, .. } | CanvasDrag::Resize { id, .. } => {
+                (id.clone(), drag.updates(input.pointer, preview.zoom))
+            }
+        };
+        for (property, value) in updates {
+            crate::canvas::apply_preview_layout_property(world, &id, property, &value);
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
                 let _ = shell.set_property_live(property, value);
             }
         }
@@ -1143,6 +1148,11 @@ fn refresh_preview(world: &mut World, state: &mut EditorUiState) {
         return;
     };
     if revision == state.preview_revision && !state.force_preview {
+        return;
+    }
+    // The active drag updates the spawned node's layout directly. Respawning
+    // here would destroy the node under the pointer on every drag frame.
+    if state.canvas_drag.is_some() && !state.force_preview {
         return;
     }
     ignit_ui::despawn_document(world, "editor_preview");

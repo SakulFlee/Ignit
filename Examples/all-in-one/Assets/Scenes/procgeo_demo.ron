@@ -118,7 +118,7 @@ SceneBuilder(
         "copper":    Color(albedo: (0.9, 0.6, 0.4, 1.0), metallic: 0.85, roughness: 0.3),
         "chrome":    Color(albedo: (0.8, 0.8, 0.85, 1.0), metallic: 1.0, roughness: 0.05),
         "rose_gold": Color(albedo: (0.9, 0.6, 0.6, 1.0), metallic: 0.9, roughness: 0.15),
-        "gunmetal":  Color(albedo: (0.3, 0.3, 0.35, 1.0), metallic: 0.9, roughness: 0.4),
+        "gunmetal":  Color(albedo: (0.58, 0.6, 0.66, 1.0), metallic: 0.92, roughness: 0.25),
         "bronze":    Color(albedo: (0.7, 0.5, 0.2, 1.0), metallic: 0.85, roughness: 0.35),
         "teal_metal": Color(albedo: (0.0, 0.7, 0.7, 1.0), metallic: 0.9, roughness: 0.2),
         "platinum":  Color(albedo: (0.85, 0.85, 0.9, 1.0), metallic: 1.0, roughness: 0.05),
