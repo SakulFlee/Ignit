@@ -46,6 +46,8 @@ pub const OPEN_PATH_INPUT: &str = "editor_open_path";
 pub const OPEN_LIST: &str = "editor_open_list";
 /// ID of the theme file path text box.
 pub const THEME_PATH_INPUT: &str = "editor_theme_path";
+/// Prefix for the shared color-picker floating panel in this editor.
+pub const COLOR_PICKER_PREFIX: &str = "editor_color_picker";
 
 /// Label + value row used by the inspector and theme editor.
 pub fn property_row(
@@ -627,7 +629,11 @@ pub fn build_editor_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             640.0,
             220.0,
         ))
-        .child(open_dialog);
+        .child(open_dialog)
+        .child(crate::color_picker::panel(
+            COLOR_PICKER_PREFIX,
+            [1.0, 1.0, 1.0, 1.0],
+        ));
     root.view = Some(ignit_ui::UiView {
         size: ignit_ui::UiSize::new(view_width.max(1.0), view_height.max(1.0)),
         order: 10,
