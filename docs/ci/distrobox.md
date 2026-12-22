@@ -59,14 +59,9 @@ Distrobox forwards the host display sockets and audio devices. Intel and AMD
 GPUs are available through `/dev/dri` and the Mesa drivers in the image;
 software Vulkan (`llvmpipe`) is also included.
 
-For NVIDIA, set `nvidia=true` in `distrobox.ini` before creating the
-container, or recreate an existing container after changing it:
-
-```ini
-[ignit]
-image=registry.gitlab.com/ignit-gfx/ignit/ignit-cli:latest
-nvidia=true
-```
+NVIDIA driver integration is enabled by default (`nvidia=true`) and is a
+no-op on hosts without NVIDIA drivers. Set `nvidia=false` in `distrobox.ini`
+to skip it, then recreate the container for the change to take effect.
 
 The image does not include Blender. When `ignit convert` or a build needs to
 convert assets, the CLI downloads its pinned Blender build into
@@ -75,6 +70,31 @@ the extra `libsm6` and `libice6` libraries that Blender needs. Normal builds
 of the shipped templates and examples use finished assets and do not need
 Blender. For non-interactive asset conversion, set
 `IGNIT_BLENDER_AUTO_INSTALL=1`.
+
+## Shell configuration
+
+Distrobox installs a shell inside the container that matches your host user's
+login shell; it does not inherit host packages. The container shares `$HOME`,
+so the host `.zshrc` runs inside the container too. If that file sources
+plugins from host system paths such as `/usr/share`, the container will report
+missing files because only the container's own `/usr/share` is visible.
+
+Prefer keeping shell plugins under `$HOME`, for example in a dotfiles checkout,
+git submodules, or a plugin manager directory. Those files are visible at the
+same path on the host and in the container:
+
+```zsh
+source "$HOME/.config/zsh/oh-my-zsh/oh-my-zsh.sh"
+source "$HOME/.config/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh"
+source "$HOME/.config/zsh/plugins/powerlevel10k/powerlevel10k.zsh-theme"
+```
+
+If plugins are only installed system-wide on the host, the host root is
+mounted read-only under `/run/host`, so `/usr/share/...` paths are available as
+`/run/host/usr/share/...`. You can fall back to those paths when `/run/host`
+exists, though plugin helper binaries may still expect host libraries. As a
+last resort, install the Debian packages in the container through
+`additional_packages` in `distrobox.ini`.
 
 ## Updating and removing
 
