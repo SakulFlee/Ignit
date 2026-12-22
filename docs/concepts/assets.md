@@ -60,10 +60,11 @@ contain absolute filesystem paths or storage URLs.
   collisions so web URLs, Windows, and case-sensitive hosts agree. Authoring
   inputs under `Assets/Sources/` are always excluded from the runtime catalog.
 - `AssetCatalogCapabilities` records whether a backend can mutate assets and
-  whether it was built from live directory listing; explorer file operations
-  are gated on this, and static web targets remain read-only. Desktop
-  mutations create, delete, rename, and cut/paste/move files and folders under
-  the runtime `Assets/` root while rejecting unsafe paths and `Sources/`.
+  whether it was built from live directory listing; the Project Explorer
+  right-click file menu is gated on this, and static web targets remain
+  read-only. Desktop mutations create, delete, rename, and cut/paste/move files
+  and folders under the runtime `Assets/` root while rejecting unsafe paths
+  and `Sources/`.
 
 ```rust
 use ignit_file_manager::FileManager;

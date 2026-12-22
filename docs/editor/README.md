@@ -42,15 +42,16 @@ panel. Undo/redo is scoped per document.
   and resize behaviour match the game.
 - **Project Explorer** — bottom-docked split browser with a collapsible,
   indented folder hierarchy tree and direct-child asset-card grid (texture image
-  previews plus geometry-rendered glTF model thumbnails), a single toolbar with
-  Refresh and clickable chevron path breadcrumbs aligned to the grid column,
-  inline `×` search clear, footer asset count, catalog-backed search across the
-  whole project, and desktop-gated New Folder/Rename/Delete/Cut/Paste file
-  operations. Backed by the platform-agnostic asset catalog (including
-  manifest-backed logical paths for web), with metadata/mtime invalidation and
-  drag-and-drop import of glTF models and textures onto material slots or
-  previews. Object Settings exposes a compact `×` deselect button; `D` and
-  `Esc` also clear selection.
+  previews plus textured geometry-rendered glTF model thumbnails that play
+  their first animation clip on hover), a single toolbar with Refresh and
+  clickable chevron path breadcrumbs aligned to the grid column, inline `×`
+  search clear, footer asset count, catalog-backed search across the whole
+  project, and a desktop-gated right-click context menu for
+  New Folder/Rename/Delete/Cut/Paste file operations. Backed by the
+  platform-agnostic asset catalog (including manifest-backed logical paths for
+  web), with metadata/mtime invalidation and drag-and-drop import of glTF
+  models and textures onto material slots or previews. Object Settings exposes
+  a compact `×` deselect button; `D` and `Esc` also clear selection.
 - **Docking and layout** — the scene viewport and panels are ordinary dock
   items; layouts persist in the document's format of choice.
 - **Overlay mode** — when the editor is an in-game overlay, hiding it restores

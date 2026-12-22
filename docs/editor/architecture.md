@@ -288,18 +288,24 @@ asset choice. The grid shows only the selected folder's direct children
 (folder cards and file cards), avoiding recursive scans on large projects.
 Cards classify assets by extension (`GLTF`, `TEX`, `SCN`, `UI`, `AUD`, `MAT`,
 `FILE`); texture cards render live image previews, glTF model cards render a
-cached CPU-shaded geometry thumbnail and fall back to their `GLTF` badge when
-the model has no usable geometry, and other assets use a type badge. Folder
+cached CPU-shaded geometry thumbnail with sampled embedded albedo and emissive
+textures and fall back to their `GLTF` badge when the model has no usable
+geometry, and other assets use a type badge. Hovering an animated glTF card
+plays its primary clip in the card preview by lazily rendering and caching a
+short loop of skinned CPU thumbnails; leaving the card restores the still
+thumbnail. Folder
 navigation, filtering, selection, and existence checks are rebuilt
 incrementally from the cached catalog. Starting a drag selects the dragged
 asset visually so it cannot be confused with a previously clicked item.
 
-On mutable backends (desktop) the footer exposes **New Folder**, **Rename**,
-**Delete**, **Cut**, and **Paste** actions for files and folders, with a
-compact inline name field for folder creation and rename. The catalog records
-explicit empty folders alongside asset files so a newly created folder appears
-immediately and can receive cut assets. Packaged mobile and manifest-backed web
-backends remain read-only and hide the mutation actions.
+On mutable backends (desktop), right-clicking a file, folder card, folder-tree
+row, or empty browser area opens a context menu with **New Folder**,
+**Rename**, **Delete**, **Cut**, and **Paste** where applicable. New Folder and
+Rename use a compact inline name field; Paste moves a cut asset into the
+targeted folder. The catalog records explicit empty folders alongside asset
+files so a newly created folder appears immediately and can receive cut
+assets. Packaged mobile and manifest-backed web backends remain read-only and
+do not open the mutation context menu.
 Previews and glTF imports resolve the selected logical path through
 `FileManager` asset APIs rather than reading host files directly; preloaded
 manifest-backed backends can therefore answer synchronous reads on the UI
@@ -449,8 +455,9 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   rendering remains available as the global debug-render setting in Quick
   Settings and the Rendering panel.
 - Project Explorer renders glTF thumbnails with a small CPU rasterizer from
-  imported geometry and embedded base-colour textures; file-backed material
-  textures are approximated with material factors, and other non-texture asset
+  imported geometry and embedded base-colour/emissive textures; file-backed
+  material textures are approximated with material factors, hover animation
+  previews play the first animation clip only, and other non-texture asset
   kinds still use type badges.
 - The transform gizmo supports World, Local, and View orientations. Picking
   uses mesh triangles in their stored geometry, so baked/skinned imported

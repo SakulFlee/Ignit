@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use cgmath::{InnerSpace, Vector3};
+use cgmath::{InnerSpace, Matrix4, SquareMatrix, Vector2, Vector3};
+use ignit_animation::{AnimationClip, Skeleton};
 use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
 use ignit_material_shader::MaterialShaderDescriptor;
 use ignit_math::Transform;
@@ -437,64 +438,122 @@ fn scaled(vector: Vector3<f32>, scale: Vector3<f32>) -> Vector3<f32> {
 /// Maximum edge length of a model thumbnail rendered from geometry.
 pub const MODEL_THUMBNAIL_MAX_SIZE: u32 = 512;
 
+/// Rendered still thumbnail and optional animation metadata for a model asset.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelThumbnail {
+    /// Still thumbnail shown when the card is not hovered.
+    pub preview: EmbeddedTexturePreview,
+    /// Duration of the primary animation clip in seconds, when the asset has one.
+    pub animation_duration: Option<f32>,
+}
+
+/// Rendered frames for playing a model's primary animation on hover.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelThumbnailAnimation {
+    /// Evenly spaced frames covering the clip duration.
+    pub frames: Vec<EmbeddedTexturePreview>,
+    /// Clip length in seconds.
+    pub duration: f32,
+}
+
 #[derive(Clone)]
 struct ThumbnailMaterial {
     base_color: [f32; 4],
-    emissive: [f32; 3],
     base_texture: Option<EmbeddedTexturePreview>,
+    emissive_factor: [f32; 3],
+    emissive_texture: Option<EmbeddedTexturePreview>,
 }
 
 impl ThumbnailMaterial {
     fn from_descriptor(descriptor: &MaterialShaderDescriptor) -> Self {
         let snapshot = inspect_pbr_material(descriptor);
+        let textures = pbr_texture_descriptors(descriptor);
         let base_color = snapshot
             .as_ref()
             .map_or([0.72, 0.74, 0.78, 1.0], |pbr| pbr.base_color);
-        let emissive = snapshot.as_ref().map_or([0.0, 0.0, 0.0], |pbr| {
-            [pbr.emissive[0], pbr.emissive[1], pbr.emissive[2]]
-        });
-        let base_texture = pbr_texture_descriptors(descriptor)
+        let base_texture = textures
+            .as_ref()
             .and_then(|textures| embedded_texture_preview(&textures[1]));
+        let (emissive_factor, emissive_texture) = match snapshot.as_ref() {
+            None => ([0.0; 3], None),
+            Some(pbr) => {
+                let factor = [
+                    pbr.emissive[0].clamp(0.0, 1.0),
+                    pbr.emissive[1].clamp(0.0, 1.0),
+                    pbr.emissive[2].clamp(0.0, 1.0),
+                ];
+                match &pbr.emissive_texture {
+                    None => (factor, None),
+                    Some(PbrTextureInfo::Embedded { .. }) => {
+                        let texture = textures
+                            .as_ref()
+                            .and_then(|textures| embedded_texture_preview(&textures[5]));
+                        if texture.is_some() {
+                            (factor, texture)
+                        } else {
+                            ([0.0; 3], None)
+                        }
+                    }
+                    Some(PbrTextureInfo::File { .. }) => ([0.0; 3], None),
+                }
+            }
+        };
         Self {
             base_color,
-            emissive,
             base_texture,
+            emissive_factor,
+            emissive_texture,
         }
     }
 
-    fn sample(&self, uv: cgmath::Vector2<f32>) -> [f32; 3] {
+    fn sample_base(&self, uv: Vector2<f32>) -> [f32; 3] {
         let factor = [
             self.base_color[0].clamp(0.0, 1.0),
             self.base_color[1].clamp(0.0, 1.0),
             self.base_color[2].clamp(0.0, 1.0),
         ];
-        let Some(texture) = &self.base_texture else {
-            return [
-                factor[0] + self.emissive[0],
-                factor[1] + self.emissive[1],
-                factor[2] + self.emissive[2],
-            ];
-        };
-        let u = uv.x.rem_euclid(1.0);
-        let v = uv.y.rem_euclid(1.0);
-        let x = ((u * texture.width as f32).floor() as u32).min(texture.width.saturating_sub(1));
-        let y = ((v * texture.height as f32).floor() as u32).min(texture.height.saturating_sub(1));
-        let offset = ((y * texture.width + x) * 4) as usize;
-        let pixels = &texture.pixels;
-        if offset + 4 > pixels.len() {
-            return factor;
-        }
-        let texel = [
-            (pixels[offset] as f32 / 255.0).powi(2) * factor[0],
-            (pixels[offset + 1] as f32 / 255.0).powi(2) * factor[1],
-            (pixels[offset + 2] as f32 / 255.0).powi(2) * factor[2],
-        ];
+        let texture = self
+            .base_texture
+            .as_ref()
+            .map(|texture| sample_thumbnail_texture(texture, uv))
+            .unwrap_or([1.0; 3]);
         [
-            texel[0] + self.emissive[0],
-            texel[1] + self.emissive[1],
-            texel[2] + self.emissive[2],
+            texture[0] * factor[0],
+            texture[1] * factor[1],
+            texture[2] * factor[2],
         ]
     }
+
+    fn sample_emissive(&self, uv: Vector2<f32>) -> [f32; 3] {
+        let texture = self
+            .emissive_texture
+            .as_ref()
+            .map(|texture| sample_thumbnail_texture(texture, uv));
+        match texture {
+            Some(texture) => [
+                texture[0] * self.emissive_factor[0],
+                texture[1] * self.emissive_factor[1],
+                texture[2] * self.emissive_factor[2],
+            ],
+            None => self.emissive_factor,
+        }
+    }
+}
+
+fn sample_thumbnail_texture(texture: &EmbeddedTexturePreview, uv: Vector2<f32>) -> [f32; 3] {
+    let u = uv.x.rem_euclid(1.0);
+    let v = uv.y.rem_euclid(1.0);
+    let x = ((u * texture.width as f32).floor() as u32).min(texture.width.saturating_sub(1));
+    let y = ((v * texture.height as f32).floor() as u32).min(texture.height.saturating_sub(1));
+    let offset = ((y * texture.width + x) * 4) as usize;
+    let Some(pixels) = texture.pixels.get(offset..offset + 3) else {
+        return [1.0; 3];
+    };
+    [
+        (pixels[0] as f32 / 255.0).powi(2),
+        (pixels[1] as f32 / 255.0).powi(2),
+        (pixels[2] as f32 / 255.0).powi(2),
+    ]
 }
 
 fn linear_channel_to_srgb(value: f32) -> u8 {
@@ -507,25 +566,15 @@ fn linear_channel_to_srgb(value: f32) -> u8 {
     (encoded * 255.0).round() as u8
 }
 
-/// Renders a small software-shaded RGBA8 thumbnail for a glTF model asset.
-///
-/// The thumbnail is generated from the imported mesh geometry without GPU
-/// access, so it can be shown in Project Explorer cards and cached by the UI.
-/// Models without usable geometry return an error and callers fall back to the
-/// asset-kind badge.
-pub fn render_model_thumbnail(
-    path: impl Into<String>,
-    size: u32,
-) -> Result<EmbeddedTexturePreview, String> {
-    let path = path.into();
+fn import_thumbnail_models(path: &str) -> Result<ignit_importer_gltf::GltfImportResult, String> {
     if path.trim().is_empty() {
         return Err("model path is empty".to_string());
     }
-    if !model_path_exists(&path) {
+    if !model_path_exists(path) {
         return Err(format!("model file not found: {path}"));
     }
     let result = GltfImporter::import(GltfImportTask {
-        file: path.clone(),
+        file: path.to_string(),
         import: GltfImport::WholeFile,
     });
     if result.models.is_empty() {
@@ -540,29 +589,156 @@ pub fn render_model_thumbnail(
             errors.join("; ")
         });
     }
-    render_descriptors_thumbnail(&result.models, size)
+    Ok(result)
+}
+
+fn primary_animation(animations: &[std::sync::Arc<AnimationClip>]) -> Option<&AnimationClip> {
+    animations
+        .iter()
+        .map(|clip| clip.as_ref())
+        .find(|clip| clip.duration.is_finite() && clip.duration > 0.0)
+}
+
+/// Renders a small software-shaded RGBA8 thumbnail for a glTF model asset.
+///
+/// The thumbnail is generated from the imported mesh geometry without GPU
+/// access, so it can be shown in Project Explorer cards and cached by the UI.
+/// Models without usable geometry return an error and callers fall back to the
+/// asset-kind badge. The returned animation duration lets editors load animated
+/// hover frames lazily.
+pub fn render_model_thumbnail(
+    path: impl Into<String>,
+    size: u32,
+) -> Result<ModelThumbnail, String> {
+    let path = path.into();
+    let result = import_thumbnail_models(&path)?;
+    let preview = render_descriptors_thumbnail(&result.models, size)?;
+    let animation_duration = primary_animation(&result.animations).map(|clip| clip.duration);
+    Ok(ModelThumbnail {
+        preview,
+        animation_duration,
+    })
+}
+
+/// Renders evenly spaced thumbnail frames for the primary animation clip.
+///
+/// This is intended for hover previews: callers render and cache the frames
+/// the first time a model card is hovered, then advance the frame index while
+/// the pointer remains over the card. Models without an animation clip return
+/// an error.
+pub fn render_model_thumbnail_animation(
+    path: impl Into<String>,
+    size: u32,
+    frame_count: u32,
+) -> Result<ModelThumbnailAnimation, String> {
+    let path = path.into();
+    let result = import_thumbnail_models(&path)?;
+    let clip = primary_animation(&result.animations)
+        .ok_or_else(|| format!("model has no animations: {path}"))?;
+    let frame_count = frame_count.clamp(2, 32);
+    let duration = clip.duration;
+    let models = thumbnail_models(&result.models);
+    let mut frames = Vec::with_capacity(frame_count as usize);
+    for frame in 0..frame_count {
+        let time = duration * frame as f32 / frame_count as f32;
+        frames.push(render_thumbnail_frame(&models, Some((clip, time)), size)?);
+    }
+    Ok(ModelThumbnailAnimation { frames, duration })
 }
 
 fn render_descriptors_thumbnail(
     descriptors: &[ModelDescriptor],
     size: u32,
 ) -> Result<EmbeddedTexturePreview, String> {
+    let models = thumbnail_models(descriptors);
+    render_thumbnail_frame(&models, None, size)
+}
+
+struct ThumbnailModel<'a> {
+    descriptor: &'a ModelDescriptor,
+    transforms: Vec<Transform>,
+    material: ThumbnailMaterial,
+}
+
+fn thumbnail_models(descriptors: &[ModelDescriptor]) -> Vec<ThumbnailModel<'_>> {
+    descriptors
+        .iter()
+        .filter(|descriptor| {
+            !descriptor.mesh.vertices.is_empty() && descriptor.mesh.indices.len() >= 3
+        })
+        .map(|descriptor| {
+            let transforms = if descriptor.transforms.is_empty() {
+                vec![Transform::identity()]
+            } else {
+                descriptor.transforms.values().copied().collect()
+            };
+            let material = descriptor
+                .materials
+                .first()
+                .map(|material| ThumbnailMaterial::from_descriptor(material))
+                .unwrap_or(ThumbnailMaterial {
+                    base_color: [0.72, 0.74, 0.78, 1.0],
+                    base_texture: None,
+                    emissive_factor: [0.0; 3],
+                    emissive_texture: None,
+                });
+            ThumbnailModel {
+                descriptor,
+                transforms,
+                material,
+            }
+        })
+        .collect()
+}
+
+struct ThumbnailRenderPart<'a> {
+    vertices: &'a [ignit_vertex::Vertex],
+    indices: &'a [u32],
+    transforms: &'a [Transform],
+    material: &'a ThumbnailMaterial,
+}
+
+fn render_thumbnail_frame(
+    models: &[ThumbnailModel<'_>],
+    clip: Option<(&AnimationClip, f32)>,
+    size: u32,
+) -> Result<EmbeddedTexturePreview, String> {
+    let owned_vertices: Vec<Option<Vec<ignit_vertex::Vertex>>> = models
+        .iter()
+        .map(|model| {
+            let (clip, time) = clip?;
+            let skin = model.descriptor.skin.as_ref()?;
+            let skeleton_descriptor = model.descriptor.skeleton.as_ref()?;
+            let mut skeleton = Skeleton::from_descriptor(skeleton_descriptor);
+            skeleton.apply_clip(clip, time);
+            skeleton.update_world(Matrix4::identity());
+            Some(skin.skinned_vertices(&model.descriptor.mesh.vertices, skeleton.skin_matrices()))
+        })
+        .collect();
+    let parts: Vec<ThumbnailRenderPart<'_>> = models
+        .iter()
+        .zip(&owned_vertices)
+        .map(|(model, owned)| ThumbnailRenderPart {
+            vertices: owned.as_deref().unwrap_or(&model.descriptor.mesh.vertices),
+            indices: &model.descriptor.mesh.indices,
+            transforms: &model.transforms,
+            material: &model.material,
+        })
+        .collect();
+    render_thumbnail_parts(&parts, size)
+}
+
+fn render_thumbnail_parts(
+    parts: &[ThumbnailRenderPart<'_>],
+    size: u32,
+) -> Result<EmbeddedTexturePreview, String> {
     let size = size.clamp(8, MODEL_THUMBNAIL_MAX_SIZE);
-    let mut instances = Vec::new();
     let mut min = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
     let mut max = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     let mut triangle_count = 0_usize;
-    for descriptor in descriptors {
-        if descriptor.mesh.vertices.is_empty() || descriptor.mesh.indices.len() < 3 {
-            continue;
-        }
-        let transforms = if descriptor.transforms.is_empty() {
-            vec![Transform::identity()]
-        } else {
-            descriptor.transforms.values().copied().collect()
-        };
-        for transform in &transforms {
-            for vertex in &descriptor.mesh.vertices {
+    for part in parts {
+        for transform in part.transforms {
+            for vertex in part.vertices {
                 let world = transform.position
                     + transform.rotation * scaled(vertex.position, transform.scale);
                 min.x = min.x.min(world.x);
@@ -572,18 +748,8 @@ fn render_descriptors_thumbnail(
                 max.y = max.y.max(world.y);
                 max.z = max.z.max(world.z);
             }
-            triangle_count += descriptor.mesh.indices.len() / 3;
+            triangle_count += part.indices.len() / 3;
         }
-        let material = descriptor
-            .materials
-            .first()
-            .map(|material| ThumbnailMaterial::from_descriptor(material))
-            .unwrap_or(ThumbnailMaterial {
-                base_color: [0.72, 0.74, 0.78, 1.0],
-                emissive: [0.0; 3],
-                base_texture: None,
-            });
-        instances.push((descriptor, transforms, material));
     }
     if triangle_count == 0 || !min.x.is_finite() {
         return Err("model contains no usable geometry".to_string());
@@ -621,13 +787,13 @@ fn render_descriptors_thumbnail(
         ([screen_x, screen_y], relative.dot(forward))
     };
 
-    for (descriptor, transforms, material) in &instances {
-        let vertices = &descriptor.mesh.vertices;
-        for transform in transforms {
+    for part in parts {
+        let vertices = part.vertices;
+        for transform in part.transforms {
             let world = |vertex: &ignit_vertex::Vertex| {
                 transform.position + transform.rotation * scaled(vertex.position, transform.scale)
             };
-            for triangle in descriptor.mesh.indices.as_chunks::<3>().0 {
+            for triangle in part.indices.as_chunks::<3>().0 {
                 let (i0, i1, i2) = (
                     triangle[0] as usize,
                     triangle[1] as usize,
@@ -685,11 +851,14 @@ fn render_descriptors_thumbnail(
                         }
                         depths[index] = depth;
                         let uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
-                        let base = material.sample(uv);
+                        let base = part.material.sample_base(uv);
+                        let emissive = part.material.sample_emissive(uv);
                         let offset = index * 4;
-                        pixels[offset] = linear_channel_to_srgb(base[0] * lighting);
-                        pixels[offset + 1] = linear_channel_to_srgb(base[1] * lighting);
-                        pixels[offset + 2] = linear_channel_to_srgb(base[2] * lighting);
+                        pixels[offset] = linear_channel_to_srgb(base[0] * lighting + emissive[0]);
+                        pixels[offset + 1] =
+                            linear_channel_to_srgb(base[1] * lighting + emissive[1]);
+                        pixels[offset + 2] =
+                            linear_channel_to_srgb(base[2] * lighting + emissive[2]);
                         pixels[offset + 3] = 255;
                     }
                 }
@@ -793,6 +962,141 @@ mod tests {
                 .chunks_exact(4)
                 .any(|pixel| pixel[0] > 80 && pixel[1] > 80 && pixel[2] > 80),
             "at least some model pixels are shaded brighter than the background"
+        );
+    }
+
+    fn solid_texture(rgba: [u8; 4]) -> TextureDescriptor {
+        let mut pixels = Vec::with_capacity(16 * 4);
+        for _ in 0..16 {
+            pixels.extend_from_slice(&rgba);
+        }
+        TextureDescriptor::Data {
+            pixels,
+            size: ignit_texture::TextureSize {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+                base_mip: 0,
+                mip_levels: 1,
+            },
+            usages: wgpu::TextureUsages::TEXTURE_BINDING,
+            format: TextureFormat::Rgba8UnormSrgb,
+            texture_dimension: wgpu::TextureDimension::D2,
+            texture_view_dimension: wgpu::TextureViewDimension::D2,
+            filter_mode: ignit_texture::FilterMode::linear(),
+        }
+    }
+
+    #[test]
+    fn model_thumbnail_samples_albedo_without_adding_unbound_emissive_factor() {
+        use ignit_shader_pbr::{
+            MATERIAL_TEXTURE_ALBEDO, MATERIAL_TEXTURE_EMISSIVE, PBRMaterialShaderDescriptor,
+        };
+
+        let mut model = model_with_bounds();
+        let mut pbr = PBRMaterialShaderDescriptor::default();
+        pbr.name = Some("Blue".into());
+        pbr.albedo = solid_texture([20, 40, 220, 255]);
+        pbr.emissive = solid_texture([0, 0, 0, 255]);
+        pbr.texture_flags = MATERIAL_TEXTURE_ALBEDO | MATERIAL_TEXTURE_EMISSIVE;
+        model.materials = vec![Arc::new(MaterialShaderDescriptor::from(pbr))];
+        let thumbnail =
+            render_descriptors_thumbnail(&[model], 64).expect("textured thumbnail renders");
+        let blue_pixels = thumbnail
+            .pixels
+            .chunks_exact(4)
+            .filter(|pixel| pixel[2] > 80 && pixel[2] > pixel[0].saturating_add(20))
+            .count();
+        assert!(
+            blue_pixels > 20,
+            "albedo texture supplies the thumbnail colour, not a solid emissive white"
+        );
+    }
+
+    #[test]
+    fn animated_thumbnail_frames_follow_skinned_joint_motion() {
+        use cgmath::{Matrix4, SquareMatrix};
+        use ignit_animation::{
+            AnimationChannel, AnimationPath, AnimationSampler, AnimationValue, Interpolation,
+            JointDescriptor, SkeletonDescriptor, SkinData,
+        };
+
+        let vertices = vec![
+            Vertex {
+                position: Vector3::new(-1.0, 0.0, 0.0),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                tangent: Vector3::new(1.0, 0.0, 0.0),
+                bitangent: Vector3::new(0.0, 1.0, 0.0),
+                uv: Vector2::new(0.0, 0.0),
+            },
+            Vertex {
+                position: Vector3::new(1.0, 0.0, 0.0),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                tangent: Vector3::new(1.0, 0.0, 0.0),
+                bitangent: Vector3::new(0.0, 1.0, 0.0),
+                uv: Vector2::new(1.0, 0.0),
+            },
+            Vertex {
+                position: Vector3::new(0.0, 2.0, 0.0),
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                tangent: Vector3::new(1.0, 0.0, 0.0),
+                bitangent: Vector3::new(0.0, 1.0, 0.0),
+                uv: Vector2::new(0.5, 1.0),
+            },
+        ];
+        let model = ModelDescriptor {
+            label: "Animated".into(),
+            mesh: Arc::new(MeshDescriptor::new(vertices, vec![0, 1, 2])),
+            materials: Vec::new(),
+            transforms: Default::default(),
+            skin: Some(Arc::new(SkinData::new(
+                vec![[0; 4], [0; 4], [1, 0, 0, 0]],
+                vec![
+                    [1.0, 0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0, 0.0],
+                ],
+            ))),
+            skeleton: Some(Arc::new(SkeletonDescriptor {
+                joints: vec![
+                    JointDescriptor {
+                        node_index: 0,
+                        name: "root".into(),
+                        parent: None,
+                        rest: Transform::identity(),
+                    },
+                    JointDescriptor {
+                        node_index: 1,
+                        name: "tip".into(),
+                        parent: Some(0),
+                        rest: Transform::identity(),
+                    },
+                ],
+                inverse_bind_matrices: vec![Matrix4::identity(), Matrix4::identity()],
+            })),
+        };
+        let clip = AnimationClip::new(
+            "Move tip",
+            vec![AnimationChannel {
+                node_index: 1,
+                path: AnimationPath::Translation,
+                sampler: AnimationSampler::new(
+                    vec![0.0, 1.0],
+                    vec![
+                        AnimationValue::Vec3(Vector3::new(0.0, 0.0, 0.0)),
+                        AnimationValue::Vec3(Vector3::new(1.5, 0.0, 0.0)),
+                    ],
+                    Interpolation::Linear,
+                ),
+            }],
+        );
+        let descriptors = [model];
+        let models = thumbnail_models(&descriptors);
+        let start = render_thumbnail_frame(&models, Some((&clip, 0.0)), 64).expect("start frame");
+        let end = render_thumbnail_frame(&models, Some((&clip, 1.0)), 64).expect("end frame");
+        assert_ne!(
+            start.pixels, end.pixels,
+            "animation poses change thumbnail pixels"
         );
     }
 
