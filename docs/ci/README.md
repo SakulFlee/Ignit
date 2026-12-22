@@ -54,6 +54,8 @@ ignit = { version = "1.9", default-features = false, features = [
   provide the runtime libraries on NixOS.
 - [Containers](containers.md) — use the published `ignit-cli` container instead
   of installing the CLI locally, or build from the repository `Containerfile`.
+- [Distrobox](distrobox.md) — create an integrated development environment from
+  the `ignit-cli` image with the repository `distrobox.ini` manifest.
 
 ## Related
 
