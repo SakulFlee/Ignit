@@ -33,6 +33,12 @@ cargo run -p template_minimal_3d
 cargo run -p template_all_in_one
 ```
 
+Distrobox starts a login shell inside the container. On bash hosts,
+`/etc/profile` resets `PATH`, which would otherwise drop the image's
+`/usr/local/cargo/bin`. The manifest's `init_hooks` entry symlinks the Rust
+toolchain into `/usr/local/bin`, so `cargo` and `rustup` stay available in all
+shells.
+
 If the checkout is outside `$HOME`, add a bind mount at the same path to
 `distrobox.ini` before creating the container, then recreate it:
 
