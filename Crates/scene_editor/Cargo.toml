@@ -21,7 +21,9 @@ ignit_editor = { path = "../editor", version = "1.9.0" }
 ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
 ignit_importer_gltf = { path = "../importer_gltf", version = "1.9.0" }
 ignit_light = { path = "../light", version = "1.9.0" }
+ignit_material_shader = { path = "../material_shader", version = "1.9.0" }
 ignit_math = { path = "../math", version = "1.9.0" }
+ignit_mesh = { path = "../mesh", version = "1.9.0" }
 ignit_model = { path = "../model", version = "1.9.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
 ignit_serialization = { path = "../serialization", version = "1.9.0" }

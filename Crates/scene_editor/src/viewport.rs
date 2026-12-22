@@ -4,10 +4,12 @@
 //! type. It owns the preview entities for the active scene document and keeps
 //! an editor camera independent from the scene's own authoring camera.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cgmath::{InnerSpace, Matrix4, Point3, Rad, SquareMatrix, Vector3, Vector4};
+use cgmath::{
+    InnerSpace, Matrix4, Point3, Quaternion, Rad, Rotation3, SquareMatrix, Vector3, Vector4,
+};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, CameraDirty, CameraStore, CursorGrabState, DeltaTime,
@@ -158,12 +160,35 @@ pub enum ViewportPick {
     Empty,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SceneDragMode {
+    Move,
+    Rotate,
+    Scale,
+}
+
+#[derive(Clone, Debug)]
+struct SceneDrag {
+    id: String,
+    mode: SceneDragMode,
+    start_pointer: UiPoint,
+    plane_normal: Vector3<f32>,
+    plane_point: Point3<f32>,
+    grab_offset: Vector3<f32>,
+    base_rotation: Quaternion<f32>,
+    base_scale: Vector3<f32>,
+    moved: bool,
+}
+
 #[derive(Clone, Debug)]
 struct PreviewModel {
     id: Option<String>,
     descriptor: ignit_procgeo::scene::EntityDescriptor,
     material: Option<ignit_procgeo::scene::SceneMaterial>,
     entity: Entity,
+    /// True when the viewport spawned the entity itself, false when it adopted
+    /// an existing scene entity from the host world.
+    owned: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +255,7 @@ pub struct SceneViewport {
     press_start: Option<UiPoint>,
     orbit_drag: Option<UiPoint>,
     pan_drag: Option<UiPoint>,
+    scene_drag: Option<SceneDrag>,
 }
 
 impl Default for SceneViewport {
@@ -250,6 +276,7 @@ impl Default for SceneViewport {
             press_start: None,
             orbit_drag: None,
             pan_drag: None,
+            scene_drag: None,
         }
     }
 }
@@ -315,6 +342,7 @@ impl SceneViewport {
         self.press_start = None;
         self.orbit_drag = None;
         self.pan_drag = None;
+        self.scene_drag = None;
     }
 
     /// Returns to orbit mode and releases a cursor grab owned by free-flight.
@@ -379,6 +407,7 @@ impl SceneViewport {
 
         let built = scene.build();
         let mut previous = std::mem::take(&mut self.preview.models);
+        let mut claimed: HashSet<Entity> = previous.iter().map(|model| model.entity).collect();
         let mut next = Vec::with_capacity(scene.entities.len());
         for (entity, (mesh, material, transform)) in scene.entities.iter().zip(built) {
             let material_spec = scene.materials.get(&entity.material).cloned();
@@ -391,18 +420,48 @@ impl SceneViewport {
                 // move its instance. This avoids entity churn while dragging a
                 // position field and keeps picking/selection stable.
                 let mut model = previous.remove(index);
-                let mut instances = ModelInstances::new();
-                instances.add_instance(transform);
-                let _ = world.attach_component(&model.entity, instances);
-                let _ = world.attach_component(&model.entity, ModelDirty(true));
+                update_preview_instance(world, model.entity, transform);
                 model.descriptor = entity.clone();
                 next.push(model);
                 continue;
             }
             if let Some(index) = previous.iter().position(|model| model.id == entity.id) {
-                world.despawn_entity(&previous.remove(index).entity);
+                let old = previous.remove(index);
+                claimed.remove(&old.entity);
+                world.despawn_entity(&old.entity);
+            }
+            let mesh = std::sync::Arc::new(mesh);
+            // In an in-game editor overlay, the host game usually already
+            // spawned the same scene. Adopt that entity instead of spawning a
+            // duplicate preview, so moves and edits stay visible in-game.
+            let adopted = find_existing_model(world, &mesh, &material, &transform, &claimed);
+            if let Some(world_entity) = adopted {
+                claimed.insert(world_entity);
+                let label = entity
+                    .label
+                    .clone()
+                    .or_else(|| entity.id.clone())
+                    .unwrap_or_else(|| "scene entity".to_string());
+                let _ = world.attach_component(
+                    &world_entity,
+                    ModelDescriptor {
+                        label,
+                        mesh: std::sync::Arc::clone(&mesh),
+                        materials: vec![material],
+                    },
+                );
+                update_preview_instance(world, world_entity, transform);
+                next.push(PreviewModel {
+                    id: entity.id.clone(),
+                    descriptor: entity.clone(),
+                    material: material_spec,
+                    entity: world_entity,
+                    owned: false,
+                });
+                continue;
             }
             let world_entity = world.spawn_entity();
+            claimed.insert(world_entity);
             let label = entity
                 .label
                 .clone()
@@ -412,19 +471,17 @@ impl SceneViewport {
                 &world_entity,
                 ModelDescriptor {
                     label,
-                    mesh: std::sync::Arc::new(mesh),
+                    mesh,
                     materials: vec![material],
                 },
             );
-            let mut instances = ModelInstances::new();
-            instances.add_instance(transform);
-            let _ = world.attach_component(&world_entity, instances);
-            let _ = world.attach_component(&world_entity, ModelDirty(true));
+            update_preview_instance(world, world_entity, transform);
             next.push(PreviewModel {
                 id: entity.id.clone(),
                 descriptor: entity.clone(),
                 material: material_spec,
                 entity: world_entity,
+                owned: true,
             });
         }
         for model in previous {
@@ -773,7 +830,9 @@ impl SceneViewport {
 
     fn despawn_models(&mut self, world: &mut World) {
         for model in self.preview.models.drain(..) {
-            world.despawn_entity(&model.entity);
+            if model.owned {
+                world.despawn_entity(&model.entity);
+            }
         }
         for model in self.preview.asset_models.drain(..) {
             for part in model.parts {
@@ -786,6 +845,101 @@ impl SceneViewport {
     fn despawn_lights(&mut self, world: &mut World) {
         for (_, entity) in self.preview.lights.drain(..) {
             world.despawn_entity(&entity);
+        }
+    }
+
+    fn start_scene_drag(&mut self, world: &mut World, id: &str, input: &UiInputState) {
+        let Some(viewport) = world
+            .get_resource::<UiViewportRect>()
+            .and_then(|viewport| viewport.rect())
+        else {
+            return;
+        };
+        let Some(base) = selected_transform(world, id) else {
+            return;
+        };
+        let Some((origin, direction)) = viewport_ray(world, &viewport, input.pointer) else {
+            return;
+        };
+        let (_, rotation) = self.pose();
+        let forward = (rotation * Vector3::unit_x()).normalize();
+        let plane_normal = -forward;
+        let plane_point = Point3::new(base.position.x, base.position.y, base.position.z);
+        let hit = ray_plane(origin, direction, plane_point, plane_normal).unwrap_or(plane_point);
+        let mode = if input.modifiers.ctrl {
+            SceneDragMode::Rotate
+        } else if input.modifiers.shift {
+            SceneDragMode::Scale
+        } else {
+            SceneDragMode::Move
+        };
+        let grab_offset = Vector3::new(
+            plane_point.x - hit.x,
+            plane_point.y - hit.y,
+            plane_point.z - hit.z,
+        );
+        self.scene_drag = Some(SceneDrag {
+            id: id.to_string(),
+            mode,
+            start_pointer: input.pointer,
+            plane_normal,
+            plane_point,
+            grab_offset,
+            base_rotation: base.rotation,
+            base_scale: base.scale,
+            moved: false,
+        });
+        self.press_start = None;
+        self.pan_drag = None;
+    }
+
+    fn update_scene_drag(
+        &mut self,
+        world: &mut World,
+        viewport: &UiRect,
+        input: &UiInputState,
+    ) -> bool {
+        let Some(drag) = self.scene_drag.as_mut() else {
+            return false;
+        };
+        let dx = input.pointer.x - drag.start_pointer.x;
+        let dy = input.pointer.y - drag.start_pointer.y;
+        if !drag.moved && dx * dx + dy * dy < 4.0 {
+            return false;
+        }
+        drag.moved = true;
+        let mode = drag.mode;
+        match mode {
+            SceneDragMode::Move => {
+                let Some((origin, direction)) = viewport_ray(world, viewport, input.pointer) else {
+                    return false;
+                };
+                let Some(hit) = ray_plane(origin, direction, drag.plane_point, drag.plane_normal)
+                else {
+                    return false;
+                };
+                let position = Point3::new(
+                    hit.x + drag.grab_offset.x,
+                    hit.y + drag.grab_offset.y,
+                    hit.z + drag.grab_offset.z,
+                );
+                apply_scene_drag_move(world, drag, position)
+            }
+            SceneDragMode::Rotate => {
+                let angle = dx * 0.01;
+                let delta = Quaternion::from_axis_angle(Vector3::unit_y(), Rad(angle));
+                let rotation = (delta * drag.base_rotation).normalize();
+                apply_scene_drag_rotation(world, drag, rotation)
+            }
+            SceneDragMode::Scale => {
+                let factor = ((dx - dy) * 0.005).exp().clamp(0.05, 20.0);
+                let scale = Vector3::new(
+                    (drag.base_scale.x.abs() * factor).max(0.01),
+                    (drag.base_scale.y.abs() * factor).max(0.01),
+                    (drag.base_scale.z.abs() * factor).max(0.01),
+                );
+                apply_scene_drag_scale(world, drag, scale)
+            }
         }
     }
 
@@ -809,6 +963,7 @@ impl SceneViewport {
             self.press_start = None;
             self.pan_drag = None;
             self.orbit_drag = None;
+            self.scene_drag = None;
             return None;
         };
         let over_window = ignit_ui::window_at(world, input.pointer).is_some();
@@ -865,9 +1020,22 @@ impl SceneViewport {
                 self.fly_look_active = false;
             }
             if input.primary_pressed && inside && !self.owns_pointer(world) {
-                self.press_start = Some(input.pointer);
+                if let Some(id) = pick_entity(world, &viewport, input.pointer) {
+                    select_id(world, &id);
+                    self.start_scene_drag(world, &id, input);
+                } else {
+                    self.press_start = Some(input.pointer);
+                }
+            }
+            if input.primary_down && self.scene_drag.is_some() {
+                let moved = self.update_scene_drag(world, &viewport, input);
+                let _ = moved;
             }
             if input.primary_released {
+                if let Some(drag) = self.scene_drag.take() {
+                    commit_scene_drag(world, &drag);
+                    return Some(ViewportPick::Entity(drag.id));
+                }
                 let click = self.press_start.take();
                 if let Some(point) = click {
                     return Some(select_at(world, &viewport, point));
@@ -887,23 +1055,32 @@ impl SceneViewport {
             .clamp(0.5, 200.0);
         }
         if input.primary_pressed && inside {
-            self.press_start = Some(input.pointer);
+            if let Some(id) = pick_entity(world, &viewport, input.pointer) {
+                select_id(world, &id);
+                self.start_scene_drag(world, &id, input);
+            } else {
+                self.press_start = Some(input.pointer);
+            }
         }
         if input.secondary_pressed && inside {
             self.orbit_drag = Some(input.pointer);
         }
         if input.primary_down {
-            if let Some(start) = self.press_start {
-                let dx = input.pointer.x - start.x;
-                let dy = input.pointer.y - start.y;
-                if dx * dx + dy * dy > 9.0 {
-                    self.press_start = None;
-                    self.pan_drag = Some(start);
+            if self.scene_drag.is_some() {
+                self.update_scene_drag(world, &viewport, input);
+            } else {
+                if let Some(start) = self.press_start {
+                    let dx = input.pointer.x - start.x;
+                    let dy = input.pointer.y - start.y;
+                    if dx * dx + dy * dy > 9.0 {
+                        self.press_start = None;
+                        self.pan_drag = Some(start);
+                    }
                 }
-            }
-            if let Some(last) = self.pan_drag {
-                self.pan(input.pointer.x - last.x, input.pointer.y - last.y);
-                self.pan_drag = Some(input.pointer);
+                if let Some(last) = self.pan_drag {
+                    self.pan(input.pointer.x - last.x, input.pointer.y - last.y);
+                    self.pan_drag = Some(input.pointer);
+                }
             }
         }
         if input.secondary_down
@@ -916,6 +1093,12 @@ impl SceneViewport {
             self.orbit_drag = Some(input.pointer);
         }
         if input.primary_released {
+            if let Some(drag) = self.scene_drag.take() {
+                commit_scene_drag(world, &drag);
+                self.press_start = None;
+                self.pan_drag = None;
+                return Some(ViewportPick::Entity(drag.id));
+            }
             let click = self.press_start.take();
             self.pan_drag = None;
             if let Some(point) = click {
@@ -1000,6 +1183,62 @@ impl SceneViewport {
     }
 }
 
+fn update_preview_instance(world: &mut World, entity: Entity, transform: ignit_math::Transform) {
+    let mut instances = ModelInstances::new();
+    instances.add_instance(transform);
+    let _ = world.attach_component(&entity, instances);
+    let _ = world.attach_component(&entity, ModelDirty(true));
+}
+
+fn find_existing_model(
+    world: &World,
+    mesh: &std::sync::Arc<ignit_mesh::MeshDescriptor>,
+    material: &std::sync::Arc<ignit_material_shader::MaterialShaderDescriptor>,
+    transform: &ignit_math::Transform,
+    claimed: &HashSet<Entity>,
+) -> Option<Entity> {
+    let descriptors = world.get_component_store::<ModelDescriptor>()?;
+    let instances = world.get_component_store::<ModelInstances>()?;
+    for entity in world.entities() {
+        if claimed.contains(&entity) {
+            continue;
+        }
+        let Some(descriptor) = descriptors.get_component(entity.index) else {
+            continue;
+        };
+        if descriptor.mesh.as_ref() != mesh.as_ref() {
+            continue;
+        }
+        if descriptor.materials.len() != 1 || descriptor.materials[0].as_ref() != material.as_ref()
+        {
+            continue;
+        }
+        let Some(instances) = instances.get_component(entity.index) else {
+            continue;
+        };
+        if instances
+            .0
+            .values()
+            .any(|instance| transforms_match(instance, transform))
+        {
+            return Some(entity);
+        }
+    }
+    None
+}
+
+fn transforms_match(a: &ignit_math::Transform, b: &ignit_math::Transform) -> bool {
+    let a = a.to_matrix();
+    let b = b.to_matrix();
+    let close = |x: cgmath::Vector4<f32>, y: cgmath::Vector4<f32>| {
+        (x.x - y.x).abs() < 1.0e-4
+            && (x.y - y.y).abs() < 1.0e-4
+            && (x.z - y.z).abs() < 1.0e-4
+            && (x.w - y.w).abs() < 1.0e-4
+    };
+    close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z) && close(a.w, b.w)
+}
+
 fn select_at(world: &mut World, viewport: &UiRect, point: UiPoint) -> ViewportPick {
     match pick_entity(world, viewport, point) {
         Some(id) => {
@@ -1014,6 +1253,135 @@ fn select_at(world: &mut World, viewport: &UiRect, point: UiPoint) -> ViewportPi
             }
             ViewportPick::Empty
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SelectedTransform {
+    position: Vector3<f32>,
+    rotation: Quaternion<f32>,
+    scale: Vector3<f32>,
+}
+
+fn selected_transform(world: &World, id: &str) -> Option<SelectedTransform> {
+    let shell = world.get_resource::<EditorShell>()?;
+    if shell.selection().primary() != Some(id) {
+        return None;
+    }
+    let document = shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<SceneEditorDocument>()?;
+    let index = document.selected_entity()?;
+    let entity = document.entity(index)?;
+    let t = &entity.transform;
+    Some(SelectedTransform {
+        position: Vector3::new(t.position[0], t.position[1], t.position[2]),
+        rotation: Quaternion::new(t.rotation[0], t.rotation[1], t.rotation[2], t.rotation[3]),
+        scale: Vector3::new(t.scale[0], t.scale[1], t.scale[2]),
+    })
+}
+
+fn apply_scene_drag_move(world: &mut World, _drag: &SceneDrag, position: Point3<f32>) -> bool {
+    let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
+        return false;
+    };
+    let values = [
+        ("scene.position.x", position.x),
+        ("scene.position.y", position.y),
+        ("scene.position.z", position.z),
+    ];
+    let mut changed = false;
+    for (property, value) in values {
+        if shell
+            .set_property_live(property, ignit_editor::PropertyValue::Number(value as f64))
+            .is_ok()
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn apply_scene_drag_rotation(
+    world: &mut World,
+    _drag: &SceneDrag,
+    rotation: Quaternion<f32>,
+) -> bool {
+    let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
+        return false;
+    };
+    let values = [
+        ("scene.rotation.x", rotation.v.x),
+        ("scene.rotation.y", rotation.v.y),
+        ("scene.rotation.z", rotation.v.z),
+        ("scene.rotation.w", rotation.s),
+    ];
+    let mut changed = false;
+    for (property, value) in values {
+        if shell
+            .set_property_live(property, ignit_editor::PropertyValue::Number(value as f64))
+            .is_ok()
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn apply_scene_drag_scale(world: &mut World, _drag: &SceneDrag, scale: Vector3<f32>) -> bool {
+    let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
+        return false;
+    };
+    let values = [
+        ("scene.scale.x", scale.x),
+        ("scene.scale.y", scale.y),
+        ("scene.scale.z", scale.z),
+    ];
+    let mut changed = false;
+    for (property, value) in values {
+        if shell
+            .set_property_live(property, ignit_editor::PropertyValue::Number(value as f64))
+            .is_ok()
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn commit_scene_drag(world: &mut World, drag: &SceneDrag) {
+    if !drag.moved {
+        return;
+    }
+    let label = match drag.mode {
+        SceneDragMode::Move => "Move object",
+        SceneDragMode::Rotate => "Rotate object",
+        SceneDragMode::Scale => "Scale object",
+    };
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        shell.commit_pending(label);
+    }
+}
+
+fn ray_plane(
+    origin: Point3<f32>,
+    direction: Vector3<f32>,
+    plane_point: Point3<f32>,
+    plane_normal: Vector3<f32>,
+) -> Option<Point3<f32>> {
+    let denom = plane_normal.dot(direction);
+    if denom.abs() < 1.0e-6 {
+        return None;
+    }
+    let offset = plane_point - origin;
+    let t = plane_normal.dot(Vector3::new(offset.x, offset.y, offset.z)) / denom;
+    Some(origin + direction * t)
+}
+
+fn select_id(world: &mut World, id: &str) {
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        shell.select_one(id.to_string());
     }
 }
 
@@ -1054,7 +1422,11 @@ fn look_rotation(direction: Vector3<f32>) -> cgmath::Quaternion<f32> {
     cgmath::Quaternion::from(cgmath::Matrix3::from_cols(forward, up, right))
 }
 
-fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
+fn viewport_ray(
+    world: &World,
+    viewport: &UiRect,
+    pointer: UiPoint,
+) -> Option<(Point3<f32>, Vector3<f32>)> {
     let camera = {
         let active = world.get_resource::<ActiveCamera>()?;
         let store = world.get_resource::<CameraStore>()?;
@@ -1074,6 +1446,11 @@ fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<Str
     let origin = camera.position();
     let direction =
         (Point3::new(far.x, far.y, far.z) - Point3::new(near.x, near.y, near.z)).normalize();
+    Some((origin, direction))
+}
+
+fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
+    let (origin, direction) = viewport_ray(world, viewport, pointer)?;
     let shell = world.get_resource::<EditorShell>()?;
     let document = shell
         .active_document()?
@@ -1783,6 +2160,72 @@ mod tests {
     }
 
     #[test]
+    fn sync_adopts_existing_scene_entities_instead_of_cloning_them() {
+        let mut world = World::new();
+        let scene = test_scene("a");
+        let built = scene.build();
+        let (mesh, material, transform) = built.into_iter().next().expect("built entity");
+        let existing = world.spawn_entity();
+        world
+            .attach_component(
+                &existing,
+                ModelDescriptor {
+                    label: "a".into(),
+                    mesh: std::sync::Arc::new(mesh),
+                    materials: vec![material],
+                },
+            )
+            .unwrap();
+        let mut instances = ModelInstances::new();
+        instances.add_instance(transform);
+        world.attach_component(&existing, instances).unwrap();
+        let mut viewport = SceneViewport::default();
+
+        viewport.sync(&mut world, &scene, 1);
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense
+                .len(),
+            1,
+            "the existing game entity is adopted instead of duplicated"
+        );
+        assert_eq!(viewport.preview.models[0].entity, existing);
+        assert!(!viewport.preview.models[0].owned);
+
+        let mut moved = scene.clone();
+        moved.entities[0].transform.position[0] = 5.0;
+        viewport.sync(&mut world, &moved, 2);
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense
+                .len(),
+            1
+        );
+        let x = world
+            .get_component_store::<ModelInstances>()
+            .unwrap()
+            .get_component(existing.index)
+            .and_then(|instances| instances.0.values().next())
+            .map(|transform| transform.position.x)
+            .expect("instance");
+        assert!((x - 5.0).abs() < 1.0e-5);
+
+        viewport.hide_content(&mut world);
+        assert!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .get_component(existing.index)
+                .is_some(),
+            "adopted entities stay in the game world when the editor hides"
+        );
+    }
+
+    #[test]
     fn moving_an_entity_updates_its_preview_instance() {
         let mut world = World::new();
         let mut viewport = SceneViewport::default();
@@ -1818,6 +2261,85 @@ mod tests {
                 .dense,
             lights.as_slice()
         );
+    }
+
+    #[test]
+    fn ray_plane_finds_the_camera_facing_hit() {
+        let origin = Point3::new(0.0, 0.0, 5.0);
+        let direction = Vector3::new(0.0, 0.0, -1.0);
+        let hit = ray_plane(
+            origin,
+            direction,
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .expect("plane hit");
+        assert!((hit - Point3::new(0.0, 0.0, 0.0)).magnitude() < 1.0e-5);
+
+        assert!(
+            ray_plane(
+                origin,
+                Vector3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 0.0),
+                Vector3::new(0.0, 0.0, 1.0),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn visual_transform_drags_edit_the_document_as_one_undo_step() {
+        let mut world = World::new();
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(test_scene("a"))),
+            None,
+        );
+        shell.select_one("a");
+        world.insert_resource(shell);
+        let drag = SceneDrag {
+            id: "a".into(),
+            mode: SceneDragMode::Move,
+            start_pointer: UiPoint::new(0.0, 0.0),
+            plane_normal: Vector3::new(0.0, 0.0, 1.0),
+            plane_point: Point3::new(0.0, 0.0, 0.0),
+            grab_offset: Vector3::new(0.0, 0.0, 0.0),
+            base_rotation: Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            base_scale: Vector3::new(1.0, 1.0, 1.0),
+            moved: true,
+        };
+
+        assert!(apply_scene_drag_move(
+            &mut world,
+            &drag,
+            Point3::new(3.0, 2.0, 0.0)
+        ));
+        let rotation = Quaternion::from_axis_angle(Vector3::unit_y(), Rad(0.5));
+        assert!(apply_scene_drag_rotation(&mut world, &drag, rotation));
+        assert!(apply_scene_drag_scale(
+            &mut world,
+            &drag,
+            Vector3::new(2.0, 2.0, 2.0)
+        ));
+        commit_scene_drag(&mut world, &drag);
+
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<crate::document::SceneEditorDocument>()
+            .unwrap();
+        let transform = &document.scene().entities[0].transform;
+        assert_eq!(transform.position, [3.0, 2.0, 0.0]);
+        assert_eq!(transform.scale, [2.0, 2.0, 2.0]);
+        assert!((transform.rotation[0] - rotation.s).abs() < 1.0e-5);
+        drop(shell);
+        let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
+        assert!(shell.can_undo());
+        assert_eq!(shell.undo().unwrap().as_deref(), Some("Move object"));
+        // All three live property families were part of the same pending edit.
+        assert!(!shell.can_undo());
     }
 
     #[test]

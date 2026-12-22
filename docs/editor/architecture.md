@@ -95,10 +95,15 @@ non-fatal errors. `ModelPreviewData::suggested_transform` produces a placement
 transform that fits an asset to a target size with its base on the ground,
 covering import-size and offset corrections without modifying the source file.
 
-## Scene camera
+## Scene transforms and camera
 
-Orbit mode is left-drag pan + right-drag orbit + wheel zoom + `F`
-focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
+Left-dragging a picked object moves it in the camera-facing plane. Hold Ctrl
+while dragging to rotate it around world `+Y`, or Shift to scale it uniformly.
+The live preview and Inspector stay in sync during the drag, and the whole
+gesture is one undo entry.
+
+Orbit mode is left-drag pan on empty space + right-drag orbit + wheel zoom +
+`F` focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
 `View → Free-flight Camera`) switches to free-flight:
 
 - WASD moves along the view, `Q`/`E` descends and rises, and Shift boosts.

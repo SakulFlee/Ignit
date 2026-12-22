@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
+use ignit_debug_render::{DebugRenderSettings, DebugToggleState};
 use ignit_ecs::{Entity, IntoSystem, System, World};
 use ignit_ecs_bridge::{
     DebugSelectedEntity, FpsStats, FrameTimings, PerformanceLogConfig, TimingsHistoryConfig,
@@ -81,6 +82,15 @@ const MAX_COLOR: [f32; 4] = WARN_COLOR;
 const ALL_LAST_COLOR: [f32; 4] = [0.30, 0.85, 1.00, 1.0];
 const ALL_MIN_COLOR: [f32; 4] = [0.72, 0.45, 1.00, 1.0];
 const ALL_MAX_COLOR: [f32; 4] = [1.00, 0.55, 0.25, 1.0];
+
+/// Legend entries for the `All` metric, matching the plotted series order and
+/// colours in [`graph_plot_view`].
+const ALL_LEGEND: [(&str, [f32; 4]); 4] = [
+    ("Last", ALL_LAST_COLOR),
+    ("Avg", AVG_COLOR),
+    ("Min", ALL_MIN_COLOR),
+    ("Max", ALL_MAX_COLOR),
+];
 
 const METRICS: [GraphMetric; 5] = [
     GraphMetric::Last,
@@ -239,6 +249,7 @@ impl Module for DebugUiModule {
             last_refresh: Instant::now() - REFRESH,
             last_graph_refresh: Instant::now() - GRAPH_REFRESH,
             last_visible: None,
+            saved_debug_settings: None,
         })]
     }
 }
@@ -248,6 +259,38 @@ struct DebugUiSystem {
     last_refresh: Instant,
     last_graph_refresh: Instant,
     last_visible: Option<bool>,
+    /// Debug-render settings that were active before the overlay opened.
+    saved_debug_settings: Option<DebugRenderSettings>,
+}
+
+/// Keeps debug-render visualization changes scoped to the open debug UI.
+///
+/// Toggles such as wireframes are intended for inspection while the overlay or
+/// editor is open. Remember the game's previous settings when the UI becomes
+/// visible and restore them when it hides, so returning to gameplay does not
+/// leave debug rendering active.
+fn sync_debug_render_visibility(
+    world: &mut World,
+    visible: bool,
+    last_visible: &mut Option<bool>,
+    saved_debug_settings: &mut Option<DebugRenderSettings>,
+) -> bool {
+    if *last_visible == Some(visible) {
+        return false;
+    }
+    *last_visible = Some(visible);
+    if visible {
+        if saved_debug_settings.is_none() {
+            *saved_debug_settings = world
+                .get_resource::<DebugToggleState>()
+                .map(|state| state.settings);
+        }
+    } else if let Some(saved) = saved_debug_settings.take()
+        && let Some(mut toggle) = world.get_resource_mut::<DebugToggleState>()
+    {
+        toggle.settings = saved;
+    }
+    true
 }
 
 fn is_mobile() -> bool {
@@ -278,12 +321,17 @@ impl UiSystem for DebugUiSystem {
             .get_resource::<DebugUiState>()
             .map(|state| (state.next_visible, state.root_managed))
             .unwrap_or((false, false));
+        let visible_changed = sync_debug_render_visibility(
+            world,
+            visible,
+            &mut self.last_visible,
+            &mut self.saved_debug_settings,
+        );
         if !root_managed {
             // Without a host, this module owns the overlay root. The editor
             // adopts the panels into its dock and hides the root itself, but
             // still needs the panel refreshes below.
-            if self.last_visible != Some(visible) {
-                self.last_visible = Some(visible);
+            if visible_changed {
                 set_visible(world, self.state.root, visible);
                 set_visible(world, self.state.mobile, !visible && is_mobile());
                 debug!("debug UI {}", if visible { "shown" } else { "hidden" });
@@ -295,7 +343,12 @@ impl UiSystem for DebugUiSystem {
                 if let Some(mut state) = world.get_resource_mut::<DebugUiState>() {
                     state.toggle_next_visibility();
                 }
-                self.last_visible = Some(true);
+                sync_debug_render_visibility(
+                    world,
+                    true,
+                    &mut self.last_visible,
+                    &mut self.saved_debug_settings,
+                );
                 set_visible(world, self.state.root, true);
                 set_visible(world, self.state.mobile, false);
                 debug!("debug UI shown");
@@ -765,7 +818,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                 .layout(
                     UiLayout::column()
                         .width_full()
-                        .height(126.0)
+                        .height(146.0)
                         .gap(2.0)
                         .shrink(0.0),
                 )
@@ -775,6 +828,7 @@ fn build_document(world: &mut World) -> Option<(Entity, Entity)> {
                         .text("--")
                         .style(small_style(false)),
                 )
+                .child(graph_legend(slot))
                 .child(
                     UiDocumentNode::new(format!("debug_perf_graph_{slot}"))
                         .layout(UiLayout::default().width_full().height(92.0).shrink(0.0))
@@ -986,6 +1040,7 @@ struct GraphPlot {
     axis: String,
     y_labels: Vec<String>,
     x_labels: Vec<String>,
+    show_legend: bool,
 }
 
 /// Builds the plotted series for one graph.
@@ -1096,6 +1151,7 @@ fn graph_plot_view(
         ),
         y_labels,
         x_labels: time_tick_labels(window_secs),
+        show_legend: matches!(metric, GraphMetric::All),
     }
 }
 
@@ -1655,6 +1711,42 @@ fn rolling_stats(
     (average, minimum, maximum)
 }
 
+fn graph_legend(slot: usize) -> UiDocumentNode {
+    let mut row = UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}"))
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(16.0)
+                .gap(12.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().visible(false));
+    for (index, (label, color)) in ALL_LEGEND.into_iter().enumerate() {
+        row = row.child(
+            UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_item_{index}"))
+                .layout(
+                    UiLayout::row()
+                        .height(14.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_swatch_{index}"))
+                        .layout(UiLayout::default().size(10.0, 10.0).shrink(0.0))
+                        .style(UiStyle::default().background(ignit_ui::UiColor::Rgba(color))),
+                )
+                .child(
+                    UiDocumentNode::new(format!("debug_perf_graph_legend_{slot}_label_{index}"))
+                        .text(label)
+                        .style(small_style(true)),
+                ),
+        );
+    }
+    row
+}
+
 fn small_style(muted: bool) -> UiStyle {
     UiStyle::default().padding_text(ignit_ui::UiTextStyle {
         size: 11.0,
@@ -1996,6 +2088,11 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
                         &format!("debug_perf_graph_axis_{slot}"),
                         plot.axis.clone(),
                     );
+                    set_visible_by_id(
+                        world,
+                        &format!("debug_perf_graph_legend_{slot}"),
+                        plot.show_legend,
+                    );
                     set_graph(
                         world,
                         &format!("debug_perf_graph_{slot}"),
@@ -2007,7 +2104,10 @@ fn refresh_performance(world: &mut World, update_graphs: bool) {
                     );
                     set_visible_by_id(world, &slot_id, true);
                 }
-                None => set_visible_by_id(world, &slot_id, false),
+                None => {
+                    set_visible_by_id(world, &slot_id, false);
+                    set_visible_by_id(world, &format!("debug_perf_graph_legend_{slot}"), false);
+                }
             }
         }
         set_visible_by_id(world, "debug_perf_graph_empty", plots.is_empty());
@@ -3469,6 +3569,118 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_debug_ui_restores_game_debug_settings() {
+        let mut world = World::new();
+        let mut settings = DebugRenderSettings::default();
+        settings.enabled = true;
+        settings.wireframe = true;
+        world.insert_resource(DebugToggleState {
+            key: None,
+            modifiers: Default::default(),
+            was_pressed: false,
+            settings,
+        });
+        let mut last_visible = Some(false);
+        let mut saved = None;
+
+        assert!(sync_debug_render_visibility(
+            &mut world,
+            true,
+            &mut last_visible,
+            &mut saved,
+        ));
+        {
+            let mut toggle = world.get_resource_mut::<DebugToggleState>().unwrap();
+            toggle.settings.wireframe = false;
+            toggle.settings.grid_axes = true;
+            toggle.settings.enabled = false;
+        }
+        assert!(sync_debug_render_visibility(
+            &mut world,
+            false,
+            &mut last_visible,
+            &mut saved,
+        ));
+
+        let restored = world.get_resource::<DebugToggleState>().unwrap().settings;
+        assert!(restored.enabled);
+        assert!(restored.wireframe);
+        assert!(!restored.grid_axes);
+        assert!(saved.is_none());
+        assert!(!sync_debug_render_visibility(
+            &mut world,
+            false,
+            &mut last_visible,
+            &mut saved,
+        ));
+    }
+
+    #[test]
+    fn all_metrics_graph_shows_a_colour_legend() {
+        let mut world = World::new();
+        world.insert_resource(DebugUiState::new(KeyCode::F1));
+        let _ = build_document(&mut world).expect("document");
+        world.insert_resource(FrameTimings::new());
+        crate::handle_debug_message_world(
+            DebugMessage::ToggleGraphSeries(GraphSeries::Fps),
+            &mut world,
+        );
+        crate::handle_debug_message_world(
+            DebugMessage::SetGraphMetric(GraphMetric::All),
+            &mut world,
+        );
+
+        refresh_performance(&mut world, true);
+
+        let legend = world
+            .get_resource::<ignit_ui::UiForest>()
+            .and_then(|forest| forest.find(&"debug_perf_graph_legend_0".into()))
+            .expect("legend row");
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(legend.index).cloned())
+            .expect("legend style");
+        assert_eq!(style.visible, Some(true));
+
+        for (index, (label, color)) in ALL_LEGEND.into_iter().enumerate() {
+            let label_entity = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| {
+                    forest.find(&format!("debug_perf_graph_legend_0_label_{index}").into())
+                })
+                .expect("legend label");
+            let text = world
+                .get_component_store::<UiText>()
+                .and_then(|store| store.get_component(label_entity.index).cloned())
+                .expect("legend text");
+            assert_eq!(text.value, label);
+
+            let swatch = world
+                .get_resource::<ignit_ui::UiForest>()
+                .and_then(|forest| {
+                    forest.find(&format!("debug_perf_graph_legend_0_swatch_{index}").into())
+                })
+                .expect("legend swatch");
+            let style = world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(swatch.index).cloned())
+                .expect("swatch style");
+            assert_eq!(style.background, Some(ignit_ui::UiColor::Rgba(color)));
+        }
+
+        crate::handle_debug_message_world(
+            DebugMessage::SetGraphMetric(GraphMetric::Last),
+            &mut world,
+        );
+        refresh_performance(&mut world, true);
+        let style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(legend.index).cloned())
+            .expect("legend style");
+        assert_eq!(style.visible, Some(false));
+    }
+
+    #[test]
     fn mobile_toggle_root_is_built_hidden() {
         let mut world = World::new();
         let _ = build_document(&mut world).expect("document");
@@ -3517,6 +3729,7 @@ mod tests {
             last_refresh: Instant::now() - REFRESH,
             last_graph_refresh: Instant::now() - GRAPH_REFRESH,
             last_visible: Some(false),
+            saved_debug_settings: None,
         };
         system.run(&mut world);
 
