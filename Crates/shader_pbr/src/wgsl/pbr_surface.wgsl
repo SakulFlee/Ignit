@@ -12,6 +12,8 @@ const HAS_OCCLUSION_TEXTURE: u32 = 16u;
 const HAS_EMISSIVE_TEXTURE: u32 = 32u;
 const HAS_METALLIC_ROUGHNESS_TEXTURE: u32 = 64u;
 const HAS_ORM_OCCLUSION: u32 = 128u;
+const IGNORE_METALLIC_TEXTURE: u32 = 256u;
+const IGNORE_ROUGHNESS_TEXTURE: u32 = 512u;
 
 struct Surface {
     albedo: vec3<f32>,
@@ -78,20 +80,28 @@ fn surface(fragment_data: FragmentData) -> Surface {
             metallic_sampler,
             fragment_data.uv
         );
-        metallic_sample = mr.b;
-        roughness_sample = mr.g;
+        if ((flags & IGNORE_METALLIC_TEXTURE) == 0u) {
+            metallic_sample = mr.b;
+        }
+        if ((flags & IGNORE_ROUGHNESS_TEXTURE) == 0u) {
+            roughness_sample = mr.g;
+        }
         if ((flags & HAS_ORM_OCCLUSION) != 0u) {
             occlusion_sample = mr.r;
         }
     } else {
-        if ((flags & HAS_METALLIC_TEXTURE) != 0u) {
+        if ((flags & HAS_METALLIC_TEXTURE) != 0u)
+            && ((flags & IGNORE_METALLIC_TEXTURE) == 0u)
+        {
             metallic_sample = textureSample(
                 metallic_texture,
                 metallic_sampler,
                 fragment_data.uv
             ).r;
         }
-        if ((flags & HAS_ROUGHNESS_TEXTURE) != 0u) {
+        if ((flags & HAS_ROUGHNESS_TEXTURE) != 0u)
+            && ((flags & IGNORE_ROUGHNESS_TEXTURE) == 0u)
+        {
             roughness_sample = textureSample(
                 roughness_texture,
                 roughness_sampler,

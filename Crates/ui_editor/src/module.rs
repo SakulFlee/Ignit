@@ -1,6 +1,6 @@
 //! Editor module: builds the chrome, preview, and per-frame editor systems.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -354,7 +354,6 @@ impl UiSystem for EditorUiSystem {
         hide_floating_scene_body(world);
         update_preview_view(world, &state);
         refresh_preview(world, &mut state);
-        sync_panel_headers(world);
         rebuild_outliner(world, &mut state);
         rebuild_inspector(world, &mut state);
         rebuild_themes(world, &mut state);
@@ -1268,48 +1267,6 @@ fn window_logical_size(world: &World) -> (f32, f32) {
 
 fn canvas_rect(viewport: UiRect) -> UiRect {
     viewport
-}
-
-fn sync_panel_headers(world: &mut World) {
-    let tabbed: HashSet<ignit_ui::UiId> = world
-        .get_resource::<UiDockState>()
-        .map(|state| {
-            state
-                .regions
-                .leaves
-                .iter()
-                .filter(|leaf| leaf.tabs.len() > 1)
-                .flat_map(|leaf| leaf.tabs.iter().cloned())
-                .collect()
-        })
-        .unwrap_or_default();
-    for (panel, body) in [
-        (chrome::OUTLINER, chrome::OUTLINER_BODY),
-        (chrome::THEMES, chrome::THEMES_BODY),
-        (chrome::INSPECTOR, chrome::INSPECTOR_BODY),
-        (chrome::DIAGNOSTICS, chrome::DIAGNOSTICS_BODY),
-    ] {
-        let Some(entity) = ui_entity(world, &format!("{body}_frame")) else {
-            continue;
-        };
-        let top = if tabbed.contains(&ignit_ui::UiId::from(panel)) {
-            ignit_ui::UiLengthPercentage::Length(8.0)
-        } else {
-            ignit_ui::UiLengthPercentage::Length(36.0)
-        };
-        let Some(mut layout) = world
-            .get_component_store::<UiLayout>()
-            .and_then(|store| store.get_component(entity.index).cloned())
-        else {
-            continue;
-        };
-        if layout.padding.top == top {
-            continue;
-        }
-        layout.padding.top = top;
-        let _ = world.attach_component(&entity, layout);
-        mark_dirty(world, entity, UiDirty::LAYOUT);
-    }
 }
 
 fn update_outline(world: &mut World, state: &EditorUiState) {

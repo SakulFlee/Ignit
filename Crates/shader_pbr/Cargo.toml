@@ -17,6 +17,7 @@ ignit_material_shader = { path = "../material_shader", version = "1.9.0" }
 ignit_texture = { path = "../texture", version = "1.9.0" }
 cgmath = { workspace = true }
 wgpu = { workspace = true }
+serde = { workspace = true }
 log = { workspace = true }
 
 [lints]

@@ -1581,6 +1581,9 @@ pub struct UiDockState {
     /// [`interact`] call. Applications with their own panel state consume this
     /// to keep their toggles in sync.
     closed: Vec<UiId>,
+    /// Windows registered as permanently non-dockable. Unlike layout locks,
+    /// this is not persisted and does not expose a title-bar lock toggle.
+    non_dockable: Vec<UiId>,
 }
 
 impl Default for UiDockState {
@@ -1609,6 +1612,7 @@ impl Default for UiDockState {
             tab_drag: None,
             strips: HashMap::new(),
             closed: Vec::new(),
+            non_dockable: Vec::new(),
         }
     }
 }
@@ -1632,9 +1636,34 @@ impl UiDockState {
             || (mask.super_key && modifiers.super_key)
     }
 
+    /// Marks or unmarks `window` as permanently non-dockable.
+    ///
+    /// Non-dockable windows never advertise or accept dock drops and do not
+    /// show the title-bar dock-lock toggle. Unlike layout locks they are not
+    /// persisted as part of the dock layout.
+    pub fn set_non_dockable(&mut self, window: UiId, non_dockable: bool) -> bool {
+        let present = self.non_dockable.contains(&window);
+        if non_dockable {
+            if present {
+                return false;
+            }
+            self.non_dockable.push(window);
+        } else if let Some(index) = self.non_dockable.iter().position(|id| *id == window) {
+            self.non_dockable.remove(index);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Whether `window` was marked non-dockable.
+    pub fn is_non_dockable(&self, window: &UiId) -> bool {
+        self.non_dockable.contains(window)
+    }
+
     /// Whether `window` is pinned to stay floating.
     pub fn dock_locked(&self, window: &UiId) -> bool {
-        self.layout.is_locked(window)
+        self.layout.is_locked(window) || self.is_non_dockable(window)
     }
 
     /// Windows closed through a tab strip during the last [`interact`] call.
@@ -3265,10 +3294,9 @@ pub(crate) fn dock_lock_visible(world: &World, window: &UiId) -> bool {
     if window.as_str() == FLOATING_VIEWPORT_WINDOW {
         return false;
     }
-    world
-        .get_resource::<UiDockState>()
-        .is_some_and(|state| state.enabled)
-        && !is_docked_window(world, window)
+    world.get_resource::<UiDockState>().is_some_and(|state| {
+        state.enabled && !state.is_non_dockable(window) && !is_docked_window(world, window)
+    })
 }
 
 fn is_tabbed_window(world: &World, id: &UiId) -> bool {
@@ -5351,6 +5379,15 @@ mod tests {
         let window: UiId = "panel".into();
         assert!(dock_lock_visible(&world, &window));
 
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            assert!(state.set_non_dockable(window.clone(), true));
+        }
+        assert!(!dock_lock_visible(&world, &window));
+        if let Some(mut state) = world.get_resource_mut::<UiDockState>() {
+            assert!(state.set_non_dockable(window.clone(), false));
+        }
+        assert!(dock_lock_visible(&world, &window));
+
         let entity = world
             .get_resource::<UiForest>()
             .unwrap()
@@ -5490,6 +5527,25 @@ mod tests {
         let state = world.get_resource::<UiDockState>().unwrap();
         assert!(!state.layout.contains(&"outliner".into()));
         assert!(state.layout.is_locked(&"outliner".into()));
+    }
+
+    #[test]
+    fn non_dockable_windows_stay_floating_after_a_drop() {
+        let mut world = drop_world(false, false);
+        {
+            let mut state = world.get_resource_mut::<UiDockState>().unwrap();
+            let window = UiId::from("outliner");
+            assert!(state.set_non_dockable(window.clone(), true));
+            assert!(!state.set_non_dockable(window.clone(), true));
+            assert!(state.is_non_dockable(&window));
+            assert!(state.dock_locked(&window));
+            assert!(!state.layout.is_locked(&window));
+        }
+        drop_over_the_viewport_edge(&mut world);
+        let state = world.get_resource::<UiDockState>().unwrap();
+        assert!(!state.layout.contains(&"outliner".into()));
+        assert!(state.is_non_dockable(&"outliner".into()));
+        assert!(!state.layout.is_locked(&"outliner".into()));
     }
 
     #[test]

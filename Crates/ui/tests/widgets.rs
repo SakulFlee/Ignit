@@ -2,10 +2,11 @@
 
 use ignit_ecs::{Entity, World};
 use ignit_ui::{
-    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiCursorIcon, UiDimension, UiDockLayout,
-    UiDockNode, UiDockState, UiDocumentNode, UiDrawCommand, UiDrawList, UiEdges, UiFocusState,
-    UiForest, UiInputCapture, UiInputState, UiLayout, UiPoint, UiRect, UiSize, UiStyle, UiText,
-    UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget, UiWidgetSpec, init, update,
+    UiBuilder, UiClipboardResource, UiColor, UiComputed, UiCursorIcon, UiDimension, UiDirty,
+    UiDockLayout, UiDockNode, UiDockState, UiDockTabbed, UiDocumentNode, UiDrawCommand, UiDrawList,
+    UiEdges, UiFocusState, UiForest, UiInputCapture, UiInputState, UiLayout, UiPoint, UiRect,
+    UiSize, UiStyle, UiText, UiTextMeasure, UiTextStyle, UiTheme, UiThemes, UiView, UiWidget,
+    UiWidgetSpec, init, update,
 };
 
 struct TenPixelMeasure;
@@ -293,6 +294,10 @@ fn text_box_edits_when_focused() {
             placeholder: "Type".into(),
             multiline: false,
             numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -346,6 +351,10 @@ fn only_text_fields_capture_game_text_input() {
                     placeholder: String::new(),
                     multiline: false,
                     numeric: false,
+                    drag_step: None,
+                    drag_min: None,
+                    drag_max: None,
+                    drag_integer: false,
                 })
                 .focusable(),
         );
@@ -399,6 +408,10 @@ fn numeric_text_box_rejects_non_numeric_input() {
             placeholder: String::new(),
             multiline: false,
             numeric: true,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -420,6 +433,270 @@ fn numeric_text_box_rejects_non_numeric_input() {
         panic!("unexpected widget");
     };
     assert_eq!(value, "1.-2e, 3");
+}
+
+#[test]
+fn numeric_field_wheel_steps_and_clamps_value() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "number",
+        UiWidgetSpec::TextBox {
+            value: "0.95".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(0.25),
+            drag_min: Some(0.0),
+            drag_max: Some(1.0),
+            drag_integer: false,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0),
+        wheel: UiPoint::new(0.0, -1.0),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(value, "1");
+}
+
+#[test]
+fn shift_accelerates_numeric_field_wheel() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "number_shift_wheel",
+        UiWidgetSpec::TextBox {
+            value: "0.0".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(0.5),
+            drag_min: Some(-100.0),
+            drag_max: Some(100.0),
+            drag_integer: false,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0),
+        wheel: UiPoint::new(0.0, -1.0),
+        modifiers: ignit_ui::UiModifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // One notch is a quarter step; Shift multiplies it by 4 to +0.5.
+    assert_eq!(value, "0.5");
+}
+
+#[test]
+fn numeric_field_drag_acts_like_an_invisible_slider() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "number_drag",
+        UiWidgetSpec::TextBox {
+            value: "0.0".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(0.5),
+            drag_min: Some(-10.0),
+            drag_max: Some(10.0),
+            drag_integer: false,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    let pointer = UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0);
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 48.0, pointer.y),
+        primary_down: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 48.0, pointer.y),
+        primary_released: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // 48 px / 24 px per step * 0.5 step = +1.0
+    assert_eq!(value, "1");
+}
+
+#[test]
+fn shift_accelerates_numeric_field_drag() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "number_shift_drag",
+        UiWidgetSpec::TextBox {
+            value: "0.0".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(0.5),
+            drag_min: Some(-100.0),
+            drag_max: Some(100.0),
+            drag_integer: false,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    let pointer = UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0);
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down: true,
+        primary_pressed: true,
+        modifiers: ignit_ui::UiModifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 48.0, pointer.y),
+        primary_down: true,
+        modifiers: ignit_ui::UiModifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // 48 px / 24 px * 0.5 step * 4x shift = +4.0
+    assert_eq!(value, "4");
+}
+
+#[test]
+fn numeric_integer_field_rounds_wheel_and_drag_steps() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "integer",
+        UiWidgetSpec::TextBox {
+            value: "2".into(),
+            placeholder: String::new(),
+            multiline: false,
+            numeric: true,
+            drag_step: Some(1.0),
+            drag_min: Some(0.0),
+            drag_max: Some(10.0),
+            drag_integer: true,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let rect = rect(&world, entity);
+    let pointer = UiPoint::new(rect.rect.x + 20.0, rect.rect.y + 12.0);
+    world.insert_resource(UiInputState {
+        pointer,
+        wheel: UiPoint::new(0.0, -1.0),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let wheel_value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(wheel_value, "3");
+
+    world.insert_resource(UiInputState {
+        pointer,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 12.0, pointer.y),
+        primary_down: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(pointer.x + 12.0, pointer.y),
+        primary_released: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let drag_value = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .and_then(|widget| match &widget.spec {
+            UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .unwrap();
+    // 12 px / 24 px per step * 1.0 step = +0.5, rounded to the next integer.
+    assert_eq!(drag_value, "4");
 }
 
 #[test]
@@ -480,6 +757,10 @@ fn text_box_backspace_deletes_a_character() {
             placeholder: String::new(),
             multiline: false,
             numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -512,6 +793,10 @@ fn multiline_text_box_inserts_newlines_without_submitting() {
             placeholder: String::new(),
             multiline: true,
             numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -553,6 +838,10 @@ fn multiline_text_box_moves_between_lines() {
             placeholder: String::new(),
             multiline: true,
             numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -598,6 +887,10 @@ fn multiline_text_box_pages_up_and_down() {
                     placeholder: String::new(),
                     multiline: true,
                     numeric: false,
+                    drag_step: None,
+                    drag_min: None,
+                    drag_max: None,
+                    drag_integer: false,
                 })
                 .focusable(),
         );
@@ -669,6 +962,10 @@ fn multiline_text_box_scrolls_vertically() {
                     placeholder: String::new(),
                     multiline: true,
                     numeric: false,
+                    drag_step: None,
+                    drag_min: None,
+                    drag_max: None,
+                    drag_integer: false,
                 })
                 .focusable(),
         );
@@ -705,6 +1002,10 @@ fn text_box_arrows_home_end_and_word_selection() {
             placeholder: String::new(),
             multiline: false,
             numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -786,6 +1087,10 @@ fn text_box_drag_beyond_the_edge_scrolls() {
             placeholder: String::new(),
             multiline: false,
             numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -856,6 +1161,10 @@ fn text_box_mouse_selection_copy_and_paste() {
             placeholder: String::new(),
             multiline: false,
             numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
         },
     );
     let mut text = TenPixelMeasure;
@@ -939,6 +1248,61 @@ fn text_box_mouse_selection_copy_and_paste() {
 }
 
 #[test]
+fn layout_reserves_floating_window_title_chrome_unless_tabbed() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("chrome_root")
+        .layout(UiLayout::column().size(400.0, 300.0))
+        .child(
+            UiDocumentNode::new("chrome_window")
+                .layout(
+                    UiLayout::column()
+                        .size(200.0, 150.0)
+                        .absolute()
+                        .inset(UiEdges {
+                            left: UiDimension::Length(20.0),
+                            right: UiDimension::Auto,
+                            top: UiDimension::Length(30.0),
+                            bottom: UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: "Chrome".into(),
+                    open: true,
+                })
+                .child(
+                    UiDocumentNode::new("chrome_content")
+                        .layout(UiLayout::column().width_full().height_full()),
+                ),
+        );
+    root.view = Some(UiView::new(400.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let window = computed(&world, "chrome_window").rect;
+    let content = computed(&world, "chrome_content").rect;
+    assert!(
+        (content.y - (window.y + ignit_ui::FLOATING_WINDOW_TITLE_HEIGHT)).abs() < 0.5,
+        "normal-flow content starts below the title bar: {window:?} vs {content:?}"
+    );
+
+    let window_entity = world
+        .get_resource::<UiForest>()
+        .unwrap()
+        .find(&"chrome_window".into())
+        .unwrap();
+    let _ = world.attach_component(&window_entity, UiDockTabbed);
+    let _ = world.attach_component(&window_entity, UiDirty::LAYOUT);
+    update(&mut world, &mut text);
+    let window = computed(&world, "chrome_window").rect;
+    let content = computed(&world, "chrome_content").rect;
+    assert!(
+        (content.y - window.y).abs() < 0.5,
+        "tabbed dock content starts at the window top: {window:?} vs {content:?}"
+    );
+}
+
+#[test]
 fn clicking_a_floating_window_raises_it() {
     let mut world = World::new();
     init(&mut world);
@@ -990,6 +1354,49 @@ fn clicking_a_floating_window_raises_it() {
         lower.z_index,
         upper.z_index
     );
+}
+
+#[test]
+fn programmatic_raise_window_brings_a_floating_window_to_front() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root =
+        UiDocumentNode::new("raise_api_root").layout(UiLayout::column().size(700.0, 500.0));
+    for (id, left, top) in [("lower", 10.0, 10.0), ("upper", 120.0, 120.0)] {
+        root = root.child(
+            UiDocumentNode::new(id)
+                .layout(
+                    UiLayout::column()
+                        .width(300.0)
+                        .height(200.0)
+                        .absolute()
+                        .inset(ignit_ui::UiEdges {
+                            left: ignit_ui::UiDimension::Length(left),
+                            right: ignit_ui::UiDimension::Auto,
+                            top: ignit_ui::UiDimension::Length(top),
+                            bottom: ignit_ui::UiDimension::Auto,
+                        }),
+                )
+                .widget(UiWidgetSpec::FloatingWindow {
+                    title: id.into(),
+                    open: true,
+                }),
+        );
+    }
+    root.view = Some(UiView::new(700.0, 500.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    assert!(computed(&world, "upper").z_index > computed(&world, "lower").z_index);
+
+    assert!(ignit_ui::raise_window(&mut world, &"lower".into()));
+    update(&mut world, &mut text);
+    assert!(computed(&world, "lower").z_index > computed(&world, "upper").z_index);
+    assert!(!ignit_ui::raise_window(&mut world, &"missing".into()));
+    assert!(!ignit_ui::raise_window(
+        &mut world,
+        &"raise_api_root".into()
+    ));
 }
 
 #[test]
@@ -2069,7 +2476,7 @@ fn open_dropdown_height_matches_its_options() {
         &mut world,
         "dropdown_height",
         UiWidgetSpec::Dropdown {
-            options: (0..8).map(|i| format!("Option {i}")).collect(),
+            options: (0..6).map(|i| format!("Option {i}")).collect(),
             selected: 0,
             open: false,
         },
@@ -2094,10 +2501,204 @@ fn open_dropdown_height_matches_its_options() {
     let opened = rect(&world, entity);
     assert_eq!(
         opened.rect.height,
-        start.rect.height + 8.0 * 24.0,
+        start.rect.height + 6.0 * 32.0,
         "height {}",
         opened.rect.height
     );
+}
+
+#[test]
+fn dropdown_extras_draw_thumbnails_and_widen_the_popup_hit_area() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "dropdown_extras",
+        UiWidgetSpec::Dropdown {
+            options: vec!["(Inherited)".into(), "Textures/albedo.png".into()],
+            selected: 0,
+            open: false,
+        },
+    );
+    world
+        .attach_component(
+            &entity,
+            ignit_ui::UiDropdownExtras {
+                popup_width: Some(360.0),
+                images: vec![
+                    Some("embed:inherited".into()),
+                    Some("asset:Textures/albedo.png".into()),
+                ],
+                header_labels: Vec::new(),
+                show_header_image: true,
+            },
+        )
+        .unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let closed = rect(&world, entity);
+    let open_click = UiPoint::new(closed.rect.x + 5.0, closed.rect.y + 5.0);
+    world.insert_resource(UiInputState {
+        pointer: open_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    update(&mut world, &mut text);
+
+    let open = rect(&world, entity);
+    assert!(open.rect.height > closed.rect.height);
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    assert!(draw.commands.iter().any(|command| matches!(
+        command,
+        UiDrawCommand::Image { texture, .. } if texture == "embed:inherited"
+    )));
+    assert!(draw.commands.iter().any(|command| matches!(
+        command,
+        UiDrawCommand::Image { texture, .. } if texture == "asset:Textures/albedo.png"
+    )));
+    drop(draw);
+
+    // The second row extends past the header width thanks to the extras popup
+    // width; clicking it must still hit the dropdown and select that option.
+    let row_click = UiPoint::new(
+        closed.rect.x + closed.rect.width + 60.0,
+        closed.rect.y + closed.rect.height + 32.0 + 16.0,
+    );
+    world.insert_resource(UiInputState {
+        pointer: row_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.pointer = row_click;
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(entity.index)
+        .cloned()
+        .unwrap();
+    let UiWidgetSpec::Dropdown { selected, open, .. } = &widget.spec else {
+        panic!("expected dropdown");
+    };
+    assert!(!*open);
+    assert_eq!(*selected, 1);
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    assert!(draw.commands.iter().any(|command| matches!(
+        command,
+        UiDrawCommand::Image { texture, .. } if texture == "asset:Textures/albedo.png"
+    )));
+}
+
+#[test]
+fn open_dropdown_escapes_a_narrow_scroll_viewport_horizontally() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("scroll_popup_root")
+        .layout(UiLayout::column().size(500.0, 300.0).padding(20.0).gap(8.0))
+        .child(
+            UiDocumentNode::new("narrow_scroll")
+                .layout(UiLayout::column().size(180.0, 200.0))
+                .scroll()
+                .child(
+                    UiDocumentNode::new("wide_dropdown")
+                        .layout(UiLayout::default().size(160.0, 32.0))
+                        .widget(UiWidgetSpec::Dropdown {
+                            options: vec![
+                                "First".into(),
+                                "Textures/very_long_texture_name.png".into(),
+                            ],
+                            selected: 0,
+                            open: false,
+                        })
+                        .focusable(),
+                ),
+        );
+    root.view = Some(UiView::new(500.0, 300.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let dropdown = world
+        .get_resource::<ignit_ui::UiForest>()
+        .unwrap()
+        .find(&"wide_dropdown".into())
+        .unwrap();
+    world
+        .attach_component(
+            &dropdown,
+            ignit_ui::UiDropdownExtras {
+                popup_width: Some(380.0),
+                images: vec![None, None],
+                header_labels: vec![None, None],
+                show_header_image: false,
+            },
+        )
+        .unwrap();
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    let closed = rect(&world, dropdown);
+    let open_click = UiPoint::new(closed.rect.x + 5.0, closed.rect.y + 5.0);
+    world.insert_resource(UiInputState {
+        pointer: open_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    update(&mut world, &mut text);
+    let open = rect(&world, dropdown);
+    let clip = open.clip.expect("open dropdown clip");
+    assert!(
+        clip.x + clip.width >= 400.0,
+        "popup clip should reach across the root view, got {clip:?}"
+    );
+
+    let row_click = UiPoint::new(
+        closed.rect.x + 300.0,
+        closed.rect.y + closed.rect.height + 16.0 + 32.0,
+    );
+    world.insert_resource(UiInputState {
+        pointer: row_click,
+        primary_down: true,
+        primary_pressed: true,
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let mut release = world.get_resource::<UiInputState>().unwrap().clone();
+    release.pointer = row_click;
+    release.primary_down = false;
+    release.primary_pressed = false;
+    release.primary_released = true;
+    world.insert_resource(release);
+    update(&mut world, &mut text);
+    let widget = world
+        .get_component_store::<UiWidget>()
+        .unwrap()
+        .get_component(dropdown.index)
+        .cloned()
+        .unwrap();
+    let UiWidgetSpec::Dropdown { selected, .. } = &widget.spec else {
+        panic!("expected dropdown");
+    };
+    assert_eq!(*selected, 1);
 }
 
 #[test]
@@ -2493,7 +3094,7 @@ fn dropdown_flips_up_and_scrolls_when_space_runs_out() {
         .and_then(|store| store.get_component(dropdown.index).cloned())
         .expect("dropdown widget");
     assert!(widget.dropdown_up, "the list must flip above the header");
-    assert_eq!(widget.dropdown_visible, 5);
+    assert_eq!(widget.dropdown_visible, 3);
     let open = rect(&world, dropdown);
     assert!(open.rect.y < closed.rect.y, "the node shifted upward");
     assert!(open.rect.y >= 0.0);

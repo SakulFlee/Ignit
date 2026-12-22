@@ -344,7 +344,28 @@ impl UiLayoutEngine {
                             .map(|view| (view.offset.x, view.offset.y))
                     })
                     .unwrap_or((0.0, 0.0));
-                self.write_computed(world, root_node, origin, ClipState::default(), z_base, true);
+                let view_rect = world
+                    .get_component_store::<UiView>()
+                    .and_then(|store| store.get_component(root_entity.index).copied())
+                    .map(|view| {
+                        crate::geometry::UiRect::new(
+                            view.offset.x,
+                            view.offset.y,
+                            view.size.width,
+                            view.size.height,
+                        )
+                    });
+                self.write_computed(
+                    world,
+                    root_node,
+                    origin,
+                    ClipState {
+                        clip: None,
+                        overflow: view_rect,
+                    },
+                    z_base,
+                    true,
+                );
             }
 
             let clamped = clamp_floating_windows(world);
@@ -399,14 +420,26 @@ impl UiLayoutEngine {
         if !visible {
             taffy_style.display = taffy::Display::None;
         }
-        let is_modal = world
+        let widget = world
             .get_component_store::<crate::widgets::UiWidget>()
-            .and_then(|store| {
-                store.get_component(entity.index).map(|widget| {
-                    matches!(&widget.spec, crate::widgets::UiWidgetSpec::Modal { .. })
-                })
-            })
-            .unwrap_or(false);
+            .and_then(|store| store.get_component(entity.index).cloned());
+        let is_floating_window = widget.as_ref().is_some_and(|widget| {
+            matches!(
+                widget.spec,
+                crate::widgets::UiWidgetSpec::FloatingWindow { .. }
+            )
+        });
+        if is_floating_window {
+            let tabbed = world
+                .get_component_store::<crate::dock::UiDockTabbed>()
+                .is_some_and(|store| store.get_component(entity.index).is_some());
+            if !tabbed {
+                taffy_style.padding.top = length(crate::widgets::FLOATING_WINDOW_TITLE_HEIGHT);
+            }
+        }
+        let is_modal = widget.as_ref().is_some_and(|widget| {
+            matches!(&widget.spec, crate::widgets::UiWidgetSpec::Modal { .. })
+        });
         if is_modal {
             let mut root = entity;
             let nodes = world.get_component_store::<UiNode>();
@@ -566,14 +599,18 @@ impl UiLayoutEngine {
             }
         }
         let scroll_clip = scroll.map(|_| clip_to_parent(content, parent_clip));
-        // Open dropdowns paint their option list outside their own bounds, so
-        // they ignore floating-window clipping and keep the clip they had
-        // before entering the window. Scroll containers still win because
-        // their viewport is an explicit content boundary.
-        let clip = match scroll_clip {
-            Some(scroll_clip) => Some(scroll_clip),
-            None if is_open_dropdown => overflow_clip,
-            None => parent_clip,
+        // Open dropdowns paint their option list outside their own bounds and
+        // may widen past a narrow dock/scroll column, so they clip to the root
+        // view rather than the surrounding scroll viewport. Their row count is
+        // still constrained to the nearest scroll viewport by the dropdown
+        // layout code, keeping vertical overflow inside the panel.
+        let clip = if is_open_dropdown {
+            overflow_clip.or(scroll_clip)
+        } else {
+            match scroll_clip {
+                Some(scroll_clip) => Some(scroll_clip),
+                None => parent_clip,
+            }
         };
         // A floating window never clips its own paint, but all of its
         // descendants stay inside the window bounds.
@@ -582,10 +619,7 @@ impl UiLayoutEngine {
             None if is_floating_window => Some(clip_to_parent(abs, parent_clip)),
             None => clip,
         };
-        let child_overflow_clip = match scroll_clip {
-            Some(scroll_clip) => Some(scroll_clip),
-            None => overflow_clip,
-        };
+        let child_overflow_clip = overflow_clip;
         let visible = parent_visible
             && world
                 .get_component_store::<UiStyle>()

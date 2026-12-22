@@ -266,10 +266,10 @@ mod tests {
         assert_eq!(floors.len(), 1, "expected exactly one floor plane");
         let floor = floors[0];
         assert_eq!(floor.label.as_deref(), Some("Gallery Floor"));
-        assert_eq!(floor.transform.position, [5.0, 0.0, 10.0]);
+        assert_eq!(floor.transform.position, [10.0, 0.0, 10.0]);
         match &floor.shape {
             ignit::procgeo::scene::SceneShape::Plane { size, subdivisions } => {
-                assert_eq!(*size, [60.0, 30.0]);
+                assert_eq!(*size, [70.0, 30.0]);
                 assert_eq!(*subdivisions, 2);
             }
             other => panic!("gallery floor is not a plane: {other:?}"),
@@ -933,7 +933,7 @@ mod tests {
             position.y
         );
         assert!(
-            position.x > 33.0 && position.x < 34.85,
+            position.x > 44.0 && position.x < 44.95,
             "player was not stopped by the hall end wall: x={}",
             position.x
         );
@@ -2581,6 +2581,15 @@ impl Module for ProcgeoSceneModule {
                     file_path: import.path,
                     task: GltfImport::WholeFile,
                     placements: import.placements,
+                    material_overrides: import
+                        .material_overrides
+                        .into_iter()
+                        .map(|entry| ignit::importer::ImportMaterialOverride {
+                            part: entry.part,
+                            slot: entry.slot,
+                            material: entry.material,
+                        })
+                        .collect(),
                 });
             }
             info!("Queued {count} scene model imports");

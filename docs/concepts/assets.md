@@ -29,9 +29,59 @@ ignit convert --check                      # report stale outputs only
 from `Assets/` on desktop, the APK on Android, and the bundle on iOS.
 
 - Use its `*_asset_*` methods for read-only game data.
-- Use its storage and cache methods for writable data.
-- Never write into the asset directory; runtime writes belong in storage or
-  cache locations.
+- Use its storage and cache methods for writable runtime data such as saves,
+  logs, and caches.
+- Editor asset operations use the capability-gated mutation APIs
+  (`asset_mutations_supported`, `create_asset_dir`, `rename_asset`, and
+  `remove_asset`). Desktop backends support mutation; packaged mobile and
+  static web backends stay read-only. Gameplay code should not write into the
+  asset directory directly.
+
+## Runtime asset catalog
+
+`FileManager` also exposes a platform-agnostic `AssetCatalog`
+(`FileManager::asset_catalog()`). The catalog describes the runtime asset set
+using **logical paths**: forward-slash paths relative to `Assets/` without an
+`Assets/` prefix. Logical paths are the stable identifiers used by scene
+documents, saves, previews, drag-and-drop payloads, and importers; they never
+contain absolute filesystem paths or storage URLs.
+
+- Desktop, Android, and iOS backends can be scanned into a catalog; the
+  cached entry metadata includes an optional modification time (mobile
+  backends report `None`).
+- Manifests list files and may also list explicit empty `folders`; desktop
+  scans report subdirectories directly, so a folder created in the Project
+  Explorer appears before it contains files.
+- Manifest-backed targets such as static web builds can provide a prebuilt
+  JSON catalog with `format_version`, optional `build_id`, and entries carrying
+  logical path, optional URL, size, content hash, and type metadata. URLs stay
+  separate from logical paths and are used only by fetch/preload layers.
+- Catalog validation rejects unsafe paths, duplicates, and case-only path
+  collisions so web URLs, Windows, and case-sensitive hosts agree. Authoring
+  inputs under `Assets/Sources/` are always excluded from the runtime catalog.
+- `AssetCatalogCapabilities` records whether a backend can mutate assets and
+  whether it was built from live directory listing; the Project Explorer
+  right-click file menu is gated on this, and static web targets remain
+  read-only. Desktop mutations create, copy, delete, rename, and cut/paste/move
+  files and folders under the runtime `Assets/` root while rejecting unsafe
+  paths and `Sources/`.
+
+```rust
+use ignit_file_manager::FileManager;
+
+let catalog = FileManager::global()
+    .expect("FileManager is initialized")
+    .asset_catalog()
+    .expect("asset catalog");
+if catalog.exists("Props/Robots/Drone.glb") {
+    println!("found runtime asset");
+}
+```
+
+Previews and glTF imports resolve logical paths through the same asset APIs
+(`asset_exists` / `read_asset_bytes`), so a web backend can preload its
+manifest-selected assets asynchronously and then answer the synchronous engine
+reads from memory without touching the filesystem.
 
 ## Importing glTF at runtime
 

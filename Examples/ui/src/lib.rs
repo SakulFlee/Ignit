@@ -318,6 +318,10 @@ fn build_showcase(world: &mut World) {
                             placeholder: "Type here".into(),
                             multiline: false,
                             numeric: false,
+                            drag_step: None,
+                            drag_min: None,
+                            drag_max: None,
+                            drag_integer: false,
                         })
                         .focusable()
                         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -344,6 +348,10 @@ fn build_showcase(world: &mut World) {
                             placeholder: "Write something".into(),
                             multiline: true,
                             numeric: false,
+                            drag_step: None,
+                            drag_min: None,
+                            drag_max: None,
+                            drag_integer: false,
                         })
                         .focusable()
                         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
