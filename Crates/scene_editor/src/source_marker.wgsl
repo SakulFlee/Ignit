@@ -78,12 +78,12 @@ fn icon_distance(p: vec2<f32>, kind: f32) -> f32 {
         let base = sd_box(p - vec2<f32>(0.0, -0.38), vec2<f32>(0.17, 0.055));
         d = min(min(glass, min(neck_left, neck_right)), base);
     } else if (kind < 1.5) {
-        // Directional light: sun with cardinal and intercardinal rays.
+        // Directional light: sun with separated cardinal and intercardinal rays.
         d = length(p) - 0.22;
         for (var index: u32 = 0u; index < 8u; index = index + 1u) {
             let angle = f32(index) * 0.7853981633974483;
             let dir = vec2<f32>(cos(angle), sin(angle));
-            d = min(d, sd_segment(p, dir * 0.30, dir * 0.68) - stroke);
+            d = min(d, sd_segment(p, dir * 0.42, dir * 0.72) - stroke);
         }
     } else if (kind < 2.5) {
         // Spot light: lamp head with a widening beam.
