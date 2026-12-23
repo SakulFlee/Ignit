@@ -32,7 +32,8 @@ panel. Undo/redo is scoped per document.
 
 ## What it does
 
-- **UI editing** — outliner, preview canvas, inspector with swatch-driven HSV
+- **UI editing** — outliner, preview canvas with an accent selection outline
+  and bottom-right resize grip cursor, inspector with swatch-driven HSV
   color-wheel picking (RGB/HSV/HSL/HEX modes, sliders, numeric fields, alpha,
   and hex), theme editor, and docking, using `spawn_document` so the preview
   materializes documents the same way a running game does.

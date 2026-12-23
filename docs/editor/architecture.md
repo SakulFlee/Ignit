@@ -31,7 +31,10 @@ active document by the shell. The Scene window lists the active scene outliner
 with a search filter, and scene properties are edited in a persistent
 bottom-left **Object Settings** viewport overlay instead of the right-hand
 Inspector column; UI documents keep the docked Inspector column beside the
-preview canvas. The editor also adopts the standalone debug ECS panel alongside
+preview canvas. The active UI preview canvas draws an accent selection outline
+around the selected preview node and shows the resize cursor over its
+bottom-right grip, matching the standalone UI editor. The editor also adopts
+the standalone debug ECS panel alongside
 the document panels: the ECS panel lists every attached ECS component and field
 preview for checking realization, animation, and runtime state directly.
 

@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents};
+use ignit_ecs_bridge::{
+    ActiveCamera, CursorGrabState, CursorIcon, EngineEvent, EngineEvents, InputCapture,
+};
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
     PropertyDescriptor, PropertyKind, Selection,
@@ -55,6 +57,8 @@ const INSPECTOR_BODY: &str = "editor_app_inspector_body";
 const OUTLINER_LIST: &str = "editor_app_outliner_list";
 const INSPECTOR_LIST: &str = "editor_app_inspector_list";
 const SELECTION_MARKER: &str = "editor_app_selection_marker";
+const UI_SELECTION_OUTLINE: &str = "editor_app_ui_selection_outline";
+const UI_SELECTION_OUTLINE_PAINT_ORDER: i32 = 1_520_000_000;
 const STATUS: &str = "editor_app_status";
 const MENU_BAR: &str = "editor_app_menu";
 const HELP_SHORTCUTS: &str = "editor_app_help_shortcuts";
@@ -521,6 +525,12 @@ impl Module for EditorAppModule {
         builder.build(ecs).expect("editor chrome should build");
         color_picker::ensure_wheel_texture(ecs);
         ignit_scene_editor::ensure_editor_marker_resources(ecs);
+        if let Some(handle) = UiHandle::find(ecs, &UiId::from(UI_SELECTION_OUTLINE)) {
+            let _ = ecs.attach_component(
+                &handle.entity,
+                UiPaintOrder(UI_SELECTION_OUTLINE_PAINT_ORDER),
+            );
+        }
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(PREVIEW_CHANNEL_ZOOM)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(PREVIEW_ZOOM_PAINT_ORDER));
         }
@@ -641,6 +651,7 @@ impl UiSystem for EditorAppSystem {
                 set_debug_layer(world, false);
                 state.scene_view.hide_transform_gizmo(world);
                 hide_marker(world);
+                hide_ui_selection_outline(world);
                 set_node_visible(world, PREVIEW_CHANNEL_ZOOM, false);
                 world.insert_resource(UiViewportRect::default());
                 world.insert_resource(state);
@@ -1454,6 +1465,27 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             ..Default::default()
         });
 
+    let ui_outline = UiDocumentNode::new(UI_SELECTION_OUTLINE)
+        .layout(
+            UiLayout::default()
+                .absolute()
+                .inset(UiEdges {
+                    left: UiDimension::Length(0.0),
+                    right: UiDimension::Auto,
+                    top: UiDimension::Length(0.0),
+                    bottom: UiDimension::Auto,
+                })
+                .size(0.0, 0.0),
+        )
+        .style(UiStyle {
+            visible: Some(false),
+            border: Some(ignit_ui::UiBorder {
+                width: 2.0,
+                color: UiColor::token("accent"),
+            }),
+            ..Default::default()
+        });
+
     let transform_toolbar = UiDocumentNode::new(TRANSFORM_TOOLBAR)
         .layout(
             UiLayout::row()
@@ -1626,6 +1658,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .layout(UiLayout::row().width_full().height_full())
         .style(UiStyle::default())
         .child(marker)
+        .child(ui_outline)
         .child(transform_toolbar)
         .child(orientation_toolbar)
         .child(transform_tooltip)
@@ -3887,6 +3920,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             }
             state.scene_view.update_camera(world);
             state.scene_view.update_marker(world, SELECTION_MARKER);
+            hide_ui_selection_outline(world);
             update_viewport_overlay(world, state, true);
         }
         CenterDocument::Ui { revision } => {
@@ -3903,6 +3937,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             } else {
                 apply_ui_views(world, state);
             }
+            update_ui_selection_outline(world);
         }
         CenterDocument::None => {
             set_floating_scene_visible(world, false);
@@ -3910,6 +3945,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             state.scene_view.clear(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
+            hide_ui_selection_outline(world);
             update_viewport_overlay(world, state, false);
         }
     }
@@ -3986,6 +4022,43 @@ fn clear_ui_preview(world: &mut World, state: &mut EditorAppState) {
     ignit_ui::despawn_document(world, UI_PREVIEW);
     state.ui_roots.clear();
     state.ui_revision = u64::MAX;
+}
+
+fn update_ui_selection_outline(world: &mut World) {
+    let selection = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.selection().primary().map(str::to_string));
+    let Some(selection) = selection else {
+        hide_ui_selection_outline(world);
+        return;
+    };
+    let Some(rect) = canvas::preview_rect(world, &selection) else {
+        hide_ui_selection_outline(world);
+        return;
+    };
+    let zoom = world
+        .get_resource::<EditorShell>()
+        .map(|shell| shell.preview().zoom.max(0.05))
+        .unwrap_or(1.0);
+    let rect = UiRect::new(
+        rect.x * zoom,
+        rect.y * zoom,
+        rect.width * zoom,
+        rect.height * zoom,
+    );
+    set_overlay_layout(
+        world,
+        UI_SELECTION_OUTLINE,
+        rect.x,
+        rect.y,
+        rect.width.max(1.0),
+        rect.height.max(1.0),
+    );
+    set_node_visible(world, UI_SELECTION_OUTLINE, true);
+}
+
+fn hide_ui_selection_outline(world: &mut World) {
+    set_node_visible(world, UI_SELECTION_OUTLINE, false);
 }
 
 fn viewport_rect(world: &World) -> Option<UiRect> {
@@ -4132,6 +4205,27 @@ fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInpu
         .map(|shell| *shell.preview())
         .unwrap_or_default();
     let zoom = preview.zoom.max(0.05);
+    let logical = UiPoint::new(input.pointer.x / zoom, input.pointer.y / zoom);
+    let resizing =
+        matches!(state.ui_drag.as_ref(), Some(CanvasDrag::Resize { .. })) && input.primary_down;
+    let over_grip = viewport.contains(input.pointer)
+        && ignit_ui::window_at(world, input.pointer).is_none()
+        && world
+            .get_resource::<EditorShell>()
+            .and_then(|shell| {
+                let document = shell
+                    .active_document()?
+                    .as_any()
+                    .downcast_ref::<UiEditorDocument>()?;
+                let id = canvas::hit_test_document(world, document.document(), logical)?;
+                canvas::preview_rect(world, &id)
+                    .filter(|rect| canvas::near_resize_grip(*rect, logical))
+                    .map(|_| id)
+            })
+            .is_some();
+    if resizing || over_grip {
+        set_ui_canvas_resize_cursor(world);
+    }
     if input.wheel.y.abs() > 0.01 {
         // Positive wheel is scroll-down; scrolling down zooms out.
         let factor = if input.wheel.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
@@ -4140,7 +4234,6 @@ fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInpu
         }
         return;
     }
-    let logical = UiPoint::new(input.pointer.x / zoom, input.pointer.y / zoom);
     if input.primary_pressed && input.modifiers.alt {
         state.ui_pan = Some(input.pointer);
         return;
@@ -4199,6 +4292,12 @@ fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInpu
     if input.primary_released {
         state.ui_pan = None;
         state.ui_drag = None;
+    }
+}
+
+fn set_ui_canvas_resize_cursor(world: &mut World) {
+    if let Some(mut capture) = world.get_resource_mut::<InputCapture>() {
+        capture.cursor = Some(CursorIcon::ResizeNwSe);
     }
 }
 
@@ -8683,6 +8782,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
             state.scene_view.hide_transform_gizmo(world);
         }
         hide_marker(world);
+        hide_ui_selection_outline(world);
         if state.restore_grab.take().is_some_and(|grabbed| grabbed) {
             set_cursor_grabbed(world, true);
         }
@@ -9082,6 +9182,73 @@ mod tests {
             "the restored panel must refresh on the first frame"
         );
         assert!(!debug.is_next_panel_visible(ignit_debug_ui::state::PanelId::Console));
+    }
+
+    #[test]
+    fn unified_ui_canvas_draws_selection_outline_and_hides_it() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        world.insert_resource(UiViewportRect::full(1440.0, 900.0));
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        let mut shell = EditorShell::new();
+        let ui = shell.open_document(Box::new(starter_ui()), None);
+        shell.select_one("headline");
+        world.insert_resource(shell);
+        let mut state = EditorAppState {
+            ui_document: ui,
+            ..Default::default()
+        };
+        let document = active_ui(&world).expect("active UI document");
+        sync_ui_preview(&mut world, &mut state, &document, 1);
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        sync_center(&mut world, &mut state);
+
+        let outline = ui_entity(&world, UI_SELECTION_OUTLINE).expect("UI selection outline");
+        let visible = |world: &World| {
+            world.get_component_store::<UiStyle>().and_then(|store| {
+                store
+                    .get_component(outline.index)
+                    .and_then(|style| style.visible)
+            })
+        };
+        assert_eq!(visible(&world), Some(true));
+        let layout = world
+            .get_component_store::<UiLayout>()
+            .and_then(|store| store.get_component(outline.index).cloned())
+            .unwrap();
+        assert!(matches!(
+            layout.width,
+            UiDimension::Length(width) if width > 0.0
+        ));
+        assert!(matches!(
+            layout.height,
+            UiDimension::Length(height) if height > 0.0
+        ));
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::none());
+        update_ui_selection_outline(&mut world);
+        assert_eq!(visible(&world), Some(false));
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select_one("headline");
+        update_ui_selection_outline(&mut world);
+        assert_eq!(visible(&world), Some(true));
+        hide_ui_selection_outline(&mut world);
+        assert_eq!(visible(&world), Some(false));
     }
 
     #[test]
