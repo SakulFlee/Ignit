@@ -40,7 +40,7 @@ panel. Undo/redo is scoped per document.
   attached ECS components, bottom-left Object Settings with grouped
   Position/Rotation/Scale rows and Euler XYZ rotation degrees, separate floating
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D
-  viewport. Always-on viewport markers indicate live lights, physics colliders,
+  viewport. Always-on viewport markers indicate live lights, trigger volumes,
   and positional audio sources without enabling debug visualization. The
   viewport uses the normal render path, so AA, bloom, volumetrics, and resize
   behaviour match the game.

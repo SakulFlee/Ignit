@@ -1,10 +1,13 @@
-//! GPU line overlay for the scene editor transform gizmo.
+//! GPU overlay for the scene editor transform gizmo, trigger volumes, and
+//! source marker billboards.
 //!
 //! [`SceneViewport`](crate::SceneViewport) publishes world-space gizmo line
-//! segments through [`SceneGizmoLines`]; this module's [`LayerRenderer`]
-//! expands each segment into a screen-space anti-aliased ribbon on top of the
-//! scene. Line geometry avoids the distorted dot-node gizmo that UI rectangles
-//! produced and keeps rotation rings smooth at any size.
+//! segments through [`SceneGizmoLines`] and source overlay data through the
+//! crate-internal `SceneSourceOverlay` resource. This module's [`LayerRenderer`]
+//! expands each line segment into a screen-space anti-aliased ribbon and draws
+//! small camera-facing icon billboards for lights and audio sources on top of
+//! the scene. Line geometry avoids the distorted dot-node gizmo that UI
+//! rectangles produced and keeps rotation rings smooth at any size.
 
 use ignit_app::{LayerRenderer, RenderLayer, RenderOverlayContext};
 use ignit_ecs::World;
@@ -19,12 +22,22 @@ use wgpu::{
     VertexStepMode,
 };
 
-/// Width of gizmo lines in logical pixels.
-const GIZMO_LINE_WIDTH_PX: f32 = 3.2;
-/// Maximum number of line segments uploaded for one gizmo frame.
-const MAX_GIZMO_SEGMENTS: usize = 2048;
+use crate::markers::SceneSourceOverlay;
 
-/// One line segment uploaded to the gizmo ribbon shader.
+/// Width of transform gizmo lines in logical pixels.
+const GIZMO_LINE_WIDTH_PX: f32 = 3.2;
+/// Width of thin trigger-volume outline lines in logical pixels.
+const SOURCE_LINE_WIDTH_PX: f32 = 1.3;
+/// Screen-space size of source marker icon billboards in logical pixels.
+const SOURCE_MARKER_SIZE_PX: f32 = 22.0;
+/// Maximum number of line segments uploaded for one transform gizmo frame.
+const MAX_GIZMO_SEGMENTS: usize = 2048;
+/// Maximum number of line segments uploaded for trigger-volume outlines.
+const MAX_SOURCE_SEGMENTS: usize = 2048;
+/// Maximum number of source marker billboards uploaded per frame.
+const MAX_SOURCE_MARKERS: usize = 256;
+
+/// One line segment uploaded to the ribbon shader.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 struct GizmoSegment {
@@ -33,13 +46,22 @@ struct GizmoSegment {
     color: [f32; 3],
 }
 
-/// Per-frame viewport dimensions and stroke width for the gizmo shader.
+/// One icon billboard uploaded to the source marker shader.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct MarkerInstance {
+    position: [f32; 3],
+    /// RGB display color and numeric marker kind.
+    color_kind: [f32; 4],
+}
+
+/// Per-frame viewport dimensions and stroke widths for the overlay shaders.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 struct GizmoParams {
     viewport_px: [f32; 2],
     line_width_px: f32,
-    _pad: f32,
+    marker_size_px: f32,
 }
 
 /// World-space line segments published by the scene viewport for the gizmo.
@@ -78,7 +100,7 @@ struct CameraUniform {
 struct GizmoParams {
     viewport_px: vec2<f32>,
     line_width_px: f32,
-    _pad: f32,
+    marker_size_px: f32,
 };
 
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
@@ -153,7 +175,10 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Registers the editor gizmo overlay when GPU resources are available.
+const SOURCE_MARKER_SHADER_SRC: &str = include_str!("source_marker.wgsl");
+
+/// Registers the editor gizmo and source marker overlays when GPU resources are
+/// available.
 ///
 /// Both the standalone scene editor and the unified editor app call this from
 /// their [`Module::register_overlays`](ignit_app::Module::register_overlays)
@@ -175,9 +200,40 @@ pub fn register_scene_gizmo_overlay(
 
 struct SceneGizmoOverlay {
     pipeline: wgpu::RenderPipeline,
+    marker_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     vertex_buffer: wgpu::Buffer,
+    source_vertex_buffer: wgpu::Buffer,
+    marker_buffer: wgpu::Buffer,
     params_buffer: wgpu::Buffer,
+    source_params_buffer: wgpu::Buffer,
+}
+
+fn overlay_blend_state() -> BlendState {
+    BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::SrcAlpha,
+            dst_factor: BlendFactor::OneMinusSrcAlpha,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::Zero,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        },
+    }
+}
+
+fn overlay_primitive_state() -> PrimitiveState {
+    PrimitiveState {
+        topology: PrimitiveTopology::TriangleList,
+        strip_index_format: None,
+        front_face: wgpu::FrontFace::Ccw,
+        cull_mode: None,
+        unclipped_depth: false,
+        polygon_mode: wgpu::PolygonMode::Fill,
+        conservative: false,
+    }
 }
 
 impl SceneGizmoOverlay {
@@ -185,6 +241,10 @@ impl SceneGizmoOverlay {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Scene Gizmo Shader"),
             source: ShaderSource::Wgsl(GIZMO_SHADER_SRC.into()),
+        });
+        let marker_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Scene Source Marker Shader"),
+            source: ShaderSource::Wgsl(SOURCE_MARKER_SHADER_SRC.into()),
         });
         let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Scene Gizmo BindGroup Layout"),
@@ -237,6 +297,27 @@ impl SceneGizmoOverlay {
                 },
             ],
         };
+        let marker_layout = VertexBufferLayout {
+            array_stride: std::mem::size_of::<MarkerInstance>() as u64,
+            step_mode: VertexStepMode::Instance,
+            attributes: &[
+                VertexAttribute {
+                    format: VertexFormat::Float32x3,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                VertexAttribute {
+                    format: VertexFormat::Float32x4,
+                    offset: 12,
+                    shader_location: 1,
+                },
+            ],
+        };
+        let color_target = Some(ColorTargetState {
+            format,
+            blend: Some(overlay_blend_state()),
+            write_mask: ColorWrites::ALL,
+        });
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("Scene Gizmo Pipeline"),
             layout: Some(&pipeline_layout),
@@ -244,39 +325,37 @@ impl SceneGizmoOverlay {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(segment_layout)],
+                buffers: &[Some(segment_layout.clone())],
             },
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
+            primitive: overlay_primitive_state(),
             depth_stencil: None,
             multisample: MultisampleState::default(),
             fragment: Some(FragmentState {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format,
-                    blend: Some(BlendState {
-                        color: BlendComponent {
-                            src_factor: BlendFactor::SrcAlpha,
-                            dst_factor: BlendFactor::OneMinusSrcAlpha,
-                            operation: BlendOperation::Add,
-                        },
-                        alpha: BlendComponent {
-                            src_factor: BlendFactor::Zero,
-                            dst_factor: BlendFactor::One,
-                            operation: BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: ColorWrites::ALL,
-                })],
+                targets: std::slice::from_ref(&color_target),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let marker_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Scene Source Marker Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &marker_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(marker_layout)],
+            },
+            primitive: overlay_primitive_state(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: &marker_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[color_target],
             }),
             multiview_mask: None,
             cache: None,
@@ -287,17 +366,39 @@ impl SceneGizmoOverlay {
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let source_vertex_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Scene Trigger Segment Buffer"),
+            size: (MAX_SOURCE_SEGMENTS * std::mem::size_of::<GizmoSegment>()) as u64,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let marker_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Scene Source Marker Buffer"),
+            size: (MAX_SOURCE_MARKERS * std::mem::size_of::<MarkerInstance>()) as u64,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let params_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("Scene Gizmo Params Buffer"),
             size: std::mem::size_of::<GizmoParams>() as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let source_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Scene Source Params Buffer"),
+            size: std::mem::size_of::<GizmoParams>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             pipeline,
+            marker_pipeline,
             bind_group_layout,
             vertex_buffer,
+            source_vertex_buffer,
+            marker_buffer,
             params_buffer,
+            source_params_buffer,
         }
     }
 }
@@ -318,46 +419,78 @@ fn bytes_of_slice<T>(values: &[T]) -> &[u8] {
     }
 }
 
+fn build_segments(lines: &[[f32; 6]], max_segments: usize) -> Vec<GizmoSegment> {
+    let mut segments = Vec::with_capacity(lines.len() / 2);
+    for pair in lines.as_chunks::<2>().0 {
+        if segments.len() >= max_segments {
+            break;
+        }
+        let start = pair[0];
+        let end = pair[1];
+        segments.push(GizmoSegment {
+            start: [start[0], start[1], start[2]],
+            end: [end[0], end[1], end[2]],
+            color: [start[3], start[4], start[5]],
+        });
+    }
+    segments
+}
+
 impl LayerRenderer for SceneGizmoOverlay {
     fn layer(&self) -> RenderLayer {
         RenderLayer::Debug
     }
 
     fn debug_name(&self) -> &str {
-        "Scene Transform Gizmo"
+        "Scene Editor Overlay"
     }
 
     fn is_visible(&self, ecs: &World) -> bool {
-        ecs.get_resource::<SceneGizmoLines>()
-            .is_some_and(|lines| !lines.lines.is_empty())
+        let gizmo_visible = ecs
+            .get_resource::<SceneGizmoLines>()
+            .is_some_and(|lines| !lines.lines.is_empty());
+        let source_visible = ecs
+            .get_resource::<SceneSourceOverlay>()
+            .is_some_and(|overlay| !overlay.lines.is_empty() || !overlay.markers.is_empty());
+        gizmo_visible || source_visible
     }
 
     fn render(&mut self, ctx: RenderOverlayContext) {
-        let Some(lines) = ctx.ecs.get_resource::<SceneGizmoLines>() else {
-            return;
-        };
-        if lines.lines.is_empty() {
+        let segments = ctx
+            .ecs
+            .get_resource::<SceneGizmoLines>()
+            .map(|lines| build_segments(&lines.lines, MAX_GIZMO_SEGMENTS))
+            .unwrap_or_default();
+        let source = ctx.ecs.get_resource::<SceneSourceOverlay>();
+        let source_segments = source
+            .as_ref()
+            .map(|overlay| build_segments(&overlay.lines, MAX_SOURCE_SEGMENTS))
+            .unwrap_or_default();
+        let marker_instances: Vec<MarkerInstance> = source
+            .as_ref()
+            .map(|overlay| {
+                overlay
+                    .markers
+                    .iter()
+                    .take(MAX_SOURCE_MARKERS)
+                    .map(|marker| MarkerInstance {
+                        position: marker.position,
+                        color_kind: [
+                            marker.color[0],
+                            marker.color[1],
+                            marker.color[2],
+                            marker.kind.code(),
+                        ],
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if segments.is_empty() && source_segments.is_empty() && marker_instances.is_empty() {
             return;
         }
         let Some(encoder) = ctx.encoder else {
             return;
         };
-        let mut segments = Vec::with_capacity(lines.lines.len() / 2);
-        for pair in lines.lines.as_chunks::<2>().0 {
-            if segments.len() >= MAX_GIZMO_SEGMENTS {
-                break;
-            }
-            let start = pair[0];
-            let end = pair[1];
-            segments.push(GizmoSegment {
-                start: [start[0], start[1], start[2]],
-                end: [end[0], end[1], end[2]],
-                color: [start[3], start[4], start[5]],
-            });
-        }
-        if segments.is_empty() {
-            return;
-        }
         let (viewport_width, viewport_height) = match ctx.scene_viewport.filter(|v| !v.is_empty()) {
             Some(viewport) => (viewport.width as f32, viewport.height as f32),
             None => (ctx.screen_size.0.max(1.0), ctx.screen_size.1.max(1.0)),
@@ -368,31 +501,71 @@ impl LayerRenderer for SceneGizmoOverlay {
             .map(|factor| factor.0 as f32)
             .unwrap_or(1.0)
             .max(0.25);
+        let viewport_px = [viewport_width.max(1.0), viewport_height.max(1.0)];
         let params = GizmoParams {
-            viewport_px: [viewport_width.max(1.0), viewport_height.max(1.0)],
+            viewport_px,
             line_width_px: GIZMO_LINE_WIDTH_PX * scale,
-            _pad: 0.0,
+            marker_size_px: 0.0,
+        };
+        let source_params = GizmoParams {
+            viewport_px,
+            line_width_px: SOURCE_LINE_WIDTH_PX * scale,
+            marker_size_px: SOURCE_MARKER_SIZE_PX * scale,
         };
         ctx.queue
             .write_buffer(&self.params_buffer, 0, bytes_of(&params));
         ctx.queue
-            .write_buffer(&self.vertex_buffer, 0, bytes_of_slice(&segments));
-        let bind_group = ctx.device.create_bind_group(&BindGroupDescriptor {
-            label: Some("Scene Gizmo BindGroup"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: ctx.camera_buffer.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: self.params_buffer.as_entire_binding(),
-                },
-            ],
+            .write_buffer(&self.source_params_buffer, 0, bytes_of(&source_params));
+        if !segments.is_empty() {
+            ctx.queue
+                .write_buffer(&self.vertex_buffer, 0, bytes_of_slice(&segments));
+        }
+        if !source_segments.is_empty() {
+            ctx.queue.write_buffer(
+                &self.source_vertex_buffer,
+                0,
+                bytes_of_slice(&source_segments),
+            );
+        }
+        if !marker_instances.is_empty() {
+            ctx.queue
+                .write_buffer(&self.marker_buffer, 0, bytes_of_slice(&marker_instances));
+        }
+        let source_bind_group =
+            (!source_segments.is_empty() || !marker_instances.is_empty()).then(|| {
+                ctx.device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("Scene Source BindGroup"),
+                    layout: &self.bind_group_layout,
+                    entries: &[
+                        BindGroupEntry {
+                            binding: 0,
+                            resource: ctx.camera_buffer.as_entire_binding(),
+                        },
+                        BindGroupEntry {
+                            binding: 1,
+                            resource: self.source_params_buffer.as_entire_binding(),
+                        },
+                    ],
+                })
+            });
+        let gizmo_bind_group = (!segments.is_empty()).then(|| {
+            ctx.device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Scene Gizmo BindGroup"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: ctx.camera_buffer.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: self.params_buffer.as_entire_binding(),
+                    },
+                ],
+            })
         });
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("Scene Transform Gizmo Pass"),
+            label: Some("Scene Editor Overlay Pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: ctx.target_view,
                 resolve_target: None,
@@ -408,9 +581,27 @@ impl LayerRenderer for SceneGizmoOverlay {
             multiview_mask: None,
         });
         RenderOverlayContext::apply_viewport(&mut pass, ctx.scene_viewport);
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-        pass.draw(0..6, 0..segments.len() as u32);
+        if let Some(bind_group) = &source_bind_group
+            && !source_segments.is_empty()
+        {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(0, self.source_vertex_buffer.slice(..));
+            pass.draw(0..6, 0..source_segments.len() as u32);
+        }
+        if let Some(bind_group) = &gizmo_bind_group {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+            pass.draw(0..6, 0..segments.len() as u32);
+        }
+        if let Some(bind_group) = &source_bind_group
+            && !marker_instances.is_empty()
+        {
+            pass.set_pipeline(&self.marker_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(0, self.marker_buffer.slice(..));
+            pass.draw(0..6, 0..marker_instances.len() as u32);
+        }
     }
 }

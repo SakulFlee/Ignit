@@ -50,6 +50,11 @@ fn shadow_depth_shader_is_valid_wgsl() {
 }
 
 #[test]
+fn scene_source_marker_shader_is_valid_wgsl() {
+    validate_single("Crates/scene_editor/src/source_marker.wgsl");
+}
+
+#[test]
 fn sky_cube_shader_is_valid_wgsl() {
     validate_concatenated(&[
         "Crates/world_environment/src/sky_common.wgsl",

@@ -2498,13 +2498,13 @@ fn set_gizmo_lines(world: &mut World, lines: Vec<[f32; 6]>) {
 }
 
 fn publish_editor_lines(world: &mut World, transform_lines: Vec<[f32; 6]>) {
-    let mut lines = crate::markers::scene_source_lines(world);
-    lines.extend(transform_lines);
-    set_gizmo_lines(world, lines);
+    set_gizmo_lines(world, transform_lines);
+    crate::markers::publish_source_overlay(world);
 }
 
 fn hide_gizmo(world: &mut World) {
     set_gizmo_lines(world, Vec::new());
+    crate::markers::clear_source_overlay(world);
 }
 
 fn build_gizmo_lines(
@@ -3543,12 +3543,19 @@ mod tests {
 
         let viewport = SceneViewport::default();
         viewport.update_marker(&mut world, "marker");
-        let lines = world
-            .get_resource::<SceneGizmoLines>()
-            .expect("source marker lines");
+        let markers = world
+            .get_resource::<crate::markers::SceneSourceOverlay>()
+            .expect("source marker overlay");
         assert!(
-            !lines.lines.is_empty(),
+            markers
+                .markers
+                .iter()
+                .any(|marker| marker.kind == crate::markers::SceneMarkerKind::LightPoint),
             "ECS light markers must draw without a selection"
+        );
+        assert!(
+            markers.lines.is_empty(),
+            "non-sensor colliders must not publish outline lines"
         );
     }
 
