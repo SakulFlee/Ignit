@@ -2549,6 +2549,7 @@ dependencies = [
  "ignit_ecs",
  "ignit_ecs_bridge",
  "ignit_ibl_brdf",
+ "ignit_instance",
  "ignit_light",
  "ignit_material_shader",
  "ignit_model",

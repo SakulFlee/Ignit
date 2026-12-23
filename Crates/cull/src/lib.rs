@@ -9,9 +9,10 @@
 //!
 //! `CullResources` owns persistent GPU buffers and scratch vectors across
 //! frames. A cull pass calls [`CullResources::begin_frame`], appends each
-//! visible instance with [`CullResources::push_instance`], records each model's
-//! first-instance offset and count with [`CullResources::push_model`], and
-//! uploads the compacted matrices once with [`CullResources::upload`].
+//! visible instance and its previous-frame matrix with
+//! [`CullResources::push_instance_pair`], records each model's first-instance
+//! offset and count with [`CullResources::push_model`], and uploads the
+//! compacted matrices once with [`CullResources::upload`].
 
 use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device, Queue};
 
@@ -32,8 +33,11 @@ pub struct CullResources {
     /// Vertex-read buffer containing the CPU-compacted visible instance
     /// matrices. Layout: [model0_inst0, model0_inst1, …, model1_inst0, …]
     filtered_instance_buffer: Buffer,
+    /// Compacted previous-frame instance matrices aligned one-to-one with
+    /// [`Self::filtered_instance_buffer`], for the TAA motion-vector pass.
+    filtered_previous_instance_buffer: Buffer,
 
-    /// Maximum number of instances the buffer can hold.
+    /// Maximum number of instances each buffer can hold.
     capacity: u32,
 
     /// Maximum number of models the per-model lists can hold.
@@ -48,6 +52,8 @@ pub struct CullResources {
 
     /// Scratch storage for the visible instance matrices before upload.
     visible_data: Vec<u8>,
+    /// Scratch storage for the previous-frame visible matrices before upload.
+    previous_visible_data: Vec<u8>,
 }
 
 impl std::fmt::Debug for CullResources {
@@ -68,20 +74,26 @@ impl CullResources {
         let capacity = max_instances.max(1);
         let model_capacity = max_models.max(1);
 
-        let filtered_instance_buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("Cull Filtered Instances"),
-            size: capacity as u64 * 64,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let create_buffer = |label: &'static str| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size: capacity as u64 * 64,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let filtered_instance_buffer = create_buffer("Cull Filtered Instances");
+        let filtered_previous_instance_buffer = create_buffer("Cull Filtered Previous Instances");
 
         Self {
             filtered_instance_buffer,
+            filtered_previous_instance_buffer,
             capacity,
             model_capacity,
             first_instance: Vec::with_capacity(model_capacity as usize),
             visible_counts: Vec::with_capacity(model_capacity as usize),
             visible_data: Vec::with_capacity(capacity as usize * 64),
+            previous_visible_data: Vec::with_capacity(capacity as usize * 64),
         }
     }
 
@@ -101,6 +113,13 @@ impl CullResources {
         &self.filtered_instance_buffer
     }
 
+    /// The vertex buffer containing the compacted previous-frame instances,
+    /// aligned with [`Self::filtered_instance_buffer`]. Bind at vertex-input
+    /// slot 2 for the TAA motion-vector pass.
+    pub fn filtered_previous_instance_buffer(&self) -> &Buffer {
+        &self.filtered_previous_instance_buffer
+    }
+
     /// Instance offset (in instances, not bytes) for model `i` into the
     /// filtered buffer.  Multiply by 64 for the byte offset.
     pub fn model_first_instance(&self, i: usize) -> u32 {
@@ -117,12 +136,24 @@ impl CullResources {
         self.first_instance.clear();
         self.visible_counts.clear();
         self.visible_data.clear();
+        self.previous_visible_data.clear();
     }
 
     /// Append a visible instance's 64-byte matrix to the compacted list.
+    ///
+    /// The previous-frame stage also receives the same matrix, so call
+    /// [`Self::push_instance_pair`] when the model tracks previous transforms.
     pub fn push_instance(&mut self, instance: &[u8]) {
-        debug_assert_eq!(instance.len(), 64);
-        self.visible_data.extend_from_slice(instance);
+        self.push_instance_pair(instance, instance);
+    }
+
+    /// Append a visible instance's current and previous-frame 64-byte matrices
+    /// to the compacted lists.
+    pub fn push_instance_pair(&mut self, current: &[u8], previous: &[u8]) {
+        debug_assert_eq!(current.len(), 64);
+        debug_assert_eq!(previous.len(), 64);
+        self.visible_data.extend_from_slice(current);
+        self.previous_visible_data.extend_from_slice(previous);
     }
 
     /// Record one model's first-instance offset and visible count.
@@ -136,5 +167,36 @@ impl CullResources {
         if !self.visible_data.is_empty() {
             queue.write_buffer(&self.filtered_instance_buffer, 0, &self.visible_data);
         }
+        if !self.previous_visible_data.is_empty() {
+            queue.write_buffer(
+                &self.filtered_previous_instance_buffer,
+                0,
+                &self.previous_visible_data,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pushes_current_and_previous_instances_together() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut cull = CullResources::new(&device, 4, 2);
+        let current = [1u8; 64];
+        let previous = [2u8; 64];
+
+        cull.begin_frame();
+        cull.push_instance_pair(&current, &previous);
+        cull.push_instance(&current);
+        cull.push_model(0, 2);
+
+        assert_eq!(cull.visible_data.len(), 128);
+        assert_eq!(cull.previous_visible_data.len(), 128);
+        assert_eq!(&cull.previous_visible_data[..64], &previous);
+        assert_eq!(&cull.previous_visible_data[64..], &current);
+        assert_eq!(cull.visible_count(0), 2);
     }
 }

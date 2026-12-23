@@ -18,15 +18,22 @@ TAA is opt-in.
 ## TAA
 
 `Taa` renders the scene with a per-frame subpixel camera jitter (a Halton 2,3
-sequence) and resolves the result in `Crates/renderer/src/taa.rs`. The resolve:
+sequence) and resolves the result in `Crates/renderer/src/taa.rs`. A dedicated
+motion pass (`Crates/renderer/src/motion.rs`) renders each opaque model's
+previous-frame UV and distance from the previous camera using the model's
+previous instance matrix and the previous jittered view-projection. The resolve:
 
-- reprojects the previous frame with the current depth buffer and the previous
-  unjittered view-projection, so camera motion is handled exactly;
-- keeps the previous depth buffer, reconstructs the previous world position at
-  the reprojected pixel, and rejects history when it disagrees with the current
-  world position, which removes disocclusions;
-- clamps the history to the current 3×3 neighborhood, which suppresses ghosting
-  from moving geometry and reprojection error along edges;
+- reprojects visible opaque and alpha-masked geometry with those per-object
+  motion vectors, so camera and rigid object motion are both followed; it
+  reconstructs the previous surface distance from the history depth at the
+  reprojected pixel and rejects history when it disagrees with the motion
+  pass's expected distance, which removes disocclusions;
+- falls back to camera-only reprojection with the current depth buffer and the
+  previous unjittered view-projection for pixels without a motion vector (sky,
+  blended transparency, or materials whose vertex layout has no position
+  attribute);
+- clamps the history to the current 3×3 neighborhood, which suppresses residual
+  ghosting from reprojection error along edges;
 - keeps the current sample for the skybox (depth at the far plane) to avoid
   smearing the sky across camera rotations;
 - blends 10 % current / 90 % history while the history is valid.
@@ -39,16 +46,18 @@ owners can also call `Renderer::reset_temporal_history` explicitly.
 
 ### Known limits
 
-TAA does not yet have a per-object velocity buffer. Moving geometry is handled
-by depth rejection and the neighborhood clamp rather than by explicit motion
-vectors, so fast-moving objects lose temporal accumulation and fall back to the
-current sample. Transparent and alpha-masked surfaces are covered by the same
-depth/clamp path: alpha-masked geometry writes depth and resolves normally,
-while blended transparency does not write depth and therefore does not
-accumulate history.
+The motion pass tracks per-instance transform changes through the previous
+instance matrices. CPU- and compute-skinned vertex deformation changes vertices
+in place without retaining previous skinned positions, so skin deformation is
+approximated by the model's transform motion and still relies on depth
+rejection and the neighborhood clamp. Blended transparency does not write depth
+and therefore writes no motion vector; alpha-masked surfaces write depth and
+resolve normally. Materials whose first vertex layout does not expose a `vec3`
+position at location 0 skip the motion pipeline and use the camera-only
+fallback.
 
 TSAA (multiple jittered scene samples per frame, averaged before resolve) is not
-implemented. The camera-jitter, history, and reprojection foundation here is
+implemented. The camera-jitter, history, and motion-vector foundation here is
 what a TSAA variant would build on; its sample count and cost should be
 evaluated before adding it.
 
