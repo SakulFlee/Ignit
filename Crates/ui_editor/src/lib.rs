@@ -31,7 +31,10 @@
 //! The chrome is assembled from reusable [`ignit_ui::UiDocumentNode`] builders
 //! exported by the [`chrome`] module and [`build_editor_chrome`]. Those builders
 //! are pure functions and work without an ECS world or GPU device, which lets
-//! hosts extend or test the chrome before spawning it. [`UiEditorSettings`] and
+//! hosts extend or test the chrome before spawning it. [`color_picker`] provides
+//! the shared swatch field and floating HSV-wheel panel (RGB/HSV/HSL/HEX
+//! modes, channel sliders and numeric fields, alpha, and hex) used by all
+//! editor crates for `PropertyKind::Color` values. [`UiEditorSettings`] and
 //! [`EditorUiState`] hold the module configuration and per-frame state.
 //!
 //! # Preview materialization
@@ -62,6 +65,7 @@
 //! rectangle for hosts that do not run the UI phase.
 
 pub mod canvas;
+pub mod color_picker;
 mod document;
 mod module;
 mod ui;

@@ -433,6 +433,20 @@ impose the extra field flag that rounds wheel and drag changes so they stay
 whole numbers. Bounds and steps come from the property/channel metadata, and
 drags stay in one undo group until release.
 
+Color properties in the standalone UI inspector, standalone scene inspector,
+unified editor Inspector, and Object Settings render a clickable color swatch
+beside the hex field. Clicking the swatch opens a floating color-picker panel
+anchored to the field and raised above the editor panels with an explicit paint
+order. The panel contains a clickable/draggable HSV color wheel with an
+indicator, a live preview swatch, editable `#RRGGBB`/`#RRGGBBAA` hex input,
+RGB/HSV/HSL/HEX mode tabs, per-channel sliders with numeric text boxes for
+manual entry, and an alpha slider/text box. RGB text boxes use 0–255 values;
+HSV and HSL use 0–360° hue and 0–100% saturation/value/lightness. Any change
+updates the property live, the field swatch, the hex field, and all mode
+controls. The picker closes from its **×** button, hides with the editor chrome,
+and closes automatically when the selected property disappears. The shared
+implementation lives in `ignit_ui_editor::color_picker`.
+
 Orbit mode is left-drag pan on empty space + right-drag orbit + wheel zoom +
 `F` focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
 `View → Free-flight Camera`) switches to free-flight:
