@@ -534,7 +534,6 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **`App` state hooks.** `CombinedModule` forwards `setup` and `register_overlays`, but not per-module `save_state`/`restore_state`/`clear_state`.
 - **Compressed textures need adapter support.** `TEXTURE_COMPRESSION_BC` is requested conditionally; direct DDS/BC loads return `UnsupportedFormat` when the adapter lacks it. Material realization uses `Texture::from_descriptor_or_fallback` and substitutes a neutral 1x1 texture. DDS is 2D-only, requires block-aligned base extents, and does not generate mips.
 - **CI coverage is uneven.** Linux is the primary target; Windows/macOS/Android/iOS paths exist but are not equally covered. GitLab builds and tests the full desktop/Android matrix plus an iOS simulator check; GitHub keeps its own lint/test and release workflows.
-- **`core.1479326` is tracked.** A 0-byte core-dump placeholder was committed in `89bfde32`; remove it in a dedicated cleanup, not inside a feature change.
 
 ---
 
@@ -685,7 +684,6 @@ These do not cover the full workspace. `cargo clippy -- -D warnings` and the ful
 
 ### Hygiene backlog
 
-- `core.1479326` is a tracked 0-byte file (see gotchas).
 - 48 of 52 registered worktrees are stale/prunable (`git worktree prune` cleans the metadata; confirm before running).
 - 169 local branches, 157 merged; 12 unmerged, including `fix/693-parallel-system-execution` and `feat/procgeo-model-resolution`. GitLab has 173 branches, partly a different historical set. `main` and all 21 tags agree between hosts.
 - `docs/editor/` and `docs/ui/` describe the v1.8 editor work that shipped in that release.
