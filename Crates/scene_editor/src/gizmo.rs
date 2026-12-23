@@ -29,7 +29,7 @@ const GIZMO_LINE_WIDTH_PX: f32 = 3.2;
 /// Width of thin trigger-volume outline lines in logical pixels.
 const SOURCE_LINE_WIDTH_PX: f32 = 1.3;
 /// Screen-space size of source marker icon billboards in logical pixels.
-const SOURCE_MARKER_SIZE_PX: f32 = 22.0;
+const SOURCE_MARKER_SIZE_PX: f32 = 24.0;
 /// Maximum number of line segments uploaded for one transform gizmo frame.
 const MAX_GIZMO_SEGMENTS: usize = 2048;
 /// Maximum number of line segments uploaded for trigger-volume outlines.

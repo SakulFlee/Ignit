@@ -71,19 +71,20 @@ fn icon_distance(p: vec2<f32>, kind: f32) -> f32 {
     let stroke = 0.075;
     var d = 1.0;
     if (kind < 0.5) {
-        // Point light: sun with omnidirectional rays.
-        d = length(p) - 0.21;
+        // Point/omni light: simple light bulb with a screw base.
+        let glass = abs(length(p - vec2<f32>(0.0, 0.10)) - 0.28) - stroke;
+        let neck_left = sd_segment(p, vec2<f32>(-0.14, -0.14), vec2<f32>(-0.12, -0.32)) - stroke;
+        let neck_right = sd_segment(p, vec2<f32>(0.14, -0.14), vec2<f32>(0.12, -0.32)) - stroke;
+        let base = sd_box(p - vec2<f32>(0.0, -0.38), vec2<f32>(0.17, 0.055));
+        d = min(min(glass, min(neck_left, neck_right)), base);
+    } else if (kind < 1.5) {
+        // Directional light: sun with cardinal and intercardinal rays.
+        d = length(p) - 0.22;
         for (var index: u32 = 0u; index < 8u; index = index + 1u) {
             let angle = f32(index) * 0.7853981633974483;
             let dir = vec2<f32>(cos(angle), sin(angle));
-            d = min(d, sd_segment(p, dir * 0.40, dir * 0.68) - stroke);
+            d = min(d, sd_segment(p, dir * 0.30, dir * 0.68) - stroke);
         }
-    } else if (kind < 1.5) {
-        // Directional light: straight arrow.
-        let shaft = sd_segment(p, vec2<f32>(-0.55, 0.0), vec2<f32>(0.40, 0.0)) - (stroke + 0.02);
-        let upper = sd_segment(p, vec2<f32>(0.12, 0.34), vec2<f32>(0.58, 0.0)) - (stroke + 0.02);
-        let lower = sd_segment(p, vec2<f32>(0.12, -0.34), vec2<f32>(0.58, 0.0)) - (stroke + 0.02);
-        d = min(shaft, min(upper, lower));
     } else if (kind < 2.5) {
         // Spot light: lamp head with a widening beam.
         let lamp = sd_box(p - vec2<f32>(-0.46, 0.0), vec2<f32>(0.13, 0.28));
@@ -92,13 +93,28 @@ fn icon_distance(p: vec2<f32>, kind: f32) -> f32 {
         let lower_ray = sd_segment(p, vec2<f32>(-0.22, -0.20), vec2<f32>(0.52, -0.54)) - stroke;
         d = min(lamp, min(center_ray, min(upper_ray, lower_ray)));
     } else if (kind < 3.5) {
-        // Audio source: classic speaker silhouette.
-        let body = sd_box(p - vec2<f32>(-0.21, 0.0), vec2<f32>(0.13, 0.15));
-        let t = clamp((p.x + 0.08) / 0.42, 0.0, 1.0);
-        let half_height = mix(0.15, 0.44, t);
+        // Audio source: speaker silhouette with sound waves.
+        let body = sd_box(p - vec2<f32>(-0.44, 0.0), vec2<f32>(0.12, 0.13));
+        let t = clamp((p.x + 0.32) / 0.18, 0.0, 1.0);
+        let half_height = mix(0.13, 0.38, t);
         let side = abs(p.y) - half_height;
-        let cap = max(-0.08 - p.x, p.x - 0.34);
-        d = min(body, max(side, cap));
+        let cap = max(-0.32 - p.x, p.x + 0.14);
+        let speaker = min(body, max(side, cap));
+        let wave_center = vec2<f32>(-0.10, 0.0);
+        let q = p - wave_center;
+        let wave_inner = max(
+            abs(length(q) - 0.18) - stroke,
+            0.18 * 0.70 - q.x,
+        );
+        let wave_middle = max(
+            abs(length(q) - 0.39) - stroke,
+            0.39 * 0.70 - q.x,
+        );
+        let wave_outer = max(
+            abs(length(q) - 0.60) - stroke,
+            0.60 * 0.70 - q.x,
+        );
+        d = min(speaker, min(wave_inner, min(wave_middle, wave_outer)));
     } else {
         // Audio listener: target ring.
         let ring = abs(length(p) - 0.40) - stroke;

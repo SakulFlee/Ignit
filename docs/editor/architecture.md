@@ -387,15 +387,15 @@ they cannot leak into the running game.
 The same editor overlay always indicates scene sources without requiring the
 debug render overlay and without replacing its full wireframe diagnostics. Live
 ECS light descriptors draw compact camera-facing icon badges at the light
-position: a sun for point lights, an arrow for directional lights, and a lamp
-beam for spot lights, so both authored preview lights and host-game lights are
-visible. An active 3D physics backend mirrors its collider poses into
+position: a light bulb for point lights, a sun for directional lights, and a
+lamp beam for spot lights, so both authored preview lights and host-game lights
+are visible. An active 3D physics backend mirrors its collider poses into
 `PhysicsSourceMarkers3D`; the editor draws only sensor colliders as thin
 trigger-volume outlines (cuboid, ball, capsule, or convex-hull bounds), while
 other collider shapes stay in the debug render overlay. Host entities with
 `AudioSource` or enabled `AudioListener` components and a `Position` draw small
-camera-facing speaker and listener icon badges. Source markers stay visible
-when nothing is selected and are cleared when the editor hides.
+camera-facing speaker-with-waves and listener icon badges. Source markers stay
+visible when nothing is selected and are cleared when the editor hides.
 
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
