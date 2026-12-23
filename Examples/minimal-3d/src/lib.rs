@@ -65,6 +65,7 @@ pub fn entrypoint(
             },
         ))
         .add_module(ignit::touch_ui::TouchUiModule)
+        .add_module(ignit::audio::AudioModule::new())
         .liftoff(event_loop, app_settings)
     {
         Ok(()) => info!("Cleanly exited!"),

@@ -42,8 +42,9 @@
 //!   [`project_explorer::ProjectAssetIndex`] backed by
 //!   [`ignit_file_manager::AssetCatalog`], with a folder tree and wrapping
 //!   asset-card grid (texture previews included), search, classification,
-//!   Refresh, and drag-and-drop of glTF models (to the viewport) and textures
-//!   (to material channels or previews). Logical paths stay separate from
+//!   Refresh, click-to-play/stop audio previews on the UI bus, and drag-and-drop
+//!   of glTF models (to the viewport) and textures (to material channels or
+//!   previews). Logical paths stay separate from
 //!   storage URLs, `Browse…` buttons open the explorer as a picker while quick
 //!   dropdowns remain available, and the layout engine reserves window title
 //!   chrome globally so docked and floating panels never clip into headers.
@@ -67,6 +68,7 @@
 //! # drop(app);
 //! ```
 
+pub mod audio_preview;
 pub mod module;
 pub mod project_explorer;
 

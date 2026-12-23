@@ -285,7 +285,17 @@ opened.
 ## Project Explorer and asset drag-and-drop
 
 The Project Explorer uses a split layout: a narrow folder hierarchy tree on
-the left, and a wide wrapping asset-card grid on the right. The tree indents
+the left, and a wide wrapping asset-card grid on the right. Audio assets support
+inline preview: clicking an `AUD` card selects it and toggles a looping,
+non-spatial preview on the `Ui` mixer bus through the public `AudioEvent` API;
+the card shows a Play/Stop icon and caption with an accent border while active,
+and the footer and editor status line name the playing file. Clicking another
+audio card stops the previous preview entity and starts the new one, while
+clicking the active card again stops it. Previews stop and release their entity
+when the editor hides or closes, when the active selection is cleared, or when
+the card leaves the current folder/search view. The preview action is a safe
+no-op when the editor runs without an `AudioModule`; a missing output device is
+handled by the audio backend's standard unavailable status. The tree indents
 nested folders and gives folders with children a clickable `▾`/`▸` collapse
 arrow (the root `Assets` arrow hides or reveals the whole tree). Directly below
 the search field is a single toolbar: **Refresh** sits above the folder tree
@@ -505,7 +515,9 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   imported geometry and embedded albedo, metallic-roughness, normal, occlusion,
   and emissive textures; file-backed material textures are approximated with
   material factors, hover animation previews play the first animation clip
-  only, and other non-texture asset kinds still use type badges.
+  only, and non-audio non-texture asset kinds still use type badges. Audio
+  previews loop until explicitly stopped or hidden; they do not scrub, show a
+  waveform, or report decode failures inline.
 - The transform gizmo supports World, Local, and View orientations. Picking
   uses mesh triangles in their stored geometry, so baked/skinned imported
   meshes are not deformed by animation during picking; scaling along a

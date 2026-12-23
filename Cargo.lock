@@ -2305,6 +2305,7 @@ dependencies = [
  "cgmath",
  "ignit-winit",
  "ignit_app",
+ "ignit_audio",
  "ignit_debug_render",
  "ignit_debug_ui",
  "ignit_ecs",

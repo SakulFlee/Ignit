@@ -44,6 +44,7 @@ pub fn entrypoint(
         .add_module(UiRenderModule::new(text))
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
         .add_module(EditorAppModule::new(settings))
+        .add_module(ignit::audio::AudioModule::new())
         .liftoff(event_loop, app_settings)
     {
         Ok(()) => info!("Cleanly exited!"),
