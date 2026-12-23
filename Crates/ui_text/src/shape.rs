@@ -92,6 +92,7 @@ struct TextKey {
     weight: u16,
     wrap: u8,
     ellipsis: bool,
+    center_glyphs: bool,
     width_bits: u32,
     scale_bits: u32,
     color_bits: [u32; 4],
@@ -233,6 +234,7 @@ impl TextEngine {
             weight: style.weight,
             wrap: wrap_id(style.wrap),
             ellipsis: style.ellipsis,
+            center_glyphs: style.center_glyphs,
             width_bits: width.to_bits(),
             scale_bits: self.scale.to_bits(),
             color_bits: color.map(f32::to_bits),
@@ -337,6 +339,30 @@ impl TextEngine {
                 end: line_end.max(offset),
             });
             shaped.height += run.line_height;
+        }
+        if style.center_glyphs {
+            for line in &shaped.lines {
+                let mut min_y = f32::INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for glyph in &shaped.glyphs {
+                    if glyph.start >= line.start
+                        && glyph.end <= line.end
+                        && glyph.rect[2] > 0.0
+                        && glyph.rect[3] > 0.0
+                    {
+                        min_y = min_y.min(glyph.rect[1]);
+                        max_y = max_y.max(glyph.rect[1] + glyph.rect[3]);
+                    }
+                }
+                if min_y.is_finite() && max_y.is_finite() {
+                    let delta = line.y + line.height * 0.5 - (min_y + max_y) * 0.5;
+                    for glyph in &mut shaped.glyphs {
+                        if glyph.start >= line.start && glyph.end <= line.end {
+                            glyph.rect[1] += delta;
+                        }
+                    }
+                }
+            }
         }
         shaped
     }

@@ -2316,6 +2316,7 @@ dependencies = [
  "ignit_shader_pbr",
  "ignit_ui",
  "ignit_ui_editor",
+ "ignit_ui_text",
  "log",
  "wgpu",
 ]

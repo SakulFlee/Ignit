@@ -2509,6 +2509,7 @@ fn edit_text_style(world: &World, entity: Entity) -> UiTextStyle {
             weight: style.weight,
             wrap: style.wrap,
             ellipsis: style.ellipsis,
+            center_glyphs: style.center_glyphs,
         })
         .unwrap_or_default()
 }
@@ -2527,6 +2528,7 @@ fn default_text(theme: Option<&UiThemes>) -> UiResolvedTextStyle {
         weight: 400,
         wrap: UiTextWrap::Word,
         ellipsis: false,
+        center_glyphs: false,
     }
 }
 

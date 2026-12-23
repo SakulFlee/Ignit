@@ -1298,6 +1298,7 @@ fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
                 .style(UiStyle::default().padding_text(UiTextStyle {
                     size: 17.0,
                     weight: 600,
+                    center_glyphs: true,
                     ..Default::default()
                 })),
         )
@@ -8922,6 +8923,85 @@ mod tests {
         for symbol in ["⊕", "❖", "○"] {
             assert!(texts.iter().any(|text| text == symbol), "missing {symbol}");
         }
+    }
+
+    #[test]
+    fn toolbar_symbol_glyphs_share_vertical_center() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui_text::TextEngine::new();
+        ignit_ui::update(&mut world, &mut text);
+        let state = EditorAppState::default();
+        update_viewport_overlay(&mut world, &state, true);
+        ignit_ui::update(&mut world, &mut text);
+
+        let computed_rect = |world: &World, id: &str| {
+            let entity = ui_entity(world, id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .unwrap()
+                .rect
+        };
+        let mut glyph_centers = Vec::new();
+        for (id, symbol) in [
+            ("editor_app_tool_move", "↔"),
+            ("editor_app_tool_rotate", "↻"),
+            ("editor_app_tool_scale", "↗"),
+            ("editor_app_orientation_world", "⊕"),
+            ("editor_app_orientation_local", "❖"),
+            ("editor_app_orientation_view", "○"),
+        ] {
+            let label_id = format!("{id}_label");
+            let button = computed_rect(&world, id);
+            let label = computed_rect(&world, &label_id);
+            let button_center_y = button.y + button.height * 0.5;
+            let label_center_y = label.y + label.height * 0.5;
+            assert!(
+                (label_center_y - button_center_y).abs() <= 0.5,
+                "{id} label is not vertically centered in its button: {label:?} vs {button:?}"
+            );
+
+            let label_entity = ui_entity(&world, &label_id).unwrap();
+            let style = world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(label_entity.index).cloned())
+                .and_then(|style| style.text.clone())
+                .unwrap_or_else(|| panic!("missing text style for {label_id}"));
+            assert!(style.center_glyphs, "{label_id} should center glyph ink");
+            let shaped = text.shape(symbol, &style, label.width);
+            let glyph = shaped
+                .glyphs
+                .iter()
+                .find(|glyph| glyph.rect[2] > 0.0 && glyph.rect[3] > 0.0)
+                .unwrap_or_else(|| panic!("missing glyph for {label_id}"));
+            let glyph_center_y = label.y.round() + glyph.rect[1] + glyph.rect[3] * 0.5;
+            assert!(
+                (glyph_center_y - button_center_y).abs() <= 1.0,
+                "{id} glyph center {glyph_center_y} is not aligned with button center {button_center_y}"
+            );
+            glyph_centers.push((id, glyph_center_y));
+        }
+        let min = glyph_centers
+            .iter()
+            .map(|(_, center)| *center)
+            .fold(f32::INFINITY, f32::min);
+        let max = glyph_centers
+            .iter()
+            .map(|(_, center)| *center)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max - min <= 0.5,
+            "toolbar glyphs do not share a vertical center: {glyph_centers:?}"
+        );
     }
 
     #[test]

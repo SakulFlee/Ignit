@@ -26,6 +26,46 @@ fn shaping_wraps_and_caches() {
 }
 
 #[test]
+fn centered_glyphs_align_ink_bounds_to_the_line_center() {
+    let mut engine = TextEngine::new();
+    for symbol in ["↔", "↻", "↗", "⊕", "❖", "○"] {
+        let style = UiTextStyle {
+            size: 17.0,
+            weight: 600,
+            center_glyphs: true,
+            ..Default::default()
+        };
+        let shaped = engine.shape(symbol, &style, 200.0);
+        let line = &shaped.lines[0];
+        let glyph = shaped
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.rect[2] > 0.0 && glyph.rect[3] > 0.0)
+            .expect("visible glyph");
+        let glyph_center = glyph.rect[1] + glyph.rect[3] * 0.5;
+        let line_center = line.y + line.height * 0.5;
+        assert!(
+            (glyph_center - line_center).abs() < 0.01,
+            "{symbol} glyph center {glyph_center} != line center {line_center}"
+        );
+    }
+}
+
+#[test]
+fn default_shaping_keeps_baseline_alignment() {
+    let mut engine = TextEngine::new();
+    let plain = style(17.0);
+    let rotate = engine.shape("↻", &plain, 200.0);
+    let glyph = &rotate.glyphs[0];
+    let glyph_center = glyph.rect[1] + glyph.rect[3] * 0.5;
+    let line_center = rotate.lines[0].height * 0.5;
+    assert!(
+        (glyph_center - line_center).abs() > 1.0,
+        "default shaping should keep the font's baseline placement"
+    );
+}
+
+#[test]
 fn measurement_tracks_scale_and_width() {
     let mut engine = TextEngine::new();
     let text = "Scale-aware UI text";

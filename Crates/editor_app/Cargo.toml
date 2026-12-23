@@ -27,5 +27,8 @@ ignit_shader_pbr = { path = "../shader_pbr", version = "1.9.0" }
 ignit_ui = { path = "../ui", version = "1.9.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.9.0" }
 
+[dev-dependencies]
+ignit_ui_text = { path = "../ui_text", version = "1.9.0" }
+
 [lints]
 workspace = true
