@@ -71,27 +71,45 @@ fn icon_distance(p: vec2<f32>, kind: f32) -> f32 {
     let stroke = 0.075;
     var d = 1.0;
     if (kind < 0.5) {
-        // Point/omni light: simple light bulb with a screw base.
-        let glass = abs(length(p - vec2<f32>(0.0, 0.10)) - 0.28) - stroke;
-        let neck_left = sd_segment(p, vec2<f32>(-0.14, -0.14), vec2<f32>(-0.12, -0.32)) - stroke;
-        let neck_right = sd_segment(p, vec2<f32>(0.14, -0.14), vec2<f32>(0.12, -0.32)) - stroke;
-        let base = sd_box(p - vec2<f32>(0.0, -0.38), vec2<f32>(0.17, 0.055));
+        // Point/omni light: light bulb with rays all around.
+        let bulb_center = vec2<f32>(0.0, 0.08);
+        let glass = abs(length(p - bulb_center) - 0.22) - stroke;
+        let neck_left = sd_segment(p, vec2<f32>(-0.12, -0.10), vec2<f32>(-0.10, -0.28)) - stroke;
+        let neck_right = sd_segment(p, vec2<f32>(0.12, -0.10), vec2<f32>(0.10, -0.28)) - stroke;
+        let base = sd_box(p - vec2<f32>(0.0, -0.34), vec2<f32>(0.15, 0.055));
         d = min(min(glass, min(neck_left, neck_right)), base);
-    } else if (kind < 1.5) {
-        // Directional light: sun with separated cardinal and intercardinal rays.
-        d = length(p) - 0.22;
         for (var index: u32 = 0u; index < 8u; index = index + 1u) {
+            if (index == 6u) {
+                continue;
+            }
             let angle = f32(index) * 0.7853981633974483;
             let dir = vec2<f32>(cos(angle), sin(angle));
-            d = min(d, sd_segment(p, dir * 0.42, dir * 0.72) - stroke);
+            let ray = sd_segment(
+                p,
+                bulb_center + dir * 0.43,
+                bulb_center + dir * 0.65,
+            ) - stroke;
+            d = min(d, ray);
         }
+    } else if (kind < 1.5) {
+        // Directional light: "|->" symbol.
+        let bar = sd_segment(p, vec2<f32>(-0.58, -0.38), vec2<f32>(-0.58, 0.38)) - (stroke + 0.01);
+        let shaft = sd_segment(p, vec2<f32>(-0.40, 0.0), vec2<f32>(0.44, 0.0)) - (stroke + 0.01);
+        let upper = sd_segment(p, vec2<f32>(0.14, 0.38), vec2<f32>(0.64, 0.0)) - (stroke + 0.01);
+        let lower = sd_segment(p, vec2<f32>(0.14, -0.38), vec2<f32>(0.64, 0.0)) - (stroke + 0.01);
+        d = min(bar, min(shaft, min(upper, lower)));
     } else if (kind < 2.5) {
-        // Spot light: lamp head with a widening beam.
-        let lamp = sd_box(p - vec2<f32>(-0.46, 0.0), vec2<f32>(0.13, 0.28));
-        let center_ray = sd_segment(p, vec2<f32>(-0.22, 0.0), vec2<f32>(0.56, 0.0)) - stroke;
-        let upper_ray = sd_segment(p, vec2<f32>(-0.22, 0.20), vec2<f32>(0.52, 0.54)) - stroke;
-        let lower_ray = sd_segment(p, vec2<f32>(-0.22, -0.20), vec2<f32>(0.52, -0.54)) - stroke;
-        d = min(lamp, min(center_ray, min(upper_ray, lower_ray)));
+        // Spot light: flashlight silhouette with a short beam.
+        let handle = sd_box(p - vec2<f32>(-0.36, 0.0), vec2<f32>(0.24, 0.12));
+        let t = clamp((p.x + 0.14) / 0.28, 0.0, 1.0);
+        let half_height = mix(0.12, 0.32, t);
+        let side = abs(p.y) - half_height;
+        let cap = max(-0.14 - p.x, p.x - 0.14);
+        let head = max(side, cap);
+        let beam = sd_segment(p, vec2<f32>(0.30, 0.0), vec2<f32>(0.62, 0.0)) - stroke;
+        let beam_upper = sd_segment(p, vec2<f32>(0.30, 0.22), vec2<f32>(0.56, 0.40)) - stroke;
+        let beam_lower = sd_segment(p, vec2<f32>(0.30, -0.22), vec2<f32>(0.56, -0.40)) - stroke;
+        d = min(min(handle, head), min(beam, min(beam_upper, beam_lower)));
     } else if (kind < 3.5) {
         // Audio source: speaker silhouette with sound waves.
         let body = sd_box(p - vec2<f32>(-0.44, 0.0), vec2<f32>(0.12, 0.13));
@@ -126,24 +144,18 @@ fn icon_distance(p: vec2<f32>, kind: f32) -> f32 {
 
 @fragment
 fn fs_main(input: MarkerOutput) -> @location(0) vec4<f32> {
-    let radius = length(input.uv);
     let px_per_unit = max(params.marker_size_px * 0.5, 1.0);
-    let badge = clamp((0.92 - radius) * px_per_unit + 0.5, 0.0, 1.0);
-    let border = clamp((0.085 - abs(radius - 0.91)) * px_per_unit + 0.5, 0.0, 1.0);
     let distance = icon_distance(input.uv, input.kind);
     let icon_alpha = clamp(0.5 - distance * px_per_unit, 0.0, 1.0);
-
-    let background_rgb = vec3<f32>(0.035, 0.045, 0.065);
-    let bg_alpha = badge * 0.72;
-    let bg_rgb_premult = background_rgb * bg_alpha;
-    let border_alpha = border * 0.65;
-    let under_alpha = border_alpha + bg_alpha * (1.0 - border_alpha);
-    let under_rgb_premult = input.color * border_alpha + bg_rgb_premult * (1.0 - border_alpha);
-    let final_alpha = icon_alpha + under_alpha * (1.0 - icon_alpha);
-    if (final_alpha <= 0.001) {
+    let halo_alpha = clamp(0.5 - (distance - 0.055) * px_per_unit, 0.0, 1.0) * 0.55;
+    if (icon_alpha <= 0.001 && halo_alpha <= 0.001) {
         discard;
     }
+
+    // A subtle dark outline keeps the symbol readable without an opaque badge.
+    let halo_rgb = vec3<f32>(0.02, 0.025, 0.04);
+    let final_alpha = icon_alpha + halo_alpha * (1.0 - icon_alpha);
     let final_rgb_premult =
-        input.color * icon_alpha + under_rgb_premult * (1.0 - icon_alpha);
+        input.color * icon_alpha + halo_rgb * halo_alpha * (1.0 - icon_alpha);
     return vec4<f32>(final_rgb_premult / max(final_alpha, 0.0001), final_alpha);
 }
