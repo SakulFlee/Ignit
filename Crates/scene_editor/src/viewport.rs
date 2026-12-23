@@ -734,6 +734,52 @@ impl SceneViewport {
         self.revision
     }
 
+    /// Short names of every ECS component attached to the preview entity or
+    /// entities representing `object_id` in the scene document.
+    ///
+    /// Procedural entities map to one preview entity, imported models aggregate
+    /// the components of all mesh parts (including skins and animation
+    /// components), and lights map to their preview light entity. Objects with
+    /// no realized preview entity, such as the authoring camera or environment,
+    /// return an empty list. Results are sorted and deduplicated so outliner
+    /// expansion is stable across frames.
+    pub fn object_component_names(&self, world: &World, object_id: &str) -> Vec<String> {
+        let mut entities = Vec::new();
+        if let Some(model) = self
+            .preview
+            .models
+            .iter()
+            .find(|model| model.id.as_deref() == Some(object_id))
+        {
+            entities.push(model.entity);
+        }
+        for model in self
+            .preview
+            .asset_models
+            .iter()
+            .filter(|model| model.id.as_deref() == Some(object_id))
+        {
+            entities.extend(model.parts.iter().map(|part| part.entity));
+        }
+        for (light, entity) in &self.preview.lights {
+            if light.id.as_deref() == Some(object_id) {
+                entities.push(*entity);
+            }
+        }
+
+        let mut names = Vec::new();
+        for entity in entities {
+            for (_, name) in world.entity_components(&entity) {
+                let short = name.rsplit("::").next().unwrap_or(name);
+                if !names.iter().any(|existing| existing == short) {
+                    names.push(short.to_string());
+                }
+            }
+        }
+        names.sort_unstable();
+        names
+    }
+
     /// Rebuilds preview entities when the document revision changed.
     pub fn sync(&mut self, world: &mut World, scene: &SceneBuilder, revision: u64) {
         if revision == self.revision {
@@ -3719,6 +3765,26 @@ mod tests {
             ..Default::default()
         });
         scene
+    }
+
+    #[test]
+    fn object_component_names_report_preview_components() {
+        let mut world = World::new();
+        let mut viewport = SceneViewport::default();
+        let scene = test_scene("a");
+        viewport.sync(&mut world, &scene, 1);
+
+        let entity_components = viewport.object_component_names(&world, "a");
+        assert!(entity_components.contains(&"ModelDescriptor".to_string()));
+        assert!(entity_components.contains(&"ModelInstances".to_string()));
+        let light_components = viewport.object_component_names(&world, "light");
+        assert!(light_components.contains(&"LightDescriptor".to_string()));
+        assert!(light_components.contains(&"Position".to_string()));
+        assert!(
+            viewport
+                .object_component_names(&world, "missing")
+                .is_empty()
+        );
     }
 
     #[test]

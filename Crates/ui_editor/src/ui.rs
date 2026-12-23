@@ -698,10 +698,65 @@ pub fn outliner_row(
     has_children: bool,
     selected: bool,
 ) -> UiDocumentNode {
+    outliner_row_impl(
+        id.into(),
+        value.into(),
+        depth,
+        ancestors_last,
+        is_last,
+        has_children,
+        selected,
+        None,
+    )
+}
+
+/// An outliner row with a clickable disclosure arrow for expanding children.
+///
+/// Keeps the same tree guides and selection styling as [`outliner_row`] while
+/// replacing the plain child marker with a `▾`/`▸` toggle. The toggle is a
+/// separate focusable node so clicking it can expand or collapse the row
+/// without changing selection.
+#[allow(clippy::too_many_arguments)]
+pub fn expandable_outliner_row(
+    id: impl Into<String>,
+    value: impl Into<String>,
+    depth: usize,
+    ancestors_last: &[bool],
+    is_last: bool,
+    has_children: bool,
+    expanded: bool,
+    selected: bool,
+    toggle_id: impl Into<String>,
+) -> UiDocumentNode {
+    outliner_row_impl(
+        id.into(),
+        value.into(),
+        depth,
+        ancestors_last,
+        is_last,
+        has_children,
+        selected,
+        Some((
+            toggle_id.into(),
+            if expanded { "▾" } else { "▸" }.to_string(),
+        )),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn outliner_row_impl(
+    id: String,
+    value: String,
+    depth: usize,
+    ancestors_last: &[bool],
+    is_last: bool,
+    has_children: bool,
+    selected: bool,
+    toggle: Option<(String, String)>,
+) -> UiDocumentNode {
     const STEP: f32 = 14.0;
     const HEIGHT: f32 = 24.0;
     const INSET: f32 = 6.0;
-    let id: String = id.into();
     let background = if selected {
         Some(ignit_ui::UiColor::token("surface_alt"))
     } else {
@@ -709,7 +764,7 @@ pub fn outliner_row(
     };
     let mut style = UiStyle::default().radius(4.0);
     style.background = background;
-    let indent = INSET + depth as f32 * STEP + 4.0;
+    let indent = INSET + depth as f32 * STEP + 4.0 + if toggle.is_some() { 14.0 } else { 0.0 };
     let label = UiDocumentNode::new(format!("{id}_label"))
         .layout(
             UiLayout::row()
@@ -771,7 +826,7 @@ pub fn outliner_row(
                 STEP * 0.5,
                 1.0,
             ));
-        if has_children {
+        if has_children && toggle.is_none() {
             row = row.child(guide(
                 format!("{id}_node"),
                 connector_x - 2.0,
@@ -780,7 +835,7 @@ pub fn outliner_row(
                 5.0,
             ));
         }
-    } else if has_children {
+    } else if has_children && toggle.is_none() {
         row = row.child(guide(
             format!("{id}_node"),
             1.0,
@@ -788,6 +843,37 @@ pub fn outliner_row(
             5.0,
             5.0,
         ));
+    }
+
+    if let Some((toggle_id, arrow)) = toggle {
+        let arrow_node = UiDocumentNode::new(toggle_id.clone())
+            .layout(
+                UiLayout::row()
+                    .absolute()
+                    .inset(UiEdges {
+                        left: UiDimension::Length(INSET + depth as f32 * STEP),
+                        right: UiDimension::Auto,
+                        top: UiDimension::Length(0.0),
+                        bottom: UiDimension::Auto,
+                    })
+                    .size(16.0, HEIGHT)
+                    .justify(ignit_ui::UiJustify::Center)
+                    .align_items(ignit_ui::UiAlign::Center)
+                    .shrink(0.0),
+            )
+            .focusable()
+            .style(UiStyle::default())
+            .child(
+                UiDocumentNode::new(format!("{toggle_id}_label"))
+                    .text(arrow)
+                    .style(UiStyle::default().padding_text(UiTextStyle {
+                        size: 11.0,
+                        wrap: ignit_ui::UiTextWrap::NoWrap,
+                        color: ignit_ui::UiColor::token("text_muted"),
+                        ..Default::default()
+                    })),
+            );
+        row = row.child(arrow_node);
     }
     row
 }

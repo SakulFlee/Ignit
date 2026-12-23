@@ -1,6 +1,6 @@
 //! Standalone scene editor module: docked chrome, 3D viewport, and preview.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
@@ -31,6 +31,7 @@ const OUTLINER_BODY: &str = "scene_outliner_body";
 const INSPECTOR_BODY: &str = "scene_inspector_body";
 const DIAGNOSTICS_BODY: &str = "scene_diagnostics_body";
 const OUTLINER_LIST: &str = "scene_outliner_list";
+const OUTLINER_TOGGLE_PREFIX: &str = "scene_outliner_toggle_";
 const INSPECTOR_LIST: &str = "scene_inspector_list";
 const DIAGNOSTICS_LIST: &str = "scene_diagnostics_list";
 const SELECTION_MARKER: &str = "scene_selection_marker";
@@ -90,6 +91,8 @@ pub struct SceneEditorState {
     outliner_revision: u64,
     outliner_selection: Option<String>,
     outliner_map: Vec<String>,
+    outliner_expanded: HashSet<String>,
+    outliner_expanded_signature: String,
     inspector_signature: String,
     inspector_kinds: HashMap<String, PropertyKind>,
     diagnostics_signature: String,
@@ -105,6 +108,8 @@ impl Default for SceneEditorState {
             outliner_revision: u64::MAX,
             outliner_selection: None,
             outliner_map: Vec::new(),
+            outliner_expanded: HashSet::new(),
+            outliner_expanded_signature: String::new(),
             inspector_signature: String::new(),
             inspector_kinds: HashMap::new(),
             diagnostics_signature: String::new(),
@@ -546,7 +551,9 @@ fn handle_events(world: &mut World, state: &mut SceneEditorState, events: &[UiEv
         match event {
             UiEvent::Click { id, .. } => {
                 let id = id.as_str();
-                if let Some(index) = id.strip_prefix("scene_outliner_") {
+                if id.starts_with(OUTLINER_TOGGLE_PREFIX) {
+                    toolbar.push(id.to_string());
+                } else if let Some(index) = id.strip_prefix("scene_outliner_") {
                     if let Ok(index) = index.parse::<usize>()
                         && let Some(node) = state.outliner_map.get(index)
                     {
@@ -607,6 +614,25 @@ fn toggle_viewport(world: &mut World, state: &mut SceneEditorState) {
 }
 
 fn handle_toolbar(world: &mut World, state: &mut SceneEditorState, id: &str) {
+    if let Some(index) = id
+        .strip_prefix(OUTLINER_TOGGLE_PREFIX)
+        .and_then(|index| index.parse::<usize>().ok())
+    {
+        if let Some(owner) = state.outliner_map.get(index).cloned() {
+            let expanded = if state.outliner_expanded.remove(&owner) {
+                false
+            } else {
+                state.outliner_expanded.insert(owner.clone());
+                true
+            };
+            state.status = format!(
+                "{} {owner} components",
+                if expanded { "Expanded" } else { "Collapsed" }
+            );
+        }
+        ignit_ui::blur(world);
+        return;
+    }
     match id {
         "scene_save" => save_document(world, state),
         "scene_viewport" => toggle_viewport(world, state),
@@ -707,8 +733,14 @@ fn refresh_preview(world: &mut World, state: &mut SceneEditorState) {
 // Panels
 // ---------------------------------------------------------------------------
 
+fn outliner_expanded_signature(expanded: &HashSet<String>) -> String {
+    let mut ids: Vec<&str> = expanded.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    ids.join("|")
+}
+
 fn rebuild_outliner(world: &mut World, state: &mut SceneEditorState) {
-    let (revision, selection, rows) = {
+    let (revision, selection, base_rows, single_selection) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return;
         };
@@ -716,29 +748,112 @@ fn rebuild_outliner(world: &mut World, state: &mut SceneEditorState) {
             .active_document()
             .map(|document| document.state_revision())
             .unwrap_or(0);
-        let selection = shell.selection().primary().map(str::to_string);
-        (revision, selection, shell.outliner())
+        let selection = shell.selection();
+        let single_selection = selection.ids().len() == 1;
+        (
+            revision,
+            selection.primary().map(str::to_string),
+            shell.outliner(),
+            single_selection,
+        )
     };
-    if revision == state.outliner_revision && selection == state.outliner_selection {
+    let selection_changed = selection != state.outliner_selection;
+    if selection_changed
+        && single_selection
+        && let Some(primary) = selection.as_deref()
+        && !state
+            .viewport
+            .object_component_names(world, primary)
+            .is_empty()
+    {
+        state.outliner_expanded.insert(primary.to_string());
+    }
+    let expanded_signature = outliner_expanded_signature(&state.outliner_expanded);
+    if revision == state.outliner_revision
+        && selection == state.outliner_selection
+        && expanded_signature == state.outliner_expanded_signature
+    {
         return;
+    }
+    struct Row {
+        owner_id: String,
+        label: String,
+        depth: usize,
+        ancestors_last: Vec<bool>,
+        is_last: bool,
+        has_children: bool,
+        expandable: bool,
+        expanded: bool,
+        component: bool,
+    }
+    let mut rows = Vec::new();
+    for row in base_rows {
+        let components = state.viewport.object_component_names(world, &row.id);
+        let has_components = !components.is_empty();
+        let expanded = state.outliner_expanded.contains(&row.id);
+        rows.push(Row {
+            owner_id: row.id.clone(),
+            label: row.label.clone(),
+            depth: row.depth,
+            ancestors_last: row.ancestors_last.clone(),
+            is_last: row.is_last,
+            has_children: has_components || row.has_children,
+            expandable: has_components,
+            expanded,
+            component: false,
+        });
+        if has_components && expanded {
+            let mut ancestors_last = row.ancestors_last.clone();
+            ancestors_last.push(row.is_last);
+            let child_depth = row.depth + 1;
+            for (index, component) in components.iter().enumerate() {
+                rows.push(Row {
+                    owner_id: row.id.clone(),
+                    label: component.clone(),
+                    depth: child_depth,
+                    ancestors_last: ancestors_last.clone(),
+                    is_last: index + 1 == components.len(),
+                    has_children: false,
+                    expandable: false,
+                    expanded: false,
+                    component: true,
+                });
+            }
+        }
     }
     state.outliner_revision = revision;
     state.outliner_selection = selection.clone();
-    state.outliner_map = rows.iter().map(|row| row.id.clone()).collect();
+    state.outliner_expanded_signature = expanded_signature;
+    state.outliner_map = rows.iter().map(|row| row.owner_id.clone()).collect();
     let Some(list) = ui_entity(world, OUTLINER_LIST) else {
         return;
     };
     clear_children(world, list);
     for (index, row) in rows.iter().enumerate() {
-        let node = chrome::outliner_row(
-            format!("scene_outliner_{index}"),
-            &row.label,
-            row.depth,
-            &row.ancestors_last,
-            row.is_last,
-            row.has_children,
-            selection.as_deref() == Some(row.id.as_str()),
-        );
+        let selected = !row.component && selection.as_deref() == Some(row.owner_id.as_str());
+        let node = if row.expandable {
+            chrome::expandable_outliner_row(
+                format!("scene_outliner_{index}"),
+                &row.label,
+                row.depth,
+                &row.ancestors_last,
+                row.is_last,
+                row.has_children,
+                row.expanded,
+                selected,
+                format!("{OUTLINER_TOGGLE_PREFIX}{index}"),
+            )
+        } else {
+            chrome::outliner_row(
+                format!("scene_outliner_{index}"),
+                &row.label,
+                row.depth,
+                &row.ancestors_last,
+                row.is_last,
+                row.has_children,
+                selected,
+            )
+        };
         ignit_ui::spawn_subtree(world, &node, list);
     }
 }
@@ -1129,6 +1244,80 @@ mod tests {
         assert!(viewport.valid);
         assert!(viewport.width > 0.0);
         assert!(viewport.height > 0.0);
+    }
+
+    #[test]
+    fn scene_outliner_expands_attached_components() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let document = starter_document(None);
+        let scene = document.scene().clone();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(document), None);
+        world.insert_resource(shell);
+        let mut state = SceneEditorState::default();
+        state.viewport.sync(&mut world, &scene, 1);
+        rebuild_outliner(&mut world, &mut state);
+        let base_len = state.outliner_map.len();
+        let entity_index = state
+            .outliner_map
+            .iter()
+            .position(|id| id == "cube")
+            .or_else(|| {
+                state
+                    .outliner_map
+                    .iter()
+                    .position(|id| id.starts_with("entity"))
+            })
+            .expect("entity row");
+        let owner = state.outliner_map[entity_index].clone();
+        let toggle = format!("{OUTLINER_TOGGLE_PREFIX}{entity_index}");
+        let entity = world.spawn_entity();
+        let click = |id: String| UiEvent::Click {
+            entity,
+            id: id.into(),
+        };
+        handle_events(&mut world, &mut state, &[click(toggle.clone())]);
+        rebuild_outliner(&mut world, &mut state);
+        assert!(state.outliner_map.len() > base_len);
+        assert_eq!(state.outliner_map[entity_index], owner);
+        assert_eq!(state.outliner_map[entity_index + 1], owner);
+        handle_events(&mut world, &mut state, &[click(toggle)]);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.len(), base_len);
+
+        // Selecting the entity auto-expands its components, while a manual
+        // collapse remains collapsed on later frames.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(ignit_editor::Selection::none());
+        state.outliner_selection = None;
+        handle_events(
+            &mut world,
+            &mut state,
+            &[click(format!("scene_outliner_{entity_index}"))],
+        );
+        rebuild_outliner(&mut world, &mut state);
+        assert!(state.outliner_map.len() > base_len);
+        assert_eq!(state.outliner_map[entity_index], owner);
+        let toggle = format!("{OUTLINER_TOGGLE_PREFIX}{entity_index}");
+        handle_events(&mut world, &mut state, &[click(toggle)]);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.len(), base_len);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.len(), base_len);
     }
 
     #[test]
