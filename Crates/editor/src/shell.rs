@@ -892,6 +892,22 @@ mod tests {
     }
 
     #[test]
+    fn selection_toggle_adds_removes_and_promotes_primary() {
+        let mut selection = Selection::single("a");
+        selection.toggle("b");
+        assert_eq!(selection.ids(), ["a", "b"]);
+        assert_eq!(selection.primary(), Some("b"));
+
+        selection.toggle("b");
+        assert_eq!(selection.ids(), ["a"]);
+        assert_eq!(selection.primary(), Some("a"));
+
+        selection.toggle("a");
+        assert!(selection.is_empty());
+        assert_eq!(selection.primary(), None);
+    }
+
+    #[test]
     fn project_sync_records_open_documents_with_paths() {
         let mut shell = EditorShell::new();
         shell.open_document(

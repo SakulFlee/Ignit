@@ -93,10 +93,14 @@ disclosure arrow; expanding one lists the short names of the ECS components
 attached to its preview or adopted entities (including model, skin, animation,
 light, and host-world components). Clicking a component row selects its owning
 scene object, collapsing hides the children again, and searching also matches
-attached component names. Selecting a single scene entity auto-expands its
-component rows; manually collapsing it keeps it collapsed while the selection
-is unchanged. The standalone scene editor uses the same expandable outliner
-rows.
+attached component names. Normal clicks replace the selection with one item;
+Shift-click selects the visible row range from the last plain anchor (or adds
+the clicked row when the anchor is not visible), and Ctrl/Cmd-click toggles a
+row in or out of the selection. Every selected scene row is highlighted while
+component rows remain owned by their object, and selecting a single scene
+entity auto-expands its component rows; manually collapsing it keeps it
+collapsed while the selection is unchanged. The standalone scene editor uses
+the same expandable outliner rows.
 Window title/tab-strip clearance is handled globally by the layout engine:
 floating-window content automatically starts below the title bar unless the
 window is in a docked tab group, where the dock strip already owns that space.
@@ -108,8 +112,12 @@ on hover, while top-level menus switch only when clicked.
 
 The viewport **Object Settings** panel stays anchored bottom-left inside the
 active scene viewport while an object is selected and hides completely when the
-selection is cleared. It lists the selected object's grouped properties.
-Transform vectors render as
+selection is cleared. It lists the primary selected object's grouped
+properties; when multiple scene objects are selected the header shows the
+selection count and the primary being edited. Transform edits (Position,
+Rotation, and Scale) apply to every compatible selected entity and model, while
+identity, shape, and material edits apply to the primary object. Transform
+vectors render as
 labeled inline **Position**, **Rotation**, and **Scale** rows with X/Y/Z fields;
 rotation is edited in Euler X/Y/Z degrees and converted to the stored
 quaternion. The panel widens enough for full transform rows and expands to its
@@ -360,7 +368,12 @@ tool: Move uses arrow/plane/center handles, Rotate uses three orthogonal rings
 plus a view-facing outer ring, and Scale uses axis markers with plane/center
 handles.
 
-The gizmo and constrained transforms use the three orientation icon buttons
+With multiple entities or models selected, the gizmo is anchored at the
+primary selection and direct drags plus modal `G`/`R`/`S` transforms apply the
+same move delta, rotation delta, or scale factor to every compatible selected
+object. The selection marker stays on the primary object, while `F` frames the
+combined bounds of the whole selection and isolation follows the primary. The
+gizmo and constrained transforms use the three orientation icon buttons
 (`⊕` World, `❖` Local, `○` View) in their own centered viewport panel apart
 from Move/Rotate/Scale, the `Scene → Transform Orientation` submenu, and the
 `4`/`5`/`6` shortcuts:
@@ -425,9 +438,14 @@ cancelled or completed commands disappear after a short timeout. The live
 preview and Object Settings stay in sync during the gesture, and the whole
 operation is one undo entry.
 
-Single-clicking picks in the viewport and selects the matching outliner row;
-double-clicking an object in the viewport or a Scene panel row selects and
-frames it, matching the `F` focus shortcut. Picking casts the pointer ray
+Single-clicking picks in the viewport and replaces the selection with the
+matching outliner row; Shift-click adds the picked object and Ctrl/Cmd-click
+toggles it in the selection. Shift-dragging still pans the camera once the
+pointer moves past the click threshold. Double-clicking an object in the
+viewport or a Scene panel row selects and frames it, matching the `F` focus
+shortcut. Delete and Duplicate operate on the whole scene selection where
+supported (entities, models, and lights), and hiding the editor or clearing
+selection clears every selected ID. Picking casts the pointer ray
 through the rendered procedural and imported meshes, using bounding-box
 rejection followed by exact triangle intersection and choosing the nearest
 surface hit. This keeps occluded walls behind floors and avoids broad

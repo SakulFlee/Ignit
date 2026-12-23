@@ -19,8 +19,8 @@
 //!   active scene, provides orbit and free-flight cameras, draws an
 //!   anti-aliased direct transform gizmo for [`SceneTransformTool`] using
 //!   [`TransformOrientation`] (world, local, or view axes), supports modal
-//!   G/R/S numeric transforms and selection isolation, and picks entities under
-//!   the pointer.
+//!   G/R/S numeric transforms, modifier-assisted multi-selection and selection
+//!   isolation, and picks entities under the pointer.
 //!
 //! # Standalone editor
 //!

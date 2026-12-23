@@ -37,8 +37,11 @@ panel. Undo/redo is scoped per document.
   and hex), theme editor, and docking, using `spawn_document` so the preview
   materializes documents the same way a running game does.
 - **Scene editing** — outliner with expandable object rows that show their
-  attached ECS components, bottom-left Object Settings with grouped
-  Position/Rotation/Scale rows and Euler XYZ rotation degrees, separate floating
+  attached ECS components, modifier-assisted multi-selection (Shift-click range
+  and Ctrl/Cmd-click toggle in the outliner, Shift/Ctrl picking in the
+  viewport) with multi-row highlighting, transforms and duplicate/delete
+  applied across the compatible selection, bottom-left Object Settings with
+  grouped Position/Rotation/Scale rows and Euler XYZ rotation degrees, separate floating
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D
   viewport. Always-on viewport markers indicate live lights, physics and audio
   trigger volumes, and positional audio sources without enabling debug
