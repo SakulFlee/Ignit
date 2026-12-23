@@ -384,6 +384,22 @@ than spawning a replacement, so editing a shape never leaves the old object
 behind. Hiding the editor clears the gizmo line buffer and selection marker so
 they cannot leak into the running game.
 
+The same editor overlay always indicates scene sources without requiring the
+debug render overlay and without replacing its full wireframe diagnostics. Live
+ECS light descriptors draw compact transparent camera-facing icons at the light
+position: a light bulb with rays for point lights, a `|->` symbol for
+directional lights, and a flashlight for spot lights, so both authored preview
+lights and host-game lights are visible. An active 3D physics backend mirrors its collider poses into
+`PhysicsSourceMarkers3D`; the editor draws only sensor colliders as thin
+trigger-volume outlines (cuboid, ball, capsule, or convex-hull bounds), while
+other collider shapes stay in the debug render overlay. Enabled `AudioZone`
+entities with an `AudioZoneTrigger` and a `Position` draw thin audio-trigger
+volume outlines (sphere or rotated box) in the audio source colour.
+Acoustics-only zones stay in the audio debug overlay. Host entities with
+`AudioSource` or enabled `AudioListener` components and a `Position` draw small
+camera-facing speaker-with-waves and listener icons. Source markers stay
+visible when nothing is selected and are cleared when the editor hides.
+
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
 moves intersect each pointer ray with the drag-start plane anchor so two-axis

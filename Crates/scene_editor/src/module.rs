@@ -201,6 +201,7 @@ impl Module for SceneEditorModule {
             .build(ecs)
             .expect("scene editor chrome should build");
         color_picker::ensure_wheel_texture(ecs);
+        crate::ensure_editor_marker_resources(ecs);
 
         let last_modified = self
             .settings

@@ -9,12 +9,15 @@ use ignit_ecs_bridge::{
     DeltaTime, ModelDirty, ModelInstanceSelector3D, ModelInstances, Position, Rotation,
     TimingsHistoryConfig, TotalTime,
 };
-use ignit_physics::{FixedStep, PhysicsDiagnostics3D, PhysicsPose3D};
+use ignit_physics::{
+    FixedStep, PhysicsDiagnostics3D, PhysicsMarker3D, PhysicsMarkerShape3D, PhysicsPose3D,
+    PhysicsSourceMarkers3D,
+};
 use wgpu::{Device, Queue};
 
 use crate::components::{
-    CharacterController3D, CharacterState3D, Collider3D, JumpRequest3D, KinematicTarget3D,
-    PhysicsPose3DComponent, RigidBody3D, TeleportRequest3D, Velocity3D,
+    CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, JumpRequest3D,
+    KinematicTarget3D, PhysicsPose3DComponent, RigidBody3D, TeleportRequest3D, Velocity3D,
 };
 use crate::events::{CollisionEvent3D, ContactEvent3D};
 use crate::world::PhysicsWorld3D;
@@ -88,6 +91,7 @@ impl PhysicsSystem3D {
                 .writes::<ModelInstances>()
                 .writes::<ModelDirty>()
                 .writes::<PhysicsDiagnostics3D>()
+                .writes::<PhysicsSourceMarkers3D>()
                 .writes::<Events<CollisionEvent3D>>()
                 .writes::<Events<ContactEvent3D>>(),
         }
@@ -137,6 +141,8 @@ impl System for PhysicsSystem3D {
         writeback_characters(world, physics);
         let writeback_ms = elapsed_ms(phase_started);
 
+        publish_source_markers(world, physics);
+
         let mut snapshot = physics.diagnostics();
         snapshot.frame_ms = elapsed_ms(frame_started);
         snapshot.register_ms = register_ms;
@@ -156,6 +162,42 @@ impl System for PhysicsSystem3D {
             diagnostics.last = snapshot;
             diagnostics.history.record(&snapshot, elapsed, window_secs);
         }
+    }
+}
+
+/// Mirrors the current colliders into the optional editor marker resource.
+fn publish_source_markers(world: &World, physics: &PhysicsWorld3D) {
+    if world.get_resource::<PhysicsSourceMarkers3D>().is_none() {
+        return;
+    }
+    let markers = physics
+        .debug_colliders()
+        .into_iter()
+        .map(|collider| PhysicsMarker3D {
+            pose: collider.pose,
+            shape: match collider.shape {
+                ColliderShape3D::Cuboid { half_extents } => {
+                    PhysicsMarkerShape3D::Cuboid { half_extents }
+                }
+                ColliderShape3D::Ball { radius } => PhysicsMarkerShape3D::Ball { radius },
+                ColliderShape3D::Capsule {
+                    half_height,
+                    radius,
+                } => PhysicsMarkerShape3D::Capsule {
+                    half_height,
+                    radius,
+                },
+                ColliderShape3D::ConvexPolygon { points } => {
+                    PhysicsMarkerShape3D::ConvexPolygon { points }
+                }
+            },
+            kind: collider.kind,
+            sensor: collider.sensor,
+            sleeping: collider.sleeping,
+        })
+        .collect();
+    if let Some(mut resource) = world.get_resource_mut::<PhysicsSourceMarkers3D>() {
+        resource.0 = markers;
     }
 }
 

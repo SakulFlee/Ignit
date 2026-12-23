@@ -4,7 +4,7 @@ use cgmath::Point3;
 use cgmath::Vector3;
 use ignit_ecs::{Commands, System, World};
 use ignit_ecs_bridge::{DeltaTime, Position, Rotation, TimingsHistoryConfig};
-use ignit_physics::PhysicsDiagnostics3D;
+use ignit_physics::{PhysicsDiagnostics3D, PhysicsMarkerShape3D, PhysicsSourceMarkers3D};
 use ignit_physics_3d::components::{Collider3D, ColliderShape3D, TeleportRequest3D};
 use ignit_physics_3d::{PhysicsPose3DComponent, PhysicsSystem3D, PhysicsWorld3D, RigidBody3D};
 
@@ -86,6 +86,37 @@ fn diagnostics_report_body_counts_and_frame_timings() {
     assert_eq!(diagnostics.history.frame_count(), 2);
     assert_eq!(diagnostics.history.history().len(), 2);
     assert!(diagnostics.history.samples()[0].last_ms > 0.0);
+}
+
+#[test]
+fn source_markers_mirror_colliders_when_requested() {
+    let mut world = physics_world();
+    world.spawn_bundle((
+        Position(Point3::new(2.0, 3.0, 4.0)),
+        Rotation::identity(),
+        RigidBody3D::fixed(),
+        Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.5, 1.0, 1.5))),
+    ));
+    run_frames(&mut world, 1);
+    assert!(
+        world.get_resource::<PhysicsSourceMarkers3D>().is_none(),
+        "markers stay unallocated without an editor request"
+    );
+
+    world.insert_resource(PhysicsSourceMarkers3D::default());
+    run_frames(&mut world, 1);
+    let markers = world
+        .get_resource::<PhysicsSourceMarkers3D>()
+        .expect("marker resource");
+    assert_eq!(markers.0.len(), 1);
+    match markers.0[0].shape {
+        PhysicsMarkerShape3D::Cuboid { half_extents } => {
+            assert!((half_extents.x - 0.5).abs() < 1e-4);
+            assert!((half_extents.y - 1.0).abs() < 1e-4);
+            assert!((half_extents.z - 1.5).abs() < 1e-4);
+        }
+        _ => panic!("expected cuboid marker"),
+    }
 }
 
 #[test]

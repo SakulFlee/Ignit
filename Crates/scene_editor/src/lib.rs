@@ -28,7 +28,10 @@
 //! The module installs the dock layout, top toolbar (save, viewport toggle,
 //! undo/redo, entity commands, and Fly/Orbit toggle), and hot reload for the
 //! active document path. Color properties in the inspector use the shared
-//! swatch field and floating RGBA picker. The centre viewport is a reserved
+//! swatch field and floating HSV wheel picker. The viewport always draws
+//! editor icon markers for live ECS lights and positional audio components plus
+//! thin trigger-volume outlines for physics sensors and triggered audio zones
+//! without enabling the debug render overlay. The centre viewport is a reserved
 //! dock item, so it can be tabbed, moved, closed, and reopened like any other
 //! panel.
 //!
@@ -57,6 +60,7 @@
 
 pub mod document;
 pub mod gizmo;
+mod markers;
 pub mod module;
 pub mod preview;
 pub mod viewport;
@@ -73,3 +77,13 @@ pub use viewport::{
     FlyCamera, HudTone, OrbitCamera, SceneTransformTool, SceneViewport, TransformOrientation,
     ViewportCameraControls, ViewportCameraMode, ViewportPick,
 };
+
+/// Ensures resources used by the scene viewport's always-on source markers
+/// exist in `ecs`.
+///
+/// Installs an empty [`ignit_physics::PhysicsSourceMarkers3D`] when missing so
+/// an active 3D physics backend can mirror its collider poses for editor
+/// visualization.
+pub fn ensure_editor_marker_resources(ecs: &mut ignit_ecs::World) {
+    crate::markers::ensure_source_marker_resources(ecs);
+}

@@ -30,7 +30,8 @@
 //! - Diagnostics are shown through the shared shell.
 //! - The centre view follows the active document kind: UI documents show the
 //!   interactive UI preview canvas, while scene documents show the reusable
-//!   [`ignit_scene_editor::SceneViewport`] with orbit and free-flight cameras.
+//!   [`ignit_scene_editor::SceneViewport`] with orbit and free-flight cameras
+//!   and always-on light, trigger-volume, and audio source markers.
 //! - Scene-panel **Add** and **Import Model** buttons open separate permanently
 //!   floating, non-dockable dialogs raised above other windows. **Add Shape**
 //!   creates a procedural primitive and selects it for Object Settings;
