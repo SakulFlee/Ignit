@@ -2098,14 +2098,16 @@ impl SceneViewport {
         hide_gizmo(world);
     }
 
-    /// Projects the selected entity or light into the viewport marker.
+    /// Projects the selected entity or light into the viewport marker and
+    /// refreshes the always-on source markers and transform gizmo lines.
     pub fn update_marker(&self, world: &mut World, marker_id: &str) {
         let Some(handle) = UiHandle::find(world, &UiId::from(marker_id)) else {
+            publish_editor_lines(world, Vec::new());
             return;
         };
         let Some(position) = selected_position(world) else {
             set_marker_visible(world, &handle, false);
-            hide_gizmo(world);
+            publish_editor_lines(world, Vec::new());
             return;
         };
         let viewport = world
@@ -2115,7 +2117,7 @@ impl SceneViewport {
             .rect();
         let Some(viewport) = viewport else {
             set_marker_visible(world, &handle, false);
-            hide_gizmo(world);
+            publish_editor_lines(world, Vec::new());
             return;
         };
         let floating = world
@@ -2138,20 +2140,20 @@ impl SceneViewport {
             })
         }) else {
             set_marker_visible(world, &handle, false);
-            hide_gizmo(world);
+            publish_editor_lines(world, Vec::new());
             return;
         };
         let camera = camera.read().ok();
         let Some(camera) = camera else {
             set_marker_visible(world, &handle, false);
-            hide_gizmo(world);
+            publish_editor_lines(world, Vec::new());
             return;
         };
         let clip = *camera.perspective_view_projection_matrix()
             * Vector4::new(position.x, position.y, position.z, 1.0);
         if clip.w <= 0.0 {
             set_marker_visible(world, &handle, false);
-            hide_gizmo(world);
+            publish_editor_lines(world, Vec::new());
             return;
         }
         let ndc = Vector3::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
@@ -2172,21 +2174,22 @@ impl SceneViewport {
             .size(18.0, 18.0);
         handle.set_layout(world, target);
         set_marker_visible(world, &handle, true);
-        if let Some(id) = selected_node_id(world)
+        let transform_lines = if let Some(id) = selected_node_id(world)
             && let Some(transform) = selected_transform(world, &id)
         {
             let axes = orientation_axes(self.orientation, transform.rotation, self.pose().1);
-            publish_gizmo_lines(
+            build_gizmo_lines(
                 world,
                 transform.position_point(),
                 self.tool,
                 &axes,
                 self.hover_constraint,
                 self.scene_drag.as_ref().map(|drag| drag.constraint),
-            );
+            )
         } else {
-            hide_gizmo(world);
-        }
+            Vec::new()
+        };
+        publish_editor_lines(world, transform_lines);
     }
 }
 
@@ -2485,25 +2488,34 @@ fn push_gizmo_line(
     lines.push([end.x, end.y, end.z, color[0], color[1], color[2]]);
 }
 
-fn hide_gizmo(world: &mut World) {
-    if let Some(mut lines) = world.get_resource_mut::<SceneGizmoLines>() {
-        lines.clear();
+fn set_gizmo_lines(world: &mut World, lines: Vec<[f32; 6]>) {
+    if let Some(mut resource) = world.get_resource_mut::<SceneGizmoLines>() {
+        resource.set(lines);
     } else {
-        world.insert_resource(SceneGizmoLines::default());
+        world.insert_resource(SceneGizmoLines { lines });
     }
 }
 
-fn publish_gizmo_lines(
-    world: &mut World,
+fn publish_editor_lines(world: &mut World, transform_lines: Vec<[f32; 6]>) {
+    let mut lines = crate::markers::scene_source_lines(world);
+    lines.extend(transform_lines);
+    set_gizmo_lines(world, lines);
+}
+
+fn hide_gizmo(world: &mut World) {
+    set_gizmo_lines(world, Vec::new());
+}
+
+fn build_gizmo_lines(
+    world: &World,
     origin: Point3<f32>,
     tool: SceneTransformTool,
     axes: &[Vector3<f32>; 3],
     hovered: Option<(SceneTransformTool, DragConstraint)>,
     active: Option<DragConstraint>,
-) {
+) -> Vec<[f32; 6]> {
     let Some(camera_pos) = camera_position(world) else {
-        hide_gizmo(world);
-        return;
+        return Vec::new();
     };
     let length = gizmo_length(camera_pos, origin);
     let view = (origin - camera_pos).normalize();
@@ -2597,11 +2609,7 @@ fn publish_gizmo_lines(
             push_gizmo_line(&mut lines, c3, c0, color);
         }
     }
-    if let Some(mut resource) = world.get_resource_mut::<SceneGizmoLines>() {
-        resource.set(lines);
-    } else {
-        world.insert_resource(SceneGizmoLines { lines });
-    }
+    lines
 }
 
 fn modal_numeric_default(mode: SceneDragMode) -> f32 {
@@ -3509,6 +3517,36 @@ mod tests {
         let rotation = look_rotation(direction);
         let forward = rotation * Vector3::unit_x();
         assert!((forward - direction).magnitude() < 1.0e-4);
+    }
+
+    #[test]
+    fn source_markers_remain_without_a_selection() {
+        use ignit_ui::{UiBuilder, UiDocumentNode};
+
+        let mut world = viewport_world();
+        ignit_ui::init(&mut world);
+        let root = UiDocumentNode::new("root")
+            .layout(UiLayout::row().width_full().height_full())
+            .child(UiDocumentNode::new("marker").layout(UiLayout::default().size(18.0, 18.0)));
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut scene = SceneBuilder::new();
+        scene.add_light(ignit_procgeo::scene::SceneLight::default());
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(scene)),
+            None,
+        );
+        world.insert_resource(shell);
+
+        let viewport = SceneViewport::default();
+        viewport.update_marker(&mut world, "marker");
+        let lines = world
+            .get_resource::<SceneGizmoLines>()
+            .expect("source marker lines");
+        assert!(
+            !lines.lines.is_empty(),
+            "scene light markers must draw without a selection"
+        );
     }
 
     #[test]
