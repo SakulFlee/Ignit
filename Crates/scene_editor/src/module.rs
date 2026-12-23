@@ -551,7 +551,9 @@ fn handle_events(world: &mut World, state: &mut SceneEditorState, events: &[UiEv
         match event {
             UiEvent::Click { id, .. } => {
                 let id = id.as_str();
-                if let Some(index) = id.strip_prefix("scene_outliner_") {
+                if id.starts_with(OUTLINER_TOGGLE_PREFIX) {
+                    toolbar.push(id.to_string());
+                } else if let Some(index) = id.strip_prefix("scene_outliner_") {
                     if let Ok(index) = index.parse::<usize>()
                         && let Some(node) = state.outliner_map.get(index)
                     {
@@ -738,7 +740,7 @@ fn outliner_expanded_signature(expanded: &HashSet<String>) -> String {
 }
 
 fn rebuild_outliner(world: &mut World, state: &mut SceneEditorState) {
-    let (revision, selection, base_rows) = {
+    let (revision, selection, base_rows, single_selection) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return;
         };
@@ -746,9 +748,26 @@ fn rebuild_outliner(world: &mut World, state: &mut SceneEditorState) {
             .active_document()
             .map(|document| document.state_revision())
             .unwrap_or(0);
-        let selection = shell.selection().primary().map(str::to_string);
-        (revision, selection, shell.outliner())
+        let selection = shell.selection();
+        let single_selection = selection.ids().len() == 1;
+        (
+            revision,
+            selection.primary().map(str::to_string),
+            shell.outliner(),
+            single_selection,
+        )
     };
+    let selection_changed = selection != state.outliner_selection;
+    if selection_changed
+        && single_selection
+        && let Some(primary) = selection.as_deref()
+        && !state
+            .viewport
+            .object_component_names(world, primary)
+            .is_empty()
+    {
+        state.outliner_expanded.insert(primary.to_string());
+    }
     let expanded_signature = outliner_expanded_signature(&state.outliner_expanded);
     if revision == state.outliner_revision
         && selection == state.outliner_selection
@@ -1264,12 +1283,39 @@ mod tests {
             .expect("entity row");
         let owner = state.outliner_map[entity_index].clone();
         let toggle = format!("{OUTLINER_TOGGLE_PREFIX}{entity_index}");
-        handle_toolbar(&mut world, &mut state, &toggle);
+        let entity = world.spawn_entity();
+        let click = |id: String| UiEvent::Click {
+            entity,
+            id: id.into(),
+        };
+        handle_events(&mut world, &mut state, &[click(toggle.clone())]);
         rebuild_outliner(&mut world, &mut state);
         assert!(state.outliner_map.len() > base_len);
         assert_eq!(state.outliner_map[entity_index], owner);
         assert_eq!(state.outliner_map[entity_index + 1], owner);
-        handle_toolbar(&mut world, &mut state, &toggle);
+        handle_events(&mut world, &mut state, &[click(toggle)]);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.len(), base_len);
+
+        // Selecting the entity auto-expands its components, while a manual
+        // collapse remains collapsed on later frames.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(ignit_editor::Selection::none());
+        state.outliner_selection = None;
+        handle_events(
+            &mut world,
+            &mut state,
+            &[click(format!("scene_outliner_{entity_index}"))],
+        );
+        rebuild_outliner(&mut world, &mut state);
+        assert!(state.outliner_map.len() > base_len);
+        assert_eq!(state.outliner_map[entity_index], owner);
+        let toggle = format!("{OUTLINER_TOGGLE_PREFIX}{entity_index}");
+        handle_events(&mut world, &mut state, &[click(toggle)]);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.len(), base_len);
         rebuild_outliner(&mut world, &mut state);
         assert_eq!(state.outliner_map.len(), base_len);
     }

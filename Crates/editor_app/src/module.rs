@@ -3167,6 +3167,8 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
                     if let Ok(index) = index.parse::<usize>() {
                         activate = Some(index);
                     }
+                } else if id.starts_with(OUTLINER_TOGGLE_PREFIX) {
+                    toolbar.push(id.to_string());
                 } else if let Some(index) = id.strip_prefix(OUTLINER_PREFIX) {
                     if let Ok(index) = index.parse::<usize>()
                         && let Some(node) = state.outliner_map.get(index)
@@ -6113,27 +6115,41 @@ fn outliner_expanded_signature(expanded: &HashSet<String>) -> String {
 }
 
 fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
-    let (active, revision, selection, base_rows, is_scene) = {
+    let (active, revision, selection, base_rows, is_scene, single_selection) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return;
         };
+        let selection = shell.selection();
         (
             shell.active_id(),
             shell
                 .active_document()
                 .map(|document| document.state_revision())
                 .unwrap_or(0),
-            shell.selection().primary().map(str::to_string),
+            selection.primary().map(str::to_string),
             shell.outliner(),
             shell
                 .active_document()
                 .is_some_and(|document| document.as_any().is::<SceneEditorDocument>()),
+            selection.ids().len() == 1,
         )
     };
     let filter = state.outliner_filter.trim().to_lowercase();
     let document_changed = active != state.outliner_document;
+    let selection_changed = selection != state.outliner_selection;
     if document_changed {
         state.outliner_expanded.clear();
+    }
+    if is_scene
+        && selection_changed
+        && single_selection
+        && let Some(primary) = selection.as_deref()
+        && !state
+            .scene_view
+            .object_component_names(world, primary)
+            .is_empty()
+    {
+        state.outliner_expanded.insert(primary.to_string());
     }
     let expanded_signature = outliner_expanded_signature(&state.outliner_expanded);
     if !document_changed
@@ -9401,7 +9417,12 @@ mod tests {
 
         let components = state.scene_view.object_component_names(&world, "cube");
         assert!(components.iter().any(|name| name == "ModelDescriptor"));
-        handle_toolbar(&mut world, &mut state, &toggle_id);
+        let entity = world.spawn_entity();
+        let click = |id: String| UiEvent::Click {
+            entity,
+            id: id.into(),
+        };
+        handle_events(&mut world, &mut state, &[click(toggle_id.clone())]);
         rebuild_outliner(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
         assert_eq!(arrow_label(&world).as_deref(), Some("▾"));
@@ -9421,14 +9442,10 @@ mod tests {
         );
 
         // Clicking a component row selects its owning scene object.
-        let entity = world.spawn_entity();
         handle_events(
             &mut world,
             &mut state,
-            &[UiEvent::Click {
-                entity,
-                id: format!("{OUTLINER_PREFIX}{}", cube_index + 1).into(),
-            }],
+            &[click(format!("{OUTLINER_PREFIX}{}", cube_index + 1))],
         );
         assert_eq!(
             world
@@ -9438,13 +9455,46 @@ mod tests {
                 .primary(),
             Some("cube")
         );
+        rebuild_outliner(&mut world, &mut state);
 
         // Collapsing restores the direct-child tree.
-        handle_toolbar(&mut world, &mut state, &toggle_id);
+        handle_events(&mut world, &mut state, &[click(toggle_id.clone())]);
         rebuild_outliner(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
         assert_eq!(arrow_label(&world).as_deref(), Some("▸"));
         assert_eq!(state.outliner_map.len(), base_len);
+
+        // Selecting one entity auto-expands its components, and a manual
+        // collapse stays collapsed while the selection is unchanged.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::none());
+        state.outliner_selection = None;
+        let cube_index = state
+            .outliner_map
+            .iter()
+            .position(|id| id == "cube")
+            .expect("cube row");
+        let toggle_id = format!("{OUTLINER_TOGGLE_PREFIX}{cube_index}");
+        handle_events(
+            &mut world,
+            &mut state,
+            &[click(format!("{OUTLINER_PREFIX}{cube_index}"))],
+        );
+        rebuild_outliner(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(arrow_label(&world).as_deref(), Some("▾"));
+        assert_eq!(state.outliner_map.len(), base_len + components.len());
+        handle_events(&mut world, &mut state, &[click(toggle_id)]);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(state.outliner_map.len(), base_len);
+        rebuild_outliner(&mut world, &mut state);
+        assert_eq!(
+            state.outliner_map.len(),
+            base_len,
+            "manual collapse must not be undone by subsequent frames"
+        );
 
         // Light rows expose their own attached preview components.
         let light_index = state
@@ -9453,7 +9503,7 @@ mod tests {
             .position(|id| id == "key")
             .expect("light row");
         let light_toggle = format!("{OUTLINER_TOGGLE_PREFIX}{light_index}");
-        handle_toolbar(&mut world, &mut state, &light_toggle);
+        handle_events(&mut world, &mut state, &[click(light_toggle)]);
         rebuild_outliner(&mut world, &mut state);
         assert!(
             state.outliner_map[light_index + 1..]

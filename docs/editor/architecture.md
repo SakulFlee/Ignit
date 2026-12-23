@@ -90,8 +90,10 @@ disclosure arrow; expanding one lists the short names of the ECS components
 attached to its preview or adopted entities (including model, skin, animation,
 light, and host-world components). Clicking a component row selects its owning
 scene object, collapsing hides the children again, and searching also matches
-attached component names. The standalone scene editor uses the same expandable
-outliner rows.
+attached component names. Selecting a single scene entity auto-expands its
+component rows; manually collapsing it keeps it collapsed while the selection
+is unchanged. The standalone scene editor uses the same expandable outliner
+rows.
 Window title/tab-strip clearance is handled globally by the layout engine:
 floating-window content automatically starts below the title bar unless the
 window is in a docked tab group, where the dock strip already owns that space.
