@@ -9,7 +9,10 @@ use ignit_editor::{
     PropertyValue, Selection, Snapshot,
 };
 use ignit_procgeo::scene::{
-    EntityDescriptor, SceneBuilder, SceneLightKind, SceneMaterial, SceneShape, TransformDef,
+    EntityDescriptor, SceneAudioAcoustics, SceneAudioAttenuation, SceneAudioBus,
+    SceneAudioHrtfQuality, SceneAudioSource, SceneAudioTrigger, SceneAudioTriggerMode,
+    SceneAudioZone, SceneAudioZoneShape, SceneBuilder, SceneLightKind, SceneMaterial, SceneShape,
+    TransformDef,
 };
 use ignit_serialization::DocumentFormat;
 
@@ -155,6 +158,27 @@ impl SceneEditorDocument {
             .position(|light| light.id.as_deref().is_some_and(|candidate| candidate == id))
     }
 
+    /// Index of the selected audio source in [`scene`](Self::scene)'s source
+    /// list.
+    pub fn selected_audio_source(&self) -> Option<usize> {
+        let id = self.selection.primary()?;
+        self.scene.audio_sources.iter().position(|source| {
+            source
+                .id
+                .as_deref()
+                .is_some_and(|candidate| candidate == id)
+        })
+    }
+
+    /// Index of the selected audio zone in [`scene`](Self::scene)'s zone list.
+    pub fn selected_audio_zone(&self) -> Option<usize> {
+        let id = self.selection.primary()?;
+        self.scene
+            .audio_zones
+            .iter()
+            .position(|zone| zone.id.as_deref().is_some_and(|candidate| candidate == id))
+    }
+
     /// Whether the scene's authoring camera is the selected item.
     pub fn is_camera_selected(&self) -> bool {
         self.scene
@@ -179,6 +203,54 @@ impl SceneEditorDocument {
     pub fn selected_entity_entry(&self) -> Option<&EntityDescriptor> {
         let index = self.selected_entity()?;
         self.scene.entities.get(index)
+    }
+
+    /// The selected audio source, if a source is selected.
+    pub fn selected_audio_source_entry(&self) -> Option<&SceneAudioSource> {
+        let index = self.selected_audio_source()?;
+        self.scene.audio_sources.get(index)
+    }
+
+    /// The selected audio zone, if a zone is selected.
+    pub fn selected_audio_zone_entry(&self) -> Option<&SceneAudioZone> {
+        let index = self.selected_audio_zone()?;
+        self.scene.audio_zones.get(index)
+    }
+
+    /// Appends an audio source, assigning a unique ID when absent and selecting
+    /// it. Returns the new source's ID.
+    pub fn add_audio_source(&mut self, mut source: SceneAudioSource) -> String {
+        let id = match source.id.take() {
+            Some(id) if !id.trim().is_empty() && !self.id_in_use(&id) => id,
+            _ => self.unique_id("audio_source"),
+        };
+        source.id = Some(id.clone());
+        self.scene.audio_sources.push(source);
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        id
+    }
+
+    /// Appends an audio zone, assigning a unique ID when absent and selecting
+    /// it. Returns the new zone's ID.
+    pub fn add_audio_zone(&mut self, mut zone: SceneAudioZone) -> String {
+        let id = match zone.id.take() {
+            Some(id) if !id.trim().is_empty() && !self.id_in_use(&id) => id,
+            _ => self.unique_id("audio_zone"),
+        };
+        zone.id = Some(id.clone());
+        self.scene.audio_zones.push(zone);
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        id
+    }
+
+    fn id_in_use(&self, id: &str) -> bool {
+        let mut ids = HashSet::new();
+        collect_ids(&self.scene, &mut ids);
+        ids.contains(id)
     }
 
     /// Replaces or clears the selected procedural entity's sparse PBR
@@ -416,6 +488,38 @@ impl SceneEditorDocument {
                     .push(Diagnostic::error(format!("duplicate scene ID '{id}'")));
             }
         }
+        for source in &self.scene.audio_sources {
+            if let Some(id) = &source.id
+                && !ids.insert(id.clone())
+            {
+                self.diagnostics
+                    .push(Diagnostic::error(format!("duplicate scene ID '{id}'")));
+            }
+            if source.clip.trim().is_empty() {
+                self.diagnostics.push(Diagnostic::warning(format!(
+                    "audio source '{}' has no clip",
+                    source.id.as_deref().unwrap_or_default()
+                )));
+            }
+        }
+        for zone in &self.scene.audio_zones {
+            if let Some(id) = &zone.id
+                && !ids.insert(id.clone())
+            {
+                self.diagnostics
+                    .push(Diagnostic::error(format!("duplicate scene ID '{id}'")));
+            }
+            if zone
+                .trigger
+                .as_ref()
+                .is_some_and(|trigger| trigger.clip.trim().is_empty())
+            {
+                self.diagnostics.push(Diagnostic::warning(format!(
+                    "audio zone '{}' trigger has no clip",
+                    zone.id.as_deref().unwrap_or_default()
+                )));
+            }
+        }
     }
 
     fn unique_id(&self, base: &str) -> String {
@@ -447,6 +551,16 @@ fn collect_ids(scene: &SceneBuilder, ids: &mut HashSet<String>) {
     }
     for model in &scene.models {
         if let Some(id) = &model.id {
+            ids.insert(id.clone());
+        }
+    }
+    for source in &scene.audio_sources {
+        if let Some(id) = &source.id {
+            ids.insert(id.clone());
+        }
+    }
+    for zone in &scene.audio_zones {
+        if let Some(id) = &zone.id {
             ids.insert(id.clone());
         }
     }
@@ -484,6 +598,24 @@ fn ensure_ids(scene: &mut SceneBuilder) {
             && !ids.insert(id.clone())
         {
             model.id = Some(unique_entity_id(&mut ids, &format!("model_{index}")));
+        }
+    }
+    for (index, source) in scene.audio_sources.iter_mut().enumerate() {
+        if source.id.as_deref().is_none_or(str::is_empty) {
+            source.id = Some(unique_entity_id(&mut ids, &format!("audio_source_{index}")));
+        } else if let Some(id) = &source.id
+            && !ids.insert(id.clone())
+        {
+            source.id = Some(unique_entity_id(&mut ids, &format!("audio_source_{index}")));
+        }
+    }
+    for (index, zone) in scene.audio_zones.iter_mut().enumerate() {
+        if zone.id.as_deref().is_none_or(str::is_empty) {
+            zone.id = Some(unique_entity_id(&mut ids, &format!("audio_zone_{index}")));
+        } else if let Some(id) = &zone.id
+            && !ids.insert(id.clone())
+        {
+            zone.id = Some(unique_entity_id(&mut ids, &format!("audio_zone_{index}")));
         }
     }
     if let Some(camera) = &mut scene.camera
@@ -584,6 +716,8 @@ impl EditorDocument for SceneEditorDocument {
             let mut item = OutlinerItem::new(id, format!("{id} · {label}"), 0);
             item.is_last = self.scene.models.is_empty()
                 && self.scene.lights.is_empty()
+                && self.scene.audio_sources.is_empty()
+                && self.scene.audio_zones.is_empty()
                 && self.scene.camera.is_none()
                 && self.scene.environment.is_none()
                 && index + 1 == self.scene.entities.len();
@@ -598,6 +732,8 @@ impl EditorDocument for SceneEditorDocument {
                 .unwrap_or(id);
             let mut item = OutlinerItem::new(id, format!("[model] {id} · {label}"), 0);
             item.is_last = self.scene.lights.is_empty()
+                && self.scene.audio_sources.is_empty()
+                && self.scene.audio_zones.is_empty()
                 && self.scene.camera.is_none()
                 && self.scene.environment.is_none()
                 && index + 1 == self.scene.models.len();
@@ -607,9 +743,38 @@ impl EditorDocument for SceneEditorDocument {
             let id = light.id.as_deref().unwrap_or("light");
             let label = light.label.as_deref().unwrap_or(id);
             let mut item = OutlinerItem::new(id, format!("[light] {label}"), 0);
-            item.is_last = self.scene.camera.is_none()
+            item.is_last = self.scene.audio_sources.is_empty()
+                && self.scene.audio_zones.is_empty()
+                && self.scene.camera.is_none()
                 && self.scene.environment.is_none()
                 && index + 1 == self.scene.lights.len();
+            items.push(item);
+        }
+        for (index, source) in self.scene.audio_sources.iter().enumerate() {
+            let id = source.id.as_deref().unwrap_or("audio_source");
+            let label = source
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .unwrap_or(id);
+            let mut item = OutlinerItem::new(id, format!("[audio] {id} · {label}"), 0);
+            item.is_last = self.scene.audio_zones.is_empty()
+                && self.scene.camera.is_none()
+                && self.scene.environment.is_none()
+                && index + 1 == self.scene.audio_sources.len();
+            items.push(item);
+        }
+        for (index, zone) in self.scene.audio_zones.iter().enumerate() {
+            let id = zone.id.as_deref().unwrap_or("audio_zone");
+            let label = zone
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .unwrap_or(id);
+            let mut item = OutlinerItem::new(id, format!("[audio zone] {id} · {label}"), 0);
+            item.is_last = self.scene.camera.is_none()
+                && self.scene.environment.is_none()
+                && index + 1 == self.scene.audio_zones.len();
             items.push(item);
         }
         if let Some(camera) = &self.scene.camera {
@@ -643,6 +808,10 @@ impl EditorDocument for SceneEditorDocument {
             self.model_properties(index, &mut properties);
         } else if let Some(index) = self.selected_light() {
             self.light_properties(index, &mut properties);
+        } else if let Some(index) = self.selected_audio_source() {
+            self.audio_source_properties(index, &mut properties);
+        } else if let Some(index) = self.selected_audio_zone() {
+            self.audio_zone_properties(index, &mut properties);
         } else if self.is_camera_selected() {
             self.camera_properties(&mut properties);
         } else if self.is_environment_selected() {
@@ -655,6 +824,8 @@ impl EditorDocument for SceneEditorDocument {
         let handled = self.set_entity_property(id, &value)?
             || self.set_model_property(id, &value)?
             || self.set_light_property(id, &value)?
+            || self.set_audio_source_property(id, &value)?
+            || self.set_audio_zone_property(id, &value)?
             || self.set_camera_property(id, &value)?
             || self.set_environment_property(id, &value)?;
         if !handled {
@@ -706,6 +877,10 @@ impl EditorDocument for SceneEditorDocument {
                     self.scene.models.remove(index);
                 } else if let Some(index) = self.selected_light() {
                     self.scene.lights.remove(index);
+                } else if let Some(index) = self.selected_audio_source() {
+                    self.scene.audio_sources.remove(index);
+                } else if let Some(index) = self.selected_audio_zone() {
+                    self.scene.audio_zones.remove(index);
                 } else if self.is_camera_selected() {
                     self.scene.camera = None;
                 } else if self.is_environment_selected() {
@@ -733,6 +908,18 @@ impl EditorDocument for SceneEditorDocument {
                     let id = self.unique_id("light");
                     copy.id = Some(id.clone());
                     self.scene.lights.insert(index + 1, copy);
+                    self.selection = Selection::single(id);
+                } else if let Some(index) = self.selected_audio_source() {
+                    let mut copy = self.scene.audio_sources[index].clone();
+                    let id = self.unique_id("audio_source");
+                    copy.id = Some(id.clone());
+                    self.scene.audio_sources.insert(index + 1, copy);
+                    self.selection = Selection::single(id);
+                } else if let Some(index) = self.selected_audio_zone() {
+                    let mut copy = self.scene.audio_zones[index].clone();
+                    let id = self.unique_id("audio_zone");
+                    copy.id = Some(id.clone());
+                    self.scene.audio_zones.insert(index + 1, copy);
                     self.selection = Selection::single(id);
                 } else {
                     return Err("nothing duplicable selected".to_string());
@@ -765,6 +952,24 @@ impl EditorDocument for SceneEditorDocument {
                     };
                     if let Some(target) = target {
                         self.scene.lights.swap(index, target);
+                    }
+                } else if let Some(index) = self.selected_audio_source() {
+                    let target = if command == EditorCommand::MoveUp {
+                        index.checked_sub(1)
+                    } else {
+                        (index + 1 < self.scene.audio_sources.len()).then_some(index + 1)
+                    };
+                    if let Some(target) = target {
+                        self.scene.audio_sources.swap(index, target);
+                    }
+                } else if let Some(index) = self.selected_audio_zone() {
+                    let target = if command == EditorCommand::MoveUp {
+                        index.checked_sub(1)
+                    } else {
+                        (index + 1 < self.scene.audio_zones.len()).then_some(index + 1)
+                    };
+                    if let Some(target) = target {
+                        self.scene.audio_zones.swap(index, target);
                     }
                 }
             }
@@ -988,6 +1193,313 @@ impl SceneEditorDocument {
             "Light",
             light.outer_cone_angle as f64,
         ));
+    }
+
+    fn audio_source_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
+        let source = &self.scene.audio_sources[index];
+        out.push(text(
+            "scene.id",
+            "ID",
+            "Identity",
+            source.id.clone().unwrap_or_default(),
+        ));
+        out.push(text(
+            "scene.label",
+            "Label",
+            "Identity",
+            source.label.clone().unwrap_or_default(),
+        ));
+        out.push(text(
+            "scene.audio_source.clip",
+            "Clip",
+            "Audio",
+            source.clip.clone(),
+        ));
+        out.push(PropertyDescriptor::new(
+            "scene.audio_source.bus",
+            "Bus",
+            "Audio",
+            PropertyValue::Choice(source.bus.name().to_string()),
+            bus_choice(&source.bus),
+        ));
+        out.push(bounded_number(
+            "scene.audio_source.volume",
+            "Volume",
+            "Audio",
+            source.volume as f64,
+            0.0,
+            1.0,
+            0.05,
+        ));
+        out.push(number(
+            "scene.audio_source.playback_rate",
+            "Playback rate",
+            "Audio",
+            source.playback_rate as f64,
+        ));
+        out.push(toggle(
+            "scene.audio_source.looping",
+            "Looping",
+            "Audio",
+            source.looping,
+        ));
+        out.push(toggle(
+            "scene.audio_source.spatial",
+            "Spatial",
+            "Audio",
+            source.spatial,
+        ));
+        out.push(PropertyDescriptor::new(
+            "scene.audio_source.attenuation",
+            "Attenuation",
+            "Audio",
+            PropertyValue::Choice(attenuation_name(source.attenuation).to_string()),
+            PropertyKind::choice(["Linear", "EaseIn", "EaseOut", "None"]),
+        ));
+        out.push(number(
+            "scene.audio_source.min_distance",
+            "Min distance",
+            "Audio",
+            source.min_distance as f64,
+        ));
+        out.push(number(
+            "scene.audio_source.max_distance",
+            "Max distance",
+            "Audio",
+            source.max_distance as f64,
+        ));
+        out.push(toggle(
+            "scene.audio_source.lowpass",
+            "Distance lowpass",
+            "Audio",
+            source.lowpass,
+        ));
+        out.push(bounded_number(
+            "scene.audio_source.spatialization_strength",
+            "Panning",
+            "Audio",
+            source.spatialization_strength as f64,
+            0.0,
+            1.0,
+            0.05,
+        ));
+        out.push(toggle(
+            "scene.audio_source.doppler",
+            "Doppler",
+            "Audio",
+            source.doppler,
+        ));
+        out.push(number(
+            "scene.audio_source.doppler_strength",
+            "Doppler strength",
+            "Audio",
+            source.doppler_strength as f64,
+        ));
+        out.push(number(
+            "scene.audio_source.speed_of_sound",
+            "Speed of sound",
+            "Audio",
+            source.speed_of_sound as f64,
+        ));
+        out.push(number(
+            "scene.audio_source.max_doppler_ratio",
+            "Max Doppler ratio",
+            "Audio",
+            source.max_doppler_ratio as f64,
+        ));
+        out.push(toggle(
+            "scene.audio_source.hrtf.enabled",
+            "HRTF",
+            "Audio",
+            source.hrtf.enabled,
+        ));
+        out.push(text(
+            "scene.audio_source.hrtf.profile",
+            "HRTF profile",
+            "Audio",
+            source.hrtf.profile.clone().unwrap_or_default(),
+        ));
+        out.push(PropertyDescriptor::new(
+            "scene.audio_source.hrtf.quality",
+            "HRTF quality",
+            "Audio",
+            PropertyValue::Choice(hrtf_quality_name(source.hrtf.quality).to_string()),
+            PropertyKind::choice(["Low", "Medium", "High"]),
+        ));
+        out.push(toggle(
+            "scene.audio_source.occlusion",
+            "Occlusion",
+            "Audio",
+            source.occlusion,
+        ));
+        out.push(number(
+            "scene.audio_source.occlusion_lowpass",
+            "Occlusion lowpass",
+            "Audio",
+            source.occlusion_lowpass as f64,
+        ));
+        out.push(bounded_number(
+            "scene.audio_source.occlusion_gain",
+            "Occlusion gain",
+            "Audio",
+            source.occlusion_gain as f64,
+            0.0,
+            1.0,
+            0.05,
+        ));
+        out.push(toggle(
+            "scene.audio_source.autoplay",
+            "Autoplay",
+            "Audio",
+            source.autoplay,
+        ));
+        for (axis, value) in ["x", "y", "z"].iter().zip(source.position) {
+            out.push(number(
+                format!("scene.audio_source.position.{axis}"),
+                format!("P{axis}"),
+                "Transform",
+                value as f64,
+            ));
+        }
+    }
+
+    fn audio_zone_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
+        let zone = &self.scene.audio_zones[index];
+        out.push(text(
+            "scene.id",
+            "ID",
+            "Identity",
+            zone.id.clone().unwrap_or_default(),
+        ));
+        out.push(text(
+            "scene.label",
+            "Label",
+            "Identity",
+            zone.label.clone().unwrap_or_default(),
+        ));
+        out.push(PropertyDescriptor::new(
+            "scene.audio_zone.shape.kind",
+            "Shape",
+            "Audio zone",
+            PropertyValue::Choice(zone_shape_kind(&zone.shape).to_string()),
+            PropertyKind::choice(["Sphere", "Box"]),
+        ));
+        match &zone.shape {
+            SceneAudioZoneShape::Sphere { radius } => {
+                out.push(number(
+                    "scene.audio_zone.shape.radius",
+                    "Radius",
+                    "Audio zone",
+                    *radius as f64,
+                ));
+            }
+            SceneAudioZoneShape::Box { half_extents } => {
+                for (axis, value) in ["x", "y", "z"].iter().zip(half_extents) {
+                    out.push(number(
+                        format!("scene.audio_zone.shape.half_extents.{axis}"),
+                        format!("Half {axis}"),
+                        "Audio zone",
+                        *value as f64,
+                    ));
+                }
+            }
+        }
+        out.push(number(
+            "scene.audio_zone.priority",
+            "Priority",
+            "Audio zone",
+            zone.priority as f64,
+        ));
+        out.push(PropertyDescriptor::new(
+            "scene.audio_zone.acoustics",
+            "Acoustics",
+            "Audio zone",
+            PropertyValue::Choice(acoustics_name(zone.acoustics).to_string()),
+            PropertyKind::choice(["Outdoor", "SmallRoom", "Hall", "Cave", "Muffled"]),
+        ));
+        out.push(bounded_number(
+            "scene.audio_zone.isolation",
+            "Isolation",
+            "Audio zone",
+            zone.isolation as f64,
+            0.0,
+            1.0,
+            0.05,
+        ));
+        out.push(toggle(
+            "scene.audio_zone.audible_outside",
+            "Audible outside",
+            "Audio zone",
+            zone.audible_outside,
+        ));
+        out.push(toggle(
+            "scene.audio_zone.enabled",
+            "Enabled",
+            "Audio zone",
+            zone.enabled,
+        ));
+        out.push(toggle(
+            "scene.audio_zone.trigger.enabled",
+            "Trigger",
+            "Audio trigger",
+            zone.trigger.is_some(),
+        ));
+        if let Some(trigger) = &zone.trigger {
+            out.push(text(
+                "scene.audio_zone.trigger.clip",
+                "Clip",
+                "Audio trigger",
+                trigger.clip.clone(),
+            ));
+            out.push(PropertyDescriptor::new(
+                "scene.audio_zone.trigger.bus",
+                "Bus",
+                "Audio trigger",
+                PropertyValue::Choice(trigger.bus.name().to_string()),
+                bus_choice(&trigger.bus),
+            ));
+            out.push(PropertyDescriptor::new(
+                "scene.audio_zone.trigger.mode",
+                "Mode",
+                "Audio trigger",
+                PropertyValue::Choice(trigger_mode_name(trigger.mode).to_string()),
+                PropertyKind::choice(["Once", "EveryEnter", "LoopWhileInside"]),
+            ));
+            out.push(bounded_number(
+                "scene.audio_zone.trigger.volume",
+                "Volume",
+                "Audio trigger",
+                trigger.volume as f64,
+                0.0,
+                1.0,
+                0.05,
+            ));
+            out.push(number(
+                "scene.audio_zone.trigger.cooldown",
+                "Cooldown",
+                "Audio trigger",
+                trigger.cooldown as f64,
+            ));
+        }
+        for (axis, value) in ["x", "y", "z"].iter().zip(zone.position) {
+            out.push(number(
+                format!("scene.audio_zone.position.{axis}"),
+                format!("P{axis}"),
+                "Transform",
+                value as f64,
+            ));
+        }
+        for (axis, value) in ["x", "y", "z"]
+            .iter()
+            .zip(quaternion_to_euler_degrees(zone.rotation))
+        {
+            out.push(number(
+                format!("scene.audio_zone.rotation_euler.{axis}"),
+                format!("R{axis}"),
+                "Transform",
+                value as f64,
+            ));
+        }
     }
 
     fn camera_properties(&self, out: &mut Vec<PropertyDescriptor>) {
@@ -1317,6 +1829,294 @@ impl SceneEditorDocument {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    fn set_audio_source_property(
+        &mut self,
+        id: &str,
+        value: &PropertyValue,
+    ) -> Result<bool, String> {
+        let Some(index) = self.selected_audio_source() else {
+            return Ok(false);
+        };
+        if id == "scene.id" {
+            let new_id = value.text().unwrap_or_default().trim().to_string();
+            if new_id.is_empty() {
+                return Err("scene ID cannot be empty".to_string());
+            }
+            let mut ids = HashSet::new();
+            collect_ids(&self.scene, &mut ids);
+            if ids.contains(&new_id)
+                && self.scene.audio_sources[index].id.as_deref() != Some(new_id.as_str())
+            {
+                return Err(format!("duplicate scene ID '{new_id}'"));
+            }
+            self.scene.audio_sources[index].id = Some(new_id.clone());
+            self.selection = Selection::single(new_id);
+            return Ok(true);
+        }
+        if id == "scene.label" {
+            let label = value.text().unwrap_or_default().trim().to_string();
+            self.scene.audio_sources[index].label = (!label.is_empty()).then_some(label);
+            return Ok(true);
+        }
+        if id == "scene.audio_source.clip" {
+            let clip = value.text().unwrap_or_default().trim().to_string();
+            if clip.is_empty() {
+                return Err("audio clip path cannot be empty".to_string());
+            }
+            self.scene.audio_sources[index].clip = clip;
+            return Ok(true);
+        }
+        let source = &mut self.scene.audio_sources[index];
+        match id {
+            "scene.audio_source.bus" => {
+                source.bus = SceneAudioBus::from_name(value.text().unwrap_or_default());
+            }
+            "scene.audio_source.volume" => {
+                source.volume = (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
+            }
+            "scene.audio_source.playback_rate" => {
+                source.playback_rate = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_source.looping" => {
+                source.looping = value.bool().ok_or("expected a boolean")?;
+            }
+            "scene.audio_source.spatial" => {
+                source.spatial = value.bool().ok_or("expected a boolean")?;
+            }
+            "scene.audio_source.attenuation" => {
+                source.attenuation = match value.text().unwrap_or_default() {
+                    "EaseIn" => ignit_procgeo::scene::SceneAudioAttenuation::EaseIn,
+                    "EaseOut" => ignit_procgeo::scene::SceneAudioAttenuation::EaseOut,
+                    "None" => ignit_procgeo::scene::SceneAudioAttenuation::None,
+                    _ => ignit_procgeo::scene::SceneAudioAttenuation::Linear,
+                };
+            }
+            "scene.audio_source.min_distance" => {
+                source.min_distance = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_source.max_distance" => {
+                source.max_distance = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_source.lowpass" => {
+                source.lowpass = value.bool().ok_or("expected a boolean")?;
+            }
+            "scene.audio_source.spatialization_strength" => {
+                source.spatialization_strength =
+                    (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
+            }
+            "scene.audio_source.doppler" => {
+                source.doppler = value.bool().ok_or("expected a boolean")?;
+            }
+            "scene.audio_source.doppler_strength" => {
+                source.doppler_strength = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_source.speed_of_sound" => {
+                source.speed_of_sound = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_source.max_doppler_ratio" => {
+                source.max_doppler_ratio = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_source.hrtf.enabled" => {
+                source.hrtf.enabled = value.bool().ok_or("expected a boolean")?;
+            }
+            "scene.audio_source.hrtf.profile" => {
+                let profile = value.text().unwrap_or_default().trim().to_string();
+                source.hrtf.profile = (!profile.is_empty()).then_some(profile);
+            }
+            "scene.audio_source.hrtf.quality" => {
+                source.hrtf.quality = match value.text().unwrap_or_default() {
+                    "Low" => SceneAudioHrtfQuality::Low,
+                    "High" => SceneAudioHrtfQuality::High,
+                    _ => SceneAudioHrtfQuality::Medium,
+                };
+            }
+            "scene.audio_source.occlusion" => {
+                source.occlusion = value.bool().ok_or("expected a boolean")?;
+            }
+            "scene.audio_source.occlusion_lowpass" => {
+                source.occlusion_lowpass = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_source.occlusion_gain" => {
+                source.occlusion_gain =
+                    (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
+            }
+            "scene.audio_source.autoplay" => {
+                source.autoplay = value.bool().ok_or("expected a boolean")?;
+            }
+            id if id.starts_with("scene.audio_source.position.") => {
+                set_axis3(
+                    &mut source.position,
+                    id.strip_prefix("scene.audio_source.position.")
+                        .unwrap_or_default(),
+                    value,
+                )?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn set_audio_zone_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
+        let Some(index) = self.selected_audio_zone() else {
+            return Ok(false);
+        };
+        if id == "scene.id" {
+            let new_id = value.text().unwrap_or_default().trim().to_string();
+            if new_id.is_empty() {
+                return Err("scene ID cannot be empty".to_string());
+            }
+            let mut ids = HashSet::new();
+            collect_ids(&self.scene, &mut ids);
+            if ids.contains(&new_id)
+                && self.scene.audio_zones[index].id.as_deref() != Some(new_id.as_str())
+            {
+                return Err(format!("duplicate scene ID '{new_id}'"));
+            }
+            self.scene.audio_zones[index].id = Some(new_id.clone());
+            self.selection = Selection::single(new_id);
+            return Ok(true);
+        }
+        if id == "scene.label" {
+            let label = value.text().unwrap_or_default().trim().to_string();
+            self.scene.audio_zones[index].label = (!label.is_empty()).then_some(label);
+            return Ok(true);
+        }
+        let zone = &mut self.scene.audio_zones[index];
+        if id == "scene.audio_zone.trigger.enabled" {
+            let enabled = value.bool().ok_or("expected a boolean")?;
+            if enabled && zone.trigger.is_none() {
+                zone.trigger = Some(SceneAudioTrigger::default());
+            } else if !enabled {
+                zone.trigger = None;
+            }
+            return Ok(true);
+        }
+        if let Some(trigger_property) = id.strip_prefix("scene.audio_zone.trigger.") {
+            let Some(trigger) = zone.trigger.as_mut() else {
+                return Ok(false);
+            };
+            match trigger_property {
+                "clip" => {
+                    let clip = value.text().unwrap_or_default().trim().to_string();
+                    if clip.is_empty() {
+                        return Err("audio trigger clip path cannot be empty".to_string());
+                    }
+                    trigger.clip = clip;
+                }
+                "bus" => {
+                    trigger.bus = SceneAudioBus::from_name(value.text().unwrap_or_default());
+                }
+                "mode" => {
+                    trigger.mode = match value.text().unwrap_or_default() {
+                        "EveryEnter" => SceneAudioTriggerMode::EveryEnter,
+                        "LoopWhileInside" => SceneAudioTriggerMode::LoopWhileInside,
+                        _ => SceneAudioTriggerMode::Once,
+                    };
+                }
+                "volume" => {
+                    trigger.volume =
+                        (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
+                }
+                "cooldown" => {
+                    trigger.cooldown = value.number().ok_or("expected a number")? as f32;
+                }
+                _ => return Ok(false),
+            }
+            return Ok(true);
+        }
+        if id == "scene.audio_zone.shape.kind" {
+            let kind = value.text().unwrap_or_default();
+            zone.shape = match kind {
+                "Sphere" => {
+                    if matches!(zone.shape, SceneAudioZoneShape::Sphere { .. }) {
+                        zone.shape.clone()
+                    } else {
+                        SceneAudioZoneShape::Sphere { radius: 5.0 }
+                    }
+                }
+                "Box" => {
+                    if matches!(zone.shape, SceneAudioZoneShape::Box { .. }) {
+                        zone.shape.clone()
+                    } else {
+                        SceneAudioZoneShape::Box {
+                            half_extents: [5.0; 3],
+                        }
+                    }
+                }
+                other => return Err(format!("unknown audio zone shape '{other}'")),
+            };
+            return Ok(true);
+        }
+        match id {
+            "scene.audio_zone.shape.radius" => {
+                let radius = value.number().ok_or("expected a number")? as f32;
+                if let SceneAudioZoneShape::Sphere { radius: current } = &mut zone.shape {
+                    *current = radius;
+                } else {
+                    return Ok(false);
+                }
+            }
+            "scene.audio_zone.shape.half_extents.x" => {
+                let SceneAudioZoneShape::Box { half_extents } = &mut zone.shape else {
+                    return Ok(false);
+                };
+                half_extents[0] = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_zone.shape.half_extents.y" => {
+                let SceneAudioZoneShape::Box { half_extents } = &mut zone.shape else {
+                    return Ok(false);
+                };
+                half_extents[1] = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_zone.shape.half_extents.z" => {
+                let SceneAudioZoneShape::Box { half_extents } = &mut zone.shape else {
+                    return Ok(false);
+                };
+                half_extents[2] = value.number().ok_or("expected a number")? as f32;
+            }
+            "scene.audio_zone.priority" => {
+                zone.priority = value.integer().ok_or("expected an integer")? as i32;
+            }
+            "scene.audio_zone.acoustics" => {
+                zone.acoustics = match value.text().unwrap_or_default() {
+                    "Outdoor" => SceneAudioAcoustics::Outdoor,
+                    "SmallRoom" => SceneAudioAcoustics::SmallRoom,
+                    "Cave" => SceneAudioAcoustics::Cave,
+                    "Muffled" => SceneAudioAcoustics::Muffled,
+                    _ => SceneAudioAcoustics::Hall,
+                };
+            }
+            "scene.audio_zone.isolation" => {
+                zone.isolation =
+                    (value.number().ok_or("expected a number")? as f32).clamp(0.0, 1.0);
+            }
+            "scene.audio_zone.audible_outside" => {
+                zone.audible_outside = value.bool().ok_or("expected a boolean")?;
+            }
+            "scene.audio_zone.enabled" => {
+                zone.enabled = value.bool().ok_or("expected a boolean")?;
+            }
+            id if id.starts_with("scene.audio_zone.position.") => {
+                set_axis3(
+                    &mut zone.position,
+                    id.strip_prefix("scene.audio_zone.position.")
+                        .unwrap_or_default(),
+                    value,
+                )?;
+            }
+            id if id.starts_with("scene.audio_zone.rotation_euler.") => {
+                set_euler_axis(
+                    &mut zone.rotation,
+                    id.strip_prefix("scene.audio_zone.rotation_euler.")
+                        .unwrap_or_default(),
+                    value,
+                )?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     fn set_camera_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
@@ -1951,6 +2751,76 @@ fn light_kind_name(kind: SceneLightKind) -> &'static str {
     }
 }
 
+fn toggle(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    group: impl Into<String>,
+    value: bool,
+) -> PropertyDescriptor {
+    PropertyDescriptor::new(
+        id,
+        label,
+        group,
+        PropertyValue::Bool(value),
+        PropertyKind::Bool,
+    )
+}
+
+fn bus_choice(bus: &SceneAudioBus) -> PropertyKind {
+    let mut options: Vec<String> = ["master", "music", "sfx", "ui", "ambient", "voice"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if let SceneAudioBus::Custom(name) = bus
+        && !options.iter().any(|option| option == name)
+    {
+        options.push(name.clone());
+    }
+    PropertyKind::choice(options)
+}
+
+fn attenuation_name(attenuation: SceneAudioAttenuation) -> &'static str {
+    match attenuation {
+        SceneAudioAttenuation::Linear => "Linear",
+        SceneAudioAttenuation::EaseIn => "EaseIn",
+        SceneAudioAttenuation::EaseOut => "EaseOut",
+        SceneAudioAttenuation::None => "None",
+    }
+}
+
+fn hrtf_quality_name(quality: SceneAudioHrtfQuality) -> &'static str {
+    match quality {
+        SceneAudioHrtfQuality::Low => "Low",
+        SceneAudioHrtfQuality::Medium => "Medium",
+        SceneAudioHrtfQuality::High => "High",
+    }
+}
+
+fn zone_shape_kind(shape: &SceneAudioZoneShape) -> &'static str {
+    match shape {
+        SceneAudioZoneShape::Sphere { .. } => "Sphere",
+        SceneAudioZoneShape::Box { .. } => "Box",
+    }
+}
+
+fn acoustics_name(acoustics: SceneAudioAcoustics) -> &'static str {
+    match acoustics {
+        SceneAudioAcoustics::Outdoor => "Outdoor",
+        SceneAudioAcoustics::SmallRoom => "SmallRoom",
+        SceneAudioAcoustics::Hall => "Hall",
+        SceneAudioAcoustics::Cave => "Cave",
+        SceneAudioAcoustics::Muffled => "Muffled",
+    }
+}
+
+fn trigger_mode_name(mode: SceneAudioTriggerMode) -> &'static str {
+    match mode {
+        SceneAudioTriggerMode::Once => "Once",
+        SceneAudioTriggerMode::EveryEnter => "EveryEnter",
+        SceneAudioTriggerMode::LoopWhileInside => "LoopWhileInside",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2306,6 +3176,301 @@ mod tests {
         assert!(!document.scene().lights.is_empty());
         assert!(document.scene().camera.is_some());
         assert!(document.scene().environment.is_some());
+    }
+
+    #[test]
+    fn audio_entries_appear_in_outliner_and_edit_properties() {
+        let mut scene = scene().scene().clone();
+        scene.add_audio_source(SceneAudioSource {
+            id: Some("ambience".into()),
+            label: Some("Room ambience".into()),
+            clip: "Audio/room_ambience.wav".into(),
+            ..Default::default()
+        });
+        scene.add_audio_zone(SceneAudioZone {
+            id: Some("room".into()),
+            label: Some("Audio room".into()),
+            trigger: Some(SceneAudioTrigger {
+                clip: "Audio/room_enter.wav".into(),
+                mode: SceneAudioTriggerMode::EveryEnter,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut document = SceneEditorDocument::new(scene);
+        let ids: Vec<String> = document
+            .outliner()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "cube",
+                "key",
+                "ambience",
+                "room",
+                "__scene_camera",
+                "__scene_environment"
+            ]
+        );
+
+        document.set_selection(Selection::single("ambience"));
+        let properties = document.properties();
+        for id in [
+            "scene.audio_source.clip",
+            "scene.audio_source.bus",
+            "scene.audio_source.volume",
+            "scene.audio_source.looping",
+            "scene.audio_source.position.x",
+            "scene.audio_source.hrtf.enabled",
+            "scene.audio_source.autoplay",
+        ] {
+            assert!(
+                properties.iter().any(|property| property.id == id),
+                "missing {id}"
+            );
+        }
+        document
+            .set_property(
+                "scene.audio_source.bus",
+                PropertyValue::Choice("ambient".into()),
+            )
+            .unwrap();
+        document
+            .set_property("scene.audio_source.volume", PropertyValue::Number(0.4))
+            .unwrap();
+        document
+            .set_property("scene.audio_source.looping", PropertyValue::Bool(true))
+            .unwrap();
+        document
+            .set_property("scene.audio_source.hrtf.enabled", PropertyValue::Bool(true))
+            .unwrap();
+        document
+            .set_property(
+                "scene.audio_source.hrtf.quality",
+                PropertyValue::Choice("High".into()),
+            )
+            .unwrap();
+        document
+            .set_property("scene.audio_source.position.x", PropertyValue::Number(3.0))
+            .unwrap();
+        let source = document.selected_audio_source_entry().unwrap().clone();
+        assert_eq!(source.bus, SceneAudioBus::Ambient);
+        assert!((source.volume - 0.4).abs() < 1.0e-6);
+        assert!(source.looping);
+        assert!(source.hrtf.enabled);
+        assert_eq!(source.hrtf.quality, SceneAudioHrtfQuality::High);
+        assert_eq!(source.position[0], 3.0);
+
+        document.set_selection(Selection::single("room"));
+        let properties = document.properties();
+        for id in [
+            "scene.audio_zone.shape.kind",
+            "scene.audio_zone.shape.half_extents.x",
+            "scene.audio_zone.acoustics",
+            "scene.audio_zone.isolation",
+            "scene.audio_zone.trigger.enabled",
+            "scene.audio_zone.trigger.clip",
+            "scene.audio_zone.trigger.mode",
+            "scene.audio_zone.rotation_euler.y",
+        ] {
+            assert!(
+                properties.iter().any(|property| property.id == id),
+                "missing {id}"
+            );
+        }
+        document
+            .set_property(
+                "scene.audio_zone.shape.kind",
+                PropertyValue::Choice("Sphere".into()),
+            )
+            .unwrap();
+        document
+            .set_property("scene.audio_zone.shape.radius", PropertyValue::Number(7.5))
+            .unwrap();
+        document
+            .set_property("scene.audio_zone.priority", PropertyValue::Integer(-2))
+            .unwrap();
+        document
+            .set_property(
+                "scene.audio_zone.acoustics",
+                PropertyValue::Choice("Cave".into()),
+            )
+            .unwrap();
+        document
+            .set_property("scene.audio_zone.isolation", PropertyValue::Number(0.6))
+            .unwrap();
+        document
+            .set_property(
+                "scene.audio_zone.rotation_euler.y",
+                PropertyValue::Number(90.0),
+            )
+            .unwrap();
+        document
+            .set_property(
+                "scene.audio_zone.trigger.mode",
+                PropertyValue::Choice("LoopWhileInside".into()),
+            )
+            .unwrap();
+        document
+            .set_property(
+                "scene.audio_zone.trigger.bus",
+                PropertyValue::Choice("ui".into()),
+            )
+            .unwrap();
+        document
+            .set_property(
+                "scene.audio_zone.trigger.volume",
+                PropertyValue::Number(0.25),
+            )
+            .unwrap();
+        let zone = document.selected_audio_zone_entry().unwrap().clone();
+        assert_eq!(zone.shape, SceneAudioZoneShape::Sphere { radius: 7.5 });
+        assert_eq!(zone.priority, -2);
+        assert_eq!(zone.acoustics, SceneAudioAcoustics::Cave);
+        assert!((zone.isolation - 0.6).abs() < 1.0e-6);
+        assert!((zone.rotation[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+        let trigger = zone.trigger.unwrap();
+        assert_eq!(trigger.mode, SceneAudioTriggerMode::LoopWhileInside);
+        assert_eq!(trigger.bus, SceneAudioBus::Ui);
+        assert!((trigger.volume - 0.25).abs() < 1.0e-6);
+
+        document
+            .set_property(
+                "scene.audio_zone.trigger.enabled",
+                PropertyValue::Bool(false),
+            )
+            .unwrap();
+        assert!(
+            document
+                .selected_audio_zone_entry()
+                .unwrap()
+                .trigger
+                .is_none()
+        );
+        document
+            .set_property(
+                "scene.audio_zone.trigger.enabled",
+                PropertyValue::Bool(true),
+            )
+            .unwrap();
+        assert!(
+            document
+                .selected_audio_zone_entry()
+                .unwrap()
+                .trigger
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn audio_entries_duplicate_move_remove_and_round_trip() {
+        let mut document = scene();
+        let source_id = document.add_audio_source(SceneAudioSource {
+            clip: "Audio/click.wav".into(),
+            looping: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            document.selected_audio_source_entry().unwrap().clip,
+            "Audio/click.wav"
+        );
+        assert_eq!(document.selection().primary(), Some(source_id.as_str()));
+
+        document.command(EditorCommand::DuplicateSelection).unwrap();
+        let copy_id = document.selection().primary().unwrap().to_string();
+        assert_ne!(copy_id, source_id);
+        assert_eq!(document.scene().audio_sources.len(), 2);
+        document
+            .set_property("scene.id", PropertyValue::Text("click_copy".into()))
+            .unwrap();
+        assert_eq!(document.selection().primary(), Some("click_copy"));
+        assert_eq!(
+            document.scene().audio_sources[1].id.as_deref(),
+            Some("click_copy")
+        );
+        assert!(
+            document
+                .set_property("scene.id", PropertyValue::Text("cube".into()))
+                .is_err()
+        );
+        assert_eq!(
+            document.scene().audio_sources[1].id.as_deref(),
+            Some("click_copy")
+        );
+        document.command(EditorCommand::MoveUp).unwrap();
+        assert_eq!(
+            document.scene().audio_sources[0].id.as_deref(),
+            Some("click_copy")
+        );
+
+        let zone_id = document.add_audio_zone(SceneAudioZone {
+            label: Some("Hall".into()),
+            acoustics: SceneAudioAcoustics::Cave,
+            trigger: Some(SceneAudioTrigger {
+                clip: "Audio/chime.wav".into(),
+                mode: SceneAudioTriggerMode::Once,
+                cooldown: 1.5,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let source = document.to_ron().unwrap();
+        let parsed = SceneEditorDocument::from_ron(&source).unwrap();
+        assert_eq!(parsed.scene().audio_sources.len(), 2);
+        assert_eq!(parsed.scene().audio_zones.len(), 1);
+        let saved_zone = parsed
+            .scene()
+            .audio_zones
+            .iter()
+            .find(|zone| zone.id.as_deref() == Some(zone_id.as_str()))
+            .expect("saved audio zone");
+        assert_eq!(saved_zone.acoustics, SceneAudioAcoustics::Cave);
+        assert_eq!(saved_zone.trigger.as_ref().unwrap().clip, "Audio/chime.wav");
+        assert_eq!(saved_zone.trigger.as_ref().unwrap().cooldown, 1.5);
+
+        let mut document = parsed;
+        document.set_selection(Selection::single(zone_id));
+        document.command(EditorCommand::DuplicateSelection).unwrap();
+        assert_eq!(document.scene().audio_zones.len(), 2);
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert_eq!(document.scene().audio_zones.len(), 1);
+        document.set_selection(Selection::single("click_copy"));
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert_eq!(document.scene().audio_sources.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_audio_ids_are_reported_and_missing_clips_warn() {
+        let mut document = SceneEditorDocument::new(SceneBuilder::new());
+        document.scene_mut().audio_sources.push(SceneAudioSource {
+            id: Some("same".into()),
+            clip: String::new(),
+            ..Default::default()
+        });
+        document.scene_mut().audio_sources.push(SceneAudioSource {
+            id: Some("other".into()),
+            clip: "Audio/a.wav".into(),
+            ..Default::default()
+        });
+        document.set_selection(Selection::single("same"));
+        document.scene_mut().audio_sources[1].id = Some("same".into());
+        document
+            .set_property("scene.label", PropertyValue::Text("Renamed".into()))
+            .unwrap();
+        assert!(
+            document
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("duplicate scene ID 'same'"))
+        );
+        assert!(
+            document
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| { diagnostic.message.contains("has no clip") })
+        );
     }
 
     #[test]

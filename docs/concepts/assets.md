@@ -110,11 +110,13 @@ The importer can also generate collision descriptions when asked with
 
 ## Procedural content
 
-Meshes and materials can be built at runtime with `ignit_procgeo` instead of
-loaded from files. The `SceneBuilder` API creates meshes, materials, lights,
-cameras, environments, and optional physics declarations, and produces
-`ModelDescriptor` data that goes through the same realization path as imported
-models. The all-in-one scene and several examples are authored this way.
+Meshes, materials, audio sources/zones, and other scene content can be built at
+runtime with `ignit_procgeo` instead of loaded from files. The `SceneBuilder`
+API creates meshes, materials, lights, audio sources and zones (including
+triggers), cameras, environments, and optional physics declarations, and
+produces `ModelDescriptor` data that goes through the same realization path as
+imported models. The all-in-one scene and several examples are authored this
+way.
 
 ## Audio and textures
 

@@ -11,6 +11,11 @@ use std::time::{Duration, Instant};
 use cgmath::{
     InnerSpace, Matrix4, Point3, Quaternion, Rad, Rotation3, SquareMatrix, Vector3, Vector4,
 };
+use ignit_audio::{
+    Attenuation, AudioBusId, AudioClipHandle, AudioSource as AudioSourceComponent, AudioZone,
+    AudioZoneAcoustics, AudioZoneShape, AudioZoneTrigger, AudioZoneTriggerMode, HrtfQuality,
+    HrtfSettings, PlaybackSettings,
+};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
     ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CameraStore,
@@ -24,7 +29,11 @@ use ignit_light::LightType;
 use ignit_material_shader::MaterialShaderDescriptor;
 use ignit_math::Transform as MathTransform;
 use ignit_model::ModelDescriptor as ImportedModel;
-use ignit_procgeo::scene::{SceneBuilder, SceneShape, TransformDef};
+use ignit_procgeo::scene::{
+    SceneAudioAcoustics, SceneAudioAttenuation, SceneAudioBus, SceneAudioHrtfQuality,
+    SceneAudioSource, SceneAudioTriggerMode, SceneAudioZone, SceneAudioZoneShape, SceneBuilder,
+    SceneShape, TransformDef,
+};
 use ignit_ui::{
     FLOATING_VIEWPORT_BODY, UiDimension, UiDockState, UiEdges, UiHandle, UiId, UiInputCapture,
     UiInputState, UiKey, UiLayout, UiPoint, UiRect, UiStyle, UiViewportRect,
@@ -456,6 +465,8 @@ struct PreviewEntities {
     models: Vec<PreviewModel>,
     asset_models: Vec<PreviewAssetModel>,
     lights: Vec<(ignit_procgeo::scene::SceneLight, Entity)>,
+    audio_sources: Vec<(SceneAudioSource, Entity)>,
+    audio_zones: Vec<(SceneAudioZone, Entity)>,
     camera: Option<Entity>,
 }
 
@@ -772,6 +783,16 @@ impl SceneViewport {
                 entities.push(*entity);
             }
         }
+        for (source, entity) in &self.preview.audio_sources {
+            if source.id.as_deref() == Some(object_id) {
+                entities.push(*entity);
+            }
+        }
+        for (zone, entity) in &self.preview.audio_zones {
+            if zone.id.as_deref() == Some(object_id) {
+                entities.push(*entity);
+            }
+        }
 
         let mut names = Vec::new();
         for entity in entities {
@@ -980,6 +1001,9 @@ impl SceneViewport {
                 self.preview.lights.push((light.clone(), entity));
             }
         }
+
+        self.sync_audio_sources(world, scene);
+        self.sync_audio_zones(world, scene);
 
         self.sync_asset_models(world, scene);
 
@@ -1403,6 +1427,8 @@ impl SceneViewport {
         self.exit_free_flight(world);
         self.despawn_models(world);
         self.despawn_lights(world);
+        self.despawn_audio_sources(world);
+        self.despawn_audio_zones(world);
         self.hide_transform_gizmo(world);
         self.revision = u64::MAX;
     }
@@ -1435,6 +1461,84 @@ impl SceneViewport {
 
     fn despawn_lights(&mut self, world: &mut World) {
         for (_, entity) in self.preview.lights.drain(..) {
+            world.despawn_entity(&entity);
+        }
+    }
+
+    fn sync_audio_sources(&mut self, world: &mut World, scene: &SceneBuilder) {
+        let sources_match = self.preview.audio_sources.len() == scene.audio_sources.len()
+            && self
+                .preview
+                .audio_sources
+                .iter()
+                .zip(&scene.audio_sources)
+                .all(|((old, _), new)| old == new);
+        if sources_match {
+            return;
+        }
+        self.despawn_audio_sources(world);
+        for source in &scene.audio_sources {
+            let entity = world.spawn_entity();
+            let _ = world.attach_component(&entity, audio_source_component(source));
+            let _ = world.attach_component(
+                &entity,
+                Position(Point3::new(
+                    source.position[0],
+                    source.position[1],
+                    source.position[2],
+                )),
+            );
+            self.preview.audio_sources.push((source.clone(), entity));
+        }
+    }
+
+    fn sync_audio_zones(&mut self, world: &mut World, scene: &SceneBuilder) {
+        let zones_match = self.preview.audio_zones.len() == scene.audio_zones.len()
+            && self
+                .preview
+                .audio_zones
+                .iter()
+                .zip(&scene.audio_zones)
+                .all(|((old, _), new)| old == new);
+        if zones_match {
+            return;
+        }
+        self.despawn_audio_zones(world);
+        for zone in &scene.audio_zones {
+            let entity = world.spawn_entity();
+            let _ = world.attach_component(&entity, audio_zone_component(zone));
+            if let Some(trigger) = &zone.trigger {
+                let _ = world.attach_component(&entity, audio_zone_trigger_component(trigger));
+            }
+            let _ = world.attach_component(
+                &entity,
+                Position(Point3::new(
+                    zone.position[0],
+                    zone.position[1],
+                    zone.position[2],
+                )),
+            );
+            let _ = world.attach_component(
+                &entity,
+                Rotation(Quaternion::new(
+                    zone.rotation[0],
+                    zone.rotation[1],
+                    zone.rotation[2],
+                    zone.rotation[3],
+                )),
+            );
+            self.preview.audio_zones.push((zone.clone(), entity));
+        }
+    }
+
+    fn despawn_audio_sources(&mut self, world: &mut World) {
+        for (_, entity) in self.preview.audio_sources.drain(..) {
+            world.despawn_entity(&entity);
+        }
+    }
+
+    fn despawn_audio_zones(&mut self, world: &mut World) {
+        for (_, entity) in self.preview.audio_zones.drain(..) {
             world.despawn_entity(&entity);
         }
     }
@@ -3534,6 +3638,98 @@ fn set_marker_visible(world: &mut World, handle: &UiHandle, visible: bool) {
     }
 }
 
+fn audio_bus(bus: &SceneAudioBus) -> AudioBusId {
+    match bus {
+        SceneAudioBus::Master => AudioBusId::Master,
+        SceneAudioBus::Music => AudioBusId::Music,
+        SceneAudioBus::Sfx => AudioBusId::Sfx,
+        SceneAudioBus::Ui => AudioBusId::Ui,
+        SceneAudioBus::Ambient => AudioBusId::Ambient,
+        SceneAudioBus::Voice => AudioBusId::Voice,
+        SceneAudioBus::Custom(name) => AudioBusId::custom(name.clone()),
+    }
+}
+
+fn audio_source_component(source: &SceneAudioSource) -> AudioSourceComponent {
+    let hrtf = HrtfSettings {
+        enabled: source.hrtf.enabled,
+        profile: source.hrtf.profile.clone(),
+        quality: match source.hrtf.quality {
+            SceneAudioHrtfQuality::Low => HrtfQuality::Low,
+            SceneAudioHrtfQuality::Medium => HrtfQuality::Medium,
+            SceneAudioHrtfQuality::High => HrtfQuality::High,
+        },
+    };
+    let settings = PlaybackSettings {
+        volume: source.volume,
+        playback_rate: source.playback_rate,
+        looping: source.looping,
+        spatial: source.spatial,
+        attenuation: match source.attenuation {
+            SceneAudioAttenuation::Linear => Attenuation::Linear,
+            SceneAudioAttenuation::EaseIn => Attenuation::EaseIn,
+            SceneAudioAttenuation::EaseOut => Attenuation::EaseOut,
+            SceneAudioAttenuation::None => Attenuation::None,
+        },
+        min_distance: source.min_distance,
+        max_distance: source.max_distance,
+        lowpass: source.lowpass,
+        spatialization_strength: source.spatialization_strength,
+        doppler: source.doppler,
+        doppler_strength: source.doppler_strength,
+        speed_of_sound: source.speed_of_sound,
+        max_doppler_ratio: source.max_doppler_ratio,
+        hrtf,
+        occlusion: source.occlusion,
+        occlusion_lowpass: source.occlusion_lowpass,
+        occlusion_gain: source.occlusion_gain,
+    };
+    AudioSourceComponent {
+        clip: AudioClipHandle::new(source.clip.clone()),
+        bus: audio_bus(&source.bus),
+        settings,
+        autoplay: source.autoplay,
+    }
+}
+
+fn audio_zone_component(zone: &SceneAudioZone) -> AudioZone {
+    AudioZone {
+        shape: match &zone.shape {
+            SceneAudioZoneShape::Sphere { radius } => AudioZoneShape::Sphere { radius: *radius },
+            SceneAudioZoneShape::Box { half_extents } => AudioZoneShape::Box {
+                half_extents: Vector3::new(half_extents[0], half_extents[1], half_extents[2]),
+            },
+        },
+        priority: zone.priority,
+        acoustics: match zone.acoustics {
+            SceneAudioAcoustics::Outdoor => AudioZoneAcoustics::Outdoor,
+            SceneAudioAcoustics::SmallRoom => AudioZoneAcoustics::SmallRoom,
+            SceneAudioAcoustics::Hall => AudioZoneAcoustics::Hall,
+            SceneAudioAcoustics::Cave => AudioZoneAcoustics::Cave,
+            SceneAudioAcoustics::Muffled => AudioZoneAcoustics::Muffled,
+        },
+        isolation: zone.isolation,
+        audible_outside: zone.audible_outside,
+        enabled: zone.enabled,
+    }
+}
+
+fn audio_zone_trigger_component(
+    trigger: &ignit_procgeo::scene::SceneAudioTrigger,
+) -> AudioZoneTrigger {
+    AudioZoneTrigger {
+        clip: AudioClipHandle::new(trigger.clip.clone()),
+        bus: audio_bus(&trigger.bus),
+        mode: match trigger.mode {
+            SceneAudioTriggerMode::Once => AudioZoneTriggerMode::Once,
+            SceneAudioTriggerMode::EveryEnter => AudioZoneTriggerMode::EveryEnter,
+            SceneAudioTriggerMode::LoopWhileInside => AudioZoneTriggerMode::LoopWhileInside,
+        },
+        volume: trigger.volume,
+        cooldown: trigger.cooldown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3928,6 +4124,129 @@ mod tests {
             viewport
                 .object_component_names(&world, "missing")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn audio_sources_and_zones_spawn_live_preview_entities_and_markers() {
+        use crate::markers::{SceneMarkerKind, compute_source_overlay};
+
+        let mut world = World::new();
+        let mut viewport = SceneViewport::default();
+        let mut scene = test_scene("a");
+        scene.add_audio_source(SceneAudioSource {
+            id: Some("ambience".into()),
+            label: Some("Room ambience".into()),
+            clip: "Audio/room_ambience.wav".into(),
+            position: [30.0, 2.0, 0.0],
+            bus: SceneAudioBus::Ambient,
+            volume: 0.5,
+            looping: true,
+            min_distance: 1.5,
+            max_distance: 16.0,
+            hrtf: ignit_procgeo::scene::SceneAudioHrtf {
+                enabled: true,
+                profile: None,
+                quality: SceneAudioHrtfQuality::High,
+            },
+            ..Default::default()
+        });
+        scene.add_audio_zone(SceneAudioZone {
+            id: Some("room".into()),
+            label: Some("Audio room".into()),
+            shape: SceneAudioZoneShape::Box {
+                half_extents: [5.0, 5.0, 5.0],
+            },
+            position: [30.0, 5.0, 0.0],
+            priority: 3,
+            acoustics: SceneAudioAcoustics::Cave,
+            isolation: 0.55,
+            audible_outside: false,
+            trigger: Some(ignit_procgeo::scene::SceneAudioTrigger {
+                clip: "Audio/room_enter.wav".into(),
+                bus: SceneAudioBus::Custom("radio".into()),
+                mode: SceneAudioTriggerMode::EveryEnter,
+                volume: 0.85,
+                cooldown: 0.5,
+            }),
+            ..Default::default()
+        });
+        viewport.sync(&mut world, &scene, 1);
+
+        let source_components = viewport.object_component_names(&world, "ambience");
+        assert!(source_components.contains(&"AudioSource".to_string()));
+        assert!(source_components.contains(&"Position".to_string()));
+        let zone_components = viewport.object_component_names(&world, "room");
+        assert!(zone_components.contains(&"AudioZone".to_string()));
+        assert!(zone_components.contains(&"AudioZoneTrigger".to_string()));
+        assert!(zone_components.contains(&"Position".to_string()));
+        assert!(zone_components.contains(&"Rotation".to_string()));
+
+        let (_, source_entity) = viewport.preview.audio_sources[0].clone();
+        let source = world
+            .get_component_store::<AudioSourceComponent>()
+            .and_then(|store| store.get_component(source_entity.index).cloned())
+            .expect("preview AudioSource component");
+        assert_eq!(source.clip, AudioClipHandle::new("Audio/room_ambience.wav"));
+        assert_eq!(source.bus, AudioBusId::Ambient);
+        assert_eq!(source.settings.volume, 0.5);
+        assert!(source.settings.looping);
+        assert_eq!(source.settings.min_distance, 1.5);
+        assert_eq!(source.settings.max_distance, 16.0);
+        assert!(source.settings.hrtf.enabled);
+        assert_eq!(source.settings.hrtf.quality, HrtfQuality::High);
+
+        let (_, zone_entity) = viewport.preview.audio_zones[0].clone();
+        let zone = world
+            .get_component_store::<AudioZone>()
+            .and_then(|store| store.get_component(zone_entity.index).cloned())
+            .expect("preview AudioZone component");
+        assert_eq!(
+            zone.shape,
+            AudioZoneShape::Box {
+                half_extents: Vector3::new(5.0, 5.0, 5.0)
+            }
+        );
+        assert_eq!(zone.priority, 3);
+        assert_eq!(zone.acoustics, AudioZoneAcoustics::Cave);
+        assert_eq!(zone.isolation, 0.55);
+        assert!(!zone.audible_outside);
+        let trigger = world
+            .get_component_store::<AudioZoneTrigger>()
+            .and_then(|store| store.get_component(zone_entity.index).cloned())
+            .expect("preview AudioZoneTrigger component");
+        assert_eq!(trigger.clip, AudioClipHandle::new("Audio/room_enter.wav"));
+        assert_eq!(trigger.bus, AudioBusId::custom("radio"));
+        assert_eq!(trigger.mode, AudioZoneTriggerMode::EveryEnter);
+        assert_eq!(trigger.volume, 0.85);
+        assert_eq!(trigger.cooldown, 0.5);
+
+        let overlay = compute_source_overlay(&world);
+        assert!(
+            overlay
+                .markers
+                .iter()
+                .any(|marker| marker.kind == SceneMarkerKind::AudioSource
+                    && (marker.position[0] - 30.0).abs() < 1.0e-5),
+            "spawned audio sources must publish speaker markers"
+        );
+        assert!(
+            !overlay.lines.is_empty(),
+            "triggered audio zones must publish outline lines"
+        );
+
+        viewport.hide_content(&mut world);
+        assert!(viewport.preview.audio_sources.is_empty());
+        assert!(viewport.preview.audio_zones.is_empty());
+        assert!(
+            world
+                .get_component_store::<AudioSourceComponent>()
+                .is_none_or(|store| store.get_component(source_entity.index).is_none())
+        );
+        assert!(
+            world
+                .get_component_store::<AudioZone>()
+                .is_none_or(|store| store.get_component(zone_entity.index).is_none())
         );
     }
 

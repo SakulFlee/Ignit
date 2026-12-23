@@ -8045,7 +8045,7 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn vector_group_for(id: &str) -> Option<(&'static str, &'static str)> {
-    const GROUPS: [(&str, &str); 7] = [
+    const GROUPS: [(&str, &str); 10] = [
         ("scene.position.", "Position"),
         ("scene.rotation_euler.", "Rotation"),
         ("scene.scale.", "Scale"),
@@ -8053,6 +8053,9 @@ fn vector_group_for(id: &str) -> Option<(&'static str, &'static str)> {
         ("scene.light.direction.", "Direction"),
         ("scene.camera.position.", "Position"),
         ("scene.camera.rotation_euler.", "Rotation"),
+        ("scene.audio_source.position.", "Position"),
+        ("scene.audio_zone.position.", "Position"),
+        ("scene.audio_zone.rotation_euler.", "Rotation"),
     ];
     GROUPS
         .iter()
@@ -11926,6 +11929,84 @@ mod tests {
         let ui = starter_ui();
         assert_eq!(ui.kind(), "ui");
         assert!(!ui.outliner().is_empty());
+    }
+
+    #[test]
+    fn scene_audio_entries_list_edit_and_preview_in_the_app() {
+        use ignit_editor::PropertyValue;
+
+        let mut document = starter_scene();
+        let source_id = document.add_audio_source(ignit_procgeo::scene::SceneAudioSource {
+            clip: "Audio/room_ambience.wav".into(),
+            label: Some("Room ambience".into()),
+            position: [30.0, 2.0, 0.0],
+            looping: true,
+            ..Default::default()
+        });
+        let zone_id = document.add_audio_zone(ignit_procgeo::scene::SceneAudioZone {
+            label: Some("Audio room".into()),
+            position: [30.0, 5.0, 0.0],
+            trigger: Some(ignit_procgeo::scene::SceneAudioTrigger {
+                clip: "Audio/room_enter.wav".into(),
+                mode: ignit_procgeo::scene::SceneAudioTriggerMode::EveryEnter,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let scene = document.scene().clone();
+
+        let mut world = World::new();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(document), None);
+        shell.select_one(source_id.clone());
+        shell
+            .set_property("scene.audio_source.volume", PropertyValue::Number(0.4))
+            .unwrap();
+        let outliner = shell.outliner();
+        assert!(outliner.iter().any(|item| item.id == source_id));
+        assert!(outliner.iter().any(|item| item.id == zone_id));
+        assert!(
+            shell
+                .properties()
+                .iter()
+                .any(|property| { property.id == "scene.audio_source.position.x" })
+        );
+        assert_eq!(
+            vector_group_for("scene.audio_source.position.x"),
+            Some(("scene.audio_source.position.", "Position"))
+        );
+        assert_eq!(
+            vector_group_for("scene.audio_zone.rotation_euler.y"),
+            Some(("scene.audio_zone.rotation_euler.", "Rotation"))
+        );
+        world.insert_resource(shell);
+
+        let mut state = EditorAppState::default();
+        state.scene_view.sync(&mut world, &scene, 1);
+        let source_components = state.scene_view.object_component_names(&world, &source_id);
+        assert!(source_components.contains(&"AudioSource".to_string()));
+        let zone_components = state.scene_view.object_component_names(&world, &zone_id);
+        assert!(zone_components.contains(&"AudioZone".to_string()));
+        assert!(zone_components.contains(&"AudioZoneTrigger".to_string()));
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        assert!(
+            (document
+                .scene()
+                .audio_sources
+                .iter()
+                .find(|source| source.id.as_deref() == Some(source_id.as_str()))
+                .unwrap()
+                .volume
+                - 0.4)
+                .abs()
+                < 1.0e-6
+        );
     }
 
     #[test]

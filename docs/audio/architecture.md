@@ -356,6 +356,13 @@ Each zone selects an acoustics preset (`Outdoor`, `SmallRoom`, `Hall`, `Cave`,
 The all-in-one R11 room is a `Hall` zone with isolation and an `EveryEnter`
 chime trigger.
 
+Procedural scene documents can author the same sources, zones, and triggers
+through `ignit_procgeo::scene::{SceneAudioSource, SceneAudioZone,
+SceneAudioTrigger}`. The scene editor lists and edits them and spawns preview
+`AudioSource`/`AudioZone` entities so their markers and trigger volumes appear
+in the viewport. Consumers map the plain scene fields onto `AudioSource`,
+`PlaybackSettings`, `AudioZone`, and `AudioZoneTrigger` in their spawn path.
+
 ## Debug overlay
 
 `AudioDebug` draws the listener axes, emitter spheres, min/max distance rings,
@@ -374,5 +381,3 @@ the physics overlay's `DebugLineSegments`.
   room/occlusion-aware HRTF are not implemented.
 - **Streaming:** `AudioAssets` currently decodes whole files. Streaming music
   needs an asset reader API; `AssetSource` only exposes `read_bytes`.
-- **Editor placement:** audio sources and zones are not yet authorable in the
-  scene editor or procgeo documents.

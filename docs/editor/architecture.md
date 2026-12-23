@@ -127,8 +127,11 @@ visible without opening a separate diagnostics panel.
 ## Scene document additions
 
 `ignit_procgeo::scene` now carries optional stable entity IDs and first-class
-`lights`, `camera`, `environment`, and `models` sections. Existing scene RON
-remains valid because these fields are serde-defaulted.
+`lights`, `audio_sources`, `audio_zones`, `camera`, `environment`, and `models`
+sections. Existing scene RON remains valid because these fields are
+serde-defaulted. Per-entity physics also covers body density, gravity scale,
+linear/angular damping, collision masks, and contact-force thresholds in
+addition to motion, collider shape, sensors, friction, and restitution.
 
 The `models` section imports glTF assets from the asset root managed by
 `FileManager` (`Assets/Models/...`). The transform is composed under the
@@ -202,6 +205,61 @@ The entity override is sparse PBR data applied on top of the scene material
 table entry by `SceneBuilder::build` and `SceneBuilder::entity_material_shader`.
 It is omitted when absent, so existing procedural scenes keep their compact
 form and shared material definitions stay untouched.
+
+Scenes can author audio sources and room acoustics zones with optional entry
+triggers. The types in `ignit_procgeo::scene` are backend-neutral serde data so
+`procgeo` does not depend on `ignit_audio`:
+
+```ron
+audio_sources: [
+    SceneAudioSource(
+        id: Some("ambience"),
+        label: Some("Room ambience"),
+        clip: "Audio/room_ambience.wav",
+        position: (30.0, 2.0, 0.0),
+        bus: Ambient,
+        volume: 0.5,
+        looping: true,
+        min_distance: 1.5,
+        max_distance: 16.0,
+        hrtf: (enabled: true, quality: High),
+    ),
+],
+audio_zones: [
+    SceneAudioZone(
+        id: Some("audio_room"),
+        shape: Box(half_extents: (5.0, 5.0, 5.0)),
+        position: (30.0, 5.0, 0.0),
+        acoustics: Hall,
+        isolation: 0.55,
+        trigger: Some(SceneAudioTrigger(
+            clip: "Audio/room_enter.wav",
+            mode: EveryEnter,
+            volume: 0.85,
+            cooldown: 0.5,
+        )),
+    ),
+],
+```
+
+`SceneAudioSource` mirrors `AudioSource` and `PlaybackSettings` fields
+(clip, position, bus, volume, playback rate, looping, spatialization,
+attenuation, min/max distance, lowpass, panning, Doppler, HRTF, occlusion, and
+autoplay). `SceneAudioZone` mirrors `AudioZone` (sphere radius or box half
+extents, position, rotation, priority, acoustics preset, isolation,
+audible-outside, enabled) plus an optional `SceneAudioTrigger` (clip, bus,
+mode, volume, cooldown). All fields have documented defaults and empty lists
+are omitted when serializing, so older scenes round-trip unchanged.
+`SceneBuilder::add_audio_source` and `add_audio_zone` append entries.
+
+`SceneEditorDocument` lists audio sources and zones in the outliner, exposes
+their properties for inline editing (including a trigger enable toggle and
+shape switching), supports duplicate/move/remove/rename, and reports missing
+clips as warnings. `SceneViewport` maps authored entries onto live preview
+`AudioSource` and `AudioZone`/`AudioZoneTrigger` entities with `Position` and
+`Rotation`, so always-on audio markers and trigger outlines appear while
+editing and are removed when the preview clears. The unified editor groups
+audio source and zone positions with the shared inline vector controls.
 
 ## Model preview
 
@@ -395,10 +453,12 @@ trigger-volume outlines (cuboid, ball, capsule, or convex-hull bounds), while
 other collider shapes stay in the debug render overlay. Enabled `AudioZone`
 entities with an `AudioZoneTrigger` and a `Position` draw thin audio-trigger
 volume outlines (sphere or rotated box) in the audio source colour.
-Acoustics-only zones stay in the audio debug overlay. Host entities with
-`AudioSource` or enabled `AudioListener` components and a `Position` draw small
-camera-facing speaker-with-waves and listener icons. Source markers stay
-visible when nothing is selected and are cleared when the editor hides.
+Acoustics-only zones stay in the audio debug overlay. Authored scene audio
+sources and zones spawn live preview components so these markers appear while
+editing, and host entities with `AudioSource` or enabled `AudioListener`
+components and a `Position` draw small camera-facing speaker-with-waves and
+listener icons. Source markers stay visible when nothing is selected and are
+cleared when the editor hides.
 
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
