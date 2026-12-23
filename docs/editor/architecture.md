@@ -447,8 +447,11 @@ controls. The picker closes from its **×** button, hides with the editor chrome
 and closes automatically when the selected property disappears. The shared
 implementation lives in `ignit_ui_editor::color_picker`.
 
-Orbit mode is left-drag pan on empty space + right-drag orbit + wheel zoom +
-`F` focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
+Orbit mode is left-drag pan on empty space, **Shift+left-drag** or
+**middle-button drag** to pan regardless of scene geometry (so a floor filling
+the viewport no longer blocks camera movement), **Alt+left-drag** or
+**right-button drag** to orbit, wheel zoom, and `F` focus-selection. `G` (or
+the scene editor's `Fly`/`Orbit` toolbar button, or
 `View → Free-flight Camera`) switches to free-flight:
 
 - WASD moves along the view, `Q`/`E` descends and rises, and Shift boosts.

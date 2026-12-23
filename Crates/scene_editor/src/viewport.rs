@@ -480,7 +480,9 @@ pub struct SceneViewport {
     fly_look_skip: bool,
     press_start: Option<UiPoint>,
     orbit_drag: Option<UiPoint>,
+    primary_orbit_drag: Option<UiPoint>,
     pan_drag: Option<UiPoint>,
+    middle_pan_drag: Option<UiPoint>,
     scene_drag: Option<SceneDrag>,
     /// Currently selected direct transform tool.
     pub tool: SceneTransformTool,
@@ -511,7 +513,9 @@ impl Default for SceneViewport {
             fly_look_skip: false,
             press_start: None,
             orbit_drag: None,
+            primary_orbit_drag: None,
             pan_drag: None,
+            middle_pan_drag: None,
             scene_drag: None,
             tool: SceneTransformTool::default(),
             orientation: TransformOrientation::default(),
@@ -645,7 +649,9 @@ impl SceneViewport {
         self.mode = mode;
         self.press_start = None;
         self.orbit_drag = None;
+        self.primary_orbit_drag = None;
         self.pan_drag = None;
+        self.middle_pan_drag = None;
         self.scene_drag = None;
     }
 
@@ -1383,6 +1389,13 @@ impl SceneViewport {
         self.orbit.target += (-right * dx + up * dy) * scale;
     }
 
+    fn orbit_by_drag(&mut self, last: UiPoint, current: UiPoint) {
+        let dx = current.x - last.x;
+        let dy = current.y - last.y;
+        self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
+        self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
+    }
+
     /// Removes scene geometry while keeping the editor camera alive.
     ///
     /// Used by hosts that show a non-scene document in the same viewport.
@@ -1503,7 +1516,9 @@ impl SceneViewport {
         });
         self.press_start = None;
         self.pan_drag = None;
+        self.middle_pan_drag = None;
         self.orbit_drag = None;
+        self.primary_orbit_drag = None;
         self.hover_constraint = None;
     }
 
@@ -1796,10 +1811,12 @@ impl SceneViewport {
 
     /// Handles zoom, orbit, free-flight, and picking for the viewport.
     ///
-    /// In orbit mode a click selects and a left-button drag pans; a
-    /// right-button drag orbits. In free-flight mode WASD moves, Q/E descend
-    /// and rise, Shift boosts, and the mouse looks while the viewport owns the
-    /// pointer. `G` toggles the modes and `Esc` leaves free-flight.
+    /// In orbit mode a click selects and a left-button drag on empty space
+    /// pans; Shift+left-drag or middle-button drag pans regardless of scene
+    /// geometry, while Alt+left-drag or right-button drag orbits. In
+    /// free-flight mode WASD moves, Q/E descend and rise, Shift boosts, and the
+    /// mouse looks while the viewport owns the pointer. `G` toggles the modes
+    /// and `Esc` leaves free-flight.
     pub fn handle_input(
         &mut self,
         world: &mut World,
@@ -1813,7 +1830,9 @@ impl SceneViewport {
         let Some(viewport) = viewport else {
             self.press_start = None;
             self.pan_drag = None;
+            self.middle_pan_drag = None;
             self.orbit_drag = None;
+            self.primary_orbit_drag = None;
             self.scene_drag = None;
             return None;
         };
@@ -2001,8 +2020,17 @@ impl SceneViewport {
                 * if input.wheel.y > 0.0 { 1.1 } else { 0.9 })
             .clamp(0.5, 200.0);
         }
+        if input.middle_pressed && inside {
+            self.middle_pan_drag = Some(input.pointer);
+        }
         if input.primary_pressed && inside {
-            if let Some(id) = selected_node_id(world)
+            if input.modifiers.shift {
+                self.press_start = None;
+                self.pan_drag = Some(input.pointer);
+            } else if input.modifiers.alt {
+                self.press_start = None;
+                self.primary_orbit_drag = Some(input.pointer);
+            } else if let Some(id) = selected_node_id(world)
                 && let Some(constraint) = gizmo_hit(
                     world,
                     &viewport,
@@ -2056,16 +2084,26 @@ impl SceneViewport {
                 }
             }
         }
+        if input.middle_down
+            && let Some(last) = self.middle_pan_drag
+        {
+            self.pan(input.pointer.x - last.x, input.pointer.y - last.y);
+            self.middle_pan_drag = Some(input.pointer);
+        }
         if input.secondary_down
             && let Some(last) = self.orbit_drag
         {
-            let dx = input.pointer.x - last.x;
-            let dy = input.pointer.y - last.y;
-            self.orbit.yaw = (self.orbit.yaw - dx * 0.01) % std::f32::consts::TAU;
-            self.orbit.pitch = (self.orbit.pitch + dy * 0.01).clamp(-1.4, 1.4);
+            self.orbit_by_drag(last, input.pointer);
             self.orbit_drag = Some(input.pointer);
         }
+        if input.primary_down
+            && let Some(last) = self.primary_orbit_drag
+        {
+            self.orbit_by_drag(last, input.pointer);
+            self.primary_orbit_drag = Some(input.pointer);
+        }
         if input.primary_released {
+            self.primary_orbit_drag = None;
             if self.scene_drag.is_some() {
                 let _ = self.update_scene_drag(world, &viewport, input);
                 if let Some(drag) = self.scene_drag.take() {
@@ -2086,6 +2124,9 @@ impl SceneViewport {
             if let Some(point) = click {
                 return Some(select_at(world, &viewport, point));
             }
+        }
+        if input.middle_released {
+            self.middle_pan_drag = None;
         }
         if input.secondary_released {
             self.orbit_drag = None;
@@ -3611,6 +3652,61 @@ mod tests {
         held.keys_down = vec![UiKey::Character('g')];
         viewport.handle_input(&mut world, &held);
         assert!(!viewport.is_flying());
+    }
+
+    #[test]
+    fn shift_and_middle_drags_pan_the_orbit_camera() {
+        let mut world = viewport_world();
+        let mut viewport = SceneViewport::default();
+        let start = viewport.orbit.target;
+
+        let mut press = viewport_input(UiPoint::new(400.0, 300.0));
+        press.primary_pressed = true;
+        press.primary_down = true;
+        press.modifiers.shift = true;
+        viewport.handle_input(&mut world, &press);
+        let mut drag = viewport_input(UiPoint::new(460.0, 330.0));
+        drag.primary_down = true;
+        drag.modifiers.shift = true;
+        viewport.handle_input(&mut world, &drag);
+        assert!(
+            (viewport.orbit.target - start).magnitude() > 1.0e-4,
+            "Shift+left-drag must pan the orbit camera"
+        );
+        let after_shift = viewport.orbit.target;
+        let mut release = viewport_input(UiPoint::new(460.0, 330.0));
+        release.primary_released = true;
+        viewport.handle_input(&mut world, &release);
+
+        let mut press = viewport_input(UiPoint::new(400.0, 300.0));
+        press.middle_pressed = true;
+        press.middle_down = true;
+        viewport.handle_input(&mut world, &press);
+        let mut drag = viewport_input(UiPoint::new(460.0, 330.0));
+        drag.middle_down = true;
+        viewport.handle_input(&mut world, &drag);
+        assert!(
+            (viewport.orbit.target - after_shift).magnitude() > 1.0e-4,
+            "middle-button drag must pan the orbit camera"
+        );
+    }
+
+    #[test]
+    fn alt_left_drag_orbits_the_camera() {
+        let mut world = viewport_world();
+        let mut viewport = SceneViewport::default();
+        let start_yaw = viewport.orbit.yaw;
+
+        let mut press = viewport_input(UiPoint::new(400.0, 300.0));
+        press.primary_pressed = true;
+        press.primary_down = true;
+        press.modifiers.alt = true;
+        viewport.handle_input(&mut world, &press);
+        let mut drag = viewport_input(UiPoint::new(450.0, 300.0));
+        drag.primary_down = true;
+        drag.modifiers.alt = true;
+        viewport.handle_input(&mut world, &drag);
+        assert!((viewport.orbit.yaw - start_yaw).abs() > 1.0e-3);
     }
 
     #[test]
