@@ -74,7 +74,10 @@ On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
 The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus,
-alongside a Preview button and the document tabs. The active viewport has two
+alongside a Preview button, the document tabs, and a top-right **×** close
+button that requests application exit while the editor chrome is visible. This
+keeps a close control available in fullscreen mode and hides it with the
+overlay outside editor scope. The active viewport has two
 centered sticky panels separated by a visible gap: a Move/Rotate/Scale icon box
 and a separate World/Local/View orientation box (`⊕`/`❖`/`○`), plus a
 transform shortcut HUD overlay; these stay inside the docked or floating

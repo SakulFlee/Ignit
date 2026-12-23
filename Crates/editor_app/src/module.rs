@@ -48,6 +48,7 @@ use crate::project_explorer::{
 
 const ROOT: &str = "editor_app_root";
 const TOPBAR: &str = "editor_app_topbar";
+const CLOSE_BUTTON: &str = "editor_app_close";
 const OUTLINER: &str = "editor_app_outliner";
 const OUTLINER_BODY: &str = "editor_app_outliner_body";
 const INSPECTOR_BODY: &str = "editor_app_inspector_body";
@@ -1329,6 +1330,30 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     color: UiColor::token("text_muted"),
                     ..Default::default()
                 })),
+        )
+        .child(
+            UiDocumentNode::new(CLOSE_BUTTON)
+                .layout(
+                    UiLayout::row()
+                        .size(28.0, 28.0)
+                        .justify(ignit_ui::UiJustify::Center)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .widget(ignit_ui::UiWidgetSpec::Button {
+                    label: "Close".to_string(),
+                })
+                .focusable()
+                .style(UiStyle::default().class("panel").radius(4.0))
+                .child(
+                    UiDocumentNode::new(format!("{CLOSE_BUTTON}_label"))
+                        .text("×")
+                        .style(UiStyle::default().padding_text(UiTextStyle {
+                            size: 17.0,
+                            weight: 600,
+                            ..Default::default()
+                        })),
+                ),
         );
 
     let outliner_children = UiDocumentNode::new(OUTLINER_LIST)
@@ -3324,11 +3349,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.save_all" => save_all(world, state),
         "editor.reload" => reload_active(world, state),
         "editor.close" => close_active(world, state),
-        "editor.exit" => {
-            if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
-                events.push(EngineEvent::RequestClose);
-            }
-        }
+        "editor.exit" => request_close(world),
         "editor.undo" => undo(world, state),
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
@@ -3596,6 +3617,7 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         }
         OBJECT_SETTINGS_DESELECT_BUTTON => deselect_all(world, state),
         "editor_app_open_model_preview" => show_model_preview(world, state),
+        CLOSE_BUTTON => request_close(world),
         OUTLINER_ADD_BUTTON => show_add_shape_window(world, state),
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
@@ -3628,6 +3650,12 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
             set_modal_visible(world, HELP_ABOUT, false);
         }
         _ => {}
+    }
+}
+
+fn request_close(world: &mut World) {
+    if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
+        events.push(EngineEvent::RequestClose);
     }
 }
 
@@ -8881,6 +8909,36 @@ mod tests {
                 .and_then(|style| style.visible)
         });
         assert_eq!(visible, Some(false));
+    }
+
+    #[test]
+    fn topbar_close_button_requests_exit_from_editor_chrome() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+
+        let topbar = ui_entity(&world, TOPBAR).expect("topbar");
+        let close = ui_entity(&world, CLOSE_BUTTON).expect("close button");
+        let children = world
+            .get_component_store::<ignit_ui::UiNode>()
+            .and_then(|store| {
+                store
+                    .get_component(topbar.index)
+                    .map(|node| node.children.clone())
+            })
+            .unwrap_or_default();
+        assert!(
+            children.contains(&close),
+            "the close button belongs to the editor top bar"
+        );
+
+        world.insert_resource(EngineEvents::default());
+        let mut state = EditorAppState::default();
+        handle_toolbar(&mut world, &mut state, CLOSE_BUTTON);
+
+        let events = world.get_resource::<EngineEvents>().unwrap();
+        assert!(matches!(events.0.as_slice(), [EngineEvent::RequestClose]));
     }
 
     #[test]

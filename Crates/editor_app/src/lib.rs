@@ -18,7 +18,9 @@
 //! # Shell structure
 //!
 //! - The top bar hosts the File/Edit/Scene/View/Help menu, document tabs, the
-//!   active document's title and dirty marker, undo/redo labels, and status.
+//!   active document's title and dirty marker, undo/redo labels, status, and a
+//!   top-right close button that requests application exit while the editor is
+//!   visible (including fullscreen mode).
 //! - The shared outliner lists the active document's items and filters them
 //!   through the Scene window search field. UI documents edit the selected
 //!   item's properties in the docked Inspector column; scene documents use a
