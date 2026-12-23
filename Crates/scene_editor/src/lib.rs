@@ -27,8 +27,11 @@
 //! Add [`SceneEditorModule`] with [`SceneEditorSettings`] to an application.
 //! The module installs the dock layout, top toolbar (save, viewport toggle,
 //! undo/redo, entity commands, and Fly/Orbit toggle), and hot reload for the
-//! active document path. The centre viewport is a reserved dock item, so it can
-//! be tabbed, moved, closed, and reopened like any other panel.
+//! active document path. The viewport always draws editor line markers for
+//! scene lights, physics collider declarations, and positional audio
+//! components without enabling the debug render overlay. The centre viewport
+//! is a reserved dock item, so it can be tabbed, moved, closed, and reopened
+//! like any other panel.
 //!
 //! ```no_run
 //! use ignit_app::App;
@@ -55,6 +58,7 @@
 
 pub mod document;
 pub mod gizmo;
+mod markers;
 pub mod module;
 pub mod preview;
 pub mod viewport;

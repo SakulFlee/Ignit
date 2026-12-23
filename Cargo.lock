@@ -2598,6 +2598,7 @@ dependencies = [
  "cgmath",
  "ignit_animation",
  "ignit_app",
+ "ignit_audio",
  "ignit_ecs",
  "ignit_ecs_bridge",
  "ignit_editor",
