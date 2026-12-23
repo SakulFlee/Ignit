@@ -422,8 +422,11 @@ impose the extra field flag that rounds wheel and drag changes so they stay
 whole numbers. Bounds and steps come from the property/channel metadata, and
 drags stay in one undo group until release.
 
-Orbit mode is left-drag pan on empty space + right-drag orbit + wheel zoom +
-`F` focus-selection. `G` (or the scene editor's `Fly`/`Orbit` toolbar button, or
+Orbit mode is left-drag pan on empty space, **Shift+left-drag** or
+**middle-button drag** to pan regardless of scene geometry (so a floor filling
+the viewport no longer blocks camera movement), **Alt+left-drag** or
+**right-button drag** to orbit, wheel zoom, and `F` focus-selection. `G` (or
+the scene editor's `Fly`/`Orbit` toolbar button, or
 `View → Free-flight Camera`) switches to free-flight:
 
 - WASD moves along the view, `Q`/`E` descends and rises, and Shift boosts.

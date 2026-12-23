@@ -1661,6 +1661,11 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ),
                 ("D", "Deselect the current object or asset (Esc also clears it)"),
                 (
+                    "Shift+drag / middle-drag",
+                    "Pan the orbit camera regardless of scene geometry",
+                ),
+                ("Alt+drag / right-drag", "Orbit the orbit camera"),
+                (
                     "G / R / S",
                     "Grab, rotate, or scale the selected object; press X/Y/Z for an axis, Shift+X/Y/Z for a plane, nudge with arrow keys (Shift for larger steps), type a number, then Enter",
                 ),
