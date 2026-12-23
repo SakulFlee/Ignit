@@ -392,7 +392,10 @@ directional lights, and a flashlight for spot lights, so both authored preview
 lights and host-game lights are visible. An active 3D physics backend mirrors its collider poses into
 `PhysicsSourceMarkers3D`; the editor draws only sensor colliders as thin
 trigger-volume outlines (cuboid, ball, capsule, or convex-hull bounds), while
-other collider shapes stay in the debug render overlay. Host entities with
+other collider shapes stay in the debug render overlay. Enabled `AudioZone`
+entities with an `AudioZoneTrigger` and a `Position` draw thin audio-trigger
+volume outlines (sphere or rotated box) in the audio source colour.
+Acoustics-only zones stay in the audio debug overlay. Host entities with
 `AudioSource` or enabled `AudioListener` components and a `Position` draw small
 camera-facing speaker-with-waves and listener icons. Source markers stay
 visible when nothing is selected and are cleared when the editor hides.

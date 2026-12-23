@@ -30,9 +30,10 @@
 //! active document path. Color properties in the inspector use the shared
 //! swatch field and floating HSV wheel picker. The viewport always draws
 //! editor icon markers for live ECS lights and positional audio components plus
-//! thin trigger-volume outlines for physics sensors without enabling the debug
-//! render overlay. The centre viewport is a reserved dock item, so it can be
-//! tabbed, moved, closed, and reopened like any other panel.
+//! thin trigger-volume outlines for physics sensors and triggered audio zones
+//! without enabling the debug render overlay. The centre viewport is a reserved
+//! dock item, so it can be tabbed, moved, closed, and reopened like any other
+//! panel.
 //!
 //! ```no_run
 //! use ignit_app::App;

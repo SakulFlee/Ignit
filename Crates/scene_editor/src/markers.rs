@@ -7,9 +7,9 @@
 //! separate debug render overlay.
 
 use cgmath::{Point3, Quaternion, Vector3};
-use ignit_audio::{AudioListener, AudioSource};
+use ignit_audio::{AudioListener, AudioSource, AudioZone, AudioZoneShape, AudioZoneTrigger};
 use ignit_ecs::World;
-use ignit_ecs_bridge::{LightDescriptor, Position};
+use ignit_ecs_bridge::{LightDescriptor, Position, Rotation};
 use ignit_editor::EditorShell;
 use ignit_light::LightType;
 use ignit_physics::{PhysicsMarkerShape3D, PhysicsSourceMarkers3D};
@@ -23,6 +23,7 @@ const RING_SEGMENTS: usize = 12;
 
 const LIGHT_FALLBACK: [f32; 3] = [1.0, 0.95, 0.75];
 const TRIGGER_COLOR: [f32; 3] = [0.86, 0.44, 0.94];
+const AUDIO_TRIGGER_COLOR: [f32; 3] = [0.30, 0.82, 0.98];
 const AUDIO_SOURCE_COLOR: [f32; 3] = [0.30, 0.82, 0.98];
 const AUDIO_LISTENER_COLOR: [f32; 3] = [1.0, 0.82, 0.35];
 
@@ -91,6 +92,7 @@ pub(crate) fn compute_source_overlay(world: &World) -> SceneSourceOverlay {
         append_scene_trigger_lines(document.scene(), &mut overlay.lines);
     }
     append_live_trigger_lines(world, &mut overlay.lines);
+    append_audio_trigger_lines(world, &mut overlay.lines);
     append_light_markers(world, &mut overlay.markers);
     append_audio_markers(world, &mut overlay.markers);
     overlay
@@ -397,6 +399,60 @@ fn append_live_trigger_lines(world: &World, lines: &mut Vec<[f32; 6]>) {
     }
 }
 
+fn append_audio_trigger_lines(world: &World, lines: &mut Vec<[f32; 6]>) {
+    let Some(zones) = world.get_component_store::<AudioZone>() else {
+        return;
+    };
+    let Some(triggers) = world.get_component_store::<AudioZoneTrigger>() else {
+        return;
+    };
+    let Some(positions) = world.get_component_store::<Position>() else {
+        return;
+    };
+    let rotations = world.get_component_store::<Rotation>();
+    for entity in world.entities() {
+        let Some(zone) = zones.get_component(entity.index) else {
+            continue;
+        };
+        if !zone.enabled || triggers.get_component(entity.index).is_none() {
+            continue;
+        }
+        let Some(center) = positions
+            .get_component(entity.index)
+            .map(|position| position.0)
+        else {
+            continue;
+        };
+        let rotation = rotations
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .map_or(Quaternion::new(1.0, 0.0, 0.0, 0.0), |rotation| rotation.0);
+        match zone.shape {
+            AudioZoneShape::Sphere { radius } => {
+                push_ball(
+                    lines,
+                    center,
+                    [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()],
+                    radius,
+                    AUDIO_TRIGGER_COLOR,
+                );
+            }
+            AudioZoneShape::Box { half_extents } => {
+                let ax = rotation * Vector3::unit_x();
+                let ay = rotation * Vector3::unit_y();
+                let az = rotation * Vector3::unit_z();
+                push_oriented_box(
+                    lines,
+                    center,
+                    [ax, ay, az],
+                    [half_extents.x, half_extents.y, half_extents.z],
+                    AUDIO_TRIGGER_COLOR,
+                );
+            }
+        }
+    }
+}
+
 fn push_ball(
     lines: &mut Vec<[f32; 6]>,
     center: Point3<f32>,
@@ -641,6 +697,39 @@ mod tests {
                 .lines
                 .iter()
                 .all(|vertex| (vertex[3] - TRIGGER_COLOR[0]).abs() < 1.0e-5)
+        );
+    }
+
+    #[test]
+    fn audio_zone_triggers_publish_trigger_volume_outlines() {
+        let mut world = World::new();
+        world.spawn_bundle((
+            Position::new(30.0, 5.0, 0.0),
+            AudioZone::new(AudioZoneShape::Box {
+                half_extents: Vector3::new(5.0, 5.0, 5.0),
+            }),
+            AudioZoneTrigger::new("Audio/room_enter.wav"),
+        ));
+        world.spawn_bundle((
+            Position::new(0.0, 0.0, 0.0),
+            AudioZone::new(AudioZoneShape::Sphere { radius: 3.0 }),
+        ));
+        let overlay = compute_source_overlay(&world);
+        assert_eq!(
+            overlay.lines.len(),
+            24,
+            "only the triggered box zone is outlined"
+        );
+        assert!(
+            overlay
+                .lines
+                .iter()
+                .all(|vertex| (vertex[3] - AUDIO_TRIGGER_COLOR[0]).abs() < 1.0e-5),
+            "triggered audio zones use the audio trigger color"
+        );
+        assert!(
+            overlay.lines[0][3].is_finite(),
+            "zone outlines publish finite vertices"
         );
     }
 
