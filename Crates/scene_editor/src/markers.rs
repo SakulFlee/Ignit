@@ -10,10 +10,12 @@
 use cgmath::{InnerSpace, Point3, Quaternion, Vector3};
 use ignit_audio::{AudioListener, AudioSource};
 use ignit_ecs::World;
-use ignit_ecs_bridge::Position;
+use ignit_ecs_bridge::{ActiveCamera, CameraStore, LightDescriptor, Position};
 use ignit_editor::EditorShell;
+use ignit_light::LightType;
+use ignit_physics::{BodyKind, PhysicsMarkerShape3D, PhysicsSourceMarkers3D};
 use ignit_procgeo::scene::{
-    SceneBuilder, SceneCollider, SceneLight, SceneLightKind, SceneMotion, ScenePhysics, SceneShape,
+    SceneBuilder, SceneCollider, SceneMotion, ScenePhysics, SceneShape, TransformDef,
 };
 
 use crate::document::SceneEditorDocument;
@@ -28,8 +30,16 @@ const STATIC_COLOR: [f32; 3] = [0.30, 0.55, 0.95];
 const DYNAMIC_COLOR: [f32; 3] = [0.30, 0.85, 0.45];
 const KINEMATIC_COLOR: [f32; 3] = [0.95, 0.72, 0.25];
 const SENSOR_COLOR: [f32; 3] = [0.95, 0.35, 0.90];
+const SLEEPING_COLOR: [f32; 3] = [0.40, 0.44, 0.52];
 const AUDIO_SOURCE_COLOR: [f32; 3] = [0.25, 0.82, 0.95];
 const AUDIO_LISTENER_COLOR: [f32; 3] = [1.0, 0.84, 0.32];
+
+/// Ensures the optional editor marker resources are installed.
+pub(crate) fn ensure_source_marker_resources(world: &mut World) {
+    if world.get_resource::<PhysicsSourceMarkers3D>().is_none() {
+        world.insert_resource(PhysicsSourceMarkers3D::default());
+    }
+}
 
 pub(crate) fn scene_source_lines(world: &World) -> Vec<[f32; 6]> {
     let mut lines = Vec::new();
@@ -37,10 +47,10 @@ pub(crate) fn scene_source_lines(world: &World) -> Vec<[f32; 6]> {
         && let Some(document) = shell.active_document()
         && let Some(document) = document.as_any().downcast_ref::<SceneEditorDocument>()
     {
-        let scene = document.scene();
-        append_light_lines(scene, &mut lines);
-        append_physics_lines(scene, &mut lines);
+        append_physics_lines(document.scene(), &mut lines);
     }
+    append_light_lines(world, &mut lines);
+    append_physics_source_lines(world, &mut lines);
     append_audio_lines(world, &mut lines);
     lines
 }
@@ -131,53 +141,64 @@ fn visible_light_color(color: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn append_light_lines(scene: &SceneBuilder, lines: &mut Vec<[f32; 6]>) {
-    for light in &scene.lights {
-        append_light_marker(light, lines);
-    }
-}
-
-fn append_light_marker(light: &SceneLight, lines: &mut Vec<[f32; 6]>) {
-    let color = visible_light_color(light.color);
-    let position = Point3::new(light.position[0], light.position[1], light.position[2]);
-    let mut direction = Vector3::new(light.direction[0], light.direction[1], light.direction[2]);
-    if direction.magnitude2() < 1.0e-6 {
-        direction = Vector3::new(0.0, -1.0, 0.0);
-    } else {
-        direction = direction.normalize();
-    }
-    match light.kind {
-        SceneLightKind::Point => {
-            let radius = (light.range * 0.06).clamp(0.35, 1.0);
-            push_sphere_marker(lines, position, radius, color);
-            push_cross(lines, position, radius * 0.35, color);
+fn append_light_lines(world: &World, lines: &mut Vec<[f32; 6]>) {
+    let Some(descriptors) = world.get_component_store::<LightDescriptor>() else {
+        return;
+    };
+    let Some(positions) = world.get_component_store::<Position>() else {
+        return;
+    };
+    for entity in world.entities() {
+        let Some(descriptor) = descriptors.get_component(entity.index) else {
+            continue;
+        };
+        let Some(position) = positions.get_component(entity.index) else {
+            continue;
+        };
+        let color =
+            visible_light_color([descriptor.color.x, descriptor.color.y, descriptor.color.z]);
+        let position = position.0;
+        let mut direction = descriptor.direction;
+        if direction.magnitude2() < 1.0e-6 {
+            direction = Vector3::new(0.0, -1.0, 0.0);
+        } else {
+            direction = direction.normalize();
         }
-        SceneLightKind::Directional => {
-            let (u, v) = perpendicular_basis(direction);
-            push_ring_vectors(lines, position, u * 0.38, v * 0.38, RING_SEGMENTS, color);
-            let tip = position + direction * 2.2;
-            push_line(lines, position, tip, color);
-            let back = tip - direction * 0.38;
-            for branch in [u, -u, v, -v] {
-                push_line(lines, tip, back + branch * 0.18, color);
+        match descriptor.light_type {
+            LightType::Point { .. } => {
+                let radius = (descriptor.range * 0.06).clamp(0.35, 1.0);
+                push_sphere_marker(lines, position, radius, color);
+                push_cross(lines, position, radius * 0.35, color);
             }
-        }
-        SceneLightKind::Spot => {
-            let length = (light.range * 0.15).clamp(1.2, 3.0);
-            let cone_angle = light.outer_cone_angle.clamp(0.05, 1.45);
-            let radius = (length * cone_angle.tan()).clamp(0.18, 2.5);
-            let (u, v) = perpendicular_basis(direction);
-            let end_center = position + direction * length;
-            push_ring_vectors(
-                lines,
-                end_center,
-                u * radius,
-                v * radius,
-                RING_SEGMENTS,
-                color,
-            );
-            for branch in [u, -u, v, -v] {
-                push_line(lines, position, end_center + branch * radius, color);
+            LightType::Directional { .. } => {
+                let (u, v) = perpendicular_basis(direction);
+                push_ring_vectors(lines, position, u * 0.38, v * 0.38, RING_SEGMENTS, color);
+                let tip = position + direction * 2.2;
+                push_line(lines, position, tip, color);
+                let back = tip - direction * 0.38;
+                for branch in [u, -u, v, -v] {
+                    push_line(lines, tip, back + branch * 0.18, color);
+                }
+            }
+            LightType::Spot {
+                outer_cone_angle, ..
+            } => {
+                let length = (descriptor.range * 0.15).clamp(1.2, 3.0);
+                let cone_angle = outer_cone_angle.clamp(0.05, 1.45);
+                let radius = (length * cone_angle.tan()).clamp(0.18, 2.5);
+                let (u, v) = perpendicular_basis(direction);
+                let end_center = position + direction * length;
+                push_ring_vectors(
+                    lines,
+                    end_center,
+                    u * radius,
+                    v * radius,
+                    RING_SEGMENTS,
+                    color,
+                );
+                for branch in [u, -u, v, -v] {
+                    push_line(lines, position, end_center + branch * radius, color);
+                }
             }
         }
     }
@@ -194,19 +215,19 @@ fn append_physics_lines(scene: &SceneBuilder, lines: &mut Vec<[f32; 6]>) {
 
 fn append_physics_marker(
     shape: SceneShape,
-    transform: &ignit_procgeo::scene::TransformDef,
+    transform: &TransformDef,
     physics: &ScenePhysics,
     lines: &mut Vec<[f32; 6]>,
 ) {
-    let color = if physics.sensor {
-        SENSOR_COLOR
-    } else {
+    let color = physics_color(
+        physics.sensor,
         match physics.motion {
-            SceneMotion::Static => STATIC_COLOR,
-            SceneMotion::Dynamic => DYNAMIC_COLOR,
-            SceneMotion::Kinematic => KINEMATIC_COLOR,
-        }
-    };
+            SceneMotion::Static => BodyKind::Static,
+            SceneMotion::Dynamic => BodyKind::Dynamic,
+            SceneMotion::Kinematic => BodyKind::Kinematic,
+        },
+        false,
+    );
     let center = Point3::new(
         transform.position[0],
         transform.position[1],
@@ -287,6 +308,121 @@ fn append_physics_marker(
         }
     }
     push_cross(lines, center, 0.16, color);
+}
+
+fn physics_color(sensor: bool, kind: BodyKind, sleeping: bool) -> [f32; 3] {
+    if sensor {
+        SENSOR_COLOR
+    } else if sleeping {
+        SLEEPING_COLOR
+    } else {
+        match kind {
+            BodyKind::Static => STATIC_COLOR,
+            BodyKind::Dynamic => DYNAMIC_COLOR,
+            BodyKind::Kinematic => KINEMATIC_COLOR,
+        }
+    }
+}
+
+fn append_physics_source_lines(world: &World, lines: &mut Vec<[f32; 6]>) {
+    let Some(markers) = world.get_resource::<PhysicsSourceMarkers3D>() else {
+        return;
+    };
+    for marker in &markers.0 {
+        let color = physics_color(marker.sensor, marker.kind, marker.sleeping);
+        let center = marker.pose.position;
+        let ax = marker.pose.rotation * Vector3::unit_x();
+        let ay = marker.pose.rotation * Vector3::unit_y();
+        let az = marker.pose.rotation * Vector3::unit_z();
+        match &marker.shape {
+            PhysicsMarkerShape3D::Cuboid { half_extents } => {
+                push_oriented_box(
+                    lines,
+                    center,
+                    [ax, ay, az],
+                    [half_extents.x, half_extents.y, half_extents.z],
+                    color,
+                );
+            }
+            PhysicsMarkerShape3D::Ball { radius } => {
+                let radius = radius.max(0.05);
+                push_ring_vectors(
+                    lines,
+                    center,
+                    ax * radius,
+                    ay * radius,
+                    RING_SEGMENTS,
+                    color,
+                );
+                push_ring_vectors(
+                    lines,
+                    center,
+                    ax * radius,
+                    az * radius,
+                    RING_SEGMENTS,
+                    color,
+                );
+                push_ring_vectors(
+                    lines,
+                    center,
+                    ay * radius,
+                    az * radius,
+                    RING_SEGMENTS,
+                    color,
+                );
+            }
+            PhysicsMarkerShape3D::Capsule {
+                half_height,
+                radius,
+            } => {
+                let radius = radius.max(0.05);
+                let half_height = half_height.max(0.0);
+                let lower = center - ay * half_height;
+                let upper = center + ay * half_height;
+                let ax_radius = ax * radius;
+                let az_radius = az * radius;
+                for ring_center in [lower, upper] {
+                    push_ring_vectors(
+                        lines,
+                        ring_center,
+                        ax_radius,
+                        az_radius,
+                        RING_SEGMENTS,
+                        color,
+                    );
+                }
+                for branch in [ax_radius, -ax_radius, az_radius, -az_radius] {
+                    push_line(lines, lower + branch, upper + branch, color);
+                }
+            }
+            PhysicsMarkerShape3D::ConvexPolygon { points } => {
+                if points.is_empty() {
+                    continue;
+                }
+                let mut min = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+                let mut max = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for point in points {
+                    min.x = min.x.min(point.x);
+                    min.y = min.y.min(point.y);
+                    min.z = min.z.min(point.z);
+                    max.x = max.x.max(point.x);
+                    max.y = max.y.max(point.y);
+                    max.z = max.z.max(point.z);
+                }
+                let half = (max - min) * 0.5;
+                let offset = (max + min) * 0.5;
+                let box_center = center + marker.pose.rotation * offset;
+                push_oriented_box(
+                    lines,
+                    box_center,
+                    [ax, ay, az],
+                    [half.x.max(0.05), half.y.max(0.05), half.z.max(0.05)],
+                    color,
+                );
+            }
+        }
+        push_cross(lines, center, 0.16, color);
+    }
 }
 
 fn shape_half_extents(shape: &SceneShape) -> [f32; 3] {
@@ -371,6 +507,7 @@ fn append_audio_lines(world: &World, lines: &mut Vec<[f32; 6]>) {
     let Some(positions) = world.get_component_store::<Position>() else {
         return;
     };
+    let camera = camera_basis(world);
     for entity in world.entities() {
         let Some(position) = positions
             .get_component(entity.index)
@@ -378,100 +515,98 @@ fn append_audio_lines(world: &World, lines: &mut Vec<[f32; 6]>) {
         else {
             continue;
         };
+        let (right, up, scale) = match camera {
+            Some((camera_position, right, up)) => {
+                let scale = ((camera_position - position).magnitude() * 0.03).clamp(0.25, 2.0);
+                (right, up, scale)
+            }
+            None => (Vector3::unit_x(), Vector3::unit_y(), 0.45),
+        };
         if sources
             .as_ref()
             .is_some_and(|store| store.get_component(entity.index).is_some())
         {
-            push_audio_source_marker(lines, position, AUDIO_SOURCE_COLOR);
+            push_audio_source_marker(
+                lines,
+                position,
+                right * scale,
+                up * scale,
+                AUDIO_SOURCE_COLOR,
+            );
         }
         if listeners.as_ref().is_some_and(|store| {
             store
                 .get_component(entity.index)
                 .is_some_and(|listener| listener.enabled)
         }) {
-            push_audio_listener_marker(lines, position, AUDIO_LISTENER_COLOR);
+            push_audio_listener_marker(
+                lines,
+                position,
+                right * scale,
+                up * scale,
+                AUDIO_LISTENER_COLOR,
+            );
         }
     }
 }
 
-fn push_audio_source_marker(lines: &mut Vec<[f32; 6]>, center: Point3<f32>, color: [f32; 3]) {
-    let inner = 0.18;
-    let points = [
-        center + Vector3::new(inner, 0.0, 0.0),
-        center + Vector3::new(0.0, 0.0, inner),
-        center - Vector3::new(inner, 0.0, 0.0),
-        center - Vector3::new(0.0, 0.0, inner),
-    ];
-    for index in 0..points.len() {
-        push_line(
-            lines,
-            points[index],
-            points[(index + 1) % points.len()],
-            color,
-        );
-    }
-    for radius in [0.42, 0.68] {
-        push_ring_vectors(
-            lines,
-            center,
-            Vector3::unit_x() * radius,
-            Vector3::unit_z() * radius,
-            RING_SEGMENTS,
-            color,
-        );
-    }
-    push_line(
-        lines,
-        center - Vector3::unit_y() * 0.32,
-        center + Vector3::unit_y() * 0.32,
-        color,
-    );
+fn camera_basis(world: &World) -> Option<(Point3<f32>, Vector3<f32>, Vector3<f32>)> {
+    let active = world.get_resource::<ActiveCamera>()?;
+    let store = world.get_resource::<CameraStore>()?;
+    let camera = store.get(active.0.index)?;
+    let guard = camera.read().ok()?;
+    let view = *guard.view_matrix();
+    let right = Vector3::new(view.x.x, view.y.x, view.z.x);
+    let up = Vector3::new(view.x.y, view.y.y, view.z.y);
+    Some((guard.position(), right.normalize(), up.normalize()))
 }
 
-fn push_audio_listener_marker(lines: &mut Vec<[f32; 6]>, center: Point3<f32>, color: [f32; 3]) {
-    let radius = 0.32;
+fn push_audio_source_marker(
+    lines: &mut Vec<[f32; 6]>,
+    center: Point3<f32>,
+    right: Vector3<f32>,
+    up: Vector3<f32>,
+    color: [f32; 3],
+) {
+    let point = |x: f32, y: f32| center + right * x + up * y;
+    for (a, b) in [
+        ((-0.55, -0.25), (-0.22, -0.25)),
+        ((-0.22, -0.25), (-0.22, 0.25)),
+        ((-0.22, 0.25), (-0.55, 0.25)),
+        ((-0.55, 0.25), (-0.55, -0.25)),
+        ((-0.22, -0.25), (0.15, -0.55)),
+        ((0.15, -0.55), (0.15, 0.55)),
+        ((0.15, 0.55), (-0.22, 0.25)),
+    ] {
+        push_line(lines, point(a.0, a.1), point(b.0, b.1), color);
+    }
+}
+
+fn push_audio_listener_marker(
+    lines: &mut Vec<[f32; 6]>,
+    center: Point3<f32>,
+    right: Vector3<f32>,
+    up: Vector3<f32>,
+    color: [f32; 3],
+) {
+    let radius = 0.34;
     push_ring_vectors(
         lines,
         center,
-        Vector3::unit_x() * radius,
-        Vector3::unit_z() * radius,
+        right * radius,
+        up * radius,
         RING_SEGMENTS,
         color,
     );
-    push_cross(lines, center, radius * 0.55, color);
-    push_line(
-        lines,
-        center + Vector3::unit_y() * radius,
-        center - Vector3::unit_y() * radius,
-        color,
-    );
+    push_line(lines, center - right * 0.12, center + right * 0.12, color);
+    push_line(lines, center - up * 0.12, center + up * 0.12, color);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ignit_physics::{PhysicsMarker3D, PhysicsPose3D};
     use ignit_procgeo::scene::{EntityDescriptor, SceneMaterial, TransformDef};
-
-    fn scene_with_lights() -> SceneBuilder {
-        let mut scene = SceneBuilder::new();
-        scene.lights.push(SceneLight {
-            id: Some("point".into()),
-            kind: SceneLightKind::Point,
-            position: [1.0, 2.0, 3.0],
-            ..Default::default()
-        });
-        scene.lights.push(SceneLight {
-            id: Some("directional".into()),
-            kind: SceneLightKind::Directional,
-            ..Default::default()
-        });
-        scene.lights.push(SceneLight {
-            id: Some("spot".into()),
-            kind: SceneLightKind::Spot,
-            ..Default::default()
-        });
-        scene
-    }
 
     fn scene_document(scene: SceneBuilder) -> EditorShell {
         let mut shell = EditorShell::new();
@@ -480,17 +615,63 @@ mod tests {
     }
 
     #[test]
-    fn scene_lights_publish_markers_without_selection() {
+    fn ecs_lights_publish_markers_without_selection() {
         let mut world = World::new();
-        world.insert_resource(scene_document(scene_with_lights()));
+        world.spawn_bundle((
+            Position::new(1.0, 2.0, 3.0),
+            LightDescriptor::new_point(Vector3::new(1.0, 0.9, 0.8), 1.0),
+        ));
+        world.spawn_bundle((
+            Position::new(0.0, 4.0, 0.0),
+            LightDescriptor::new_directional(
+                Vector3::new(0.0, -1.0, 0.0),
+                Vector3::new(1.0, 1.0, 1.0),
+                1.0,
+            ),
+        ));
+        world.spawn_bundle((
+            Position::new(2.0, 3.0, 1.0),
+            LightDescriptor::new_spot(
+                Vector3::new(1.0, 1.0, 1.0),
+                1.0,
+                Vector3::new(0.0, -1.0, 0.0),
+                0.3,
+                0.6,
+            ),
+        ));
         let lines = scene_source_lines(&world);
         assert!(!lines.is_empty());
         assert_eq!(lines.len() % 2, 0, "lines are vertex endpoint pairs");
-        // Each marker carries the light color in its RGB channels.
         assert!(
             lines
                 .iter()
                 .all(|vertex| vertex[3..].iter().all(|c| c.is_finite()))
+        );
+    }
+
+    #[test]
+    fn physics_source_markers_publish_collider_markers() {
+        let mut world = World::new();
+        world.insert_resource(PhysicsSourceMarkers3D(vec![PhysicsMarker3D {
+            pose: PhysicsPose3D::new(
+                Point3::new(1.0, 2.0, 3.0),
+                Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            ),
+            shape: PhysicsMarkerShape3D::Cuboid {
+                half_extents: Vector3::new(0.5, 0.5, 0.5),
+            },
+            kind: BodyKind::Dynamic,
+            sensor: false,
+            sleeping: false,
+        }]));
+        let lines = scene_source_lines(&world);
+        assert!(!lines.is_empty());
+        assert_eq!(lines.len() % 2, 0);
+        assert!(
+            lines
+                .iter()
+                .all(|vertex| (vertex[3] - DYNAMIC_COLOR[0]).abs() < 1.0e-5),
+            "live physics collider markers use the dynamic color"
         );
     }
 

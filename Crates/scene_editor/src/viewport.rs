@@ -2101,6 +2101,7 @@ impl SceneViewport {
     /// Projects the selected entity or light into the viewport marker and
     /// refreshes the always-on source markers and transform gizmo lines.
     pub fn update_marker(&self, world: &mut World, marker_id: &str) {
+        crate::markers::ensure_source_marker_resources(world);
         let Some(handle) = UiHandle::find(world, &UiId::from(marker_id)) else {
             publish_editor_lines(world, Vec::new());
             return;
@@ -3521,6 +3522,7 @@ mod tests {
 
     #[test]
     fn source_markers_remain_without_a_selection() {
+        use ignit_light::LightType;
         use ignit_ui::{UiBuilder, UiDocumentNode};
 
         let mut world = viewport_world();
@@ -3529,14 +3531,15 @@ mod tests {
             .layout(UiLayout::row().width_full().height_full())
             .child(UiDocumentNode::new("marker").layout(UiLayout::default().size(18.0, 18.0)));
         UiBuilder::new().root(root).build(&mut world).unwrap();
-        let mut scene = SceneBuilder::new();
-        scene.add_light(ignit_procgeo::scene::SceneLight::default());
-        let mut shell = EditorShell::new();
-        shell.open_document(
-            Box::new(crate::document::SceneEditorDocument::new(scene)),
-            None,
-        );
-        world.insert_resource(shell);
+        world.spawn_bundle((
+            Position::new(1.0, 2.0, 3.0),
+            LightDescriptor {
+                light_type: LightType::Point { intensity: 1.0 },
+                color: Vector3::new(1.0, 1.0, 1.0),
+                direction: Vector3::new(0.0, -1.0, 0.0),
+                range: 10.0,
+            },
+        ));
 
         let viewport = SceneViewport::default();
         viewport.update_marker(&mut world, "marker");
@@ -3545,7 +3548,7 @@ mod tests {
             .expect("source marker lines");
         assert!(
             !lines.lines.is_empty(),
-            "scene light markers must draw without a selection"
+            "ECS light markers must draw without a selection"
         );
     }
 

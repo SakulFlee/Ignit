@@ -520,6 +520,7 @@ impl Module for EditorAppModule {
         }
         builder.build(ecs).expect("editor chrome should build");
         color_picker::ensure_wheel_texture(ecs);
+        ignit_scene_editor::ensure_editor_marker_resources(ecs);
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(PREVIEW_CHANNEL_ZOOM)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(PREVIEW_ZOOM_PAINT_ORDER));
         }

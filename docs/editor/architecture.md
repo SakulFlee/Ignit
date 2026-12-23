@@ -385,14 +385,15 @@ behind. Hiding the editor clears the gizmo line buffer and selection marker so
 they cannot leak into the running game.
 
 The same editor line overlay always indicates scene sources without requiring
-the debug render overlay: point lights get concentric rings and a centre cross,
-directional lights an orientation ring and arrow, and spot lights a cone;
-procedural entities with `ScenePhysics` declarations draw their collider shape
-(cuboid, ball, capsule, or automatic shape bounds) colour-coded for
-static/dynamic/kinematic motion and sensors; host-world entities with
-`AudioSource` or enabled `AudioListener` components and a `Position` draw
-positional audio and listener markers. Source markers stay visible when nothing
-is selected and are cleared when the editor hides.
+the debug render overlay. Live ECS light descriptors draw point-light spheres
+and crosses, directional arrows, and spot cones, so both authored preview lights
+and host-game lights are visible. An active 3D physics backend mirrors its
+collider poses into `PhysicsSourceMarkers3D`, and the viewport draws cuboid,
+ball, capsule, convex-hull bounds, and `ScenePhysics` declaration markers
+colour-coded for static/dynamic/kinematic motion and sensors. Host entities with
+`AudioSource` or enabled `AudioListener` components and a `Position` draw a
+simple camera-facing speaker or listener billboard icon. Source markers stay
+visible when nothing is selected and are cleared when the editor hides.
 
 Dragging maps pointer motion to world transforms with screen-stable math:
 free move uses the camera-facing basis at the object's start depth, plane
