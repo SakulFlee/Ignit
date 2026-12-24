@@ -303,6 +303,18 @@ impl Camera {
         &self.camera_buffer
     }
 
+    /// Returns the unjittered view-projection with a clip-space translation
+    /// applied.
+    ///
+    /// `jitter` is expressed in normalized device coordinates. The result is
+    /// the same matrix [`Self::set_view_projection_jitter`] writes to the GPU
+    /// uniform buffer, so CPU-side motion-vector setup reproduces the rendered
+    /// projection exactly.
+    pub fn view_projection_with_jitter(&self, jitter: Vector2<f32>) -> Matrix4<f32> {
+        let offset = Matrix4::from_translation(Vector3::new(jitter.x, jitter.y, 0.0));
+        offset * self.perspective_view_projection_matrix
+    }
+
     /// Applies a subpixel jitter to the view-projection matrix in the GPU
     /// buffer without changing the camera's stored, unjittered matrices.
     ///
@@ -310,8 +322,7 @@ impl Camera {
     /// [`Self::clear_view_projection_jitter`] after the frame is submitted so
     /// later consumers see the canonical projection again.
     pub fn set_view_projection_jitter(&mut self, jitter: Vector2<f32>, queue: &Queue) {
-        let offset = Matrix4::from_translation(Vector3::new(jitter.x, jitter.y, 0.0));
-        let view_projection = offset * self.projection_matrix * self.view_matrix;
+        let view_projection = self.view_projection_with_jitter(jitter);
         queue.write_buffer(
             &self.camera_buffer,
             VIEW_PROJECTION_OFFSET,
