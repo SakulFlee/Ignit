@@ -1279,6 +1279,10 @@ fn help_dialog(id: &str, title: &str, lines: &[(&str, &str)]) -> UiDocumentNode 
 }
 
 fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
+    toolbar_symbol_button_sized(id, symbol, 17.0)
+}
+
+fn toolbar_symbol_button_sized(id: &str, symbol: &str, size: f32) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .layout(
             UiLayout::row()
@@ -1296,7 +1300,7 @@ fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
             UiDocumentNode::new(format!("{id}_label"))
                 .text(symbol)
                 .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 17.0,
+                    size,
                     weight: 600,
                     center_glyphs: true,
                     ..Default::default()
@@ -1499,9 +1503,10 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                         .align_items(ignit_ui::UiAlign::Center)
                         .shrink(0.0),
                 )
-                .child(toolbar_symbol_button(
+                .child(toolbar_symbol_button_sized(
                     &format!("{ORIENTATION_BUTTON_PREFIX}world"),
                     "⊕",
+                    13.0,
                 ))
                 .child(toolbar_symbol_button(
                     &format!("{ORIENTATION_BUTTON_PREFIX}local"),
@@ -8987,6 +8992,14 @@ mod tests {
             assert!(
                 (glyph_center_y - button_center_y).abs() <= 1.0,
                 "{id} glyph center {glyph_center_y} is not aligned with button center {button_center_y}"
+            );
+            assert!(
+                glyph.rect[2] <= button.width && glyph.rect[3] <= button.height,
+                "{id} glyph {}x{} clips outside its button {}x{}",
+                glyph.rect[2],
+                glyph.rect[3],
+                button.width,
+                button.height
             );
             glyph_centers.push((id, glyph_center_y));
         }
