@@ -1,20 +1,27 @@
 //! Unified editor module: one shell, one chrome, and a document-aware centre.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cgmath::Point2;
+use ignit_2d::{Camera2D, Scene2DShape};
 use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, CursorGrabState, CursorIcon, EngineEvent, EngineEvents, InputCapture,
+    ActiveCamera, ActiveCamera2D, Camera2DComponent, CursorGrabState, CursorIcon, EngineEvent,
+    EngineEvents, InputCapture, Shape2D, Transform2D,
 };
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
     PreviewSurface, PropertyDescriptor, PropertyKind, Selection,
 };
 use ignit_procgeo::scene::{SceneBuilder, SceneMaterial, SceneShape, TransformDef};
+use ignit_scene_document::{
+    Scene2DEditorDocument, SceneDocument, SceneDocumentError, SceneDocumentSource, SceneKind,
+    SpawnedUiLayer, apply_ui_layer_views, resolve_scene_document_data, spawn_resolved_ui_layers,
+};
 use ignit_scene_editor::{
     EmbeddedTexturePreview, MaterialPreview, ModelPreviewData, ModelThumbnailAnimation,
     SceneEditorDocument, SceneTransformTool, SceneViewport, TransformOrientation,
@@ -69,6 +76,10 @@ const INSPECTOR_LIST: &str = "editor_app_inspector_list";
 const SELECTION_MARKER: &str = "editor_app_selection_marker";
 const UI_SELECTION_OUTLINE: &str = "editor_app_ui_selection_outline";
 const UI_SELECTION_OUTLINE_PAINT_ORDER: i32 = 1_520_000_000;
+const SCENE_2D_SELECTION_OUTLINE: &str = "editor_app_scene_2d_selection_outline";
+const SCENE_UI_LAYERS: &str = "editor_app_scene_ui_layers";
+const SCENE_UI_LAYER_PREFIX: &str = "editor_app_scene_layer_";
+const SCENE_UI_LAYER_ORDER: i32 = -1;
 const STATUS: &str = "editor_app_status";
 const MENU_BAR: &str = "editor_app_menu";
 const HELP_SHORTCUTS: &str = "editor_app_help_shortcuts";
@@ -234,15 +245,23 @@ impl EditorDocumentMode {
         if document.as_any().is::<UiEditorDocument>() {
             return Some(Self::Ui);
         }
+        if document.as_any().is::<Scene2DEditorDocument>() {
+            return Some(Self::Scene2d);
+        }
         if document.as_any().is::<SceneEditorDocument>() {
             return Some(Self::Scene3d);
         }
         None
     }
 
-    /// Whether the mode renders through the 3D scene viewport.
+    /// Whether the mode renders through a scene viewport.
     pub fn is_scene(self) -> bool {
         matches!(self, Self::Scene3d | Self::Scene2d)
+    }
+
+    /// Whether the mode is the 3D scene viewport.
+    pub fn is_scene3d(self) -> bool {
+        matches!(self, Self::Scene3d)
     }
 
     /// Whether the mode renders through the UI preview canvas.
@@ -292,10 +311,43 @@ impl Default for EditorAppSettings {
 #[derive(Clone, Debug, Default)]
 struct DocumentViewState {
     scene_view: Option<SceneViewport>,
+    scene2d_view: Option<Scene2DViewState>,
     fly_mode: bool,
     preview: PreviewSurface,
     outliner_expanded: HashSet<String>,
 }
+
+/// Orbit-independent editor view over a 2D scene document.
+#[derive(Clone, Debug)]
+struct Scene2DViewState {
+    eye: [f32; 2],
+    zoom: f32,
+    initialized: bool,
+    pan: Option<UiPoint>,
+    drag: Option<Scene2DDrag>,
+}
+
+impl Default for Scene2DViewState {
+    fn default() -> Self {
+        Self {
+            eye: [0.0, 0.0],
+            zoom: 100.0,
+            initialized: false,
+            pan: None,
+            drag: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Scene2DDrag {
+    id: String,
+    start: UiPoint,
+    base: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EditorManagedScene2D;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum UnsavedAction {
@@ -313,6 +365,12 @@ struct UnsavedPrompt {
 pub struct EditorAppState {
     /// The reusable 3D scene viewport used while a scene document is active.
     pub scene_view: SceneViewport,
+    scene2d_view: Scene2DViewState,
+    scene2d_preview_entities: Vec<Entity>,
+    scene2d_camera: Option<Entity>,
+    scene2d_revision: u64,
+    scene_layer_roots: Vec<SpawnedUiLayer>,
+    scene_layer_signature: String,
     views: HashMap<DocumentId, DocumentViewState>,
     unsaved_prompt: Option<UnsavedPrompt>,
     ui_roots: Vec<Entity>,
@@ -462,6 +520,12 @@ impl Default for EditorAppState {
     fn default() -> Self {
         Self {
             scene_view: SceneViewport::default(),
+            scene2d_view: Scene2DViewState::default(),
+            scene2d_preview_entities: Vec::new(),
+            scene2d_camera: None,
+            scene2d_revision: u64::MAX,
+            scene_layer_roots: Vec::new(),
+            scene_layer_signature: String::new(),
             views: HashMap::new(),
             unsaved_prompt: None,
             ui_roots: Vec::new(),
@@ -559,6 +623,12 @@ impl Module for EditorAppModule {
     ) -> Vec<Box<dyn ignit_ecs::System>> {
         ignit_ui::init(ecs);
         install_themes(ecs);
+        let managed_2d = ecs.get_resource::<ignit_2d::Scene2DBatch>().is_none();
+        if managed_2d {
+            ecs.insert_resource(ignit_2d::Scene2DBatch::default());
+            ecs.insert_resource(ignit_ecs_bridge::CursorWorld2D::default());
+            ecs.insert_resource(EditorManagedScene2D);
+        }
 
         let mut shell = EditorShell::new();
         let mut startup_status = "Empty workspace".to_string();
@@ -639,6 +709,12 @@ impl Module for EditorAppModule {
                 UiPaintOrder(UI_SELECTION_OUTLINE_PAINT_ORDER),
             );
         }
+        if let Some(handle) = UiHandle::find(ecs, &UiId::from(SCENE_2D_SELECTION_OUTLINE)) {
+            let _ = ecs.attach_component(
+                &handle.entity,
+                UiPaintOrder(UI_SELECTION_OUTLINE_PAINT_ORDER),
+            );
+        }
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(VIEWPORT_TABS)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(VIEWPORT_TABS_PAINT_ORDER));
         }
@@ -685,7 +761,11 @@ impl Module for EditorAppModule {
             set_editor_visible(ecs, &mut state, true);
             ecs.insert_resource(state);
         }
-        Vec::new()
+        let mut systems: Vec<Box<dyn ignit_ecs::System>> = Vec::new();
+        if managed_2d {
+            systems.push(Box::new(ignit_app::Extract2DSystem::new()));
+        }
+        systems
     }
 
     fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
@@ -700,6 +780,9 @@ impl Module for EditorAppModule {
         layer_renderers: &mut Vec<Box<dyn ignit_app::LayerRenderer>>,
     ) {
         ignit_scene_editor::register_scene_gizmo_overlay(ecs, layer_renderers);
+        if ecs.get_resource::<EditorManagedScene2D>().is_some() {
+            ignit_app::Scene2DModule::new().register_overlays(ecs, layer_renderers);
+        }
     }
 
     fn handle_close_request(&self, ecs: &mut World) -> bool {
@@ -1174,15 +1257,23 @@ fn hide_debug_root(world: &mut World) {
 }
 
 fn load_document_from_path(path: &str) -> Result<Box<dyn EditorDocument>, String> {
-    match EditorDocumentMode::from_path(path) {
-        EditorDocumentMode::Ui => UiEditorDocument::load(path)
-            .map(|document| Box::new(document) as Box<dyn EditorDocument>)
-            .map_err(|error| format!("UI document '{path}': {error}")),
-        EditorDocumentMode::Scene3d => SceneEditorDocument::load(path)
-            .map(|document| Box::new(document) as Box<dyn EditorDocument>)
-            .map_err(|error| format!("scene document '{path}': {error}")),
-        EditorDocumentMode::Scene2d => {
-            Err(format!("2D scene document '{path}' is not supported yet"))
+    let document =
+        SceneDocument::load(path).map_err(|error| format!("scene document '{path}': {error}"))?;
+    match document.kind() {
+        SceneKind::Ui => {
+            let mut editor = UiEditorDocument::from_scene_document(document)?;
+            editor.set_path(path);
+            Ok(Box::new(editor))
+        }
+        SceneKind::Scene3D => {
+            let mut editor = SceneEditorDocument::from_scene_document(document)?;
+            editor.set_path(path);
+            Ok(Box::new(editor))
+        }
+        SceneKind::Scene2D => {
+            let mut editor = Scene2DEditorDocument::from_document(document)?;
+            editor.set_path(path);
+            Ok(Box::new(editor))
         }
     }
 }
@@ -1576,26 +1667,29 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             ..Default::default()
         });
 
+    let outline_style = UiStyle {
+        visible: Some(false),
+        border: Some(ignit_ui::UiBorder {
+            width: 2.0,
+            color: UiColor::token("accent"),
+        }),
+        ..Default::default()
+    };
+    let outline_layout = UiLayout::default()
+        .absolute()
+        .inset(UiEdges {
+            left: UiDimension::Length(0.0),
+            right: UiDimension::Auto,
+            top: UiDimension::Length(0.0),
+            bottom: UiDimension::Auto,
+        })
+        .size(0.0, 0.0);
     let ui_outline = UiDocumentNode::new(UI_SELECTION_OUTLINE)
-        .layout(
-            UiLayout::default()
-                .absolute()
-                .inset(UiEdges {
-                    left: UiDimension::Length(0.0),
-                    right: UiDimension::Auto,
-                    top: UiDimension::Length(0.0),
-                    bottom: UiDimension::Auto,
-                })
-                .size(0.0, 0.0),
-        )
-        .style(UiStyle {
-            visible: Some(false),
-            border: Some(ignit_ui::UiBorder {
-                width: 2.0,
-                color: UiColor::token("accent"),
-            }),
-            ..Default::default()
-        });
+        .layout(outline_layout.clone())
+        .style(outline_style.clone());
+    let scene_2d_outline = UiDocumentNode::new(SCENE_2D_SELECTION_OUTLINE)
+        .layout(outline_layout)
+        .style(outline_style);
 
     let transform_toolbar = UiDocumentNode::new(TRANSFORM_TOOLBAR)
         .layout(
@@ -1775,6 +1869,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(transform_tooltip)
         .child(transform_hud)
         .child(object_settings)
+        .child(scene_2d_outline)
         .child(viewport_tabs)
         .child(
             UiDocumentNode::new(OUTLINER)
@@ -3783,22 +3878,24 @@ fn reload_active(world: &mut World, state: &mut EditorAppState) {
         state.status = "No document path to reload".to_string();
         return;
     };
-    let loaded: Result<Box<dyn EditorDocument>, String> = match kind.as_str() {
-        "scene" => SceneEditorDocument::load(&path)
-            .map(|document| Box::new(document) as Box<dyn EditorDocument>),
-        "ui" => UiEditorDocument::load(&path)
-            .map(|document| Box::new(document) as Box<dyn EditorDocument>),
-        _ => Err(format!("unknown document kind '{kind}'")),
-    };
+    let _ = kind;
+    let loaded = load_document_for_path(&path);
     match loaded {
         Ok(document) => {
             if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
                 shell.replace_document(id, document);
             }
-            if document_mode(world, id).is_some_and(EditorDocumentMode::is_ui) {
-                state.ui_revision = u64::MAX;
-            } else {
-                state.scene_view.invalidate();
+            match document_mode(world, id) {
+                Some(EditorDocumentMode::Ui) => state.ui_revision = u64::MAX,
+                Some(EditorDocumentMode::Scene2d) => {
+                    state.scene2d_revision = u64::MAX;
+                    state.scene2d_view = Scene2DViewState::default();
+                    state.scene_layer_signature.clear();
+                }
+                _ => {
+                    state.scene_view.invalidate();
+                    state.scene_layer_signature.clear();
+                }
             }
             state.inspector_signature.clear();
             state.outliner_document = None;
@@ -3904,7 +4001,14 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         OBJECT_SETTINGS_DESELECT_BUTTON => deselect_all(world, state),
         "editor_app_open_model_preview" => show_model_preview(world, state),
         CLOSE_BUTTON => request_exit(world, state),
-        OUTLINER_ADD_BUTTON => show_add_shape_window(world, state),
+        OUTLINER_ADD_BUTTON => {
+            if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+                run_command(world, state, EditorCommand::AddItem);
+                state.inspector_signature.clear();
+            } else {
+                show_add_shape_window(world, state);
+            }
+        }
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
         ADD_IMPORT_BUTTON => import_model_from_preview(world, state),
@@ -3980,6 +4084,9 @@ fn clear_active_editor_overlays(world: &mut World, state: &mut EditorAppState) {
     state.inspector_signature.clear();
     state.viewport_tabs_signature.clear();
     hide_ui_selection_outline(world);
+    hide_scene2d_selection_outline(world);
+    state.scene2d_view.pan = None;
+    state.scene2d_view.drag = None;
     hide_marker(world);
     set_node_visible(world, TRANSFORM_TOOLBAR, false);
     set_node_visible(world, ORIENTATION_TOOLBAR, false);
@@ -3990,12 +4097,15 @@ fn clear_active_editor_overlays(world: &mut World, state: &mut EditorAppState) {
 
 fn leave_active_view(world: &mut World, state: &mut EditorAppState) {
     clear_ui_preview(world, state);
+    clear_scene2d_preview(world, state);
+    clear_scene_layers(world, state);
     let Some(active_id) = world
         .get_resource::<EditorShell>()
         .and_then(|shell| shell.active_id())
     else {
         state.scene_view.clear(world);
         state.scene_view = SceneViewport::default();
+        state.scene2d_view = Scene2DViewState::default();
         state.outliner_expanded.clear();
         clear_active_editor_overlays(world, state);
         return;
@@ -4006,9 +4116,13 @@ fn leave_active_view(world: &mut World, state: &mut EditorAppState) {
         .map(|shell| *shell.preview())
         .unwrap_or_default();
     let outliner_expanded = std::mem::take(&mut state.outliner_expanded);
-    let fly_mode = mode.is_some_and(EditorDocumentMode::is_scene) && state.scene_view.is_flying();
+    let fly_mode = mode.is_some_and(EditorDocumentMode::is_scene3d) && state.scene_view.is_flying();
     state.scene_view.clear(world);
     let scene_view = std::mem::take(&mut state.scene_view);
+    state.scene2d_view.pan = None;
+    state.scene2d_view.drag = None;
+    let scene2d_view = (mode == Some(EditorDocumentMode::Scene2d))
+        .then(|| std::mem::take(&mut state.scene2d_view));
     if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
         *shell.preview_mut() = PreviewSurface::default();
     }
@@ -4016,8 +4130,9 @@ fn leave_active_view(world: &mut World, state: &mut EditorAppState) {
         active_id,
         DocumentViewState {
             scene_view: mode
-                .is_some_and(EditorDocumentMode::is_scene)
+                .is_some_and(EditorDocumentMode::is_scene3d)
                 .then_some(scene_view),
+            scene2d_view,
             fly_mode,
             preview,
             outliner_expanded,
@@ -4028,16 +4143,20 @@ fn leave_active_view(world: &mut World, state: &mut EditorAppState) {
 
 fn enter_active_view(world: &mut World, state: &mut EditorAppState) {
     clear_ui_preview(world, state);
+    clear_scene2d_preview(world, state);
+    clear_scene_layers(world, state);
     let Some(active_id) = world
         .get_resource::<EditorShell>()
         .and_then(|shell| shell.active_id())
     else {
         state.scene_view = SceneViewport::default();
+        state.scene2d_view = Scene2DViewState::default();
         state.outliner_expanded.clear();
         if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
             *shell.preview_mut() = PreviewSurface::default();
         }
         state.ui_revision = u64::MAX;
+        state.scene2d_revision = u64::MAX;
         state.inspector_signature.clear();
         state.outliner_document = None;
         state.viewport_tabs_signature.clear();
@@ -4049,8 +4168,9 @@ fn enter_active_view(world: &mut World, state: &mut EditorAppState) {
     if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
         *shell.preview_mut() = saved.preview;
     }
-    if mode.is_some_and(EditorDocumentMode::is_scene) {
+    if mode.is_some_and(EditorDocumentMode::is_scene3d) {
         state.scene_view = saved.scene_view.unwrap_or_default();
+        state.scene2d_view = Scene2DViewState::default();
         if saved.fly_mode && state.visible {
             state
                 .scene_view
@@ -4058,8 +4178,10 @@ fn enter_active_view(world: &mut World, state: &mut EditorAppState) {
         }
     } else {
         state.scene_view = SceneViewport::default();
+        state.scene2d_view = saved.scene2d_view.unwrap_or_default();
     }
     state.ui_revision = u64::MAX;
+    state.scene2d_revision = u64::MAX;
     state.outliner_document = None;
     state.outliner_selection = None;
     state.inspector_signature.clear();
@@ -4497,6 +4619,7 @@ fn redo(world: &mut World, state: &mut EditorAppState) {
 enum CenterDocument {
     None,
     Scene { revision: u64 },
+    Scene2d { revision: u64 },
     Ui { revision: u64 },
 }
 
@@ -4512,12 +4635,388 @@ fn active_center(world: &World) -> CenterDocument {
             revision: scene.state_revision(),
         };
     }
+    if let Some(scene) = document.as_any().downcast_ref::<Scene2DEditorDocument>() {
+        return CenterDocument::Scene2d {
+            revision: scene.state_revision(),
+        };
+    }
     if let Some(ui) = document.as_any().downcast_ref::<UiEditorDocument>() {
         return CenterDocument::Ui {
             revision: ui.state_revision(),
         };
     }
     CenterDocument::None
+}
+
+fn active_scene2d_document(world: &World) -> Option<SceneDocument> {
+    let shell = world.get_resource::<EditorShell>()?;
+    shell
+        .active_document()?
+        .as_any()
+        .downcast_ref::<Scene2DEditorDocument>()
+        .map(|scene| scene.document().clone())
+}
+
+/// Builds a lightweight envelope carrying only the active scene's layers so
+/// per-frame layer synchronization never clones large 3D scene payloads.
+fn active_scene_layers_document(world: &World) -> Option<(SceneDocument, Option<String>)> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell.active_document()?;
+    let path = active_document_path(world);
+    if let Some(scene) = document.as_any().downcast_ref::<SceneEditorDocument>() {
+        return Some((
+            SceneDocument::scene_3d(SceneBuilder::new()).with_layers(scene.layers().to_vec()),
+            path,
+        ));
+    }
+    if let Some(scene) = document.as_any().downcast_ref::<Scene2DEditorDocument>() {
+        return Some((
+            SceneDocument::scene_2d(ignit_2d::Scene2D::default())
+                .with_layers(scene.layers().to_vec()),
+            path,
+        ));
+    }
+    None
+}
+
+fn active_document_path(world: &World) -> Option<String> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let id = shell.active_id()?;
+    shell.document_path(id).map(str::to_string)
+}
+
+fn clear_scene2d_preview(world: &mut World, state: &mut EditorAppState) {
+    if state.scene2d_preview_entities.is_empty()
+        && state.scene2d_camera.is_none()
+        && state.scene2d_revision == u64::MAX
+    {
+        return;
+    }
+    for entity in state.scene2d_preview_entities.drain(..) {
+        world.despawn_entity(&entity);
+    }
+    if let Some(camera) = state.scene2d_camera.take() {
+        world.despawn_entity(&camera);
+    }
+    state.scene2d_revision = u64::MAX;
+    if let Some(mut batch) = world.get_resource_mut::<ignit_2d::Scene2DBatch>() {
+        batch.clear();
+    }
+}
+
+fn clear_scene_layers(world: &mut World, state: &mut EditorAppState) {
+    if state.scene_layer_roots.is_empty() && state.scene_layer_signature.is_empty() {
+        return;
+    }
+    ignit_ui::despawn_document(world, SCENE_UI_LAYERS);
+    state.scene_layer_roots.clear();
+    state.scene_layer_signature.clear();
+}
+
+struct EditorSceneSource {
+    base_dir: Option<PathBuf>,
+}
+
+fn editor_scene_source(owner_path: Option<&str>) -> EditorSceneSource {
+    let base_dir = owner_path
+        .filter(|path| !path.starts_with("Assets/"))
+        .and_then(|path| Path::new(path).parent().map(Path::to_path_buf))
+        .filter(|dir| !dir.as_os_str().is_empty());
+    EditorSceneSource { base_dir }
+}
+
+impl SceneDocumentSource for EditorSceneSource {
+    fn read_scene_source(&self, path: &str) -> Result<String, SceneDocumentError> {
+        if let Some(base) = &self.base_dir
+            && let Ok(source) = std::fs::read_to_string(base.join(path))
+        {
+            return Ok(source);
+        }
+        if let Ok(source) = std::fs::read_to_string(path) {
+            return Ok(source);
+        }
+        if let Ok(manager) = ignit_file_manager::FileManager::global()
+            && let Ok(source) = manager.read_asset_to_string(path)
+        {
+            return Ok(source);
+        }
+        if let Ok(source) = std::fs::read_to_string(Path::new("Assets").join(path)) {
+            return Ok(source);
+        }
+        Err(SceneDocumentError::MissingScene {
+            path: path.to_string(),
+            referenced_by: None,
+            layer_id: None,
+        })
+    }
+}
+
+fn sync_scene_layers(
+    world: &mut World,
+    state: &mut EditorAppState,
+    document: &SceneDocument,
+    path: Option<&str>,
+) {
+    let signature = format!(
+        "{}|{}",
+        path.unwrap_or(""),
+        document
+            .layers
+            .iter()
+            .map(|layer| format!(
+                "{}:{}:{}:{}",
+                layer.id,
+                layer.path,
+                layer.visible,
+                layer.label.as_deref().unwrap_or("")
+            ))
+            .collect::<Vec<_>>()
+            .join(";")
+    );
+    if signature != state.scene_layer_signature {
+        clear_scene_layers(world, state);
+        state.scene_layer_signature = signature;
+        if !document.layers.is_empty() {
+            let source = editor_scene_source(path);
+            match resolve_scene_document_data(document.clone(), path, &source) {
+                Ok(resolved) => {
+                    let viewport = viewport_rect(world)
+                        .unwrap_or_else(|| UiRect::new(0.0, 0.0, 1280.0, 720.0));
+                    match spawn_resolved_ui_layers(
+                        world,
+                        &resolved,
+                        SCENE_UI_LAYERS,
+                        SCENE_UI_LAYER_PREFIX,
+                        viewport,
+                        SCENE_UI_LAYER_ORDER,
+                    ) {
+                        Ok(layers) => state.scene_layer_roots = layers,
+                        Err(error) => {
+                            state.status = format!("Scene layers: {error}");
+                        }
+                    }
+                }
+                Err(error) => {
+                    state.status = format!("Scene layers: {error}");
+                }
+            }
+        }
+    }
+    apply_ui_layer_views(
+        world,
+        &state.scene_layer_roots,
+        viewport_rect(world),
+        SCENE_UI_LAYER_ORDER,
+    );
+}
+
+fn scene2d_camera(view: &Scene2DViewState) -> Camera2D {
+    Camera2D::orthographic_at(Point2::new(view.eye[0], view.eye[1]), view.zoom.max(1.0))
+}
+
+fn update_scene2d_camera(world: &mut World, state: &EditorAppState) {
+    let Some(camera_entity) = state.scene2d_camera else {
+        return;
+    };
+    let camera = scene2d_camera(&state.scene2d_view);
+    if let Some(store) = world.get_component_store_mut::<Camera2DComponent>()
+        && let Some(component) = store.get_mut_store().get_component_mut(camera_entity.index)
+    {
+        component.0 = camera;
+    }
+    if !world
+        .get_resource::<ActiveCamera2D>()
+        .is_some_and(|active| active.0 == camera_entity)
+    {
+        world.insert_resource(ActiveCamera2D(camera_entity));
+    }
+}
+
+fn sync_scene2d_preview(
+    world: &mut World,
+    state: &mut EditorAppState,
+    document: &SceneDocument,
+    revision: u64,
+) {
+    clear_scene2d_preview(world, state);
+    let Some(scene) = document.as_scene_2d() else {
+        return;
+    };
+    if !state.scene2d_view.initialized {
+        if let Some(camera) = &scene.camera {
+            match &camera.projection {
+                ignit_2d::Scene2DCameraProjection::Orthographic { eye, zoom, .. } => {
+                    state.scene2d_view.eye = *eye;
+                    state.scene2d_view.zoom = zoom.max(1.0);
+                }
+                ignit_2d::Scene2DCameraProjection::Perspective { eye, .. } => {
+                    state.scene2d_view.eye = [eye[0], eye[1]];
+                    state.scene2d_view.zoom = 100.0;
+                }
+            }
+        }
+        state.scene2d_view.initialized = true;
+    }
+    if world.get_resource::<ignit_2d::Scene2DBatch>().is_none() {
+        world.insert_resource(ignit_2d::Scene2DBatch::default());
+    }
+    for shape in &scene.shapes {
+        let entity = world.spawn_entity();
+        let runtime = Shape2D::from_scene_2d(shape);
+        let transform = Transform2D::from(shape.transform);
+        let _ = world.attach_component(&entity, runtime);
+        let _ = world.attach_component(&entity, transform);
+        state.scene2d_preview_entities.push(entity);
+    }
+    let camera_entity = world.spawn_entity();
+    let _ = world.attach_component(
+        &camera_entity,
+        Camera2DComponent(scene2d_camera(&state.scene2d_view)),
+    );
+    world.insert_resource(ActiveCamera2D(camera_entity));
+    state.scene2d_camera = Some(camera_entity);
+    state.scene2d_revision = revision;
+    let mut extract = ignit_app::Extract2DSystem::new();
+    let mut commands = ignit_ecs::Commands::new();
+    ignit_ecs::System::run(&mut extract, world, &mut commands);
+    let _ = commands.flush(world);
+}
+
+fn scene2d_viewport_size(viewport: UiRect) -> (f32, f32) {
+    (viewport.width.max(1.0), viewport.height.max(1.0))
+}
+
+fn scene2d_pointer_world(
+    viewport: UiRect,
+    pointer: UiPoint,
+    view: &Scene2DViewState,
+) -> cgmath::Point2<f32> {
+    let camera = scene2d_camera(view);
+    let (width, height) = scene2d_viewport_size(viewport);
+    camera.screen_to_world(
+        cgmath::Point2::new(pointer.x - viewport.x, pointer.y - viewport.y),
+        width,
+        height,
+    )
+}
+
+fn point_in_polygon(point: cgmath::Point2<f32>, vertices: &[cgmath::Vector2<f32>]) -> bool {
+    if vertices.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut previous = vertices.len() - 1;
+    for current in 0..vertices.len() {
+        let a = vertices[current];
+        let b = vertices[previous];
+        if ((a.y > point.y) != (b.y > point.y))
+            && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x
+        {
+            inside = !inside;
+        }
+        previous = current;
+    }
+    inside
+}
+
+fn scene2d_shape_contains(shape: &Scene2DShape, point: cgmath::Point2<f32>) -> bool {
+    if !shape.visible {
+        return false;
+    }
+    if let Some(clip) = shape.clip
+        && (point.x < clip.min[0]
+            || point.x > clip.max[0]
+            || point.y < clip.min[1]
+            || point.y > clip.max[1])
+    {
+        return false;
+    }
+    let runtime = Shape2D::from_scene_2d(shape);
+    let transform = Transform2D::from(shape.transform);
+    let vertices: Vec<cgmath::Vector2<f32>> = runtime
+        .vertices()
+        .iter()
+        .map(|vertex| {
+            transform.transform_point(cgmath::Vector2::new(vertex.position[0], vertex.position[1]))
+        })
+        .collect();
+    point_in_polygon(point, &vertices)
+}
+
+fn pick_scene2d_shape(
+    document: &Scene2DEditorDocument,
+    point: cgmath::Point2<f32>,
+) -> Option<String> {
+    let mut shapes: Vec<&Scene2DShape> = document.scene().shapes.iter().collect();
+    shapes.sort_by(|a, b| b.z.total_cmp(&a.z));
+    shapes
+        .into_iter()
+        .filter(|shape| scene2d_shape_contains(shape, point))
+        .find_map(|shape| shape.id.clone())
+}
+
+fn hide_scene2d_selection_outline(world: &mut World) {
+    set_node_visible(world, SCENE_2D_SELECTION_OUTLINE, false);
+}
+
+fn update_scene2d_selection_outline(world: &mut World, state: &EditorAppState) {
+    let Some(viewport) = viewport_rect(world) else {
+        hide_scene2d_selection_outline(world);
+        return;
+    };
+    let shape = {
+        let shell = world.get_resource::<EditorShell>();
+        shell.as_ref().and_then(|shell| {
+            let selection = shell.selection().primary().map(str::to_string)?;
+            shell
+                .active_document()
+                .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>())
+                .and_then(|document| document.scene().shape(&selection))
+                .cloned()
+        })
+    };
+    let Some(shape) = shape else {
+        hide_scene2d_selection_outline(world);
+        return;
+    };
+    let runtime = Shape2D::from_scene_2d(&shape);
+    let transform = Transform2D::from(shape.transform);
+    let camera = scene2d_camera(&state.scene2d_view);
+    let (width, height) = scene2d_viewport_size(viewport);
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for vertex in runtime.vertices() {
+        let world_point =
+            transform.transform_point(cgmath::Vector2::new(vertex.position[0], vertex.position[1]));
+        let screen = camera.world_to_screen(
+            cgmath::Point2::new(world_point.x, world_point.y),
+            width,
+            height,
+        );
+        min_x = min_x.min(screen.x + viewport.x);
+        max_x = max_x.max(screen.x + viewport.x);
+        min_y = min_y.min(screen.y + viewport.y);
+        max_y = max_y.max(screen.y + viewport.y);
+    }
+    let left = (min_x - 3.0).max(viewport.x);
+    let top = (min_y - 3.0).max(viewport.y);
+    let right = (max_x + 3.0).min(viewport.x + viewport.width);
+    let bottom = (max_y + 3.0).min(viewport.y + viewport.height);
+    if right <= left || bottom <= top {
+        hide_scene2d_selection_outline(world);
+        return;
+    }
+    set_overlay_layout(
+        world,
+        SCENE_2D_SELECTION_OUTLINE,
+        left,
+        top,
+        right - left,
+        bottom - top,
+    );
+    set_node_visible(world, SCENE_2D_SELECTION_OUTLINE, true);
 }
 
 fn active_scene(world: &World) -> Option<SceneBuilder> {
@@ -4543,6 +5042,8 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
         CenterDocument::Scene { revision } => {
             set_floating_scene_visible(world, true);
             clear_ui_preview(world, state);
+            clear_scene2d_preview(world, state);
+            hide_scene2d_selection_outline(world);
             if state.scene_view.revision() != revision
                 && let Some(scene) = active_scene(world)
             {
@@ -4553,9 +5054,35 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             state.scene_view.update_marker(world, SELECTION_MARKER);
             hide_ui_selection_outline(world);
             update_viewport_overlay(world, state, true);
+            if let Some((document, path)) = active_scene_layers_document(world) {
+                sync_scene_layers(world, state, &document, path.as_deref());
+            }
+        }
+        CenterDocument::Scene2d { revision } => {
+            set_floating_scene_visible(world, true);
+            clear_ui_preview(world, state);
+            state.scene_view.hide_content(world);
+            state.scene_view.hide_transform_gizmo(world);
+            hide_marker(world);
+            hide_ui_selection_outline(world);
+            update_viewport_overlay(world, state, false);
+            if revision != state.scene2d_revision
+                && let Some(document) = active_scene2d_document(world)
+            {
+                sync_scene2d_preview(world, state, &document, revision);
+            } else {
+                update_scene2d_camera(world, state);
+            }
+            update_scene2d_selection_outline(world, state);
+            if let Some((document, path)) = active_scene_layers_document(world) {
+                sync_scene_layers(world, state, &document, path.as_deref());
+            }
         }
         CenterDocument::Ui { revision } => {
             set_floating_scene_visible(world, false);
+            clear_scene2d_preview(world, state);
+            clear_scene_layers(world, state);
+            hide_scene2d_selection_outline(world);
             state.scene_view.hide_content(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -4573,10 +5100,13 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
         CenterDocument::None => {
             set_floating_scene_visible(world, false);
             clear_ui_preview(world, state);
+            clear_scene2d_preview(world, state);
+            clear_scene_layers(world, state);
             state.scene_view.clear(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
             hide_ui_selection_outline(world);
+            hide_scene2d_selection_outline(world);
             update_viewport_overlay(world, state, false);
         }
     }
@@ -4769,8 +5299,140 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
                 state.status = camera_mode_status(&state.scene_view);
             }
         }
+        CenterDocument::Scene2d { .. } => handle_scene2d_input(world, state, input),
         CenterDocument::Ui { .. } => handle_ui_input(world, state, input),
         CenterDocument::None => {}
+    }
+}
+
+fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
+    let Some(viewport) = viewport_rect(world) else {
+        state.scene2d_view.pan = None;
+        state.scene2d_view.drag = None;
+        return;
+    };
+    if pointer_over_transform_overlay(world, input.pointer)
+        || ignit_ui::window_at(world, input.pointer).is_some()
+    {
+        if input.primary_released || input.secondary_released {
+            state.scene2d_view.pan = None;
+            state.scene2d_view.drag = None;
+        }
+        return;
+    }
+    if !viewport.contains(input.pointer) {
+        if input.primary_released || input.secondary_released {
+            state.scene2d_view.pan = None;
+            state.scene2d_view.drag = None;
+        }
+        return;
+    }
+    if input.wheel.y.abs() > 0.01 {
+        let factor = if input.wheel.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
+        let (width, height) = scene2d_viewport_size(viewport);
+        let local = cgmath::Point2::new(input.pointer.x - viewport.x, input.pointer.y - viewport.y);
+        let before = scene2d_camera(&state.scene2d_view).screen_to_world(local, width, height);
+        let zoom = (state.scene2d_view.zoom * factor).clamp(1.0, 10_000.0);
+        let mut next = state.scene2d_view.clone();
+        next.zoom = zoom;
+        let after = scene2d_camera(&next).screen_to_world(local, width, height);
+        next.eye[0] += before.x - after.x;
+        next.eye[1] += before.y - after.y;
+        state.scene2d_view.eye = next.eye;
+        state.scene2d_view.zoom = next.zoom;
+        update_scene2d_camera(world, state);
+    }
+    let pan_button = input.secondary_pressed || (input.primary_pressed && input.modifiers.alt);
+    if pan_button {
+        state.scene2d_view.pan = Some(input.pointer);
+        state.scene2d_view.drag = None;
+    }
+    if let Some(origin) = state.scene2d_view.pan {
+        let panning = input.secondary_down || (input.primary_down && input.modifiers.alt);
+        if panning {
+            let dx = input.pointer.x - origin.x;
+            let dy = input.pointer.y - origin.y;
+            if dx != 0.0 || dy != 0.0 {
+                let zoom = state.scene2d_view.zoom.max(1.0);
+                state.scene2d_view.eye[0] -= dx / zoom;
+                state.scene2d_view.eye[1] += dy / zoom;
+                state.scene2d_view.pan = Some(input.pointer);
+                update_scene2d_camera(world, state);
+            }
+        } else {
+            state.scene2d_view.pan = None;
+        }
+    }
+    if input.primary_pressed && !input.modifiers.alt {
+        let point = scene2d_pointer_world(viewport, input.pointer, &state.scene2d_view);
+        let picked = {
+            let shell = world.get_resource::<EditorShell>();
+            let document = shell
+                .as_ref()
+                .and_then(|shell| shell.active_document())
+                .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>());
+            document.and_then(|document| {
+                let id = pick_scene2d_shape(document, point)?;
+                let base = document.scene().shape(&id)?.transform.position;
+                Some((id, base))
+            })
+        };
+        if let Some((id, base)) = picked {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.commit_pending("Select");
+                shell.select_one(id.clone());
+            }
+            state.status = format!("Selected {id}");
+            state.scene2d_view.drag = Some(Scene2DDrag {
+                id,
+                start: input.pointer,
+                base,
+            });
+        } else {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.commit_pending("Select");
+                shell.select(Selection::none());
+            }
+            state.status = "Cleared selection".to_string();
+            state.scene2d_view.drag = None;
+        }
+        state.inspector_signature.clear();
+    }
+    if let Some(drag) = state.scene2d_view.drag.clone()
+        && input.primary_down
+    {
+        let zoom = state.scene2d_view.zoom.max(1.0);
+        let dx = (input.pointer.x - drag.start.x) / zoom;
+        let dy = -(input.pointer.y - drag.start.y) / zoom;
+        let active_id = world
+            .get_resource::<EditorShell>()
+            .and_then(|shell| shell.selection().primary().map(str::to_string));
+        if active_id.as_deref() == Some(drag.id.as_str()) {
+            let mut shell_guard = world.get_resource_mut::<EditorShell>();
+            if let Some(shell) = shell_guard.as_mut() {
+                let _ = shell.set_property_live(
+                    "scene2d.position.x",
+                    ignit_editor::PropertyValue::Number((drag.base[0] + dx) as f64),
+                );
+                let _ = shell.set_property_live(
+                    "scene2d.position.y",
+                    ignit_editor::PropertyValue::Number((drag.base[1] + dy) as f64),
+                );
+            }
+        }
+    }
+    if input.primary_released {
+        if let Some(drag) = state.scene2d_view.drag.take() {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.commit_pending("Move 2D shape");
+            }
+            state.status = format!("Moved {}", drag.id);
+            state.inspector_signature.clear();
+        }
+        state.scene2d_view.pan = None;
+    }
+    if input.secondary_released && !input.modifiers.alt {
+        state.scene2d_view.pan = None;
     }
 }
 
@@ -8679,8 +9341,80 @@ fn perform_asset_drop(
                 Err(error) => state.status = error,
             }
         }
+        DropAction::AddSceneLayer => match add_scene_layer_from_path(world, state, &drag.path) {
+            Ok(()) => {
+                state.status = format!("Added {} as a scene layer", drag.path);
+            }
+            Err(error) => {
+                state.status = error.clone();
+                notify(
+                    world,
+                    UiNotificationSeverity::Warning,
+                    "Scene layer not added",
+                    error,
+                    "editor-scene-layer",
+                );
+            }
+        },
         DropAction::Rejected(message) => state.status = message,
     }
+}
+
+fn add_scene_layer_from_path(
+    world: &mut World,
+    state: &mut EditorAppState,
+    path: &str,
+) -> Result<(), String> {
+    if !matches!(
+        active_document_mode(world),
+        Some(EditorDocumentMode::Scene3d | EditorDocumentMode::Scene2d)
+    ) {
+        return Err("Open a 3D or 2D scene to add layers".to_string());
+    }
+    let owner_path = active_document_path(world);
+    let source = editor_scene_source(owner_path.as_deref());
+    let text = source
+        .read_scene_source(path)
+        .map_err(|error| format!("cannot add '{path}' as a layer: {error}"))?;
+    let document = SceneDocument::from_source_for_path(&text, path)
+        .map_err(|error| format!("cannot add '{path}' as a layer: {error}"))?;
+    if document.kind() != SceneKind::Ui {
+        return Err(format!(
+            "'{path}' is a {} scene; only UI scenes can be added as previewed layers",
+            document.kind()
+        ));
+    }
+    let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
+        return Err("editor shell missing".to_string());
+    };
+    shell.begin_edit();
+    let result = shell
+        .active_document_mut()
+        .ok_or_else(|| "no active document".to_string())
+        .and_then(|document| {
+            if let Some(scene) = document.as_any_mut().downcast_mut::<SceneEditorDocument>() {
+                scene.add_layer(path).map(|_| ())
+            } else if let Some(scene) = document
+                .as_any_mut()
+                .downcast_mut::<Scene2DEditorDocument>()
+            {
+                scene.add_layer(path).map(|_| ())
+            } else {
+                Err("active document cannot hold scene layers".to_string())
+            }
+        });
+    if result.is_err() {
+        shell.cancel_edit();
+    } else {
+        shell.commit_pending("Add scene layer");
+    }
+    drop(shell);
+    if result.is_ok() {
+        state.scene_layer_signature.clear();
+        state.inspector_signature.clear();
+        state.outliner_document = None;
+    }
+    result
 }
 
 fn update_asset_drag(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
@@ -8735,6 +9469,7 @@ fn update_asset_drag(world: &mut World, state: &mut EditorAppState, input: &UiIn
 fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
     let mode = active_document_mode(world);
     let is_scene = mode.is_some_and(EditorDocumentMode::is_scene);
+    let is_scene3d = mode.is_some_and(EditorDocumentMode::is_scene3d);
     let is_ui = mode.is_some_and(EditorDocumentMode::is_ui);
     let (active, selection, properties) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
@@ -8768,6 +9503,8 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
     state.show_object_settings = is_scene && !properties.is_empty();
     set_node_visible(world, INSPECTOR_BODY, is_ui);
     set_node_visible(world, OUTLINER_ACTIONS, is_scene);
+    set_node_visible(world, OUTLINER_IMPORT_BUTTON, is_scene3d);
+    set_node_visible(world, "editor_app_open_model_preview", is_scene3d);
     set_node_visible(world, OBJECT_SETTINGS, state.show_object_settings);
     let list_id = if is_scene {
         OBJECT_SETTINGS_LIST
@@ -9124,7 +9861,7 @@ fn update_toolbar(world: &mut World, state: &EditorAppState) {
             )
         });
     let mode = active_document_mode(world);
-    let tool = if mode.is_some_and(EditorDocumentMode::is_scene) {
+    let tool = if mode.is_some_and(EditorDocumentMode::is_scene3d) {
         format!("tool: {} · ", state.scene_view.tool.label())
     } else {
         String::new()
@@ -9531,6 +10268,9 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         }
         set_cursor_grabbed(world, false);
         state.scene_view.activate_camera(world);
+        state.ui_revision = u64::MAX;
+        state.scene2d_revision = u64::MAX;
+        state.scene_layer_signature.clear();
         if state.debug_docked {
             install_docked_debug_state(world, true);
         }
@@ -9551,6 +10291,10 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         }
         hide_marker(world);
         hide_ui_selection_outline(world);
+        hide_scene2d_selection_outline(world);
+        clear_ui_preview(world, state);
+        clear_scene2d_preview(world, state);
+        clear_scene_layers(world, state);
         if state.restore_grab.take().is_some_and(|grabbed| grabbed) {
             set_cursor_grabbed(world, true);
         }
@@ -13650,5 +14394,285 @@ mod tests {
             1
         );
         let _ = scene_tab;
+    }
+
+    fn temp_editor_dir(label: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "ignit-editor-app-dir-{}-{}-{label}",
+            std::process::id(),
+            DocumentId::next().0
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    fn node_style_visible(world: &World, id: &str) -> Option<bool> {
+        ui_entity(world, id).and_then(|entity| {
+            world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(entity.index).map(|style| style.visible))
+                .flatten()
+        })
+    }
+
+    #[test]
+    fn opens_unified_two_d_and_ui_documents_by_content_kind() {
+        let directory = temp_editor_dir("unified-kinds");
+        let scene_path = directory.join("level.ron");
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("crate".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [2.0, 1.0],
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        std::fs::write(
+            &scene_path,
+            SceneDocument::scene_2d(scene).to_ron().unwrap(),
+        )
+        .unwrap();
+        let ui_path = directory.join("hud.ron");
+        std::fs::write(
+            &ui_path,
+            SceneDocument::ui(starter_ui().document().clone())
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+        let scene_id =
+            open_document_from_path(&mut world, &mut state, scene_path.to_str().unwrap())
+                .expect("2D scene opens");
+        assert_eq!(
+            document_mode(&world, scene_id),
+            Some(EditorDocumentMode::Scene2d)
+        );
+        let ui_id = open_document_from_path(&mut world, &mut state, ui_path.to_str().unwrap())
+            .expect("unified UI scene opens");
+        assert_eq!(document_mode(&world, ui_id), Some(EditorDocumentMode::Ui));
+        assert_eq!(
+            world.get_resource::<EditorShell>().unwrap().active_id(),
+            Some(ui_id)
+        );
+        assert_eq!(
+            open_document_from_path(&mut world, &mut state, scene_path.to_str().unwrap()).unwrap(),
+            scene_id,
+            "the same path reuses its tab"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn scene2d_tab_previews_picks_moves_and_outlines_shapes() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("box".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [2.0, 2.0],
+                transform: ignit_2d::Scene2DTransform::from_translation([0.0, 0.0]),
+                color: [1.0, 0.0, 0.0, 1.0],
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        assert_eq!(state.scene2d_preview_entities.len(), 1);
+        assert!(state.scene2d_camera.is_some());
+        assert!(world.get_resource::<ActiveCamera2D>().is_some());
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select_one("box");
+        update_scene2d_selection_outline(&mut world, &state);
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_SELECTION_OUTLINE),
+            Some(true)
+        );
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::none());
+        sync_center(&mut world, &mut state);
+        let viewport = viewport_rect(&world).expect("viewport");
+        let center = UiPoint::new(
+            viewport.x + viewport.width * 0.5,
+            viewport.y + viewport.height * 0.5,
+        );
+        let mut input = UiInputState {
+            pointer: center,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        handle_scene2d_input(&mut world, &mut state, &input);
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary(),
+            Some("box")
+        );
+        assert!(state.scene2d_view.drag.is_some());
+        let moved = UiPoint::new(center.x + 100.0, center.y);
+        input.pointer = moved;
+        input.primary_pressed = false;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        input.primary_down = false;
+        input.primary_released = true;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        let position = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Scene2DEditorDocument>()
+                .unwrap();
+            document.scene().shape("box").unwrap().transform.position
+        };
+        assert!((position[0] - 1.0).abs() < 1.0e-4, "{position:?}");
+        assert!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .active_document()
+                .unwrap()
+                .is_dirty()
+        );
+        update_scene2d_selection_outline(&mut world, &state);
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_SELECTION_OUTLINE),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn dropping_a_ui_scene_on_a_scene_adds_a_resolved_layer_preview() {
+        let directory = temp_editor_dir("scene-layer");
+        let root_path = directory.join("scene.ron");
+        std::fs::write(
+            &root_path,
+            SceneDocument::scene_3d(starter_scene().scene().clone())
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+        let layer_path = directory.join("hud.ron");
+        let hud = UiDocument {
+            version: ignit_ui::UI_DOCUMENT_VERSION,
+            roots: vec![
+                UiDocumentNode::new("hud")
+                    .layout(UiLayout::column().size(320.0, 180.0))
+                    .child(UiDocumentNode::new("title").text("HUD")),
+            ],
+        };
+        std::fs::write(&layer_path, SceneDocument::ui(hud).to_ron().unwrap()).unwrap();
+
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+        open_document_from_path(&mut world, &mut state, root_path.to_str().unwrap())
+            .expect("root scene opens");
+        let drag = AssetDrag {
+            path: "hud.ron".to_string(),
+            kind: AssetKind::UiDocument,
+            start: UiPoint::ZERO,
+            active: true,
+        };
+        let target = DetectedDropTarget {
+            kind: DropTargetKind::Viewport,
+            channel_context: None,
+        };
+        perform_asset_drop(
+            &mut world,
+            &mut state,
+            &drag,
+            &target,
+            UiPoint::new(400.0, 300.0),
+        );
+        assert!(
+            state.status.contains("Added hud.ron as a scene layer"),
+            "{}",
+            state.status
+        );
+        let layers = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap()
+                .layers()
+                .to_vec()
+        };
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].path, "hud.ron");
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary(),
+            Some("__scene_layer:hud")
+        );
+
+        sync_center(&mut world, &mut state);
+        assert_eq!(state.scene_layer_roots.len(), 1);
+        {
+            let forest = world.get_resource::<UiForest>().unwrap();
+            assert!(
+                forest
+                    .find(&"editor_app_scene_layer_0__hud".into())
+                    .is_some()
+            );
+            assert!(
+                forest
+                    .find(&"editor_app_scene_layer_0__title".into())
+                    .is_some()
+            );
+            assert!(forest.find(&"hud".into()).is_none());
+        }
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .set_property("layer.visible", ignit_editor::PropertyValue::Bool(false))
+            .unwrap();
+        sync_center(&mut world, &mut state);
+        assert!(state.scene_layer_roots.is_empty());
+        assert!(
+            world
+                .get_resource::<UiForest>()
+                .unwrap()
+                .find(&"editor_app_scene_layer_0__hud".into())
+                .is_none()
+        );
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .save_active()
+            .unwrap();
+        let saved = SceneDocument::load(&root_path).unwrap();
+        assert_eq!(saved.layers.len(), 1);
+        assert_eq!(saved.layers[0].path, "hud.ron");
+        assert!(!saved.layers[0].visible);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

@@ -136,6 +136,32 @@ impl UiDocumentNode {
 }
 
 impl UiDocument {
+    /// Returns the reference viewport size for fitting this document into a
+    /// surface, using the first root with an explicit view or `800 × 600`.
+    pub fn reference_size(&self) -> crate::geometry::UiSize {
+        self.roots
+            .iter()
+            .find_map(|root| {
+                if let Some(size) = root
+                    .view
+                    .map(|view| view.size)
+                    .filter(|size| size.width > 0.0 && size.height > 0.0)
+                {
+                    return Some(size);
+                }
+                let width = match root.layout.width {
+                    crate::layout::UiDimension::Length(value) if value > 0.0 => value,
+                    _ => return None,
+                };
+                let height = match root.layout.height {
+                    crate::layout::UiDimension::Length(value) if value > 0.0 => value,
+                    _ => return None,
+                };
+                Some(crate::geometry::UiSize::new(width, height))
+            })
+            .unwrap_or_else(|| crate::geometry::UiSize::new(800.0, 600.0))
+    }
+
     /// Parses a document and rejects versions newer than supported.
     pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
         let document: Self = format.parse(source)?;
@@ -264,11 +290,35 @@ pub fn spawn_document(
     document: &UiDocument,
     document_name: Option<&str>,
 ) -> Result<Vec<Entity>, String> {
+    spawn_document_prefixed(world, document, document_name, None)
+}
+
+/// Spawns an already-parsed document with every node ID prefixed by
+/// `id_prefix`.
+///
+/// This is used for nested scene layers and other embedded documents so their
+/// stable IDs cannot collide in [`UiForest`]. Actions and widget specs are
+/// preserved unchanged.
+pub fn spawn_document_with_prefix(
+    world: &mut World,
+    document: &UiDocument,
+    document_name: Option<&str>,
+    id_prefix: &str,
+) -> Result<Vec<Entity>, String> {
+    spawn_document_prefixed(world, document, document_name, Some(id_prefix))
+}
+
+fn spawn_document_prefixed(
+    world: &mut World,
+    document: &UiDocument,
+    document_name: Option<&str>,
+    id_prefix: Option<&str>,
+) -> Result<Vec<Entity>, String> {
     document.validate()?;
     ensure_forest(world);
     let mut roots = Vec::new();
     for root in &document.roots {
-        let entity = spawn_node(world, root, None);
+        let entity = spawn_node(world, root, None, id_prefix);
         world
             .attach_component(&entity, root.view.unwrap_or_default())
             .map_err(|error| format!("{error:?}"))?;
@@ -285,9 +335,18 @@ pub fn spawn_document(
     Ok(roots)
 }
 
-fn spawn_node(world: &mut World, spec: &UiDocumentNode, parent: Option<Entity>) -> Entity {
+fn spawn_node(
+    world: &mut World,
+    spec: &UiDocumentNode,
+    parent: Option<Entity>,
+    id_prefix: Option<&str>,
+) -> Entity {
     let entity = world.spawn_entity();
-    let mut node = UiNode::new(spec.id.clone());
+    let node_id = match id_prefix {
+        Some(prefix) => UiId::from(format!("{prefix}{}", spec.id.as_str())),
+        None => spec.id.clone(),
+    };
+    let mut node = UiNode::new(node_id.clone());
     node.parent = parent;
     world
         .attach_component(&entity, node)
@@ -356,7 +415,7 @@ fn spawn_node(world: &mut World, spec: &UiDocumentNode, parent: Option<Entity>) 
     }
 
     for child in &spec.children {
-        let child_entity = spawn_node(world, child, Some(entity));
+        let child_entity = spawn_node(world, child, Some(entity), id_prefix);
         if let Some(store) = world.get_component_store_mut::<UiNode>()
             && let Some(node) = store.get_mut_store().get_component_mut(entity.index)
         {
@@ -365,7 +424,7 @@ fn spawn_node(world: &mut World, spec: &UiDocumentNode, parent: Option<Entity>) 
     }
 
     if let Some(mut forest) = world.get_resource_mut::<UiForest>() {
-        forest.insert(spec.id.clone(), entity);
+        forest.insert(node_id, entity);
     }
     entity
 }
@@ -375,7 +434,7 @@ fn spawn_node(world: &mut World, spec: &UiDocumentNode, parent: Option<Entity>) 
 /// Used by editor previews and dynamic panels. The subtree takes part in the
 /// normal layout, style, input, and paint phases; it is not a UI root.
 pub fn spawn_subtree(world: &mut World, spec: &UiDocumentNode, parent: Entity) -> Entity {
-    let entity = spawn_node(world, spec, Some(parent));
+    let entity = spawn_node(world, spec, Some(parent), None);
     if let Some(store) = world.get_component_store_mut::<UiNode>()
         && let Some(parent_node) = store.get_mut_store().get_component_mut(parent.index)
         && !parent_node.children.contains(&entity)

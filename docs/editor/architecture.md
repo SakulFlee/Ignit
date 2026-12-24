@@ -27,20 +27,23 @@ paths follow the same rule. Opaque `dock_layout` and `editor_state` strings
 inside a project keep their own encoding.
 
 `ignit_editor_app` composes the document-specific crates into one application.
-`EditorAppSettings::initial_document` opens at most one document at startup
-(scene or UI, selected by extension); `None` starts with an empty workspace.
-Scene and UI documents share one `EditorShell` and open as multiple tabs in the
-centre viewport. Each tab carries a title, dirty marker, and close button; the
-active tab selects whether the centre shows the 3D scene viewport or the UI
-preview canvas. Undo/redo is scoped to the active document by the shell.
-Per-document view state (scene camera orbit/free-flight, UI preview zoom/pan,
+`EditorAppSettings::initial_document` opens at most one document at startup;
+`None` starts with an empty workspace. The loader parses every file through the
+unified `SceneDocument` envelope (with legacy 3D/UI fallbacks) and selects an
+editor document from the parsed kind: `Scene3D` uses `SceneEditorDocument`,
+`Scene2D` uses `Scene2DEditorDocument`, and `Ui` uses `UiEditorDocument`, so
+the content kind wins over the file extension. Documents share one
+`EditorShell` and open as multiple tabs in the centre viewport. Each tab
+carries a title, dirty marker, and close button; the active tab selects whether
+the centre shows the 3D scene viewport, the 2D scene viewport, or the UI preview
+canvas. Undo/redo is scoped to the active document by the shell. Per-document
+view state (3D camera orbit/free-flight, 2D pan/zoom, UI preview zoom/pan,
 outliner expansion, and selection) is stored per `DocumentId`. Inactive tabs
 keep their document and history but tear down preview entities and UI roots;
 activating a tab resynchronizes them from the saved view state. Mode-specific
-chrome follows the active tab: scene tabs show the viewport transform toolbars
-and Object Settings, while UI tabs show the canvas and docked Inspector. The
-extension-based mode classifier already has a 2D scene variant for a future
-document crate. The Scene window lists the active scene outliner
+chrome follows the active tab: 3D scene tabs show the viewport transform
+toolbars and Object Settings, 2D tabs show Object Settings without the 3D
+toolbars, and UI tabs show the canvas and docked Inspector. The Scene window lists the active scene outliner
 with a search filter, and scene properties are edited in a persistent
 bottom-left **Object Settings** viewport overlay instead of the right-hand
 Inspector column; UI documents keep the docked Inspector column beside the
@@ -307,6 +310,39 @@ It is a reusable document type; the shared editor shell can open it alongside
 the 3D and UI documents without the headless schema depending on the editor
 application module.
 
+
+### 2D editor viewport and scene layer previews
+
+`Scene2DEditorDocument` tabs render through the shared `ignit_app::Scene2DModule`
+layer and `Extract2DSystem`. The editor inserts those systems only when the app
+did not already register `Scene2DModule` (so a 2D game with the editor overlay
+does not duplicate extraction). Each rendered shape spawns preview `Shape2D` and
+`Transform2D` entities and a private `Camera2DComponent`/`ActiveCamera2D`;
+switching tabs or hiding the editor clears them and the extracted batch. The
+active document's optional 2D camera seeds the initial pan/zoom; left-click
+picks the topmost visible shape by its transformed polygon, dragging moves it
+through `scene2d.position.*` live properties as one undo step, right-drag or
+Alt+left-drag pans, and the wheel zooms around the pointer. The selected shape
+gets the same accent screen-space outline used on the UI canvas. The
+`World2DLayer` also respects `SceneViewportRect` now, so docked/floating
+editor viewports clip and center 2D content correctly.
+
+For 3D and 2D scene tabs, `SceneEditorDocument` and `Scene2DEditorDocument`
+preserve the document's ordered `SceneLayer` list and expose each layer as an
+outliner row plus ID, label, path, and visibility properties; duplicate,
+move-up/down, and delete use the normal structural commands. Dragging a UI scene
+asset from Project Explorer onto an active 3D/2D scene viewport opens a layer
+compatibility check, rejects missing/duplicate/invalid paths through the shared
+validator, and adds the layer as one undoable edit. On each active scene
+revision, `ignit_scene_document` resolves the layers from the document plus
+asset sources and spawns visible UI layers via
+`ignit_ui::spawn_document_with_prefix`. Layer node IDs are namespaced with the
+layer index, root views are fitted to the current viewport with `UiView::fit_in`
+and ordered below the editor chrome, and hidden or removed layers despawn their
+roots through the `editor_app_scene_ui_layers` document name. Runtime games use
+the same resolver and `spawn_resolved_ui_layers` helper (the all-in-one example
+loads its root scene through `resolve_scene_document_from_file_manager` and
+refits any UI layers on window resize).
 ## Model preview
 
 `ignit_scene_editor::preview` provides the headless model/material inspection
@@ -619,8 +655,15 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   custom material shaders are left untouched.
 - The unified editor does not yet implement native file open dialogs. It opens
   the single path supplied in `EditorAppSettings::initial_document` and opens
-  additional scene/UI documents from Project Explorer; an OS picker can be
+  additional scene/UI/2D documents from Project Explorer; an OS picker can be
   added later on top of the same mode/loader entry point.
+- Layer previews in the editor spawn UI layers only; nested 3D or 2D scene
+  layers are validated and resolved by the shared loader but not composited
+  into the editor viewport yet. UI layer files are resolved when added/toggled,
+  not hot-reloaded from disk.
+- The 2D editor viewport edits shapes and scene layers; it does not yet draw
+  transform gizmos or simulate 2D physics declarations during preview. Moving a
+  shape is a screen-plane drag through Object Settings position properties.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,
   clicks do not pick a scene entity.
 

@@ -182,6 +182,37 @@ pub fn resolve_scene_document(
     resolve_path(root_path, source, &mut stack)
 }
 
+/// Resolves layer references for an already-loaded scene document.
+///
+/// This is used by editors that hold unsaved in-memory documents and by
+/// runtime callers that have parsed the root document themselves. When
+/// `owner_path` is known it is included in direct self-reference and cycle
+/// validation; otherwise only cycles among referenced scenes are detected.
+pub fn resolve_scene_document_data(
+    document: SceneDocument,
+    owner_path: Option<&str>,
+    source: &dyn SceneDocumentSource,
+) -> Result<ResolvedScene, SceneDocumentError> {
+    document.validate()?;
+    if let Some(owner_path) = owner_path {
+        document.validate_with_path(owner_path)?;
+    }
+    let mut stack = Vec::new();
+    if let Some(owner_path) = owner_path {
+        stack.push(owner_path.to_string());
+    }
+    let result = resolve_layers(&document, owner_path, source, &mut stack);
+    if owner_path.is_some() {
+        stack.pop();
+    }
+    let layers = result?;
+    Ok(ResolvedScene {
+        path: owner_path.unwrap_or("").to_string(),
+        document,
+        layers,
+    })
+}
+
 /// Loads and resolves a scene through the process-wide global
 /// [`FileManager`] asset root.
 pub fn resolve_scene_document_from_file_manager(
@@ -202,14 +233,28 @@ fn resolve_path(
     let text = source.read_scene_source(path)?;
     let document = SceneDocument::from_source_for_path(&text, path)?;
     document.validate_with_path(path)?;
-
     stack.push(path.to_string());
+    let result = resolve_layers(&document, Some(path), source, stack);
+    stack.pop();
+    let layers = result?;
+    Ok(ResolvedScene {
+        path: path.to_string(),
+        document,
+        layers,
+    })
+}
+
+fn resolve_layers(
+    document: &SceneDocument,
+    owner_path: Option<&str>,
+    source: &dyn SceneDocumentSource,
+    stack: &mut Vec<String>,
+) -> Result<Vec<ResolvedLayer>, SceneDocumentError> {
     let mut layers = Vec::with_capacity(document.layers.len());
     for layer in &document.layers {
         if let Some(start) = stack.iter().position(|candidate| candidate == &layer.path) {
             let mut chain = stack[start..].to_vec();
             chain.push(layer.path.clone());
-            stack.pop();
             return Err(SceneDocumentError::LayerCycle { chain });
         }
         match resolve_path(&layer.path, source, stack) {
@@ -222,24 +267,14 @@ fn resolve_path(
                 referenced_by: None,
                 layer_id: None,
             }) => {
-                stack.pop();
                 return Err(SceneDocumentError::MissingScene {
                     path: missing,
-                    referenced_by: Some(path.to_string()),
+                    referenced_by: owner_path.map(str::to_string),
                     layer_id: Some(layer.id.clone()),
                 });
             }
-            Err(error) => {
-                stack.pop();
-                return Err(error);
-            }
+            Err(error) => return Err(error),
         }
     }
-    stack.pop();
-
-    Ok(ResolvedScene {
-        path: path.to_string(),
-        document,
-        layers,
-    })
+    Ok(layers)
 }

@@ -2127,6 +2127,57 @@ impl System for AudioDemo {
     }
 }
 
+/// Refits resolved UI scene layers when the window size changes.
+struct SceneUiLayerResize {
+    access: ComponentAccess,
+    layers: Vec<ignit::scene_document::SpawnedUiLayer>,
+    last_size: Option<(u32, u32)>,
+    base_order: i32,
+}
+
+impl SceneUiLayerResize {
+    fn new(layers: Vec<ignit::scene_document::SpawnedUiLayer>, base_order: i32) -> Self {
+        Self {
+            access: ComponentAccess::new().reads::<ignit::ecs_bridge::WindowSize>(),
+            layers,
+            last_size: None,
+            base_order,
+        }
+    }
+}
+
+impl System for SceneUiLayerResize {
+    fn name(&self) -> &str {
+        "sys_procgeo_scene_ui_layers"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, commands: &mut Commands) {
+        let Some(window) = world.get_resource::<ignit::ecs_bridge::WindowSize>() else {
+            return;
+        };
+        let size = (window.0.x, window.0.y);
+        if size.0 == 0 || size.1 == 0 || self.last_size == Some(size) {
+            return;
+        }
+        self.last_size = Some(size);
+        let viewport = ignit::ui::UiRect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        for (index, layer) in self.layers.iter().enumerate() {
+            let view = ignit::ui::UiView::fit_in(
+                viewport,
+                layer.reference_size,
+                self.base_order.saturating_add(index as i32),
+            );
+            for root in &layer.roots {
+                commands.attach_component(root, view);
+            }
+        }
+    }
+}
+
 struct ProcgeoSceneModule;
 
 // ── Light animation for shadow diagnosis ─────────────────────────────
@@ -2464,15 +2515,29 @@ impl Module for ProcgeoSceneModule {
         // Analytic cloud deck (cheap, skybox + IBL path).
         ecs.insert_resource(CloudSettings::default());
 
-        // Load scene from RON file
-        let scene = match SceneBuilder::load("Scenes/procgeo_demo.ron") {
-            Ok(s) => s,
+        // Load scene from the unified scene document format (legacy
+        // SceneBuilder files remain supported) and resolve any nested layers.
+        let resolved_scene = match ignit::scene_document::resolve_scene_document_from_file_manager(
+            "Scenes/procgeo_demo.ron",
+        ) {
+            Ok(resolved) => resolved,
             Err(e) => {
                 let asset_root = std::env::current_dir().unwrap_or_default().join("Assets");
                 error!(
                     "Failed to load scene: {e} (assets are resolved from {})",
                     asset_root.display()
                 );
+                return vec![
+                    sys_camera_controller(),
+                    sys_ortho_dolly(),
+                    Box::new(CursorToggle::new(true)),
+                ];
+            }
+        };
+        let scene = match resolved_scene.document.as_scene_3d().cloned() {
+            Some(scene) => scene,
+            None => {
+                error!("Scenes/procgeo_demo.ron is not a 3D scene document");
                 return vec![
                     sys_camera_controller(),
                     sys_ortho_dolly(),
@@ -2834,6 +2899,26 @@ impl Module for ProcgeoSceneModule {
             Position(Point3::new(30.0, 5.0, 0.0)),
         ));
 
+        let viewport = ecs
+            .get_resource::<ignit::ecs_bridge::WindowSize>()
+            .map(|window| (window.0.x, window.0.y))
+            .filter(|(width, height)| *width > 0 && *height > 0)
+            .map(|(width, height)| ignit::ui::UiRect::new(0.0, 0.0, width as f32, height as f32))
+            .unwrap_or_else(|| ignit::ui::UiRect::new(0.0, 0.0, 1440.0, 900.0));
+        let scene_ui_layers = match ignit::scene_document::spawn_resolved_ui_layers(
+            ecs,
+            &resolved_scene,
+            "procgeo_ui_layers",
+            "procgeo_layer_",
+            viewport,
+            10,
+        ) {
+            Ok(layers) => layers,
+            Err(error) => {
+                error!("Failed to spawn scene UI layers: {error}");
+                Vec::new()
+            }
+        };
         let mut systems = vec![
             sys_camera_controller(),
             sys_ortho_dolly(),
@@ -2848,6 +2933,9 @@ impl Module for ProcgeoSceneModule {
             Box::new(PhysicsGalleryDriver::new(physics_gallery)),
             Box::new(AudioDemo::new(audio_emitter, audio_ping, audio_light)),
         ];
+        if !scene_ui_layers.is_empty() {
+            systems.push(Box::new(SceneUiLayerResize::new(scene_ui_layers, 10)));
+        }
         if let Some(async_room_labels) = async_room_labels {
             systems.push(async_room_labels);
         }

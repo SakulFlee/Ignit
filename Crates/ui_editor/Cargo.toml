@@ -17,6 +17,7 @@ ignit_ecs = { path = "../ecs", version = "1.9.0" }
 ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0" }
 ignit_editor = { path = "../editor", version = "1.9.0" }
 ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
+ignit_scene_document = { path = "../scene_document", version = "1.9.0" }
 ignit_serialization = { path = "../serialization", version = "1.9.0" }
 ignit_ui = { path = "../ui", version = "1.9.0" }
 ignit_world_environment = { path = "../world_environment", version = "1.9.0" }

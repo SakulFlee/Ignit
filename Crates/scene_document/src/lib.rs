@@ -86,8 +86,10 @@
 //! ```
 
 pub mod document;
+pub mod layers;
 pub mod loader;
 pub mod scene_2d_document;
+pub mod ui_layers;
 
 pub use document::{
     SCENE_DOCUMENT_VERSION, SceneContent, SceneDocument, SceneDocumentError, SceneKind, SceneLayer,
@@ -98,8 +100,16 @@ pub use ignit_2d::document::{
     Scene2DCameraProjection, Scene2DClipRect, Scene2DCollider, Scene2DMotion, Scene2DPhysics,
     Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind, Scene2DTransform,
 };
+pub use layers::{
+    LAYER_SELECTION_PREFIX, is_layer_selected, layer_selection_id, parse_layer_selection_id,
+    selected_layer, unique_layer_id,
+};
 pub use loader::{
     MemorySceneSource, ResolvedLayer, ResolvedScene, SceneDocumentSource, resolve_scene_document,
-    resolve_scene_document_from_file_manager,
+    resolve_scene_document_data, resolve_scene_document_from_file_manager,
 };
 pub use scene_2d_document::{SCENE_2D_CAMERA_ID, SCENE_2D_PHYSICS_ID, Scene2DEditorDocument};
+pub use ui_layers::{
+    SpawnedUiLayer, apply_ui_layer_views, collect_visible_ui_layers, has_visible_ui_layers,
+    spawn_resolved_ui_layers, spawn_scene_ui_layers, supports_ui_layers,
+};

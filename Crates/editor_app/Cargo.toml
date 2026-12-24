@@ -14,6 +14,7 @@ log = { workspace = true }
 winit = { workspace = true }
 wgpu = { workspace = true }
 
+ignit_2d = { path = "../2d", version = "1.9.0" }
 ignit_app = { path = "../app", version = "1.9.0" }
 ignit_debug_render = { path = "../debug_render", version = "1.9.0" }
 ignit_debug_ui = { path = "../debug_ui", version = "1.9.0" }
@@ -22,6 +23,7 @@ ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0" }
 ignit_editor = { path = "../editor", version = "1.9.0" }
 ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
+ignit_scene_document = { path = "../scene_document", version = "1.9.0" }
 ignit_scene_editor = { path = "../scene_editor", version = "1.9.0" }
 ignit_shader_pbr = { path = "../shader_pbr", version = "1.9.0" }
 ignit_ui = { path = "../ui", version = "1.9.0" }

@@ -539,3 +539,32 @@ fn malformed_two_d_document_validation_is_reported() {
     // `new` repairs duplicate IDs on load, so the in-memory scene is valid.
     assert!(document.diagnostics().is_empty());
 }
+
+#[test]
+fn two_d_layers_edit_and_save_through_the_unified_envelope() {
+    let mut document = document();
+    let selection = document.add_layer("Ui/Hud.ui.ron").unwrap();
+    assert_eq!(selection, "__scene_layer:hud");
+    assert_eq!(document.layers().len(), 1);
+    let rows = document.outliner();
+    assert_eq!(rows.last().unwrap().id, "__scene_layer:hud");
+    document
+        .set_property("layer.visible", PropertyValue::Bool(false))
+        .unwrap();
+    document
+        .set_property("layer.label", PropertyValue::Text("HUD".into()))
+        .unwrap();
+    assert_eq!(document.layers()[0].label.as_deref(), Some("HUD"));
+    document.command(EditorCommand::DuplicateSelection).unwrap();
+    assert_eq!(
+        document.selection().primary(),
+        Some("__scene_layer:hud_copy")
+    );
+    document.command(EditorCommand::MoveUp).unwrap();
+    document.command(EditorCommand::RemoveSelection).unwrap();
+    let source = document.to_ron().unwrap();
+    let parsed = SceneDocument::from_ron(&source).unwrap();
+    assert_eq!(parsed.kind(), SceneKind::Scene2D);
+    assert_eq!(parsed.layers.len(), 1);
+    assert_eq!(parsed.layers[0].id, "hud");
+}

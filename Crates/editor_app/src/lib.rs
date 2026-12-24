@@ -6,7 +6,9 @@
 //! The document-specific crates keep their own standalone editor modules. This
 //! crate composes their documents into a single chrome with shared outliner,
 //! inspector, and diagnostics panels, and switches the centre viewport between
-//! the UI canvas and the 3D scene.
+//! the UI canvas, the 3D scene, and the 2D scene. Files load through the unified
+//! versioned `SceneDocument` envelope (3D, 2D, or UI) with legacy fallbacks;
+//! 3D and 2D scenes can also reference nested UI scene layers.
 //!
 //! Add [`EditorAppModule`] with [`EditorAppSettings`] to an application. The
 //! module opens at most one startup document (selected by [`EditorDocumentMode`]
@@ -50,9 +52,10 @@
 //!   [`project_explorer::ProjectAssetIndex`] backed by
 //!   [`ignit_file_manager::AssetCatalog`], with a folder tree and wrapping
 //!   asset-card grid (texture previews included), search, classification,
-//!   Refresh, double-click/Open for scene and UI documents, and drag-and-drop of
-//!   glTF models (to the viewport) and textures (to material channels or
-//!   previews). Logical paths stay separate from storage URLs, `Browse…` buttons
+//!   Refresh, double-click/Open for scene and UI documents, drag-and-drop of
+//!   glTF models (to the viewport), textures (to material channels or previews),
+//!   and UI scenes onto a 3D/2D scene viewport to add resolved layers. Logical
+//!   paths stay separate from storage URLs, `Browse…` buttons
 //!   open the explorer as a picker while quick dropdowns remain available, and
 //!   the layout engine reserves window title chrome globally so docked and
 //!   floating panels never clip into headers.

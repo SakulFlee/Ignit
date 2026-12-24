@@ -13,6 +13,7 @@ use ignit_editor::{
 use ignit_serialization::DocumentFormat;
 
 use crate::document::{SceneDocument, SceneKind};
+use crate::layers;
 
 /// Reserved outliner/selection ID for the 2D scene camera.
 pub const SCENE_2D_CAMERA_ID: &str = "__scene2d_camera";
@@ -38,7 +39,7 @@ struct Scene2DSnapshot {
 /// projection, and physics world settings. Structural commands add, remove,
 /// duplicate, and reorder shapes, and snapshots drive undo/redo through
 /// [`ignit_editor::EditorShell`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Scene2DEditorDocument {
     document: SceneDocument,
     path: Option<String>,
@@ -117,6 +118,28 @@ impl Scene2DEditorDocument {
     /// Borrows the underlying unified scene document.
     pub fn document(&self) -> &SceneDocument {
         &self.document
+    }
+
+    /// Ordered layer references attached to this scene.
+    pub fn layers(&self) -> &[crate::SceneLayer] {
+        &self.document.layers
+    }
+
+    /// Adds a visible layer reference for `path`, returning its outliner ID.
+    pub fn add_layer(&mut self, path: &str) -> Result<String, String> {
+        let layer = layers::layer_for_path(&self.document.layers, path);
+        let id = layer.id.clone();
+        let mut candidate = self.document.clone();
+        candidate.layers.push(layer);
+        candidate
+            .validate_with_path(self.path.as_deref().unwrap_or(""))
+            .map_err(|error| error.to_string())?;
+        self.document = candidate;
+        let selection = layers::layer_selection_id(&id);
+        self.selection = Selection::single(selection.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(selection)
     }
 
     /// Borrows the 2D scene content.
@@ -235,6 +258,12 @@ impl Scene2DEditorDocument {
     fn refresh_diagnostics(&mut self) {
         self.diagnostics.clear();
         if let Err(message) = self.document.validate() {
+            self.diagnostics
+                .push(Diagnostic::error(message.to_string()));
+        }
+        if let Some(path) = self.path.as_deref()
+            && let Err(message) = self.document.validate_with_path(path)
+        {
             self.diagnostics
                 .push(Diagnostic::error(message.to_string()));
         }
@@ -866,6 +895,12 @@ impl EditorDocument for Scene2DEditorDocument {
             item.is_last = true;
             items.push(item);
         }
+        if !self.document.layers.is_empty() {
+            if !items.is_empty() {
+                layers::link_appended_layers(&mut items);
+            }
+            items.extend(layers::outliner_items(&self.document.layers));
+        }
         items
     }
 
@@ -875,10 +910,23 @@ impl EditorDocument for Scene2DEditorDocument {
 
     fn set_selection(&mut self, selection: Selection) {
         self.selection = selection;
+        if let Some(id) = self.selection.primary()
+            && !layers::is_layer_selected(&self.document.layers, id)
+            && self.scene().shape_index(id).is_none()
+            && id != SCENE_2D_CAMERA_ID
+            && id != SCENE_2D_PHYSICS_ID
+        {
+            self.selection = Selection::none();
+        }
     }
 
     fn properties(&self) -> Vec<PropertyDescriptor> {
         let mut properties = Vec::new();
+        if let Some(selection) = self.selection.primary()
+            && let Some(layer) = layers::selected_layer(&self.document.layers, selection)
+        {
+            return layers::properties(layer);
+        }
         if self.is_camera_selected() {
             self.camera_properties(&mut properties);
         } else if self.is_physics_selected() {
@@ -890,6 +938,18 @@ impl EditorDocument for Scene2DEditorDocument {
     }
 
     fn set_property(&mut self, id: &str, value: PropertyValue) -> Result<(), String> {
+        if let Some(selection) = self.selection.primary().map(str::to_string) {
+            let renamed_id =
+                (id == "layer.id").then(|| value.text().unwrap_or_default().trim().to_string());
+            if layers::set_property(&mut self.document.layers, &selection, id, &value)? {
+                if let Some(new_id) = renamed_id {
+                    self.selection = Selection::single(layers::layer_selection_id(&new_id));
+                }
+                self.touch();
+                self.refresh_diagnostics();
+                return Ok(());
+            }
+        }
         let handled = if self.is_camera_selected() {
             self.set_camera_property(id, &value)?
         } else if self.is_physics_selected() {
@@ -920,6 +980,14 @@ impl EditorDocument for Scene2DEditorDocument {
                 self.selection = Selection::single(id);
             }
             EditorCommand::RemoveSelection => {
+                if let Some(selection) = self.selection.primary().map(str::to_string)
+                    && layers::remove_selected(&mut self.document.layers, &selection)
+                {
+                    self.selection = Selection::none();
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 if let Some(index) = self.selected_shape() {
                     self.scene_mut().shapes.remove(index);
                 } else if self.is_camera_selected() {
@@ -932,6 +1000,15 @@ impl EditorDocument for Scene2DEditorDocument {
                 self.selection = Selection::none();
             }
             EditorCommand::DuplicateSelection => {
+                if let Some(selection) = self.selection.primary().map(str::to_string)
+                    && let Some(duplicate) =
+                        layers::duplicate(&mut self.document.layers, &selection)
+                {
+                    self.selection = Selection::single(duplicate);
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 let Some(index) = self.selected_shape() else {
                     return Err("nothing duplicable selected".to_string());
                 };
@@ -942,6 +1019,19 @@ impl EditorDocument for Scene2DEditorDocument {
                 self.selection = Selection::single(id);
             }
             EditorCommand::MoveUp | EditorCommand::MoveDown => {
+                if let Some(selection) = self.selection.primary().map(str::to_string)
+                    && layers::parse_layer_selection_id(&selection).is_some()
+                {
+                    let delta = if command == EditorCommand::MoveUp {
+                        -1
+                    } else {
+                        1
+                    };
+                    layers::move_selected(&mut self.document.layers, &selection, delta);
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 if let Some(index) = self.selected_shape() {
                     let len = self.scene().shapes.len();
                     let target = if command == EditorCommand::MoveUp {

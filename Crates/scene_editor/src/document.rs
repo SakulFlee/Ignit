@@ -1,7 +1,6 @@
 //! `EditorDocument` implementation for procedural scene documents.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
 use ignit_editor::{
@@ -11,11 +10,13 @@ use ignit_editor::{
 use ignit_procgeo::scene::{
     EntityDescriptor, SceneBuilder, SceneLightKind, SceneMaterial, SceneShape, TransformDef,
 };
+use ignit_scene_document::{SceneDocument, SceneKind, SceneLayer, layers};
 use ignit_serialization::DocumentFormat;
 
 #[derive(Clone, Debug)]
 struct SceneSnapshot {
     scene: SceneBuilder,
+    layers: Vec<SceneLayer>,
     selection: Selection,
     revision: u64,
     dirty: bool,
@@ -25,6 +26,7 @@ struct SceneSnapshot {
 /// One editable procedural scene.
 pub struct SceneEditorDocument {
     scene: SceneBuilder,
+    layers: Vec<SceneLayer>,
     path: Option<String>,
     title: String,
     selection: Selection,
@@ -49,6 +51,7 @@ impl SceneEditorDocument {
         ensure_ids(&mut scene);
         let mut document = Self {
             scene,
+            layers: Vec::new(),
             path: None,
             title: "Untitled Scene".to_string(),
             selection: Selection::none(),
@@ -60,10 +63,32 @@ impl SceneEditorDocument {
         document
     }
 
+    /// Wraps a unified scene document, requiring 3D scene content.
+    pub fn from_scene_document(document: SceneDocument) -> Result<Self, String> {
+        if document.kind != SceneKind::Scene3D {
+            return Err(format!(
+                "expected a 3D scene document, found {}",
+                document.kind
+            ));
+        }
+        let scene = document
+            .as_scene_3d()
+            .cloned()
+            .ok_or_else(|| "scene document does not contain 3D content".to_string())?;
+        let layers = document.layers;
+        let mut editor = Self::new(scene);
+        editor.layers = layers;
+        editor.refresh_diagnostics();
+        Ok(editor)
+    }
+
     /// Parses a scene document from `source` using the given document format.
+    ///
+    /// Unified scene documents and legacy `SceneBuilder` sources are accepted.
     pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
-        let scene = SceneBuilder::from_source(source, format)?;
-        Ok(Self::new(scene))
+        let document =
+            SceneDocument::from_source(source, format).map_err(|error| error.to_string())?;
+        Self::from_scene_document(document)
     }
 
     /// Parses a scene document from RON source text.
@@ -78,15 +103,35 @@ impl SceneEditorDocument {
     /// load records the path as the document's path.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
-        let source = fs::read_to_string(path).or_else(|_| {
-            ignit_file_manager::FileManager::global()
-                .map_err(|error| error.to_string())?
-                .read_asset_to_string(&path.to_string_lossy())
-                .map_err(|error| error.to_string())
-        })?;
-        let mut document = Self::from_source(&source, DocumentFormat::from_path(path))?;
+        let document = SceneDocument::load(path).map_err(|error| error.to_string())?;
+        let mut document = Self::from_scene_document(document)?;
         document.set_path(path.to_string_lossy().into_owned());
         Ok(document)
+    }
+
+    /// Builds the unified scene document envelope for this editor document.
+    pub fn to_document(&self) -> SceneDocument {
+        SceneDocument::scene_3d(self.scene.clone()).with_layers(self.layers.clone())
+    }
+
+    /// Ordered layer references attached to this scene.
+    pub fn layers(&self) -> &[SceneLayer] {
+        &self.layers
+    }
+
+    /// Adds a visible UI/scene layer for `path`, returning its outliner ID.
+    pub fn add_layer(&mut self, path: &str) -> Result<String, String> {
+        let layer = layers::layer_for_path(&self.layers, path);
+        let id = layer.id.clone();
+        let mut candidate = self.layers.clone();
+        candidate.push(layer);
+        validate_scene_layers_owned(&candidate, self.path.as_deref())?;
+        self.layers = candidate;
+        let selection = layers::layer_selection_id(&id);
+        self.selection = Selection::single(selection.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(selection)
     }
 
     /// The current editable scene data.
@@ -116,9 +161,13 @@ impl SceneEditorDocument {
         self.title = title;
     }
 
-    /// Serializes the document in `format`.
+    /// Serializes the unified scene document in `format`.
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
-        self.scene.to_source(format)
+        let document = self.to_document();
+        document.validate().map_err(|error| error.to_string())?;
+        document
+            .to_source(format)
+            .map_err(|error| error.to_string())
     }
 
     /// Serializes the document as RON.
@@ -385,6 +434,9 @@ impl SceneEditorDocument {
 
     fn refresh_diagnostics(&mut self) {
         self.diagnostics.clear();
+        if let Err(error) = validate_scene_layers_owned(&self.layers, self.path.as_deref()) {
+            self.diagnostics.push(Diagnostic::error(error));
+        }
         let mut ids = HashSet::new();
         for entity in &self.scene.entities {
             if let Some(id) = &entity.id
@@ -508,6 +560,14 @@ fn unique_entity_id(ids: &mut HashSet<String>, base: &str) -> String {
     unreachable!()
 }
 
+fn validate_scene_layers_owned(
+    layers_list: &[SceneLayer],
+    owner_path: Option<&str>,
+) -> Result<(), String> {
+    ignit_scene_document::validate_scene_layers(layers_list, owner_path)
+        .map_err(|error| error.to_string())
+}
+
 impl EditorDocument for SceneEditorDocument {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -528,6 +588,7 @@ impl EditorDocument for SceneEditorDocument {
     fn snapshot(&self) -> Snapshot {
         Snapshot::new(SceneSnapshot {
             scene: self.scene.clone(),
+            layers: self.layers.clone(),
             selection: self.selection.clone(),
             revision: self.revision,
             dirty: self.dirty,
@@ -540,6 +601,7 @@ impl EditorDocument for SceneEditorDocument {
             .get::<SceneSnapshot>()
             .ok_or("snapshot does not belong to a scene document")?;
         self.scene = snapshot.scene;
+        self.layers = snapshot.layers;
         self.selection = snapshot.selection;
         self.revision = snapshot.revision;
         self.dirty = snapshot.dirty;
@@ -624,6 +686,10 @@ impl EditorDocument for SceneEditorDocument {
             item.is_last = true;
             items.push(item);
         }
+        if !self.layers.is_empty() {
+            layers::link_appended_layers(&mut items);
+            items.extend(layers::outliner_items(&self.layers));
+        }
         items
     }
 
@@ -637,6 +703,11 @@ impl EditorDocument for SceneEditorDocument {
 
     fn properties(&self) -> Vec<PropertyDescriptor> {
         let mut properties = Vec::new();
+        if let Some(selection) = self.selection.primary()
+            && let Some(layer) = layers::selected_layer(&self.layers, selection)
+        {
+            return layers::properties(layer);
+        }
         if let Some(index) = self.selected_entity() {
             self.entity_properties(index, &mut properties);
         } else if let Some(index) = self.selected_model() {
@@ -652,6 +723,18 @@ impl EditorDocument for SceneEditorDocument {
     }
 
     fn set_property(&mut self, id: &str, value: PropertyValue) -> Result<(), String> {
+        if let Some(selection) = self.selection.primary().map(str::to_string) {
+            let renamed_id =
+                (id == "layer.id").then(|| value.text().unwrap_or_default().trim().to_string());
+            if layers::set_property(&mut self.layers, &selection, id, &value)? {
+                if let Some(new_id) = renamed_id {
+                    self.selection = Selection::single(layers::layer_selection_id(&new_id));
+                }
+                self.touch();
+                self.refresh_diagnostics();
+                return Ok(());
+            }
+        }
         let handled = self.set_entity_property(id, &value)?
             || self.set_model_property(id, &value)?
             || self.set_light_property(id, &value)?
@@ -700,6 +783,14 @@ impl EditorDocument for SceneEditorDocument {
                 self.selection = Selection::single(id);
             }
             EditorCommand::RemoveSelection => {
+                if let Some(selection) = self.selection.primary().map(str::to_string)
+                    && layers::remove_selected(&mut self.layers, &selection)
+                {
+                    self.selection = Selection::none();
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 if let Some(index) = self.selected_entity() {
                     self.scene.entities.remove(index);
                 } else if let Some(index) = self.selected_model() {
@@ -716,6 +807,14 @@ impl EditorDocument for SceneEditorDocument {
                 self.selection = Selection::none();
             }
             EditorCommand::DuplicateSelection => {
+                if let Some(selection) = self.selection.primary().map(str::to_string)
+                    && let Some(duplicate) = layers::duplicate(&mut self.layers, &selection)
+                {
+                    self.selection = Selection::single(duplicate);
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 if let Some(index) = self.selected_entity() {
                     let mut copy = self.scene.entities[index].clone();
                     let id = self.unique_id("entity");
@@ -739,6 +838,19 @@ impl EditorDocument for SceneEditorDocument {
                 }
             }
             EditorCommand::MoveUp | EditorCommand::MoveDown => {
+                if let Some(selection) = self.selection.primary().map(str::to_string)
+                    && layers::parse_layer_selection_id(&selection).is_some()
+                {
+                    let delta = if command == EditorCommand::MoveUp {
+                        -1
+                    } else {
+                        1
+                    };
+                    layers::move_selected(&mut self.layers, &selection, delta);
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 if let Some(index) = self.selected_entity() {
                     let target = if command == EditorCommand::MoveUp {
                         index.checked_sub(1)
@@ -2334,5 +2446,70 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn scene_layers_round_trip_and_edit_through_the_outliner() {
+        let mut document = scene();
+        let selection = document.add_layer("UI/Hud.ui.ron").unwrap();
+        assert_eq!(selection, "__scene_layer:hud");
+        assert!(document.is_dirty());
+        let rows = document.outliner();
+        assert_eq!(rows.last().unwrap().id, "__scene_layer:hud");
+        assert!(rows.last().unwrap().label.contains("[ui]"));
+        assert!(!rows[rows.len() - 2].is_last);
+        let properties: Vec<String> = document
+            .properties()
+            .into_iter()
+            .map(|property| property.id)
+            .collect();
+        assert_eq!(
+            properties,
+            vec!["layer.id", "layer.label", "layer.path", "layer.visible"]
+        );
+        document
+            .set_property("layer.label", PropertyValue::Text("Overlay".into()))
+            .unwrap();
+        document
+            .set_property("layer.visible", PropertyValue::Bool(false))
+            .unwrap();
+        assert!(!document.layers()[0].visible);
+        assert_eq!(document.layers()[0].label.as_deref(), Some("Overlay"));
+        assert!(
+            document
+                .set_property("layer.path", PropertyValue::Text("../bad.ron".into()))
+                .is_err()
+        );
+        document
+            .set_property("layer.id", PropertyValue::Text("overlay".into()))
+            .unwrap();
+        assert_eq!(
+            document.selection().primary(),
+            Some("__scene_layer:overlay")
+        );
+        document.command(EditorCommand::DuplicateSelection).unwrap();
+        assert_eq!(
+            document.selection().primary(),
+            Some("__scene_layer:overlay_copy")
+        );
+        document.command(EditorCommand::MoveUp).unwrap();
+        assert_eq!(document.layers()[0].id, "overlay_copy");
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert_eq!(document.layers().len(), 1);
+        document.set_selection(Selection::single("__scene_layer:overlay"));
+
+        let snapshot = document.snapshot();
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert!(document.layers().is_empty());
+        document.restore(snapshot).unwrap();
+        assert_eq!(document.layers().len(), 1);
+
+        let source = document.to_ron().unwrap();
+        let parsed = SceneDocument::from_ron(&source).unwrap();
+        assert_eq!(parsed.kind(), SceneKind::Scene3D);
+        assert_eq!(parsed.layers.len(), 1);
+        assert_eq!(parsed.layers[0].id, "overlay");
+        let reloaded = SceneEditorDocument::from_ron(&source).unwrap();
+        assert_eq!(reloaded.layers(), document.layers());
     }
 }

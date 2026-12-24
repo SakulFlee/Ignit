@@ -12,6 +12,7 @@ repository.workspace = true
 serde = { workspace = true }
 
 ignit_2d = { path = "../2d", version = "1.9.0" }
+ignit_ecs = { path = "../ecs", version = "1.9.0" }
 ignit_editor = { path = "../editor", version = "1.9.0" }
 ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.9.0" }

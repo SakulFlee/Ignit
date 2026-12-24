@@ -25,15 +25,18 @@ The standalone example starts visible.
 cargo run -p ignit_editor_demo
 ```
 
-The editor opens UI documents (`.ui.ron`, `.ui.json`, `.ui.toml`, `.ui.yaml`)
-and procedural scenes. `EditorAppSettings::initial_document` opens one document
-at startup (or none for an empty workspace); further scene and UI documents
-open from Project Explorer into additional centre-viewport tabs, reusing an
-existing tab when the same path is already open. Mode detection is
-extension-based and structured for a future 2D scene document type. Every tab
-in the centre viewport shows its title, dirty marker, and close button, and the
-active tab owns the outliner, inspector, viewport, undo/redo, and per-tab view
-state (camera orbit/fly, UI zoom/pan, outliner expansion, and selection).
+The editor opens unified scene documents in RON, JSON, TOML, or YAML that can
+describe a 3D scene, a 2D scene, or a UI scene (`kind: Scene3D`, `Scene2D`, or
+`Ui`), plus legacy `.ui.*` UI files and legacy `SceneBuilder` scenes.
+`EditorAppSettings::initial_document` opens one document at startup (or none
+for an empty workspace); further documents open from Project Explorer into
+additional centre-viewport tabs, reusing an existing tab when the same path is
+already open. The file content selects the editor mode, so a unified UI scene
+saved with any extension opens in the UI editor and a unified 2D scene opens in
+the 2D viewport. Every tab in the centre viewport shows its title, dirty
+marker, and close button, and the active tab owns the outliner, inspector,
+viewport, undo/redo, and per-tab view state (3D camera orbit/fly, 2D camera
+pan/zoom, UI zoom/pan, outliner expansion, and selection).
 Inactive tabs keep their document and history but tear down their previews
 until activated again. Closing a dirty tab (or exiting with dirty documents)
 opens a modal Save/Discard/Cancel prompt; cancelling or pressing `Esc` leaves
@@ -56,9 +59,22 @@ object in a persistent bottom-left viewport **Object Settings** panel.
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D
   viewport. Always-on viewport markers indicate live lights, physics and audio
   trigger volumes, and positional audio sources without enabling debug
-  visualization. The
-  viewport uses the normal render path, so AA, bloom, volumetrics, and resize
-  behaviour match the game.
+  visualization. The viewport uses the normal render path, so AA, bloom,
+  volumetrics, and resize behaviour match the game.
+- **2D editing** — unified 2D scene tabs preview shapes with the existing 2D
+  renderer through the editor-managed viewport, with left-click picking,
+  selected-object drag movement, a canvas selection outline, right-button or
+  Alt+left-button panning, and wheel zoom around the cursor. Shapes, camera,
+  physics settings, and scene layers are editable through the shared outliner
+  and Object Settings with snapshot undo/redo.
+- **Scene layers** — a 3D or 2D scene can reference other scene documents as
+  ordered `layers`. Dragging a UI scene from Project Explorer onto the active
+  scene viewport adds a layer; its outliner row exposes label, path, visibility,
+  and ID properties plus duplicate/reorder/delete commands. Visible UI layers
+  are resolved and spawned with namespaced node IDs, fitted into the active
+  viewport above the 3D/2D scene and below editor panels; hiding, removing, or
+  switching tabs tears the preview roots down. The same resolver and UI-layer
+  helpers are available to runtime games.
 - **Project Explorer** — bottom-docked split browser with double-click/Open
   for scene and UI documents, global File/Edit/Scene/View/Help menus and
   compact Save/Close/Exit controls, with a collapsible,
@@ -72,7 +88,8 @@ object in a persistent bottom-left viewport **Object Settings** panel.
   scene and UI documents). Backed by the
   platform-agnostic asset catalog (including manifest-backed logical paths for
   web), with metadata/mtime invalidation and drag-and-drop import of glTF
-  models and textures onto material slots or previews. Object Settings exposes
+  models and textures onto material slots or previews, plus UI scenes onto the
+  scene viewport to add layers. Object Settings exposes
   a compact `×` deselect button; `D` and `Esc` also clear selection.
 - **Docking and layout** — the scene viewport and panels are ordinary dock
   items; layouts persist in the document's format of choice.

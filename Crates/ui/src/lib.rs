@@ -107,7 +107,7 @@ pub use dock::{
 pub use document::{
     UI_DOCUMENT_VERSION, UiDocument, UiDocumentEntry, UiDocumentNode, UiDocumentRegistry,
     despawn_document, despawn_subtree, load_document, reload_changed_documents, reload_document,
-    reload_document_from_source, spawn_document, spawn_subtree,
+    reload_document_from_source, spawn_document, spawn_document_with_prefix, spawn_subtree,
 };
 pub use draw::{UiDrawCommand, UiDrawList, UiStats, build_draw_list};
 pub use events::UiEvent;

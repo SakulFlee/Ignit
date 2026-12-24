@@ -598,6 +598,8 @@ pub enum DropAction {
         /// Target channel key.
         channel: String,
     },
+    /// Add a UI scene document as a layer on the active 3D or 2D scene.
+    AddSceneLayer,
     /// The drop is not allowed; the message is shown in the status line.
     Rejected(String),
 }
@@ -629,6 +631,9 @@ pub fn resolve_drop(kind: AssetKind, target: DropTargetKind) -> DropAction {
                 channel: "base_color".to_string(),
             }
         }
+        (AssetKind::UiDocument | AssetKind::Scene, DropTargetKind::Viewport) => {
+            DropAction::AddSceneLayer
+        }
         (
             AssetKind::Model,
             DropTargetKind::MaterialPreview | DropTargetKind::MaterialChannel { .. },
@@ -640,7 +645,8 @@ pub fn resolve_drop(kind: AssetKind, target: DropTargetKind) -> DropAction {
             DropAction::Rejected("Drop textures on a texture slot or preview".to_string())
         }
         _ => DropAction::Rejected(
-            "Only glTF models and textures can be dragged into the scene".to_string(),
+            "Only glTF models, textures, and UI scenes can be dragged into the viewport"
+                .to_string(),
         ),
     }
 }
@@ -1039,6 +1045,14 @@ mod tests {
             ),
             DropAction::Rejected(_)
         ));
+        assert_eq!(
+            resolve_drop(AssetKind::UiDocument, DropTargetKind::Viewport),
+            DropAction::AddSceneLayer
+        );
+        assert_eq!(
+            resolve_drop(AssetKind::Scene, DropTargetKind::Viewport),
+            DropAction::AddSceneLayer
+        );
         assert!(matches!(
             resolve_drop(AssetKind::Audio, DropTargetKind::Viewport),
             DropAction::Rejected(_)

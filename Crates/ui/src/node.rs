@@ -69,6 +69,30 @@ impl UiView {
             ..Default::default()
         }
     }
+
+    /// Fits a root view of `reference_size` inside `viewport`, preserving
+    /// aspect ratio and centering it.
+    pub fn fit_in(viewport: UiRect, reference_size: UiSize, order: i32) -> Self {
+        let width = reference_size.width.max(1.0);
+        let height = reference_size.height.max(1.0);
+        let available_width = viewport.width.max(1.0);
+        let available_height = viewport.height.max(1.0);
+        let scale = (available_width / width)
+            .min(available_height / height)
+            .max(0.001);
+        let offset = UiPoint::new(
+            (viewport.x + (available_width - width * scale) * 0.5) / scale,
+            (viewport.y + (available_height - height * scale) * 0.5) / scale,
+        );
+        Self {
+            size: UiSize::new(width, height),
+            offset,
+            scale,
+            order,
+            visible: true,
+            modal: false,
+        }
+    }
 }
 
 /// Theme selection and inherited classes for a subtree.

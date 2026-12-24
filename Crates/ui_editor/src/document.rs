@@ -1,13 +1,13 @@
 //! `EditorDocument` implementation for versioned UI documents.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
 use ignit_editor::{
     Diagnostic, EditorCommand, EditorDocument, OutlinerItem, PropertyDescriptor, PropertyKind,
     PropertyValue, Selection, Snapshot,
 };
+use ignit_scene_document::{SceneDocument, SceneKind, SceneLayer, layers};
 use ignit_serialization::DocumentFormat;
 use ignit_ui::{
     UI_DOCUMENT_VERSION, UiBorder, UiColor, UiCorners, UiDimension, UiDocument, UiDocumentNode,
@@ -18,6 +18,7 @@ use ignit_ui::{
 #[derive(Clone, Debug)]
 struct EditorSnapshot {
     document: UiDocument,
+    layers: Vec<SceneLayer>,
     selection: Selection,
     revision: u64,
     dirty: bool,
@@ -27,6 +28,7 @@ struct EditorSnapshot {
 /// One editable UI document.
 pub struct UiEditorDocument {
     document: UiDocument,
+    layers: Vec<SceneLayer>,
     path: Option<String>,
     title: String,
     selection: Selection,
@@ -60,6 +62,7 @@ impl UiEditorDocument {
         }
         Self {
             document,
+            layers: Vec::new(),
             path: None,
             title: "Untitled UI".to_string(),
             selection: Selection::none(),
@@ -69,12 +72,33 @@ impl UiEditorDocument {
         }
     }
 
+    /// Wraps a unified scene document, requiring UI content.
+    pub fn from_scene_document(document: SceneDocument) -> Result<Self, String> {
+        if document.kind != SceneKind::Ui {
+            return Err(format!(
+                "expected a UI scene document, found {}",
+                document.kind
+            ));
+        }
+        let ui = document
+            .as_ui()
+            .cloned()
+            .ok_or_else(|| "scene document does not contain UI content".to_string())?;
+        let layers = document.layers;
+        let mut editor = Self::new(ui);
+        editor.layers = layers;
+        editor.refresh_diagnostics();
+        Ok(editor)
+    }
+
     /// Parses a document source string in the given serialization `format`.
     ///
+    /// Unified scene documents and legacy `UiDocument` sources are accepted.
     /// Returns a formatted error message when the source cannot be parsed.
     pub fn from_source(source: &str, format: DocumentFormat) -> Result<Self, String> {
-        let document = UiDocument::from_source(source, format)?;
-        Ok(Self::new(document))
+        let document =
+            SceneDocument::from_source(source, format).map_err(|error| error.to_string())?;
+        Self::from_scene_document(document)
     }
 
     /// Parses a canonical RON document source string.
@@ -103,15 +127,36 @@ impl UiEditorDocument {
     /// loaded path becomes the document's path and title.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
-        let source = fs::read_to_string(path).or_else(|_| {
-            ignit_file_manager::FileManager::global()
-                .map_err(|error| error.to_string())?
-                .read_asset_to_string(&path.to_string_lossy())
-                .map_err(|error| error.to_string())
-        })?;
-        let mut document = Self::from_source(&source, DocumentFormat::from_path(path))?;
+        let document = SceneDocument::load(path).map_err(|error| error.to_string())?;
+        let mut document = Self::from_scene_document(document)?;
         document.set_path(path.to_string_lossy().into_owned());
         Ok(document)
+    }
+
+    /// Builds the unified scene document envelope for this editor document.
+    pub fn to_document(&self) -> SceneDocument {
+        SceneDocument::ui(self.document.clone()).with_layers(self.layers.clone())
+    }
+
+    /// Ordered layer references attached to this UI scene.
+    pub fn layers(&self) -> &[SceneLayer] {
+        &self.layers
+    }
+
+    /// Adds a visible layer reference for `path`, returning its outliner ID.
+    pub fn add_layer(&mut self, path: &str) -> Result<String, String> {
+        let layer = layers::layer_for_path(&self.layers, path);
+        let id = layer.id.clone();
+        let mut candidate = self.layers.clone();
+        candidate.push(layer);
+        ignit_scene_document::validate_scene_layers(&candidate, self.path.as_deref())
+            .map_err(|error| error.to_string())?;
+        self.layers = candidate;
+        let selection = layers::layer_selection_id(&id);
+        self.selection = Selection::single(selection.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(selection)
     }
 
     /// Borrows the underlying [`UiDocument`].
@@ -161,7 +206,11 @@ impl UiEditorDocument {
     /// assert!(json.contains("\"screen\""));
     /// ```
     pub fn to_source(&self, format: DocumentFormat) -> Result<String, String> {
-        self.document.to_source(format)
+        let document = self.to_document();
+        document.validate().map_err(|error| error.to_string())?;
+        document
+            .to_source(format)
+            .map_err(|error| error.to_string())
     }
 
     /// Serializes the document to its canonical RON representation.
@@ -207,6 +256,11 @@ impl UiEditorDocument {
         self.diagnostics.clear();
         if let Err(error) = self.document.validate() {
             self.diagnostics.push(Diagnostic::error(error));
+        }
+        if let Err(error) =
+            ignit_scene_document::validate_scene_layers(&self.layers, self.path.as_deref())
+        {
+            self.diagnostics.push(Diagnostic::error(error.to_string()));
         }
         if self.document.version > UI_DOCUMENT_VERSION {
             self.diagnostics.push(Diagnostic::error(format!(
@@ -649,6 +703,7 @@ impl EditorDocument for UiEditorDocument {
     fn snapshot(&self) -> Snapshot {
         Snapshot::new(EditorSnapshot {
             document: self.document.clone(),
+            layers: self.layers.clone(),
             selection: self.selection.clone(),
             revision: self.revision,
             dirty: self.dirty,
@@ -661,6 +716,7 @@ impl EditorDocument for UiEditorDocument {
             .get::<EditorSnapshot>()
             .ok_or("snapshot does not belong to a UI document")?;
         self.document = snapshot.document;
+        self.layers = snapshot.layers;
         self.selection = snapshot.selection;
         self.revision = snapshot.revision;
         self.dirty = snapshot.dirty;
@@ -701,6 +757,12 @@ impl EditorDocument for UiEditorDocument {
         for (index, root) in self.document.roots.iter().enumerate() {
             flatten_outliner(root, 0, &[], index + 1 == root_count, &mut items);
         }
+        if !self.layers.is_empty() {
+            if !items.is_empty() {
+                layers::link_appended_layers(&mut items);
+            }
+            items.extend(layers::outliner_items(&self.layers));
+        }
         items
     }
 
@@ -711,6 +773,7 @@ impl EditorDocument for UiEditorDocument {
     fn set_selection(&mut self, selection: Selection) {
         self.selection = selection;
         if let Some(id) = self.selection.primary()
+            && !layers::is_layer_selected(&self.layers, id)
             && find_node(&self.document.roots, id).is_none()
         {
             self.selection = Selection::none();
@@ -718,6 +781,11 @@ impl EditorDocument for UiEditorDocument {
     }
 
     fn properties(&self) -> Vec<PropertyDescriptor> {
+        if let Some(selection) = self.selection.primary()
+            && let Some(layer) = layers::selected_layer(&self.layers, selection)
+        {
+            return layers::properties(layer);
+        }
         let Some(node) = self.selected_node() else {
             return Vec::new();
         };
@@ -725,6 +793,18 @@ impl EditorDocument for UiEditorDocument {
     }
 
     fn set_property(&mut self, id: &str, value: PropertyValue) -> Result<(), String> {
+        if let Some(selection) = self.selection.primary().map(str::to_string) {
+            let renamed_id =
+                (id == "layer.id").then(|| value.text().unwrap_or_default().trim().to_string());
+            if layers::set_property(&mut self.layers, &selection, id, &value)? {
+                if let Some(new_id) = renamed_id {
+                    self.selection = Selection::single(layers::layer_selection_id(&new_id));
+                }
+                self.touch();
+                self.refresh_diagnostics();
+                return Ok(());
+            }
+        }
         if id == "node.id" {
             let from = self
                 .selection
@@ -785,6 +865,14 @@ impl EditorDocument for UiEditorDocument {
                 self.selection = Selection::single(id);
             }
             EditorCommand::RemoveSelection => {
+                if let Some(selected) = selected.as_deref()
+                    && layers::remove_selected(&mut self.layers, selected)
+                {
+                    self.selection = Selection::none();
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 let Some(selected) = selected else {
                     return Err("nothing selected".to_string());
                 };
@@ -795,6 +883,19 @@ impl EditorDocument for UiEditorDocument {
                 self.selection = parent.map(Selection::single).unwrap_or_default();
             }
             EditorCommand::MoveUp | EditorCommand::MoveDown => {
+                if let Some(selected) = selected.as_deref()
+                    && layers::parse_layer_selection_id(selected).is_some()
+                {
+                    let delta = if command == EditorCommand::MoveUp {
+                        -1
+                    } else {
+                        1
+                    };
+                    layers::move_selected(&mut self.layers, selected, delta);
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 let Some(selected) = selected else {
                     return Err("nothing selected".to_string());
                 };
@@ -840,6 +941,14 @@ impl EditorDocument for UiEditorDocument {
                 self.selection = Selection::single(selected);
             }
             EditorCommand::DuplicateSelection => {
+                if let Some(selected) = selected.as_deref()
+                    && let Some(duplicate) = layers::duplicate(&mut self.layers, selected)
+                {
+                    self.selection = Selection::single(duplicate);
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
                 let Some(selected) = selected else {
                     return Err("nothing selected".to_string());
                 };
@@ -1741,5 +1850,37 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn ui_layers_round_trip_and_edit_through_the_outliner() {
+        let mut document = document();
+        let selection = document.add_layer("Scenes/Extra.ron").unwrap();
+        assert_eq!(selection, "__scene_layer:extra");
+        let rows = document.outliner();
+        assert_eq!(rows.last().unwrap().id, "__scene_layer:extra");
+        document
+            .set_property("layer.label", PropertyValue::Text("Extra".into()))
+            .unwrap();
+        document
+            .set_property("layer.visible", PropertyValue::Bool(false))
+            .unwrap();
+        assert_eq!(document.layers()[0].label.as_deref(), Some("Extra"));
+        document.command(EditorCommand::DuplicateSelection).unwrap();
+        assert_eq!(
+            document.selection().primary(),
+            Some("__scene_layer:extra_copy")
+        );
+        document.command(EditorCommand::MoveUp).unwrap();
+        assert_eq!(document.layers()[0].id, "extra_copy");
+        document.command(EditorCommand::RemoveSelection).unwrap();
+
+        let source = document.to_ron().unwrap();
+        let parsed = SceneDocument::from_ron(&source).unwrap();
+        assert_eq!(parsed.kind(), SceneKind::Ui);
+        assert_eq!(parsed.layers.len(), 1);
+        assert_eq!(parsed.layers[0].id, "extra");
+        let reloaded = UiEditorDocument::from_ron(&source).unwrap();
+        assert_eq!(reloaded.layers().len(), 1);
     }
 }
