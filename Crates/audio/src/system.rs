@@ -5,9 +5,10 @@ use ignit_ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit_ecs_bridge::{ActiveCamera, DeltaTime, Position, Rotation, TotalTime};
 
 use crate::{
-    AudioAssets, AudioClipState, AudioDiagnostics, AudioEngine, AudioEvent, AudioListener,
-    AudioOcclusionFactor, AudioPlayback, AudioSettings, AudioSource, AudioZone, AudioZoneEvent,
-    AudioZoneEventKind, AudioZoneState, AudioZoneTrigger, AudioZoneTriggerMode, PlaybackSettings,
+    AudioAssets, AudioClipState, AudioDiagnostics, AudioEngine, AudioEvent, AudioInspection,
+    AudioListener, AudioOcclusionFactor, AudioPlayback, AudioSettings, AudioSource, AudioZone,
+    AudioZoneEvent, AudioZoneEventKind, AudioZoneState, AudioZoneTrigger, AudioZoneTriggerMode,
+    PlaybackSettings,
 };
 
 /// Applies [`AudioSettings`] to the mixer, polls clip loading, processes
@@ -36,6 +37,7 @@ impl AudioSystem {
                 .writes::<AudioEngine>()
                 .reads::<AudioSettings>()
                 .writes::<AudioAssets>()
+                .writes::<AudioInspection>()
                 .writes::<Events<AudioEvent>>()
                 .reads::<ActiveCamera>()
                 .reads::<DeltaTime>()
@@ -86,10 +88,20 @@ impl System for AudioSystem {
             total_time,
         );
 
+        let preview_clip = world
+            .get_resource::<AudioInspection>()
+            .and_then(|inspection| inspection.preview().cloned());
         let Some(mut assets) = world.get_resource_mut::<AudioAssets>() else {
             return;
         };
         assets.poll();
+        // Decode and analyze the previewed clip even when no output device is
+        // active, so editor visualizations can render without playback.
+        if let Some(clip) = preview_clip
+            && matches!(assets.state(&clip), AudioClipState::Unloaded)
+        {
+            assets.load(clip);
+        }
 
         if let Some(mut events) = world.get_resource_mut::<Events<AudioEvent>>() {
             for event in events.drain() {
@@ -100,6 +112,10 @@ impl System for AudioSystem {
         engine.flush_pending(&assets);
         update_emitters(&mut engine, world, &mut assets, delta_seconds);
         engine.tick();
+
+        if let Some(mut inspection) = world.get_resource_mut::<AudioInspection>() {
+            assets.sync_inspection(&mut inspection);
+        }
 
         if let Some(mut diagnostics) = world.get_resource_mut::<AudioDiagnostics>() {
             engine.write_diagnostics(&mut diagnostics);
@@ -832,5 +848,50 @@ mod tests {
 
         let (position, _) = resolve_listener(&world);
         assert_eq!(position, Vec3::new(-1.0, -2.0, -3.0));
+    }
+    #[test]
+    fn system_syncs_decoded_clip_analysis_into_inspection() {
+        let frames: Arc<[kira::Frame]> = (0..512)
+            .map(|index| {
+                let sample = (index as f32 / 8_000.0 * 440.0 * std::f32::consts::TAU).sin() * 0.25;
+                kira::Frame {
+                    left: sample,
+                    right: sample,
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let data = kira::sound::static_sound::StaticSoundData {
+            sample_rate: 8_000,
+            frames,
+            settings: kira::sound::static_sound::StaticSoundSettings::default(),
+            slice: None,
+        };
+        let clip = crate::AudioClipHandle::new("Audio/system-inspection.wav");
+        let mut assets = AudioAssets::new();
+        assets.insert_loaded_for_test(clip.clone(), data);
+
+        let mut world = World::new();
+        world.insert_resource(AudioEngine::disabled());
+        world.insert_resource(AudioSettings::new());
+        world.insert_resource(assets);
+        world.insert_resource(Events::<AudioEvent>::new());
+        world.insert_resource(AudioDiagnostics::default());
+        let mut inspection = crate::AudioInspection::new();
+        inspection.set_preview(Some(clip.clone()));
+        world.insert_resource(inspection);
+
+        let mut system = AudioSystem::new();
+        system.run(&world, &mut Commands::new());
+
+        let inspection = world
+            .get_resource::<crate::AudioInspection>()
+            .expect("inspection");
+        assert_eq!(
+            inspection.preview().map(|clip| clip.path()),
+            Some("Audio/system-inspection.wav")
+        );
+        assert!(inspection.state(&clip).is_some());
+        assert!(inspection.analysis(&clip).is_some());
     }
 }

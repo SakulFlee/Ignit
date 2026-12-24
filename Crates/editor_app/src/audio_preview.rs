@@ -6,7 +6,9 @@
 //! despawned. The state machine is independent of the audio backend, so the
 //! transitions stay deterministic and testable without an output device.
 
-use ignit_audio::{AudioBusId, AudioEvent, AudioPlayRequest, PlaybackSettings};
+use ignit_audio::{
+    AudioBusId, AudioClipHandle, AudioEvent, AudioInspection, AudioPlayRequest, PlaybackSettings,
+};
 use ignit_ecs::{Entity, Events, World};
 
 /// An active Project Explorer audio preview.
@@ -83,6 +85,15 @@ pub(crate) fn preview_play_request(path: &str, entity: Entity) -> AudioPlayReque
 /// `ignit_audio::AudioModule`.
 pub(crate) fn audio_events_available(world: &World) -> bool {
     world.get_resource::<Events<AudioEvent>>().is_some()
+}
+
+/// Publishes or clears the previewed clip in the shared [`AudioInspection`]
+/// resource installed by `AudioModule`.
+pub(crate) fn set_inspection_preview(world: &mut World, path: Option<&str>) {
+    let Some(mut inspection) = world.get_resource_mut::<AudioInspection>() else {
+        return;
+    };
+    inspection.set_preview(path.map(AudioClipHandle::new));
 }
 
 /// Sends a [`AudioEvent::Play`] request for `path` on `entity`.

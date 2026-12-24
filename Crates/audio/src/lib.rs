@@ -7,10 +7,13 @@
 //!
 //! The foundation types ([`AudioBusId`], [`AudioClipHandle`], [`AudioEvent`],
 //! [`PlaybackSettings`], [`AudioSettings`], [`AudioDiagnostics`], [`AudioStatus`],
-//! [`AudioError`]) compile without an audio device. The `kira` feature, enabled
-//! by the facade's `audio` feature, adds `AudioEngine`, `AudioModule`,
-//! `AudioSystem`, and `AudioAssets`, which own the output device, the mixer, and
-//! background clip decoding.
+//! [`AudioError`]) compile without an audio device. The foundation also carries
+//! [`analysis`], which builds bounded waveform peak envelopes and spectrograms
+//! from decoded samples, and [`AudioInspection`], a shared preview and clip
+//! analysis resource for editor and debug UI. The `kira` feature, enabled by
+//! the facade's `audio` feature, adds `AudioEngine`, `AudioModule`, `AudioSystem`,
+//! and `AudioAssets`, which own the output device, the mixer, and background
+//! clip decoding plus analysis.
 //!
 //! Audio is opt-out: the facade enables `audio` by default. Build with default
 //! features disabled to compile the engine without the audio backend.
@@ -56,6 +59,7 @@
 //! unity gain. Kira works in decibels internally, so the backend converts once
 //! at the boundary. A volume of `0.0` maps to silence, not to negative infinity.
 
+pub mod analysis;
 mod bus;
 mod clip;
 mod components;
@@ -63,6 +67,7 @@ mod debug_settings;
 mod diagnostics;
 mod error;
 mod events;
+mod inspection;
 mod playback;
 mod settings;
 mod status;
@@ -81,6 +86,10 @@ mod module;
 #[cfg(feature = "kira")]
 mod system;
 
+pub use analysis::{
+    AudioAnalysis, AudioAnalysisConfig, Spectrogram, WaveformEnvelope, analyze_samples,
+    analyze_samples_with,
+};
 pub use bus::AudioBusId;
 pub use clip::{AudioClipHandle, AudioClipState};
 pub use components::{
@@ -90,6 +99,7 @@ pub use debug_settings::AudioDebugSettings;
 pub use diagnostics::AudioDiagnostics;
 pub use error::AudioError;
 pub use events::{AudioEvent, AudioPlayRequest};
+pub use inspection::{AudioAnalysisState, AudioInspection};
 pub use playback::{Attenuation, HrtfQuality, HrtfSettings, PlaybackSettings};
 pub use settings::AudioSettings;
 pub use status::AudioStatus;

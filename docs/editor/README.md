@@ -59,9 +59,11 @@ panel. Undo/redo is scoped per document.
   import of glTF models and textures onto material slots or previews. Clicking
   an audio card selects it and starts previewing; clicking it again stops it,
   selecting another audio card replaces it, and previews stop when the editor
-  hides or the card leaves the current explorer view. Object Settings exposes a
-  compact `×` deselect button; `D` and `Esc` also clear selection and stop an
-  active audio preview.
+  hides or the card leaves the current explorer view. The active preview card
+  shows a small waveform strip once analysis is ready, and the F10 Audio panel
+  shows the detailed waveform and spectrogram for the previewed clip or
+  selected audio source. Object Settings exposes a compact `×` deselect button;
+  `D` and `Esc` also clear selection and stop an active audio preview.
 - **Docking and layout** — the scene viewport and panels are ordinary dock
   items; layouts persist in the document's format of choice.
 - **Overlay mode** — when the editor is an in-game overlay, hiding it restores

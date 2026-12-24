@@ -286,6 +286,24 @@ pub enum UiWidgetSpec {
         #[serde(default)]
         x_labels: Vec<String>,
     },
+    /// Stereo waveform peak envelope drawn around a center line.
+    Waveform {
+        /// Per-bucket minimum amplitudes, paired with `maximums`.
+        minimums: Vec<f32>,
+        /// Per-bucket maximum amplitudes, paired with `minimums`.
+        maximums: Vec<f32>,
+        /// Amplitude mapped to the half height; values outside clamp to the edge.
+        range: f32,
+    },
+    /// Row-major heatmap, used for spectrograms and similar matrices.
+    Heatmap {
+        /// Number of columns.
+        columns: usize,
+        /// Number of rows.
+        rows: usize,
+        /// Normalized cell values in `0.0..=1.0`, row-major from the top.
+        values: Vec<f32>,
+    },
     /// Tooltip text popup.
     Tooltip {
         /// Tooltip message.
@@ -2469,6 +2487,119 @@ pub fn append_widget_commands(world: &World, draw: &mut UiDrawList) {
                 );
                 paint_graph_x_labels(draw, entity, plot, x_labels, &style, theme, clip);
             }
+            UiWidgetSpec::Waveform {
+                minimums,
+                maximums,
+                range,
+            } => {
+                let buckets = minimums.len().min(maximums.len());
+                if buckets == 0 || rect.content.width <= 0.0 || rect.content.height <= 0.0 {
+                    continue;
+                }
+                let range = if range.is_finite() && *range > 0.0 {
+                    *range
+                } else {
+                    minimums
+                        .iter()
+                        .chain(maximums.iter())
+                        .filter(|value| value.is_finite())
+                        .fold(0.0_f32, |peak, value| peak.max(value.abs()))
+                        .max(0.001)
+                };
+                let center = rect.content.y + rect.content.height * 0.5;
+                let half_height = rect.content.height * 0.5;
+                let step = rect.content.width / buckets as f32;
+                let bar = (step - 1.0).clamp(1.0, 4.0);
+                draw.commands.push(UiDrawCommand::Line {
+                    entity,
+                    rect: UiRect::new(rect.content.x, center, rect.content.width, 1.0),
+                    color: token_color(theme, "border", [0.22, 0.25, 0.33, 1.0]),
+                    clip,
+                });
+                let color = token_color(theme, "accent", [0.30, 0.70, 0.96, 1.0]);
+                for index in 0..buckets {
+                    let minimum = minimums[index];
+                    let maximum = maximums[index];
+                    if !minimum.is_finite() || !maximum.is_finite() {
+                        continue;
+                    }
+                    let low = (minimum / range).clamp(-1.0, 1.0);
+                    let high = (maximum / range).clamp(-1.0, 1.0);
+                    let top = center - high.max(low) * half_height;
+                    let bottom = center - high.min(low) * half_height;
+                    let height = (bottom - top).max(if high != low { 1.0 } else { 0.0 });
+                    if height <= 0.0 {
+                        continue;
+                    }
+                    draw.commands.push(UiDrawCommand::Rect {
+                        entity,
+                        rect: UiRect::new(
+                            rect.content.x + index as f32 * step + (step - bar).max(0.0) * 0.5,
+                            top,
+                            bar,
+                            height,
+                        ),
+                        color,
+                        radius: [0.0; 4],
+                        clip,
+                    });
+                }
+            }
+            UiWidgetSpec::Heatmap {
+                columns,
+                rows,
+                values,
+            } => {
+                if *columns == 0
+                    || *rows == 0
+                    || rect.content.width <= 0.0
+                    || rect.content.height <= 0.0
+                {
+                    continue;
+                }
+                let cell_width = rect.content.width / *columns as f32;
+                let cell_height = rect.content.height / *rows as f32;
+                let level = |value: f32| -> u8 {
+                    (value.clamp(0.0, 1.0).mul_add(24.0, 0.5).floor()).clamp(0.0, 24.0) as u8
+                };
+                for row in 0..*rows {
+                    let mut column = 0;
+                    while column < *columns {
+                        let value = values
+                            .get(row * *columns + column)
+                            .copied()
+                            .filter(|value| value.is_finite())
+                            .unwrap_or(0.0);
+                        let shade = level(value);
+                        let color = heatmap_color(shade as f32 / 24.0);
+                        let mut run = 1;
+                        while column + run < *columns {
+                            let next = values
+                                .get(row * *columns + column + run)
+                                .copied()
+                                .filter(|value| value.is_finite())
+                                .unwrap_or(0.0);
+                            if level(next) != shade {
+                                break;
+                            }
+                            run += 1;
+                        }
+                        draw.commands.push(UiDrawCommand::Rect {
+                            entity,
+                            rect: UiRect::new(
+                                rect.content.x + column as f32 * cell_width,
+                                rect.content.y + row as f32 * cell_height,
+                                cell_width * run as f32,
+                                cell_height,
+                            ),
+                            color,
+                            radius: [0.0; 4],
+                            clip,
+                        });
+                        column += run;
+                    }
+                }
+            }
             UiWidgetSpec::Divider => {
                 draw.commands.push(UiDrawCommand::Line {
                     entity,
@@ -2962,6 +3093,29 @@ fn paint_graph_x_labels(
             clip,
         });
     }
+}
+
+fn heatmap_color(value: f32) -> [f32; 4] {
+    const STOPS: [[f32; 4]; 5] = [
+        [0.04, 0.05, 0.10, 1.0],
+        [0.10, 0.18, 0.45, 1.0],
+        [0.55, 0.15, 0.55, 1.0],
+        [0.95, 0.45, 0.15, 1.0],
+        [1.00, 0.92, 0.55, 1.0],
+    ];
+    let level = (value.clamp(0.0, 1.0) * 24.0).round() / 24.0;
+    let position = level * (STOPS.len() - 1) as f32;
+    let index = position.floor() as usize;
+    if index >= STOPS.len() - 1 {
+        return STOPS[STOPS.len() - 1];
+    }
+    let fraction = position - index as f32;
+    let mut color = [0.0_f32; 4];
+    for channel in 0..4 {
+        color[channel] =
+            STOPS[index][channel] + (STOPS[index + 1][channel] - STOPS[index][channel]) * fraction;
+    }
+    color
 }
 
 fn graph_palette(index: usize) -> [f32; 4] {

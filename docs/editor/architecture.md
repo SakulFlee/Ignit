@@ -291,11 +291,18 @@ non-spatial preview on the `Ui` mixer bus through the public `AudioEvent` API;
 the card shows a Play/Stop icon and caption with an accent border while active,
 and the footer and editor status line name the playing file. Clicking another
 audio card stops the previous preview entity and starts the new one, while
-clicking the active card again stops it. Previews stop and release their entity
-when the editor hides or closes, when the active selection is cleared, or when
-the card leaves the current folder/search view. The preview action is a safe
-no-op when the editor runs without an `AudioModule`; a missing output device is
-handled by the audio backend's standard unavailable status. The tree indents
+clicking the active card again stops it. While the clip is previewed its card
+adds a compact waveform strip once decoding and analysis finish. Previews stop
+and release their entity when the editor hides or closes, when the active
+selection is cleared, or when the card leaves the current folder/search view.
+The preview action is a safe no-op when the editor runs without an
+`AudioModule`; a missing output device is handled by the audio backend's
+standard unavailable status. The shared `AudioInspection` resource publishes
+the previewed clip and its waveform/spectrogram analysis from `ignit_audio`
+without exposing Kira types to the editor, and the F10 Audio panel renders the
+detailed waveform and spectrogram for the currently previewed clip (falling
+back to the selected audio source) with decoding, empty, and decode-failure
+states. The tree indents
 nested folders and gives folders with children a clickable `▾`/`▸` collapse
 arrow (the root `Assets` arrow hides or reveals the whole tree). Directly below
 the search field is a single toolbar: **Refresh** sits above the folder tree
@@ -516,8 +523,9 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   and emissive textures; file-backed material textures are approximated with
   material factors, hover animation previews play the first animation clip
   only, and non-audio non-texture asset kinds still use type badges. Audio
-  previews loop until explicitly stopped or hidden; they do not scrub, show a
-  waveform, or report decode failures inline.
+  previews loop until explicitly stopped or hidden; they do not scrub, and
+  decode failures are shown in the Audio panel rather than inline on the card.
+  The card waveform is a static analysis strip, not a live playhead.
 - The transform gizmo supports World, Local, and View orientations. Picking
   uses mesh triangles in their stored geometry, so baked/skinned imported
   meshes are not deformed by animation during picking; scaling along a

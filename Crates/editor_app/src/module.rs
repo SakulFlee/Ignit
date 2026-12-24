@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
+use ignit_audio::{AudioAnalysis, AudioClipHandle, AudioInspection};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents};
 use ignit_editor::{
@@ -42,6 +43,7 @@ use winit::keyboard::KeyCode;
 
 use crate::audio_preview::{
     AudioPreview, AudioPreviewState, audio_events_available, send_preview_play, send_preview_stop,
+    set_inspection_preview,
 };
 use crate::project_explorer::{
     AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
@@ -6692,6 +6694,7 @@ fn project_asset_card(
     show_path: bool,
     thumbnail_key: Option<&str>,
     audio_playing: bool,
+    audio_analysis: Option<&AudioAnalysis>,
 ) -> UiDocumentNode {
     let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}");
     let mut style = UiStyle::default().class("panel").radius(5.0);
@@ -6728,7 +6731,7 @@ fn project_asset_card(
             )
             .image(UiImage::new(texture))
     } else if is_audio {
-        UiDocumentNode::new(format!("{id}_preview"))
+        let mut audio_preview = UiDocumentNode::new(format!("{id}_preview"))
             .layout(
                 UiLayout::column()
                     .size(76.0, 76.0)
@@ -6748,22 +6751,35 @@ fn project_asset_card(
                         color: UiColor::token("accent"),
                         ..Default::default()
                     })),
-            )
-            .child(
-                UiDocumentNode::new(format!("{id}_badge"))
-                    .text(if audio_playing {
-                        "AUD · Stop"
-                    } else {
-                        "AUD · Play"
-                    })
-                    .style(UiStyle::default().padding_text(UiTextStyle {
-                        size: 10.0,
-                        weight: 600,
-                        wrap: ignit_ui::UiTextWrap::NoWrap,
-                        color: UiColor::token("text_muted"),
-                        ..Default::default()
-                    })),
-            )
+            );
+        if let Some(analysis) = audio_analysis
+            && analysis.waveform.buckets() > 0
+        {
+            audio_preview = audio_preview.child(
+                UiDocumentNode::new(format!("{id}_waveform"))
+                    .layout(UiLayout::default().size(64.0, 14.0).shrink(0.0))
+                    .widget(ignit_ui::UiWidgetSpec::Waveform {
+                        minimums: analysis.waveform.minimums.clone(),
+                        maximums: analysis.waveform.maximums.clone(),
+                        range: analysis.waveform.peak().max(0.001),
+                    }),
+            );
+        }
+        audio_preview.child(
+            UiDocumentNode::new(format!("{id}_badge"))
+                .text(if audio_playing {
+                    "AUD · Stop"
+                } else {
+                    "AUD · Play"
+                })
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 10.0,
+                    weight: 600,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
     } else {
         UiDocumentNode::new(format!("{id}_preview"))
             .layout(
@@ -6852,13 +6868,17 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     }
     let mut collapsed: Vec<&str> = state.project_collapsed.iter().map(String::as_str).collect();
     collapsed.sort_unstable();
+    let audio_inspection_revision = world
+        .get_resource::<AudioInspection>()
+        .map_or(0, |inspection| inspection.revision());
     let signature = format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         index.signature(),
         state.project_folder,
         state.project_filter,
         state.project_selected.as_deref().unwrap_or(""),
         state.audio_preview.active_path().unwrap_or(""),
+        audio_inspection_revision,
         collapsed.join(","),
         filter_active
     );
@@ -6908,6 +6928,12 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
                     }));
                 ignit_ui::spawn_subtree(world, &empty, grid_entity);
             } else {
+                let active_audio_analysis = state.audio_preview.active_path().and_then(|path| {
+                    let handle = AudioClipHandle::new(path);
+                    world
+                        .get_resource::<AudioInspection>()
+                        .and_then(|inspection| inspection.analysis(&handle))
+                });
                 for (card_index, item) in state.project_grid.iter().enumerate() {
                     let selected = state.project_selected.as_deref() == Some(item.path());
                     let texture = project_item_texture_key(state, item);
@@ -6919,6 +6945,9 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
                         filter_active,
                         texture.as_deref(),
                         audio_playing,
+                        audio_playing
+                            .then_some(active_audio_analysis.as_deref())
+                            .flatten(),
                     );
                     ignit_ui::spawn_subtree(world, &card, grid_entity);
                 }
@@ -7206,6 +7235,7 @@ fn stop_audio_preview_entry(world: &mut World, preview: AudioPreview) {
 fn stop_audio_preview(world: &mut World, state: &mut EditorAppState) -> bool {
     if let Some(preview) = state.audio_preview.stop() {
         stop_audio_preview_entry(world, preview);
+        set_inspection_preview(world, None);
         true
     } else {
         false
@@ -7225,6 +7255,7 @@ fn toggle_audio_preview(world: &mut World, state: &mut EditorAppState, path: &st
     }
     let entity = world.spawn_entity();
     let _ = state.audio_preview.start(path, entity);
+    set_inspection_preview(world, Some(path));
     send_preview_play(world, path, entity);
     state.status = format!("Playing {path} (click again to stop)");
 }
@@ -12415,5 +12446,107 @@ mod tests {
                 .get_resource::<ignit_ecs::Events<ignit_audio::AudioEvent>>()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn project_explorer_audio_card_shows_ready_waveform_and_cleans_inspection() {
+        use ignit_audio::{
+            AudioAnalysisConfig, AudioAnalysisState, AudioClipHandle, AudioEvent, AudioInspection,
+            analyze_samples,
+        };
+        use ignit_ecs::Events;
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(Events::<AudioEvent>::new());
+        world.insert_resource(AudioInspection::new());
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Audio/room.ogg".to_string(),
+            ])),
+            project_folder: "Audio".to_string(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}0"),
+        );
+        assert_eq!(
+            world
+                .get_resource::<AudioInspection>()
+                .unwrap()
+                .preview()
+                .map(AudioClipHandle::path),
+            Some("Audio/room.ogg")
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let waveform_id = format!("{PROJECT_EXPLORER_CARD_PREFIX}0_waveform");
+        assert!(
+            ui_entity(&world, &waveform_id).is_none(),
+            "the strip appears only after analysis is ready"
+        );
+
+        let analysis = analyze_samples(
+            &[0.25, -0.5, 0.0, 0.75],
+            8_000,
+            AudioAnalysisConfig::default(),
+        );
+        world
+            .get_resource_mut::<AudioInspection>()
+            .unwrap()
+            .set_clip_state(
+                AudioClipHandle::new("Audio/room.ogg"),
+                AudioAnalysisState::Ready(Arc::new(analysis)),
+            );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let waveform = ui_entity(&world, &waveform_id).expect("waveform strip");
+        let widget = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| store.get_component(waveform.index).cloned())
+            .expect("waveform widget");
+        match widget.spec {
+            ignit_ui::UiWidgetSpec::Waveform {
+                minimums,
+                maximums,
+                range,
+            } => {
+                assert_eq!(minimums, vec![0.25, -0.5, 0.0, 0.75]);
+                assert_eq!(maximums, vec![0.25, -0.5, 0.0, 0.75]);
+                assert!((range - 0.75).abs() < 1.0e-6);
+            }
+            other => panic!("expected waveform spec, got {other:?}"),
+        }
+
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}0"),
+        );
+        assert!(
+            world
+                .get_resource::<AudioInspection>()
+                .unwrap()
+                .preview()
+                .is_none()
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert!(ui_entity(&world, &waveform_id).is_none());
     }
 }

@@ -3114,3 +3114,93 @@ fn dropdown_flips_up_and_scrolls_when_space_runs_out() {
     assert_eq!(widget.dropdown_scroll, 1);
     assert_eq!(rect(&world, dropdown).rect.y, open.rect.y);
 }
+
+#[test]
+fn waveform_widget_paints_min_max_buckets_around_the_center() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "waveform",
+        UiWidgetSpec::Waveform {
+            minimums: vec![-0.5, 0.25, 0.0],
+            maximums: vec![0.5, 0.75, 0.0],
+            range: 1.0,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let lines = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Line {
+                entity: command_entity,
+                rect,
+                ..
+            } if *command_entity == entity => Some(*rect),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), 1, "the center baseline is painted");
+    let bars = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Rect {
+                entity: command_entity,
+                rect,
+                ..
+            } if *command_entity == entity => Some(*rect),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bars.len(), 2, "a silent bucket draws no bar");
+    let center = lines[0].y;
+    assert!(bars.iter().all(|rect| rect.height > 0.0));
+    assert!(bars[0].y < center && bars[0].y + bars[0].height > center);
+    assert!(
+        bars[1].y + bars[1].height < center,
+        "the second bucket is positive only"
+    );
+}
+
+#[test]
+fn heatmap_widget_merges_horizontal_runs_of_the_same_shade() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "heatmap",
+        UiWidgetSpec::Heatmap {
+            columns: 2,
+            rows: 2,
+            values: vec![1.0, 1.0, 0.0, 0.0],
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+
+    let computed = rect(&world, entity);
+    let draw = world.get_resource::<UiDrawList>().unwrap();
+    let cells = draw
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            UiDrawCommand::Rect {
+                entity: command_entity,
+                rect,
+                color,
+                ..
+            } if *command_entity == entity => Some((*rect, *color)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cells.len(), 2, "each uniform row merges into one rect");
+    assert_eq!(cells[0].0.width, computed.content.width);
+    assert_eq!(cells[1].0.width, computed.content.width);
+    assert_ne!(cells[0].1, cells[1].1);
+    assert!(cells[0].0.y < cells[1].0.y);
+}

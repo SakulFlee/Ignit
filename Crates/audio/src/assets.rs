@@ -5,16 +5,24 @@ use std::sync::{Arc, Mutex};
 use hashbrown::HashMap;
 use kira::sound::static_sound::StaticSoundData;
 
+use crate::analysis::{AudioAnalysis, AudioAnalysisConfig, analyze_samples_with};
+use crate::inspection::{AudioAnalysisState, AudioInspection};
 use crate::{AudioClipHandle, AudioClipState};
 
 struct CachedClip {
     state: AudioClipState,
     data: Option<Arc<StaticSoundData>>,
+    analysis: Option<Arc<AudioAnalysis>>,
+}
+
+struct DecodedClip {
+    data: StaticSoundData,
+    analysis: Arc<AudioAnalysis>,
 }
 
 struct DecodeResult {
     handle: AudioClipHandle,
-    result: Result<StaticSoundData, String>,
+    result: Result<DecodedClip, String>,
 }
 
 /// Decoded clip cache with background decoding.
@@ -66,13 +74,17 @@ impl AudioAssets {
             CachedClip {
                 state: AudioClipState::Pending,
                 data: None,
+                analysis: None,
             },
         );
 
         let sender = self.sender.clone();
         let path = handle.path().to_string();
         rayon::spawn(move || {
-            let result = decode_path(&path);
+            let result = decode_path(&path).map(|data| DecodedClip {
+                analysis: analyze_sound(&data),
+                data,
+            });
             let _ = sender.send(DecodeResult { handle, result });
         });
 
@@ -117,6 +129,28 @@ impl AudioAssets {
             .map_or(AudioClipState::Unloaded, |cached| cached.state.clone())
     }
 
+    /// Returns the waveform and spectrogram analysis of a decoded clip.
+    pub fn analysis(&self, handle: &AudioClipHandle) -> Option<Arc<AudioAnalysis>> {
+        self.cache
+            .get(handle)
+            .and_then(|cached| cached.analysis.as_ref().map(Arc::clone))
+    }
+
+    /// Returns the shared inspection state of a known clip.
+    ///
+    /// Unknown or unloaded clips return `None`; a queued decode returns
+    /// [`AudioAnalysisState::Pending`].
+    pub fn analysis_state(&self, handle: &AudioClipHandle) -> Option<AudioAnalysisState> {
+        let cached = self.cache.get(handle)?;
+        Some(cached_analysis_state(cached))
+    }
+
+    pub(crate) fn sync_inspection(&self, inspection: &mut AudioInspection) {
+        for (handle, cached) in &self.cache {
+            inspection.set_clip_state(handle.clone(), cached_analysis_state(cached));
+        }
+    }
+
     /// Number of clips decoded successfully.
     pub fn loaded_count(&self) -> usize {
         self.loaded
@@ -144,11 +178,13 @@ impl AudioAssets {
         data: StaticSoundData,
     ) {
         let duration = data.duration().as_secs_f64();
+        let analysis = analyze_sound(&data);
         self.cache.insert(
             handle,
             CachedClip {
                 state: AudioClipState::Loaded { duration },
                 data: Some(Arc::new(data)),
+                analysis: Some(analysis),
             },
         );
         self.loaded += 1;
@@ -156,13 +192,14 @@ impl AudioAssets {
 
     fn finish(&mut self, result: DecodeResult) {
         match result.result {
-            Ok(data) => {
-                let duration = data.duration().as_secs_f64();
+            Ok(decoded) => {
+                let duration = decoded.data.duration().as_secs_f64();
                 self.cache.insert(
                     result.handle,
                     CachedClip {
                         state: AudioClipState::Loaded { duration },
-                        data: Some(Arc::new(data)),
+                        data: Some(Arc::new(decoded.data)),
+                        analysis: Some(decoded.analysis),
                     },
                 );
                 self.loaded += 1;
@@ -179,12 +216,39 @@ impl AudioAssets {
                             error: error.into(),
                         },
                         data: None,
+                        analysis: None,
                     },
                 );
                 self.failed += 1;
             }
         }
     }
+}
+
+fn cached_analysis_state(cached: &CachedClip) -> AudioAnalysisState {
+    match &cached.state {
+        AudioClipState::Loaded { .. } => cached
+            .analysis
+            .as_ref()
+            .map_or(AudioAnalysisState::Pending, |analysis| {
+                AudioAnalysisState::Ready(Arc::clone(analysis))
+            }),
+        AudioClipState::Failed { error } => AudioAnalysisState::Failed(Arc::clone(error)),
+        AudioClipState::Unloaded | AudioClipState::Pending => AudioAnalysisState::Pending,
+    }
+}
+
+fn analyze_sound(data: &StaticSoundData) -> Arc<AudioAnalysis> {
+    let frames = &data.frames;
+    Arc::new(analyze_samples_with(
+        frames.len(),
+        data.sample_rate,
+        AudioAnalysisConfig::default(),
+        |index| {
+            let frame = &frames[index];
+            (frame.left + frame.right) * 0.5
+        },
+    ))
 }
 
 fn decode_path(path: &str) -> Result<StaticSoundData, String> {
@@ -251,5 +315,49 @@ mod tests {
         let handle = AudioClipHandle::new("Audio/missing.wav");
         assert_eq!(assets.state(&handle), AudioClipState::Unloaded);
         assert!(assets.get(&handle).is_none());
+        assert!(assets.analysis_state(&handle).is_none());
+    }
+
+    #[test]
+    fn decoded_clip_analysis_syncs_to_shared_inspection() {
+        let frames: Arc<[kira::Frame]> = (0..2_048)
+            .map(|index| {
+                let sample = (index as f32 / 8_000.0 * 440.0 * std::f32::consts::TAU).sin() * 0.5;
+                kira::Frame {
+                    left: sample,
+                    right: sample,
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let data = StaticSoundData {
+            sample_rate: 8_000,
+            frames,
+            settings: kira::sound::static_sound::StaticSoundSettings::default(),
+            slice: None,
+        };
+        let handle = AudioClipHandle::new("Audio/tone.wav");
+        let mut assets = AudioAssets::new();
+        assets.insert_loaded_for_test(handle.clone(), data);
+
+        let analysis = assets.analysis(&handle).expect("analysis");
+        assert_eq!(analysis.waveform.buckets(), 64);
+        assert!(analysis.waveform.peak() > 0.4);
+        assert!(matches!(
+            assets.analysis_state(&handle),
+            Some(AudioAnalysisState::Ready(_))
+        ));
+
+        let mut inspection = AudioInspection::new();
+        inspection.set_preview(Some(handle.clone()));
+        assets.sync_inspection(&mut inspection);
+        let revision = inspection.revision();
+        assets.sync_inspection(&mut inspection);
+        assert_eq!(inspection.revision(), revision, "unchanged sync is stable");
+        assert_eq!(
+            inspection.preview().map(AudioClipHandle::path),
+            Some("Audio/tone.wav")
+        );
+        assert!(inspection.analysis(&handle).is_some());
     }
 }
