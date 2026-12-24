@@ -31,8 +31,9 @@
 //! 15. `Bloom` — HDR bloom chain.
 //! 16. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
 //! 17. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
-//! 18. Anti-aliasing — `Taa` (HDR resolve via jittered camera), or `Fxaa` /
-//!     `Smaa` on the LDR output.
+//! 18. Anti-aliasing — for `Taa`, a `TaaMotion` per-object motion-vector pass
+//!     followed by the `Taa` HDR resolve via the jittered camera; otherwise
+//!     `Fxaa` / `Smaa` on the LDR output.
 //! 19. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
 //!     debug stage, recorded last when enabled via [`DebugView`] and
 //!     [`DebugChannels`].
@@ -86,6 +87,7 @@ mod debug_view;
 mod deferred;
 mod fxaa;
 mod light_culling;
+mod motion;
 mod reflection;
 mod reflection_probe;
 mod renderer;

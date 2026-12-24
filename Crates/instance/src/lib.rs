@@ -18,8 +18,6 @@
 //! assert_eq!(instance.to_buffer_data_flattened().len(), 64);
 //! ```
 
-use std::mem;
-
 use cgmath::Matrix4;
 use wgpu::{VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode};
 
@@ -60,41 +58,75 @@ impl Instance {
     /// Vertex-buffer layout for instance data: four `Float32x4` attributes at
     /// shader locations 5 through 8, stepped once per instance.
     pub fn vertex_buffer_layout_descriptor() -> VertexBufferLayout<'static> {
+        const ATTRIBUTES: [VertexAttribute; 4] = [
+            VertexAttribute {
+                offset: 0,
+                shader_location: 5,
+                format: VertexFormat::Float32x4,
+            },
+            VertexAttribute {
+                offset: 16,
+                shader_location: 6,
+                format: VertexFormat::Float32x4,
+            },
+            VertexAttribute {
+                offset: 32,
+                shader_location: 7,
+                format: VertexFormat::Float32x4,
+            },
+            VertexAttribute {
+                offset: 48,
+                shader_location: 8,
+                format: VertexFormat::Float32x4,
+            },
+        ];
         VertexBufferLayout {
-            array_stride: mem::size_of::<[f32; 4 * 4]>() as u64,
+            array_stride: 64,
             step_mode: VertexStepMode::Instance,
-            // A Matrix4x4<f32> is the same as 4x Vector4<f32>.
-            // Thus, 4x slots.
-            attributes: &[
-                VertexAttribute {
-                    offset: 0,
-                    shader_location: 5,
-                    format: VertexFormat::Float32x4,
-                },
-                VertexAttribute {
-                    offset: mem::size_of::<[f32; 4]>() as u64,
-                    shader_location: 6,
-                    format: VertexFormat::Float32x4,
-                },
-                VertexAttribute {
-                    offset: mem::size_of::<[f32; 4 * 2]>() as u64,
-                    shader_location: 7,
-                    format: VertexFormat::Float32x4,
-                },
-                VertexAttribute {
-                    offset: mem::size_of::<[f32; 4 * 3]>() as u64,
-                    shader_location: 8,
-                    format: VertexFormat::Float32x4,
-                },
-            ],
+            attributes: &ATTRIBUTES,
         }
     }
 
-    /// Encodes the model matrix as 16 little-endian 4-byte columns, matching
-    /// the GPU matrix layout.
-    pub fn to_buffer_data(&self) -> Vec<[u8; 4]> {
-        let matrix = self.make_model_space_matrix();
+    /// Vertex-buffer layout for the previous frame's instance matrix: four
+    /// `Float32x4` attributes at shader locations 9 through 12, stepped once
+    /// per instance.
+    ///
+    /// The motion-vector pass binds the current matrix at slot 1 and this
+    /// previous matrix at slot 2 so vertex shaders can project the same local
+    /// vertex with both transforms.
+    pub fn previous_vertex_buffer_layout_descriptor() -> VertexBufferLayout<'static> {
+        const ATTRIBUTES: [VertexAttribute; 4] = [
+            VertexAttribute {
+                offset: 0,
+                shader_location: 9,
+                format: VertexFormat::Float32x4,
+            },
+            VertexAttribute {
+                offset: 16,
+                shader_location: 10,
+                format: VertexFormat::Float32x4,
+            },
+            VertexAttribute {
+                offset: 32,
+                shader_location: 11,
+                format: VertexFormat::Float32x4,
+            },
+            VertexAttribute {
+                offset: 48,
+                shader_location: 12,
+                format: VertexFormat::Float32x4,
+            },
+        ];
+        VertexBufferLayout {
+            array_stride: 64,
+            step_mode: VertexStepMode::Instance,
+            attributes: &ATTRIBUTES,
+        }
+    }
 
+    /// Encodes a model-space matrix as 16 little-endian 4-byte columns,
+    /// matching the GPU matrix layout.
+    pub fn matrix_to_buffer_data(matrix: &Matrix4<f32>) -> Vec<[u8; 4]> {
         vec![
             matrix.x.x.to_le_bytes(),
             matrix.x.y.to_le_bytes(),
@@ -113,6 +145,28 @@ impl Instance {
             matrix.w.z.to_le_bytes(),
             matrix.w.w.to_le_bytes(),
         ]
+    }
+
+    /// Flattens [`Self::matrix_to_buffer_data`] into 64 contiguous bytes.
+    pub fn matrix_to_buffer_data_flattened(matrix: &Matrix4<f32>) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(64);
+        Self::append_matrix_buffer_data(matrix, &mut bytes);
+        bytes
+    }
+
+    /// Appends `matrix` as 64 little-endian bytes to `bytes`.
+    pub fn append_matrix_buffer_data(matrix: &Matrix4<f32>, bytes: &mut Vec<u8>) {
+        for column in [matrix.x, matrix.y, matrix.z, matrix.w] {
+            for value in [column.x, column.y, column.z, column.w] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+
+    /// Encodes the model matrix as 16 little-endian 4-byte columns, matching
+    /// the GPU matrix layout.
+    pub fn to_buffer_data(&self) -> Vec<[u8; 4]> {
+        Self::matrix_to_buffer_data(&self.make_model_space_matrix())
     }
 
     /// Flattens [`to_buffer_data`](Self::to_buffer_data) into 64 contiguous

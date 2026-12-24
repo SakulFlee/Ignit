@@ -10,6 +10,7 @@ into a shared workspace. It is built on the same ECS-native UI stack as games.
 | `ignit_editor` | Documents, selection, property descriptors, panel registry, project layout, snapshot undo/redo |
 | `ignit_ui_editor` | WYSIWYG `.ui.*` editing: outliner, canvas, inspector, themes, docking |
 | `ignit_scene_editor` | Procedural scene editing: outliner, 3D viewport picking, transforms, shapes, materials, lights, camera, environment |
+| `ignit_scene_document` | Unified versioned scene envelope for 3D, 2D, and UI scenes, layer resolution, and the 2D scene editor document |
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 

@@ -6,13 +6,14 @@
 //! resolve pass. The resolve output is written back into the history texture,
 //! which is also the tonemap input.
 //!
-//! There is deliberately no per-object velocity buffer yet. Reprojection uses
-//! the current depth buffer and the previous unjittered view-projection, so it
-//! handles camera motion exactly and rejects disocclusions from moving
-//! geometry through previous-world-position comparison and neighborhood color
-//! clamping.
+//! There is no longer a camera-only reprojection limitation: a dedicated
+//! motion pass renders per-object previous-frame UVs and distances from each
+//! model's previous instance transform, and this resolve reprojects moving
+//! geometry with those vectors. Pixels without motion data (and geometry whose
+//! material cannot build the motion pipeline) fall back to the camera-only
+//! depth reprojection path.
 
-use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix, Vector2};
+use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix, Vector2, Vector3};
 use wgpu::{
     BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType,
     BlendState, BufferBindingType, ColorTargetState, ColorWrites, Device, FragmentState,
@@ -22,14 +23,17 @@ use wgpu::{
     TextureSampleType, TextureUsages, TextureView, TextureViewDimension, VertexState,
 };
 
+use crate::motion::MotionTarget;
+
 const TAA_WGSL: &str = include_str!("taa.wgsl");
 
 /// History depth format. Mirrors the scene depth into a storage-friendly
 /// texture for the next frame's disocclusion test.
 const HISTORY_DEPTH_FORMAT: TextureFormat = TextureFormat::R32Float;
 
-/// Number of floats in the resolve uniform buffer.
-const PARAMS_FLOATS: usize = 16 + 16 + 16 + 4 + 4;
+/// Number of floats in the resolve uniform buffer: four matrices, two padded
+/// points, and the settings vector.
+const PARAMS_FLOATS: usize = 16 + 16 + 16 + 16 + 4 + 4 + 4;
 const PARAMS_BYTES: usize = PARAMS_FLOATS * 4;
 
 /// Weight of the new frame when the history is valid.
@@ -42,6 +46,7 @@ pub struct TaaTarget {
     pipeline: RenderPipeline,
     bind_group_layout: BindGroupLayout,
     params_buffer: wgpu::Buffer,
+    motion: MotionTarget,
     history: [TextureView; 2],
     depth_history: [TextureView; 2],
     current: usize,
@@ -52,6 +57,8 @@ pub struct TaaTarget {
     previous_view_projection: Matrix4<f32>,
     previous_camera_position: Point3<f32>,
     sample_index: u32,
+    current_jitter: Vector2<f32>,
+    previous_jitter: Vector2<f32>,
 }
 
 impl TaaTarget {
@@ -114,6 +121,26 @@ impl TaaTarget {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -209,6 +236,7 @@ impl TaaTarget {
             pipeline,
             bind_group_layout,
             params_buffer,
+            motion: MotionTarget::new(device),
             history: [
                 create_color("Ignit::TaaHistory0"),
                 create_color("Ignit::TaaHistory1"),
@@ -225,6 +253,8 @@ impl TaaTarget {
             previous_view_projection: Matrix4::from_scale(1.0),
             previous_camera_position: Point3::new(0.0, 0.0, 0.0),
             sample_index: 0,
+            current_jitter: Vector2::new(0.0, 0.0),
+            previous_jitter: Vector2::new(0.0, 0.0),
         }
     }
 
@@ -319,13 +349,16 @@ impl TaaTarget {
 
         let x = halton(index, 2) - 0.5;
         let y = halton(index, 3) - 0.5;
-        Vector2::new(
+        let jitter = Vector2::new(
             2.0 * x / resolution.x.max(1) as f32,
             2.0 * y / resolution.y.max(1) as f32,
-        )
+        );
+        self.current_jitter = jitter;
+        jitter
     }
 
-    /// Writes this frame's uniforms and decides whether the history is valid.
+    /// Writes this frame's resolve and motion uniforms and decides whether the
+    /// history is valid.
     ///
     /// Returns `true` when the previous frame's history was used. A camera cut
     /// or a large view-projection change invalidates the history and restarts
@@ -342,21 +375,36 @@ impl TaaTarget {
             self.sample_index = 0;
         }
 
+        let current_jittered = jittered_view_projection(&view_projection, self.current_jitter);
+        let previous_jittered =
+            jittered_view_projection(&self.previous_view_projection, self.previous_jitter);
+        self.motion.write_params(
+            queue,
+            current_jittered,
+            previous_jittered,
+            self.previous_camera_position,
+        );
+
         let inverse_view_projection = view_projection.invert().unwrap_or(Matrix4::from_scale(1.0));
         let inverse_previous_view_projection = self
             .previous_view_projection
             .invert()
             .unwrap_or(Matrix4::from_scale(1.0));
+        let inverse_previous_jittered_view_projection = previous_jittered
+            .invert()
+            .unwrap_or(Matrix4::from_scale(1.0));
         let mut data = Vec::with_capacity(PARAMS_BYTES);
         push_matrix(&mut data, &inverse_view_projection);
         push_matrix(&mut data, &inverse_previous_view_projection);
+        push_matrix(&mut data, &inverse_previous_jittered_view_projection);
         push_matrix(&mut data, &self.previous_view_projection);
         push_point(&mut data, camera_position);
+        push_point(&mut data, self.previous_camera_position);
         for value in [
             if valid { 1.0 } else { 0.0 },
             DEPTH_TOLERANCE,
             CURRENT_FRAME_WEIGHT,
-            0.0,
+            1.0,
         ] {
             data.extend_from_slice(&value.to_le_bytes());
         }
@@ -369,17 +417,21 @@ impl TaaTarget {
     pub fn complete_frame(&mut self, view_projection: Matrix4<f32>, camera_position: Point3<f32>) {
         self.previous_view_projection = view_projection;
         self.previous_camera_position = camera_position;
+        self.previous_jitter = self.current_jitter;
         self.history_valid = true;
         self.current = 1 - self.current;
     }
 
     /// Records the resolve pass into `current_color` / `current_depth`.
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
         device: &Device,
         encoder: &mut wgpu::CommandEncoder,
         current_color: &TextureView,
         current_depth: &TextureView,
+        motion_uv: &TextureView,
+        motion_distance: &TextureView,
     ) {
         let previous = 1 - self.current;
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -407,6 +459,14 @@ impl TaaTarget {
                     resource: wgpu::BindingResource::Buffer(
                         self.params_buffer.as_entire_buffer_binding(),
                     ),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(motion_uv),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(motion_distance),
                 },
             ],
         });
@@ -444,6 +504,31 @@ impl TaaTarget {
         pass.draw(0..3, 0..1);
     }
 
+    /// Records the per-object motion-vector pass that feeds this resolve.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_motion(
+        &mut self,
+        device: &Device,
+        encoder: &mut wgpu::CommandEncoder,
+        models: &[std::sync::Arc<ignit_model::Model>],
+        cull: Option<&ignit_cull::CullResources>,
+        depth_view: &TextureView,
+        motion_uv: &TextureView,
+        motion_distance: &TextureView,
+        camera_position: Option<Point3<f32>>,
+    ) {
+        self.motion.record(
+            device,
+            encoder,
+            models,
+            cull,
+            depth_view,
+            motion_uv,
+            motion_distance,
+            camera_position,
+        );
+    }
+
     fn camera_discontinuity(
         &self,
         view_projection: &Matrix4<f32>,
@@ -466,6 +551,14 @@ impl TaaTarget {
 
         max_delta > 0.75
     }
+}
+
+/// Clip-space view-projection with a subpixel jitter translation applied.
+///
+/// Matches [`ignit_camera::Camera::view_projection_with_jitter`].
+fn jittered_view_projection(view_projection: &Matrix4<f32>, jitter: Vector2<f32>) -> Matrix4<f32> {
+    let offset = Matrix4::from_translation(Vector3::new(jitter.x, jitter.y, 0.0));
+    offset * *view_projection
 }
 
 /// Radical-inverse Halton sequence value in `[0, 1)`.
@@ -548,6 +641,16 @@ mod tests {
     }
 
     #[test]
+    fn jittered_view_projection_translates_clip_space() {
+        let view_projection = Matrix4::from_scale(1.0);
+        let jitter = Vector2::new(0.25, -0.5);
+        let jittered = jittered_view_projection(&view_projection, jitter);
+        let origin = jittered * cgmath::Vector4::new(0.0, 0.0, 0.0, 1.0);
+        assert_eq!(origin.x, 0.25);
+        assert_eq!(origin.y, -0.5);
+    }
+
+    #[test]
     fn camera_cut_and_resize_invalidate_history() {
         let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let mut taa = TaaTarget::new(&device, 320, 180, TextureFormat::Rgba16Float);
@@ -571,5 +674,28 @@ mod tests {
         // Resizing drops the accumulated history.
         taa.resize(&device, 160, 90);
         assert!(!taa.prepare(&queue, view_projection, Point3::new(10.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn motion_target_is_created_with_the_resolve_target() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut taa = TaaTarget::new(&device, 320, 180, TextureFormat::Rgba16Float);
+        let resolution = Vector2::new(320u32, 180u32);
+        let view_projection = Matrix4::from_scale(1.0);
+        let position = Point3::new(0.0, 0.0, 0.0);
+
+        let first_jitter = taa.next_jitter(resolution);
+        assert!(!taa.prepare(&queue, view_projection, position));
+        taa.complete_frame(view_projection, position);
+        assert_eq!(taa.previous_jitter, first_jitter);
+
+        let second_jitter = taa.next_jitter(resolution);
+        assert_ne!(first_jitter, second_jitter);
+        // prepare() writes the motion uniforms from the previous frame's
+        // jitter; the current jitter only becomes history at complete_frame().
+        assert!(taa.prepare(&queue, view_projection, position));
+        assert_eq!(taa.previous_jitter, first_jitter);
+        taa.complete_frame(view_projection, position);
+        assert_eq!(taa.previous_jitter, second_jitter);
     }
 }

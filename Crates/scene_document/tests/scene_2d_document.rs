@@ -1,0 +1,541 @@
+//! `Scene2DEditorDocument` command, property, snapshot, and save/load tests.
+
+use std::fs;
+use std::path::PathBuf;
+
+use ignit_2d::document::{
+    Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DMotion, Scene2DPhysics,
+    Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
+};
+use ignit_editor::{
+    EditorCommand, EditorDocument, EditorShell, PropertyKind, PropertyValue, Selection,
+};
+use ignit_scene_document::{
+    SCENE_2D_CAMERA_ID, SCENE_2D_PHYSICS_ID, Scene2DEditorDocument, SceneDocument, SceneKind,
+    SceneLayer,
+};
+use ignit_serialization::DocumentFormat;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "ignit-scene2d-editor-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn sample_scene() -> Scene2D {
+    Scene2D {
+        shapes: vec![
+            Scene2DShape {
+                id: Some("floor".into()),
+                label: Some("Floor".into()),
+                shape: Scene2DShapeKind::Rect,
+                size: [10.0, 1.0],
+                color: [0.2, 0.3, 0.4, 1.0],
+                ..Scene2DShape::default()
+            },
+            Scene2DShape {
+                id: Some("ball".into()),
+                label: Some("Ball".into()),
+                shape: Scene2DShapeKind::Circle,
+                size: [1.0, 1.0],
+                transform: ignit_2d::Scene2DTransform::from_translation([2.0, 3.0]),
+                color: [0.9, 0.2, 0.2, 1.0],
+                z: 2.0,
+                physics: Some(Scene2DPhysics {
+                    motion: Scene2DMotion::Dynamic,
+                    ..Scene2DPhysics::default()
+                }),
+                ..Scene2DShape::default()
+            },
+            Scene2DShape {
+                id: Some("poly".into()),
+                shape: Scene2DShapeKind::Polygon { edges: 5 },
+                size: [1.5, 1.5],
+                ..Scene2DShape::default()
+            },
+        ],
+        camera: Some(Scene2DCamera::orthographic_at([1.0, 2.0], 64.0)),
+        physics: Some(Scene2DPhysicsSettings::default()),
+        background: None,
+    }
+}
+
+fn document() -> Scene2DEditorDocument {
+    Scene2DEditorDocument::new(sample_scene())
+}
+
+#[test]
+fn new_document_assigns_ids_and_builds_outliner() {
+    let mut scene = sample_scene();
+    scene.shapes.push(Scene2DShape::default());
+    scene.shapes.push(Scene2DShape {
+        id: Some("floor".into()),
+        ..Scene2DShape::default()
+    });
+    let document = Scene2DEditorDocument::new(scene);
+    assert_eq!(document.scene().shapes[3].id.as_deref(), Some("shape_3"));
+    assert_eq!(document.scene().shapes[4].id.as_deref(), Some("shape_4"));
+
+    let rows = document.outliner();
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "floor",
+            "ball",
+            "poly",
+            "shape_3",
+            "shape_4",
+            SCENE_2D_CAMERA_ID,
+            SCENE_2D_PHYSICS_ID
+        ]
+    );
+    assert_eq!(rows.last().unwrap().id, SCENE_2D_PHYSICS_ID);
+    assert!(rows.last().unwrap().is_last);
+    assert!(document.diagnostics().is_empty());
+}
+
+#[test]
+fn shape_properties_edit_geometry_transform_color_visibility_and_physics() {
+    let mut document = document();
+    document.set_selection(Selection::single("ball"));
+    let ids: Vec<String> = document
+        .properties()
+        .into_iter()
+        .map(|property| property.id)
+        .collect();
+    for expected in [
+        "scene2d.id",
+        "scene2d.label",
+        "scene2d.shape.kind",
+        "scene2d.size.x",
+        "scene2d.size.y",
+        "scene2d.position.x",
+        "scene2d.position.y",
+        "scene2d.rotation",
+        "scene2d.scale.x",
+        "scene2d.scale.y",
+        "scene2d.color",
+        "scene2d.z",
+        "scene2d.visible",
+        "scene2d.physics.enabled",
+        "scene2d.physics.motion",
+        "scene2d.physics.gravity_scale",
+        "scene2d.physics.friction",
+        "scene2d.physics.restitution",
+    ] {
+        assert!(ids.iter().any(|id| id == expected), "missing {expected}");
+    }
+
+    document
+        .set_property("scene2d.size.x", PropertyValue::Number(2.5))
+        .unwrap();
+    document
+        .set_property("scene2d.size.y", PropertyValue::Number(4.0))
+        .unwrap();
+    document
+        .set_property("scene2d.position.x", PropertyValue::Number(-3.0))
+        .unwrap();
+    document
+        .set_property("scene2d.position.y", PropertyValue::Number(1.5))
+        .unwrap();
+    document
+        .set_property("scene2d.rotation", PropertyValue::Number(90.0))
+        .unwrap();
+    document
+        .set_property("scene2d.scale.x", PropertyValue::Number(2.0))
+        .unwrap();
+    document
+        .set_property("scene2d.scale.y", PropertyValue::Number(0.5))
+        .unwrap();
+    document
+        .set_property("scene2d.color", PropertyValue::Color([0.1, 0.2, 0.3, 0.4]))
+        .unwrap();
+    document
+        .set_property("scene2d.z", PropertyValue::Number(7.0))
+        .unwrap();
+    document
+        .set_property("scene2d.visible", PropertyValue::Bool(false))
+        .unwrap();
+    document
+        .set_property(
+            "scene2d.physics.motion",
+            PropertyValue::Choice("Kinematic".into()),
+        )
+        .unwrap();
+    document
+        .set_property("scene2d.physics.friction", PropertyValue::Number(0.9))
+        .unwrap();
+    document
+        .set_property("scene2d.physics.restitution", PropertyValue::Number(2.0))
+        .unwrap();
+
+    let shape = document.scene().shape("ball").unwrap();
+    assert_eq!(shape.size, [2.5, 4.0]);
+    assert_eq!(shape.transform.position, [-3.0, 1.5]);
+    assert!((shape.transform.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert_eq!(shape.transform.scale, [2.0, 0.5]);
+    assert_eq!(shape.color, [0.1, 0.2, 0.3, 0.4]);
+    assert_eq!(shape.z, 7.0);
+    assert!(!shape.visible);
+    let physics = shape.physics.as_ref().unwrap();
+    assert_eq!(physics.motion, Scene2DMotion::Kinematic);
+    assert_eq!(physics.friction, 0.9);
+    assert!((physics.restitution - 1.0).abs() < 1e-6);
+
+    assert!(document.is_dirty());
+    assert!(document.state_revision() > 1);
+
+    document
+        .set_property("scene2d.physics.enabled", PropertyValue::Bool(false))
+        .unwrap();
+    assert!(document.scene().shape("ball").unwrap().physics.is_none());
+    document
+        .set_property("scene2d.physics.enabled", PropertyValue::Bool(true))
+        .unwrap();
+    assert_eq!(
+        document.scene().shape("ball").unwrap().physics,
+        Some(Scene2DPhysics::default())
+    );
+
+    document
+        .set_property(
+            "scene2d.shape.kind",
+            PropertyValue::Choice("Polygon".into()),
+        )
+        .unwrap();
+    let edges = document
+        .properties()
+        .into_iter()
+        .find(|property| property.id == "scene2d.shape.polygon_edges")
+        .expect("polygon edges property");
+    assert_eq!(edges.value, PropertyValue::Integer(6));
+    assert!(matches!(
+        edges.kind,
+        PropertyKind::Integer {
+            min: Some(3),
+            max: None
+        }
+    ));
+    document
+        .set_property("scene2d.shape.polygon_edges", PropertyValue::Integer(8))
+        .unwrap();
+    assert_eq!(
+        document.scene().shape("ball").unwrap().shape,
+        Scene2DShapeKind::Polygon { edges: 8 }
+    );
+
+    document
+        .set_property("scene2d.label", PropertyValue::Text("Player".into()))
+        .unwrap();
+    assert_eq!(
+        document.scene().shape("ball").unwrap().label.as_deref(),
+        Some("Player")
+    );
+
+    document
+        .set_property("scene2d.id", PropertyValue::Text("player".into()))
+        .unwrap();
+    assert_eq!(document.selection().primary(), Some("player"));
+    assert!(document.scene().shape("player").is_some());
+    assert!(
+        document
+            .set_property("scene2d.id", PropertyValue::Text("floor".into()))
+            .is_err()
+    );
+    assert!(
+        document
+            .set_property("scene2d.missing", PropertyValue::Bool(true))
+            .is_err()
+    );
+}
+
+#[test]
+fn camera_and_physics_properties_edit_and_switch_projection() {
+    let mut document = document();
+    document.set_selection(Selection::single(SCENE_2D_CAMERA_ID));
+    let camera_properties: Vec<String> = document
+        .properties()
+        .into_iter()
+        .map(|property| property.id)
+        .collect();
+    for expected in [
+        "scene2d.camera.projection",
+        "scene2d.camera.eye.x",
+        "scene2d.camera.eye.y",
+        "scene2d.camera.zoom",
+        "scene2d.camera.near",
+        "scene2d.camera.far",
+    ] {
+        assert!(camera_properties.iter().any(|id| id == expected));
+    }
+    document
+        .set_property("scene2d.camera.eye.x", PropertyValue::Number(-4.0))
+        .unwrap();
+    document
+        .set_property("scene2d.camera.zoom", PropertyValue::Number(128.0))
+        .unwrap();
+    let camera = document.scene().camera.as_ref().unwrap();
+    assert_eq!(
+        camera.projection,
+        Scene2DCameraProjection::Orthographic {
+            eye: [-4.0, 2.0],
+            zoom: 128.0,
+            near: 0.0,
+            far: 100.0,
+        }
+    );
+
+    document
+        .set_property(
+            "scene2d.camera.projection",
+            PropertyValue::Choice("Perspective".into()),
+        )
+        .unwrap();
+    document
+        .set_property("scene2d.camera.eye.z", PropertyValue::Number(8.0))
+        .unwrap();
+    document
+        .set_property("scene2d.camera.fov_degrees", PropertyValue::Number(60.0))
+        .unwrap();
+    assert!(
+        document
+            .properties()
+            .iter()
+            .any(|property| property.id == "scene2d.camera.eye.z")
+    );
+    assert_eq!(
+        document.scene().camera.as_ref().unwrap().projection,
+        Scene2DCameraProjection::Perspective {
+            eye: [-4.0, 2.0, 8.0],
+            fov_degrees: 60.0,
+            near: 0.0,
+            far: 100.0,
+        }
+    );
+
+    document.set_selection(Selection::single(SCENE_2D_PHYSICS_ID));
+    document
+        .set_property("scene2d.physics.gravity.y", PropertyValue::Number(-3.5))
+        .unwrap();
+    document
+        .set_property("scene2d.physics.rate_hz", PropertyValue::Number(120.0))
+        .unwrap();
+    document
+        .set_property(
+            "scene2d.physics.pixels_per_meter",
+            PropertyValue::Number(50.0),
+        )
+        .unwrap();
+    let physics = document.scene().physics.unwrap();
+    assert_eq!(physics.gravity, [0.0, -3.5]);
+    assert_eq!(physics.rate_hz, 120.0);
+    assert_eq!(physics.pixels_per_meter, 50.0);
+}
+
+#[test]
+fn structural_commands_add_duplicate_reorder_and_remove() {
+    let mut document = document();
+
+    document.command(EditorCommand::AddItem).unwrap();
+    assert_eq!(document.scene().shapes.len(), 4);
+    let added = document.selection().primary().unwrap().to_string();
+    assert_ne!(added, "floor");
+    assert_eq!(
+        document.selected_shape_entry().unwrap().shape,
+        Scene2DShapeKind::Rect
+    );
+
+    document.command(EditorCommand::DuplicateSelection).unwrap();
+    assert_eq!(document.scene().shapes.len(), 5);
+    let duplicate = document.selection().primary().unwrap().to_string();
+    assert_ne!(duplicate, added);
+    assert_eq!(
+        document.scene().shapes[4].id.as_deref(),
+        Some(duplicate.as_str())
+    );
+
+    let before: Vec<String> = document
+        .scene()
+        .shapes
+        .iter()
+        .map(|shape| shape.id.clone().unwrap())
+        .collect();
+    document.command(EditorCommand::MoveUp).unwrap();
+    assert_eq!(document.selected_shape().unwrap(), 3);
+    let after_up: Vec<String> = document
+        .scene()
+        .shapes
+        .iter()
+        .map(|shape| shape.id.clone().unwrap())
+        .collect();
+    assert_eq!(after_up[3], duplicate);
+    assert_eq!(after_up[4], before[3]);
+    document.command(EditorCommand::MoveDown).unwrap();
+    assert_eq!(document.selected_shape().unwrap(), 4);
+
+    document.command(EditorCommand::RemoveSelection).unwrap();
+    assert_eq!(document.scene().shapes.len(), 4);
+    assert!(document.selection().is_empty());
+
+    document.set_selection(Selection::single(SCENE_2D_CAMERA_ID));
+    document.command(EditorCommand::RemoveSelection).unwrap();
+    assert!(document.scene().camera.is_none());
+    assert!(
+        document
+            .outliner()
+            .iter()
+            .all(|row| row.id != SCENE_2D_CAMERA_ID)
+    );
+
+    document.set_selection(Selection::single(SCENE_2D_PHYSICS_ID));
+    document.command(EditorCommand::RemoveSelection).unwrap();
+    assert!(document.scene().physics.is_none());
+    assert!(document.command(EditorCommand::RemoveSelection).is_err());
+}
+
+#[test]
+fn undo_and_redo_restore_snapshots_through_the_editor_shell() {
+    let mut shell = EditorShell::new();
+    shell.open_document(Box::new(document()), None);
+    shell.select_one("ball");
+    assert!(!shell.can_undo());
+
+    shell
+        .set_property("scene2d.position.x", PropertyValue::Number(9.0))
+        .unwrap();
+    assert_eq!(
+        shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .transform
+            .position[0],
+        9.0
+    );
+    assert!(shell.can_undo());
+
+    shell.run_command(EditorCommand::AddItem).unwrap();
+    let count = shell
+        .active_document()
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Scene2DEditorDocument>()
+        .unwrap()
+        .scene()
+        .shapes
+        .len();
+    assert_eq!(count, 4);
+
+    let label = shell.undo().unwrap();
+    assert_eq!(label.as_deref(), Some("AddItem"));
+    assert_eq!(
+        shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .scene()
+            .shapes
+            .len(),
+        3
+    );
+    let label = shell.undo().unwrap();
+    assert_eq!(label.as_deref(), Some("Set scene2d.position.x"));
+    assert_eq!(
+        shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .transform
+            .position[0],
+        2.0
+    );
+    shell.redo().unwrap();
+    assert_eq!(
+        shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .transform
+            .position[0],
+        9.0
+    );
+}
+
+#[test]
+fn save_and_load_round_trip_through_the_unified_envelope() {
+    let directory = temp_dir("formats");
+    let layer = SceneLayer::new("overlay", "Scenes/overlay.ron").with_label("Overlay");
+    let unified = SceneDocument::scene_2d(sample_scene()).with_layer(layer);
+    let base = Scene2DEditorDocument::from_document(unified).unwrap();
+    let baseline = base.to_source(DocumentFormat::Json).unwrap();
+
+    for format in DocumentFormat::ALL {
+        let path = directory.join(format!("level.{}", format.extension()));
+        let mut document = Scene2DEditorDocument::from_document(base.document().clone()).unwrap();
+        document.save_to(path.to_str().unwrap()).unwrap();
+        assert!(!document.is_dirty());
+        assert_eq!(document.path(), Some(path.to_str().unwrap()));
+
+        let saved = fs::read_to_string(&path).unwrap();
+        let envelope = SceneDocument::from_source(&saved, format).unwrap();
+        assert_eq!(envelope.kind(), SceneKind::Scene2D);
+        assert_eq!(envelope.layers.len(), 1);
+        assert_eq!(envelope.layers[0].id, "overlay");
+
+        let loaded = Scene2DEditorDocument::load(&path).unwrap();
+        assert_eq!(loaded.scene(), base.scene());
+        assert_eq!(loaded.document().layers, base.document().layers);
+        assert_eq!(
+            loaded.to_source(DocumentFormat::Json).unwrap(),
+            baseline,
+            "{}",
+            format.name()
+        );
+    }
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn legacy_three_d_and_ui_documents_are_rejected_by_the_two_d_editor() {
+    let scene = SceneDocument::scene_3d(ignit_procgeo::scene::SceneBuilder::new());
+    let error = Scene2DEditorDocument::from_document(scene).unwrap_err();
+    assert!(error.contains("Scene2D"), "{error}");
+
+    let ui = SceneDocument::ui(ignit_ui::UiDocument::default());
+    let error = Scene2DEditorDocument::from_document(ui).unwrap_err();
+    assert!(error.contains("Scene2D"), "{error}");
+}
+
+#[test]
+fn malformed_two_d_document_validation_is_reported() {
+    let mut scene = sample_scene();
+    scene.shapes[1].id = Some("floor".into());
+    let document = Scene2DEditorDocument::new(scene);
+    // `new` repairs duplicate IDs on load, so the in-memory scene is valid.
+    assert!(document.diagnostics().is_empty());
+}

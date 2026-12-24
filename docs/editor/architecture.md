@@ -8,6 +8,8 @@ plugins.
 | `ignit_editor` | Documents, selection, property descriptors, panel registry, project layout, snapshot undo/redo |
 | `ignit_ui_editor` | WYSIWYG `.ui.*` editing: outliner, canvas, inspector, themes, docking |
 | `ignit_scene_editor` | Procedural scene editing: outliner, 3D viewport picking, transforms, shapes, materials, lights, camera, environment |
+| `ignit_scene_document` | Unified 3D/2D/UI scene envelope, ordered layer references and resolver, 2D scene model editor document |
+| `ignit_2d::document` | Serializable 2D scene, shape, camera, transform, and physics declarations matching `ShapeGeometry` |
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 
@@ -222,6 +224,88 @@ The entity override is sparse PBR data applied on top of the scene material
 table entry by `SceneBuilder::build` and `SceneBuilder::entity_material_shader`.
 It is omitted when absent, so existing procedural scenes keep their compact
 form and shared material definitions stay untouched.
+
+## Unified scene documents and 2D scenes
+
+`ignit_scene_document` defines the `SceneDocument` envelope so one file format
+can describe a 3D procedural scene, a 2D scene, or a UI document, and can
+reference other scene files as ordered layers:
+
+```ron
+(
+    version: 1,
+    kind: Scene2D,
+    content: Scene2D((
+        shapes: [
+            (
+                id: Some("ball"),
+                label: Some("Ball"),
+                shape: Circle,
+                size: (1.0, 1.0),
+                transform: (position: (2.0, 3.0), rotation: 0.0, scale: (1.0, 1.0)),
+                color: (0.9, 0.2, 0.2, 1.0),
+                pivot: (0.5, 0.5),
+                z: 1.0,
+                visible: true,
+                physics: Some((motion: Dynamic, collider: Ball(radius: 0.5))),
+            ),
+        ],
+        camera: Some((projection: Orthographic(eye: (0.0, 0.0), zoom: 64.0, near: 0.0, far: 100.0))),
+        physics: Some((gravity: (0.0, -9.81), rate_hz: 60.0, pixels_per_meter: 100.0)),
+    )),
+    layers: [
+        (
+            id: "foreground",
+            label: Some("Foreground"),
+            path: "Scenes/foreground.ron",
+            visible: true,
+        ),
+    ],
+)
+```
+
+`version`, `kind`, `content`, and `layers` serialize through
+`ignit_serialization::DocumentFormat` in RON, JSON, TOML, and YAML. `kind` is
+explicit (`Scene3D`, `Scene2D`, or `Ui`) and must agree with the tagged
+`content` variant. Layer paths are asset-root logical paths (forward slashes
+relative to `Assets/`, no `Assets/` prefix), and vector order is the layer
+order.
+
+Loading is backward compatible:
+
+- legacy `SceneBuilder(...)` / 3D scene files load as `Scene3D`;
+- legacy `UiDocument(...)` and `.ui.<format>` files load as `Ui`;
+- saving through `SceneDocument::save` always writes the canonical unified
+  envelope in the destination path's format.
+
+`ignit_scene_document::resolve_scene_document` loads a root scene through a
+`SceneDocumentSource` (the global `FileManager`, an in-memory source, or a
+closure) and recursively resolves every layer. It reports missing targets,
+invalid logical paths, duplicate layer IDs, direct self-references, and
+indirect cycles as structured `SceneDocumentError` values. Hidden/invisible
+layers are still resolved and validated. Resolution is pure data and has no ECS
+dependency.
+
+The 2D payload lives in `ignit_2d::document` as `Scene2D`: shapes
+(`Rect`, `Triangle`, `Circle`, `Polygon`), extents, pivot, transform, color, z
+order, visibility, optional clip rectangle, optional per-shape physics
+declarations (`Static`/`Dynamic`/`Kinematic` bodies and auto/explicit
+colliders), optional camera, and optional physics world settings. The geometry
+matches `ignit_2d::ShapeGeometry` and `Shape2D` pivot/collider semantics.
+`Scene2DTransform` converts to and from `ignit_math::Transform2D`;
+`Scene2DCamera` converts to and from `Camera2D`; `Shape2D` and
+`Camera2DComponent` conversions live in `ignit_ecs_bridge::scene_2d`; and
+`RigidBody2D`, `Collider2D`, and `PhysicsModule2D` conversions live in
+`ignit_physics_2d::scene_2d`, keeping Rapier out of the document model.
+
+`Scene2DEditorDocument` implements `ignit_editor::EditorDocument` for unified
+2D scenes. It exposes shapes plus optional camera and physics rows in the
+outliner, property descriptors for geometry/transform/color/visibility/z/
+physics/camera settings, add/remove/duplicate/move commands, selection,
+diagnostics, snapshot undo/redo, and `save_to`/`load` through `SceneDocument`.
+It is a reusable document type; the shared editor shell can open it alongside
+the 3D and UI documents without the headless schema depending on the editor
+application module.
 
 ## Model preview
 
