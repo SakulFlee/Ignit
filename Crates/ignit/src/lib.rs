@@ -91,8 +91,8 @@
 //!
 //! The most-used re-exports are [`app`], [`ecs`], [`ecs_bridge`], [`renderer`],
 //! [`resources`], [`twod`], [`ui`], [`ui_render`], [`text`], [`procgeo`],
-//! [`importer`], [`physics`], and the [`wgpu`], [`winit`], and [`cgmath`]
-//! re-exports used by application code. Feature-gated backends appear as
+//! [`scene_document`], [`importer`], [`physics`], and the [`wgpu`], [`winit`],
+//! and [`cgmath`] re-exports used by application code. Feature-gated backends appear as
 //! `physics_2d` and `physics_3d`; [`audio`] is always present and exposes the
 //! mixer through the `audio` feature.
 //!
@@ -172,6 +172,9 @@ pub use ignit_procgeo as procgeo;
 /// See the [Rendering guide](https://ignit-gfx.gitlab.io/Ignit/rendering/).
 pub use ignit_renderer as renderer;
 pub use ignit_resources as resources;
+/// Unified versioned scene documents for 3D, 2D, and UI scenes, with layer
+/// resolution and the 2D scene editor document.
+pub use ignit_scene_document as scene_document;
 pub use ignit_scene_editor as scene_editor;
 pub use ignit_serialization as serialization;
 pub use ignit_shader_compute as shader_compute;

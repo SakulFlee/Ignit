@@ -10,6 +10,13 @@ composited with UI and text overlays.
 - **`ignit::twod` (`ignit_2d`)** — `Camera2D`, `Transform2D`, `Shape2D`,
   `ColliderShape`, clipping, and quad batching. `Vertex2D` is shared with 2D
   text and billboards.
+- **`ignit_2d::document` (`Scene2D`)** — serializable 2D scene model
+  (`Scene2DShape`, `Scene2DTransform`, `Scene2DCamera`, `Scene2DPhysics`)
+  matching `ShapeGeometry` semantics, with conversions to the runtime camera,
+  geometry, and transform types.
+- **`ignit_scene_document`** — unified 3D/2D/UI scene envelope with ordered
+  layer references, asset-root resolution/validation, and the
+  `Scene2DEditorDocument` editor document.
 - **`ignit::renderer::Renderer2D`** — draws the extracted 2D shapes and text.
 - **`Scene2DModule`** — installs the 2D runtime pieces.
 - **`ignit_physics_2d`** — optional Rapier 2D backend with `PhysicsModule2D`.
@@ -24,6 +31,20 @@ and screen space remain **+Y down** in pixels. Do not flip axes by hand:
 `UpdateCursorWorld2DSystem` converts the cursor for physics and gameplay. See
 [World-anchored UI](world-anchored-ui.md) for the current projection helpers and
 the deferred general anchor API.
+
+## Scene documents
+
+`Scene2D` stores shapes (`Rect`, `Triangle`, `Circle`, `Polygon`), size,
+pivot, transform, color, z order, visibility, optional clip rectangle, an
+optional camera, and optional physics declarations (`Static`, `Dynamic`, or
+`Kinematic` bodies with automatic or explicit colliders). It round-trips
+through `ignit_scene_document::SceneDocument` in RON, JSON, TOML, or YAML and
+supports layers referencing other scene files by asset-root logical path.
+`ignit_ecs_bridge::scene_2d` converts document shapes and cameras to and from
+`Shape2D` and `Camera2DComponent`; `ignit_physics_2d::scene_2d` converts
+physics declarations to `RigidBody2D`, `Collider2D`, and `PhysicsModule2D`
+settings. `Scene2DEditorDocument` implements `EditorDocument` for headless 2D
+scene editing with undo snapshots and structural commands.
 
 ## Physics
 

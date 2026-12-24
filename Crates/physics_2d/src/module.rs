@@ -22,9 +22,9 @@ use crate::world::PhysicsWorld2D;
 /// needs 3D physics never builds the 2D backend.
 #[derive(Debug, Clone)]
 pub struct PhysicsModule2D {
-    gravity: Vector2<f32>,
-    rate_hz: f32,
-    pixels_per_meter: f32,
+    pub(crate) gravity: Vector2<f32>,
+    pub(crate) rate_hz: f32,
+    pub(crate) pixels_per_meter: f32,
 }
 
 impl Default for PhysicsModule2D {

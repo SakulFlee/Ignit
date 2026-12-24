@@ -1979,6 +1979,7 @@ dependencies = [
  "ignit_procgeo",
  "ignit_renderer",
  "ignit_resources",
+ "ignit_scene_document",
  "ignit_scene_editor",
  "ignit_serialization",
  "ignit_shader_compute",
@@ -2076,6 +2077,7 @@ dependencies = [
  "bytemuck",
  "cgmath",
  "ignit_math",
+ "serde",
  "wgpu",
 ]
 
@@ -2590,6 +2592,21 @@ dependencies = [
  "ignit_vertex",
  "ignit_world_environment",
  "naga",
+]
+
+[[package]]
+name = "ignit_scene_document"
+version = "1.9.0"
+dependencies = [
+ "cgmath",
+ "ignit_2d",
+ "ignit_editor",
+ "ignit_file_manager",
+ "ignit_procgeo",
+ "ignit_serialization",
+ "ignit_ui",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

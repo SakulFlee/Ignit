@@ -1,0 +1,26 @@
+[package]
+name = "ignit_scene_document"
+description = "Unified versioned scene document format for Ignit 3D, 2D, and UI scenes"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+
+ignit_2d = { path = "../2d", version = "1.9.0" }
+ignit_editor = { path = "../editor", version = "1.9.0" }
+ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
+ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
+ignit_serialization = { path = "../serialization", version = "1.9.0" }
+ignit_ui = { path = "../ui", version = "1.9.0" }
+
+[dev-dependencies]
+cgmath = { workspace = true }
+serde_json = "1"
+
+[lints]
+workspace = true

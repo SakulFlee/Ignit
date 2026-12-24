@@ -193,7 +193,7 @@ impl Default for SceneLight {
 /// Position and rotation are stored as plain arrays so the camera can be
 /// serialized directly and copied into an `ignit_camera::CameraDescriptor`
 /// or entity transform when the scene is spawned.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SceneCamera {
     /// Stable editor identity, if assigned.
@@ -227,7 +227,7 @@ impl Default for SceneCamera {
 }
 
 /// Environment settings captured with the scene document.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SceneEnvironment {
     /// Optional sky asset path; `None` means the runtime's default sky.
@@ -568,7 +568,7 @@ impl SceneShape {
 /// an optional [`SceneCamera`], and optional [`SceneEnvironment`] settings.
 /// Documents can be built in code, round-tripped through
 /// `ignit_serialization::DocumentFormat`, or loaded from the asset root.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SceneBuilder {
     /// Procedural entities generated from shapes and materials.
     pub entities: Vec<EntityDescriptor>,

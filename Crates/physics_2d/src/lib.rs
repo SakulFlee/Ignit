@@ -66,6 +66,9 @@
 //!   [`Events<ContactEvent2D>`](ignit_ecs::Events).
 //! - [`PhysicsDebug2D`] and [`PhysicsDebugSettings2D`] provide the optional
 //!   debug overlay and its runtime settings.
+//! - The [`scene_2d`] module converts serializable 2D scene physics
+//!   declarations to and from [`RigidBody2D`], [`Collider2D`], and
+//!   [`PhysicsModule2D`] settings without exposing Rapier outside this crate.
 //!
 //! ## Example
 //!
@@ -120,6 +123,7 @@ pub mod debug;
 pub mod events;
 pub mod module;
 pub mod queries;
+pub mod scene_2d;
 pub mod world;
 
 pub use components::{
@@ -130,6 +134,9 @@ pub use debug::{PhysicsDebug2D, PhysicsDebugSettings2D, PhysicsDebugToggle2D};
 pub use events::{CollisionEvent2D, ContactEvent2D};
 pub use module::{PhysicsModule2D, PhysicsSystem2D};
 pub use queries::{Hit2D, Intersection2D, PointProjection2D};
+pub use scene_2d::{
+    scene_2d_motion_from_body_kind, scene_2d_physics_from_components, scene_2d_shape_collider,
+};
 pub use world::{
     DEFAULT_PIXELS_PER_METER, DebugBody2D, DebugCollider2D, DebugContact2D, PhysicsWorld2D,
 };
