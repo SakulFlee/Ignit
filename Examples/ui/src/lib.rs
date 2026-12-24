@@ -54,8 +54,7 @@ pub fn entrypoint(
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
                 title: NAME.to_string(),
-                scene_path: None,
-                ui_path: None,
+                initial_document: None,
                 toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
                 start_visible: false,
                 manage_debug_ui: true,

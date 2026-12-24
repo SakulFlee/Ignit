@@ -1,8 +1,7 @@
 //! Unified editor application: one process and one shell for UI and scene
+//! documents.
 //!
 //! User guide: <https://ignit-gfx.gitlab.io/Ignit/editor/architecture.html>
-//!
-//! documents.
 //!
 //! The document-specific crates keep their own standalone editor modules. This
 //! crate composes their documents into a single chrome with shared outliner,
@@ -10,17 +9,30 @@
 //! the UI canvas and the 3D scene.
 //!
 //! Add [`EditorAppModule`] with [`EditorAppSettings`] to an application. The
-//! module opens a scene document (`ignit_scene_editor::SceneEditorDocument`) and
-//! a UI document (`ignit_ui_editor::UiEditorDocument`) in one
-//! `ignit_editor::EditorShell`, builds a shared top bar with a menu bar and
-//! document tabs, and keeps their undo/redo stacks scoped per document.
+//! module opens at most one startup document (selected by [`EditorDocumentMode`]
+//! from its extension) in one `ignit_editor::EditorShell`. Additional scene and
+//! UI documents open from Project Explorer into centre-viewport tabs, reusing
+//! an existing tab for the same path and parsing the target before changing
+//! the shell. Undo/redo and view state (scene camera orbit/free-flight, UI
+//! preview zoom/pan, outliner expansion, and selection) are scoped per
+//! document.
 //!
 //! # Shell structure
 //!
-//! - The top bar hosts the File/Edit/Scene/View/Help menu, document tabs, the
-//!   active document's title and dirty marker, undo/redo labels, status, and a
-//!   top-right close button that requests application exit while the editor is
-//!   visible (including fullscreen mode).
+//! - Document tabs live inside the centre viewport and act as the document
+//!   switcher; each tab shows its title, dirty marker, and close button. Only
+//!   the active tab's preview is realized; activating another tab tears down
+//!   the previous preview and resynchronizes the new document's view state.
+//! - There is no global top bar. The File/Edit/Scene/View/Help menus, status
+//!   line, and compact Save, Close, and Exit controls live in the Project
+//!   Explorer header. Mode-specific chrome follows the active tab: scene tabs
+//!   show the viewport transform toolbars and Object Settings overlay, while UI
+//!   tabs show the interactive preview canvas and docked Inspector.
+//! - Closing a dirty tab, File → Close Active, or an application exit request
+//!   (close button, `EngineEvent::RequestClose`, or window close interception)
+//!   opens a modal Save/Discard/Cancel dialog. Multi-document exits use one
+//!   aggregate Save All / Discard All / Cancel prompt; cancel or `Esc`
+//!   preserves state and failed saves keep the dialog open.
 //! - The shared outliner lists the active document's items and filters them
 //!   through the Scene window search field. UI documents edit the selected
 //!   item's properties in the docked Inspector column; scene documents use a
@@ -28,10 +40,6 @@
 //!   with grouped inline Position/Rotation/Scale rows, Euler XYZ rotation
 //!   degrees, and swatch-driven RGBA color picking.
 //! - Diagnostics are shown through the shared shell.
-//! - The centre view follows the active document kind: UI documents show the
-//!   interactive UI preview canvas, while scene documents show the reusable
-//!   [`ignit_scene_editor::SceneViewport`] with orbit and free-flight cameras
-//!   and always-on light, trigger-volume, and audio source markers.
 //! - Scene-panel **Add** and **Import Model** buttons open separate permanently
 //!   floating, non-dockable dialogs raised above other windows. **Add Shape**
 //!   creates a procedural primitive and selects it for Object Settings;
@@ -42,11 +50,12 @@
 //!   [`project_explorer::ProjectAssetIndex`] backed by
 //!   [`ignit_file_manager::AssetCatalog`], with a folder tree and wrapping
 //!   asset-card grid (texture previews included), search, classification,
-//!   Refresh, and drag-and-drop of glTF models (to the viewport) and textures
-//!   (to material channels or previews). Logical paths stay separate from
-//!   storage URLs, `Browse…` buttons open the explorer as a picker while quick
-//!   dropdowns remain available, and the layout engine reserves window title
-//!   chrome globally so docked and floating panels never clip into headers.
+//!   Refresh, double-click/Open for scene and UI documents, and drag-and-drop of
+//!   glTF models (to the viewport) and textures (to material channels or
+//!   previews). Logical paths stay separate from storage URLs, `Browse…` buttons
+//!   open the explorer as a picker while quick dropdowns remain available, and
+//!   the layout engine reserves window title chrome globally so docked and
+//!   floating panels never clip into headers.
 //! - When `manage_debug_ui` is enabled and debug panels are present, their
 //!   windows are adopted into the editor's dock and shown/hidden with it.
 //! - `EditorAppSettings::toggle_key` turns the editor into a toggleable in-game
@@ -70,4 +79,4 @@
 pub mod module;
 pub mod project_explorer;
 
-pub use module::{EditorAppModule, EditorAppSettings, EditorAppState};
+pub use module::{EditorAppModule, EditorAppSettings, EditorAppState, EditorDocumentMode};

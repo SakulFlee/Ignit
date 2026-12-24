@@ -44,6 +44,17 @@ pub trait Module: Send + Sync {
         Vec::new()
     }
 
+    /// Intercepts a window or application close request before the runtime
+    /// exits.
+    ///
+    /// Return `true` when the module has handled the request itself (for
+    /// example by opening an unsaved-changes prompt). The runtime then keeps
+    /// running; a later close request after the module clears its state exits
+    /// normally. Return `false` to let the runtime close immediately.
+    fn handle_close_request(&self, _ecs: &mut World) -> bool {
+        false
+    }
+
     /// Called when the app is paused/backgrounded.
     ///
     /// The OS may kill the process at any point (OOM, aggressive battery

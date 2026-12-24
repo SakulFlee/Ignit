@@ -12,16 +12,14 @@ use ignit_ecs_bridge::{
 };
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
-    PropertyDescriptor, PropertyKind, Selection,
+    PreviewSurface, PropertyDescriptor, PropertyKind, Selection,
 };
-use ignit_procgeo::scene::{
-    EntityDescriptor, SceneBuilder, SceneMaterial, SceneShape, TransformDef,
-};
+use ignit_procgeo::scene::{SceneBuilder, SceneMaterial, SceneShape, TransformDef};
 use ignit_scene_editor::{
     EmbeddedTexturePreview, MaterialPreview, ModelPreviewData, ModelThumbnailAnimation,
-    SceneEditorDocument, SceneTransformTool, SceneViewport, TransformOrientation, ViewportPick,
-    inspect_material_preview, inspect_model, render_model_thumbnail,
-    render_model_thumbnail_animation,
+    SceneEditorDocument, SceneTransformTool, SceneViewport, TransformOrientation,
+    ViewportCameraMode, ViewportPick, inspect_material_preview, inspect_model,
+    render_model_thumbnail, render_model_thumbnail_animation,
 };
 use ignit_shader_pbr::{
     PbrAlphaMode, PbrChannelMode, PbrColorChannelOverride, PbrMaterialOverride,
@@ -33,9 +31,9 @@ use ignit_ui::{
     UiDockLayout, UiDockNode, UiDockSide, UiDockState, UiDocument, UiDocumentNode,
     UiDropdownExtras, UiEdges, UiEmbeddedTexture, UiEmbeddedTextures, UiEvent, UiForest,
     UiFrameInput, UiHandle, UiId, UiImage, UiImageStyle, UiInputCapture, UiInputState, UiKey,
-    UiLayout, UiMenu, UiMenuBar, UiMenuItem, UiNotification, UiNotificationSeverity,
-    UiNotifications, UiPaintOrder, UiPoint, UiRect, UiSize, UiStyle, UiText, UiTextStyle, UiThemes,
-    UiView, UiViewportRect,
+    UiLayout, UiLengthPercentage, UiMenu, UiMenuBar, UiMenuItem, UiNotification,
+    UiNotificationSeverity, UiNotifications, UiPaintOrder, UiPoint, UiRect, UiSize, UiStyle,
+    UiText, UiTextStyle, UiThemes, UiView, UiViewportRect,
 };
 use ignit_ui_editor::UiEditorDocument;
 use ignit_ui_editor::canvas::{self, CanvasDrag};
@@ -49,8 +47,20 @@ use crate::project_explorer::{
 };
 
 const ROOT: &str = "editor_app_root";
-const TOPBAR: &str = "editor_app_topbar";
+const VIEWPORT_TABS: &str = "editor_app_viewport_tabs";
+const DOC_TAB_PREFIX: &str = "editor_app_doc_tab_";
+const DOC_TAB_CLOSE_PREFIX: &str = "editor_app_doc_tab_close_";
+const VIEWPORT_TAB_HEIGHT: f32 = 30.0;
+const VIEWPORT_TABS_PAINT_ORDER: i32 = 1_510_000_000;
+const UNSAVED_DIALOG: &str = "editor_app_unsaved_dialog";
+const UNSAVED_MESSAGE: &str = "editor_app_unsaved_message";
+const UNSAVED_SAVE: &str = "editor_app_unsaved_save";
+const UNSAVED_DISCARD: &str = "editor_app_unsaved_discard";
+const UNSAVED_CANCEL: &str = "editor_app_unsaved_cancel";
+const OUTLINER_ACTIONS: &str = "editor_app_outliner_actions";
 const CLOSE_BUTTON: &str = "editor_app_close";
+const GLOBAL_SAVE_BUTTON: &str = "editor_app_global_save";
+const GLOBAL_CLOSE_BUTTON: &str = "editor_app_global_close";
 const OUTLINER: &str = "editor_app_outliner";
 const OUTLINER_BODY: &str = "editor_app_outliner_body";
 const INSPECTOR_BODY: &str = "editor_app_inspector_body";
@@ -63,7 +73,6 @@ const STATUS: &str = "editor_app_status";
 const MENU_BAR: &str = "editor_app_menu";
 const HELP_SHORTCUTS: &str = "editor_app_help_shortcuts";
 const HELP_ABOUT: &str = "editor_app_help_about";
-const TAB_PREFIX: &str = "editor_app_tab_";
 const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const OUTLINER_TOGGLE_PREFIX: &str = "editor_app_outliner_toggle_";
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
@@ -124,6 +133,7 @@ const PROJECT_EXPLORER_RENAME_INPUT: &str = "editor_app_project_rename_input";
 const PROJECT_EXPLORER_RENAME_CONFIRM: &str = "editor_app_project_rename_confirm";
 const PROJECT_EXPLORER_RENAME_CANCEL: &str = "editor_app_project_rename_cancel";
 const PROJECT_EXPLORER_CONTEXT_MENU: &str = "editor_app_project_context_menu";
+const PROJECT_EXPLORER_CONTEXT_OPEN: &str = "editor_app_project_context_open";
 const PROJECT_EXPLORER_CONTEXT_NEW_FOLDER: &str = "editor_app_project_context_new_folder";
 const PROJECT_EXPLORER_CONTEXT_RENAME: &str = "editor_app_project_context_rename";
 const PROJECT_EXPLORER_CONTEXT_DELETE: &str = "editor_app_project_context_delete";
@@ -173,16 +183,82 @@ const EDITOR_DEBUG_PANELS: [&str; 7] = [
     ignit_debug_ui::EDITOR_PANEL_IDS[6],
 ];
 
+/// Document mode rendered in the centre viewport.
+///
+/// Modes are detected from file extensions rather than fixed startup fields,
+/// so additional document kinds (such as a future 2D scene format) can join
+/// the same tabbed editor shell without changing the workspace layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorDocumentMode {
+    /// Procedural 3D scene document.
+    Scene3d,
+    /// 2D scene document. The format is reserved for a separate editor crate.
+    Scene2d,
+    /// UI `.ui.*` document.
+    Ui,
+}
+
+impl EditorDocumentMode {
+    /// Detects the document mode from a file path.
+    ///
+    /// UI documents are recognized by their `.ui.*` suffix, 2D scenes by a
+    /// future `.scene2d.*` suffix, and everything else uses the 3D scene
+    /// loader. Unknown extensions still parse according to the document
+    /// format fallback in `ignit_serialization`.
+    pub fn from_path(path: &str) -> Self {
+        let lower = path.replace('\\', "/").to_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or(&lower);
+        if [".ui.ron", ".ui.json", ".ui.toml", ".ui.yaml", ".ui.yml"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+        {
+            return Self::Ui;
+        }
+        if [
+            ".scene2d.ron",
+            ".scene2d.json",
+            ".scene2d.toml",
+            ".scene2d.yaml",
+            ".scene2d.yml",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+        {
+            return Self::Scene2d;
+        }
+        Self::Scene3d
+    }
+
+    /// Detects the mode from an open document implementation.
+    pub fn from_document(document: &dyn EditorDocument) -> Option<Self> {
+        if document.as_any().is::<UiEditorDocument>() {
+            return Some(Self::Ui);
+        }
+        if document.as_any().is::<SceneEditorDocument>() {
+            return Some(Self::Scene3d);
+        }
+        None
+    }
+
+    /// Whether the mode renders through the 3D scene viewport.
+    pub fn is_scene(self) -> bool {
+        matches!(self, Self::Scene3d | Self::Scene2d)
+    }
+
+    /// Whether the mode renders through the UI preview canvas.
+    pub fn is_ui(self) -> bool {
+        matches!(self, Self::Ui)
+    }
+}
+
 /// Configuration for the unified editor application.
 #[derive(Clone, Debug)]
 pub struct EditorAppSettings {
     /// Project title shown in the editor shell.
     pub title: String,
-    /// Scene document to open at startup; `None` starts with a starter scene.
-    pub scene_path: Option<String>,
-    /// UI document to open at startup; `None` starts with a starter UI
-    /// document.
-    pub ui_path: Option<String>,
+    /// Single document opened at startup. Its extension selects the document
+    /// mode (scene or UI). `None` starts with an empty workspace.
+    pub initial_document: Option<String>,
     /// Dock layout file to restore and persist; `None` disables persistence.
     pub layout_path: Option<String>,
     /// Initial UI view width in logical pixels.
@@ -201,8 +277,7 @@ impl Default for EditorAppSettings {
     fn default() -> Self {
         Self {
             title: "Ignit Editor".to_string(),
-            scene_path: Some("Assets/Scenes/scene_demo.ron".to_string()),
-            ui_path: Some("Assets/Scenes/editor_demo.ui.ron".to_string()),
+            initial_document: None,
             layout_path: Some("editor_app_layout.ron".to_string()),
             view_width: 1440.0,
             view_height: 900.0,
@@ -213,15 +288,33 @@ impl Default for EditorAppSettings {
     }
 }
 
+/// Per-tab state kept while a document is not active.
+#[derive(Clone, Debug, Default)]
+struct DocumentViewState {
+    scene_view: Option<SceneViewport>,
+    fly_mode: bool,
+    preview: PreviewSurface,
+    outliner_expanded: HashSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UnsavedAction {
+    CloseDocument(DocumentId),
+    Exit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnsavedPrompt {
+    action: UnsavedAction,
+}
+
 /// Persistent per-frame editor state.
 #[derive(Clone, Debug)]
 pub struct EditorAppState {
-    /// The scene document opened in the shared editor shell.
-    pub scene_document: DocumentId,
-    /// The UI document opened in the shared editor shell.
-    pub ui_document: DocumentId,
     /// The reusable 3D scene viewport used while a scene document is active.
     pub scene_view: SceneViewport,
+    views: HashMap<DocumentId, DocumentViewState>,
+    unsaved_prompt: Option<UnsavedPrompt>,
     ui_roots: Vec<Entity>,
     ui_revision: u64,
     ui_drag: Option<CanvasDrag>,
@@ -237,7 +330,7 @@ pub struct EditorAppState {
     inspector_signature: String,
     inspector_kinds: HashMap<String, PropertyKind>,
     color_picker: Option<color_picker::ColorPickerState>,
-    tabs_signature: String,
+    viewport_tabs_signature: String,
     status: String,
     /// Whether the editor chrome is currently shown.
     pub visible: bool,
@@ -368,9 +461,9 @@ struct EditorOutlinerRow {
 impl Default for EditorAppState {
     fn default() -> Self {
         Self {
-            scene_document: DocumentId::default(),
-            ui_document: DocumentId::default(),
             scene_view: SceneViewport::default(),
+            views: HashMap::new(),
+            unsaved_prompt: None,
             ui_roots: Vec::new(),
             ui_revision: u64::MAX,
             ui_drag: None,
@@ -386,7 +479,7 @@ impl Default for EditorAppState {
             inspector_signature: String::new(),
             inspector_kinds: HashMap::new(),
             color_picker: None,
-            tabs_signature: String::new(),
+            viewport_tabs_signature: String::new(),
             status: "Ready".to_string(),
             visible: true,
             toggle_was_pressed: false,
@@ -467,18 +560,34 @@ impl Module for EditorAppModule {
         ignit_ui::init(ecs);
         install_themes(ecs);
 
-        let (scene_document, scene_status) = load_scene(ecs, self.settings.scene_path.as_deref());
-        let (ui_document, ui_status) = load_ui(ecs, self.settings.ui_path.as_deref());
-
         let mut shell = EditorShell::new();
-        let scene_id =
-            shell.open_document(Box::new(scene_document), self.settings.scene_path.clone());
-        let ui_id = shell.open_document(Box::new(ui_document), self.settings.ui_path.clone());
-        let _ = shell.activate(scene_id);
+        let mut startup_status = "Empty workspace".to_string();
+        if let Some(path) = self.settings.initial_document.as_deref() {
+            match load_document_for_path(path) {
+                Ok(document) => {
+                    shell.open_document(document, Some(path.to_string()));
+                    startup_status = format!("Opened {path}");
+                }
+                Err(error) => {
+                    let message = format!("Could not open {path}: {error}");
+                    notify(
+                        ecs,
+                        UiNotificationSeverity::Warning,
+                        "Document load failed",
+                        message.clone(),
+                        "editor-document-load",
+                    );
+                    shell.push_diagnostic(Diagnostic::warning(message.clone()));
+                    startup_status = message;
+                }
+            }
+        }
         shell.set_project(EditorProject::new(self.settings.title.clone(), "."));
         shell.sync_project_documents();
-        shell.push_diagnostic(Diagnostic::info(scene_status.clone()));
-        shell.push_diagnostic(Diagnostic::info(ui_status.clone()));
+        if !shell.document_ids().is_empty() {
+            shell.push_diagnostic(Diagnostic::info(startup_status.clone()));
+        }
+        let initial_active = shell.active_id();
         ecs.insert_resource(shell);
 
         let debug_docked = self.settings.manage_debug_ui && debug_panels_present(ecs);
@@ -487,7 +596,6 @@ impl Module for EditorAppModule {
             dock.floating_viewport = true;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
-            dock.top_inset = 44.0;
             let layout_path = self
                 .settings
                 .layout_path
@@ -531,6 +639,9 @@ impl Module for EditorAppModule {
                 UiPaintOrder(UI_SELECTION_OUTLINE_PAINT_ORDER),
             );
         }
+        if let Some(handle) = UiHandle::find(ecs, &UiId::from(VIEWPORT_TABS)) {
+            let _ = ecs.attach_component(&handle.entity, UiPaintOrder(VIEWPORT_TABS_PAINT_ORDER));
+        }
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(PREVIEW_CHANNEL_ZOOM)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(PREVIEW_ZOOM_PAINT_ORDER));
         }
@@ -557,10 +668,9 @@ impl Module for EditorAppModule {
             ecs.insert_resource(UiViewportRect::default());
         }
 
+        let _ = initial_active;
         ecs.insert_resource(EditorAppState {
-            scene_document: scene_id,
-            ui_document: ui_id,
-            status: format!("{scene_status} · {ui_status}"),
+            status: startup_status,
             visible: self.settings.start_visible,
             debug_docked,
             saved_camera,
@@ -590,6 +700,10 @@ impl Module for EditorAppModule {
         layer_renderers: &mut Vec<Box<dyn ignit_app::LayerRenderer>>,
     ) {
         ignit_scene_editor::register_scene_gizmo_overlay(ecs, layer_renderers);
+    }
+
+    fn handle_close_request(&self, ecs: &mut World) -> bool {
+        intercept_close_request(ecs)
     }
 }
 
@@ -674,54 +788,65 @@ impl UiSystem for EditorAppSystem {
         } else {
             refresh_project_assets_if_stale(&mut state);
         }
-        update_project_context_menu(world, &mut state, &input);
-        handle_explorer_press(&mut state, &events, &input);
-        let dragging_asset = state.project_drag.as_ref().is_some_and(|drag| drag.active);
-        if dragging_asset {
-            events.retain(|event| !matches!(event, UiEvent::Click { .. }));
-        }
-        handle_shortcuts(world, &mut state, &input);
-        ignit_ui::menu::update(world);
-        if input.key_pressed(UiKey::Escape)
-            && !state.scene_view.is_flying()
-            && !state.scene_view.is_transforming()
-        {
-            let modal_open = [HELP_SHORTCUTS, HELP_ABOUT].iter().any(|id| {
-                ui_entity(world, id).is_some_and(|entity| {
-                    world
-                        .get_component_store::<UiStyle>()
-                        .and_then(|store| {
-                            store
-                                .get_component(entity.index)
-                                .map(|style| style.visible == Some(true))
-                        })
-                        .unwrap_or(false)
-                })
-            });
-            set_modal_visible(world, HELP_SHORTCUTS, false);
-            set_modal_visible(world, HELP_ABOUT, false);
-            if state.project_context_menu.is_some() {
-                close_project_context_menu(world, &mut state);
-            } else if state.project_rename.is_some() {
-                cancel_project_rename(world, &mut state);
-                state.status = "Rename cancelled".to_string();
-            } else if state.project_picker.is_some() {
-                state.project_picker = None;
-                state.status = "Picker cancelled".to_string();
-            } else if !modal_open && has_any_selection(world, &state) {
-                deselect_all(world, &mut state);
+        let prompt_open = state.unsaved_prompt.is_some();
+        let mut dragging_asset = false;
+        if prompt_open {
+            if input.key_pressed(UiKey::Escape) {
+                cancel_unsaved_prompt(world, &mut state);
+            }
+        } else {
+            update_project_context_menu(world, &mut state, &input);
+            handle_explorer_press(&mut state, &events, &input);
+            dragging_asset = state.project_drag.as_ref().is_some_and(|drag| drag.active);
+            if dragging_asset {
+                events.retain(|event| !matches!(event, UiEvent::Click { .. }));
+            }
+            handle_shortcuts(world, &mut state, &input);
+            ignit_ui::menu::update(world);
+            if input.key_pressed(UiKey::Escape)
+                && !state.scene_view.is_flying()
+                && !state.scene_view.is_transforming()
+            {
+                let modal_open = [HELP_SHORTCUTS, HELP_ABOUT].iter().any(|id| {
+                    ui_entity(world, id).is_some_and(|entity| {
+                        world
+                            .get_component_store::<UiStyle>()
+                            .and_then(|store| {
+                                store
+                                    .get_component(entity.index)
+                                    .map(|style| style.visible == Some(true))
+                            })
+                            .unwrap_or(false)
+                    })
+                });
+                set_modal_visible(world, HELP_SHORTCUTS, false);
+                set_modal_visible(world, HELP_ABOUT, false);
+                if state.project_context_menu.is_some() {
+                    close_project_context_menu(world, &mut state);
+                } else if state.project_rename.is_some() {
+                    cancel_project_rename(world, &mut state);
+                    state.status = "Rename cancelled".to_string();
+                } else if state.project_picker.is_some() {
+                    state.project_picker = None;
+                    state.status = "Picker cancelled".to_string();
+                } else if !modal_open && has_any_selection(world, &state) {
+                    deselect_all(world, &mut state);
+                }
             }
         }
         handle_events(world, &mut state, &events);
-        color_picker::update_pointer(
-            world,
-            &mut state.color_picker,
-            COLOR_PICKER_PREFIX,
-            INSPECTOR_PREFIX,
-            &input,
-        );
+        let prompt_active = prompt_open || state.unsaved_prompt.is_some();
+        if !prompt_active {
+            color_picker::update_pointer(
+                world,
+                &mut state.color_picker,
+                COLOR_PICKER_PREFIX,
+                INSPECTOR_PREFIX,
+                &input,
+            );
+        }
         let interacting = state.ui_drag.is_some() || state.ui_pan.is_some();
-        if !dragging_asset {
+        if !dragging_asset && !prompt_active {
             handle_viewport(world, &mut state, &input);
         }
         sync_center(world, &mut state);
@@ -734,7 +859,7 @@ impl UiSystem for EditorAppSystem {
         rebuild_project_explorer(world, &mut state);
         update_project_thumbnail_hover(world, &mut state, &input);
         rebuild_inspector(world, &mut state);
-        update_tabs(world, &mut state);
+        rebuild_viewport_tabs(world, &mut state);
         update_toolbar(world, &state);
         update_transform_tooltip(world, &mut state);
 
@@ -1048,49 +1173,34 @@ fn hide_debug_root(world: &mut World) {
     set_node_visible(world, DEBUG_ROOT, false);
 }
 
-fn load_scene(ecs: &mut World, path: Option<&str>) -> (SceneEditorDocument, String) {
-    match path {
-        Some(path) if path_exists(path) => match SceneEditorDocument::load(path) {
-            Ok(document) => (document, format!("Opened {path}")),
-            Err(error) => {
-                notify(
-                    ecs,
-                    UiNotificationSeverity::Warning,
-                    "Scene load failed",
-                    format!("{path}: {error}. Using the starter scene."),
-                    "editor-scene-load",
-                );
-                (
-                    starter_scene(),
-                    format!("Could not open {path}: {error}. Using starter scene."),
-                )
-            }
-        },
-        Some(path) => (starter_scene(), format!("New scene at {path}")),
-        None => (starter_scene(), "Starter scene".to_string()),
+fn load_document_from_path(path: &str) -> Result<Box<dyn EditorDocument>, String> {
+    match EditorDocumentMode::from_path(path) {
+        EditorDocumentMode::Ui => UiEditorDocument::load(path)
+            .map(|document| Box::new(document) as Box<dyn EditorDocument>)
+            .map_err(|error| format!("UI document '{path}': {error}")),
+        EditorDocumentMode::Scene3d => SceneEditorDocument::load(path)
+            .map(|document| Box::new(document) as Box<dyn EditorDocument>)
+            .map_err(|error| format!("scene document '{path}': {error}")),
+        EditorDocumentMode::Scene2d => {
+            Err(format!("2D scene document '{path}' is not supported yet"))
+        }
     }
 }
 
-fn load_ui(ecs: &mut World, path: Option<&str>) -> (UiEditorDocument, String) {
-    match path {
-        Some(path) if path_exists(path) => match UiEditorDocument::load(path) {
-            Ok(document) => (document, format!("Opened {path}")),
-            Err(error) => {
-                notify(
-                    ecs,
-                    UiNotificationSeverity::Warning,
-                    "UI document load failed",
-                    format!("{path}: {error}. Using the starter screen."),
-                    "editor-ui-load",
-                );
-                (
-                    starter_ui(),
-                    format!("Could not open {path}: {error}. Using starter screen."),
-                )
+fn load_document_for_path(path: &str) -> Result<Box<dyn EditorDocument>, String> {
+    match load_document_from_path(path) {
+        Ok(document) => Ok(document),
+        Err(error) => {
+            // A project-relative `Assets/...` path can be supplied while the
+            // process working directory already points at an `Assets/` root.
+            // Retry through the logical asset path before reporting failure.
+            if let Some(logical) = path.replace('\\', "/").strip_prefix("Assets/")
+                && let Ok(document) = load_document_from_path(logical)
+            {
+                return Ok(document);
             }
-        },
-        Some(path) => (starter_ui(), format!("New UI document at {path}")),
-        None => (starter_ui(), "Starter screen".to_string()),
+            Err(error)
+        }
     }
 }
 
@@ -1289,6 +1399,53 @@ fn help_dialog(id: &str, title: &str, lines: &[(&str, &str)]) -> UiDocumentNode 
         .child(chrome::button(format!("{id}_close"), "Close"))
 }
 
+fn build_unsaved_dialog() -> UiDocumentNode {
+    UiDocumentNode::new(UNSAVED_DIALOG)
+        .layout(
+            UiLayout::column()
+                .absolute()
+                .size(460.0, 190.0)
+                .padding(18.0)
+                .gap(12.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Modal { open: false })
+        .style(UiStyle::default().class("panel").visible(false))
+        .child(
+            UiDocumentNode::new(format!("{UNSAVED_DIALOG}_title"))
+                .text("Unsaved changes")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 18.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new(UNSAVED_MESSAGE)
+                .text("")
+                .layout(UiLayout::column().width_full().grow().shrink(1.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 13.0,
+                    wrap: ignit_ui::UiTextWrap::Word,
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new(format!("{UNSAVED_DIALOG}_actions"))
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(32.0)
+                        .gap(8.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(chrome::button(UNSAVED_CANCEL, "Cancel"))
+                .child(chrome::button(UNSAVED_DISCARD, "Discard"))
+                .child(chrome::button(UNSAVED_SAVE, "Save")),
+        )
+}
+
 fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .layout(
@@ -1315,69 +1472,22 @@ fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
 }
 
 fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
-    let topbar = UiDocumentNode::new(TOPBAR)
+    let viewport_tabs = UiDocumentNode::new(VIEWPORT_TABS)
         .layout(
             UiLayout::row()
-                .width_full()
-                .height(44.0)
-                .padding(6.0)
-                .gap(6.0)
-                .align_items(ignit_ui::UiAlign::Center)
                 .absolute()
-                .inset(UiEdges {
-                    left: ignit_ui::UiDimension::Length(0.0),
-                    right: ignit_ui::UiDimension::Auto,
-                    top: ignit_ui::UiDimension::Length(0.0),
-                    bottom: ignit_ui::UiDimension::Auto,
-                }),
-        )
-        .style(UiStyle::default().class("panel"))
-        .child(
-            UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
-        )
-        .child(chrome::button("editor_app_open_model_preview", "Preview"))
-        .child(chrome::button(format!("{TAB_PREFIX}0"), "Scene"))
-        .child(chrome::button(format!("{TAB_PREFIX}1"), "UI"))
-        .child(
-            UiDocumentNode::new(STATUS)
-                .text("Ready")
-                .layout(
-                    UiLayout::row()
-                        .grow()
-                        .height(24.0)
-                        .justify(ignit_ui::UiJustify::End)
-                        .align_items(ignit_ui::UiAlign::Center),
-                )
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 12.0,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                })),
-        )
-        .child(
-            UiDocumentNode::new(CLOSE_BUTTON)
-                .layout(
-                    UiLayout::row()
-                        .size(28.0, 28.0)
-                        .justify(ignit_ui::UiJustify::Center)
-                        .align_items(ignit_ui::UiAlign::Center)
-                        .shrink(0.0),
-                )
-                .widget(ignit_ui::UiWidgetSpec::Button {
-                    label: "Close".to_string(),
+                .size(720.0, VIEWPORT_TAB_HEIGHT)
+                .padding_edges(UiEdges {
+                    left: UiLengthPercentage::Length(6.0),
+                    right: UiLengthPercentage::Length(6.0),
+                    top: UiLengthPercentage::Length(2.0),
+                    bottom: UiLengthPercentage::Length(2.0),
                 })
-                .focusable()
-                .style(UiStyle::default().class("panel").radius(4.0))
-                .child(
-                    UiDocumentNode::new(format!("{CLOSE_BUTTON}_label"))
-                        .text("×")
-                        .style(UiStyle::default().padding_text(UiTextStyle {
-                            size: 17.0,
-                            weight: 600,
-                            ..Default::default()
-                        })),
-                ),
-        );
+                .gap(3.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().class("panel").radius(6.0).visible(false));
 
     let outliner_children = UiDocumentNode::new(OUTLINER_LIST)
         .layout(UiLayout::column().width_full().gap(0.0).shrink(0.0));
@@ -1414,7 +1524,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                         )),
                 )
                 .child(
-                    UiDocumentNode::new("editor_app_outliner_actions")
+                    UiDocumentNode::new(OUTLINER_ACTIONS)
                         .layout(
                             UiLayout::row()
                                 .width_full()
@@ -1424,7 +1534,8 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                                 .shrink(0.0),
                         )
                         .child(chrome::button(OUTLINER_ADD_BUTTON, "Add"))
-                        .child(chrome::button(OUTLINER_IMPORT_BUTTON, "Import Model")),
+                        .child(chrome::button(OUTLINER_IMPORT_BUTTON, "Import Model"))
+                        .child(chrome::button("editor_app_open_model_preview", "Preview")),
                 )
                 .child(
                     UiDocumentNode::new(OUTLINER_OUTER_SCROLL)
@@ -1664,7 +1775,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(transform_tooltip)
         .child(transform_hud)
         .child(object_settings)
-        .child(topbar)
+        .child(viewport_tabs)
         .child(
             UiDocumentNode::new(OUTLINER)
                 .layout(
@@ -1774,6 +1885,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Panels", "View → Debug Panels, or press F2 – F7 or F10"),
             ],
         ))
+        .child(build_unsaved_dialog())
         .child(preview_channel_zoom_node())
         .child(color_picker::panel(COLOR_PICKER_PREFIX, [1.0; 4]));
     root.view = Some(UiView {
@@ -1982,6 +2094,40 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                     .justify(ignit_ui::UiJustify::Start),
             ),
         );
+    let global_bar = UiDocumentNode::new("editor_app_global_bar")
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(28.0)
+                .gap(6.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .child(
+            UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
+        )
+        .child(
+            UiDocumentNode::new(STATUS)
+                .text("Ready")
+                .layout(
+                    UiLayout::row()
+                        .grow()
+                        .height(24.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(1.0),
+                )
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ellipsis: true,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(project_compact_button(GLOBAL_SAVE_BUTTON, "Save"))
+        .child(project_compact_button(GLOBAL_CLOSE_BUTTON, "Close"))
+        .child(project_compact_button(CLOSE_BUTTON, "Exit"));
     let picker_bar = UiDocumentNode::new(PROJECT_EXPLORER_PICKER_BAR)
         .layout(
             UiLayout::row()
@@ -2095,6 +2241,7 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                 })
                 .gap(4.0),
         )
+        .child(global_bar)
         .child(search)
         .child(toolbar)
         .child(picker_bar)
@@ -3049,6 +3196,7 @@ fn build_mobile_root(view_width: f32, view_height: f32) -> UiDocumentNode {
     root
 }
 
+#[cfg(test)]
 fn starter_scene() -> SceneEditorDocument {
     let mut scene = SceneBuilder::new();
     scene.add_material(
@@ -3067,7 +3215,7 @@ fn starter_scene() -> SceneEditorDocument {
             roughness: 0.35,
         },
     );
-    scene.add_entity(EntityDescriptor {
+    scene.add_entity(ignit_procgeo::scene::EntityDescriptor {
         physics: None,
         id: Some("floor".into()),
         label: Some("Floor".into()),
@@ -3079,7 +3227,7 @@ fn starter_scene() -> SceneEditorDocument {
         transform: ignit_procgeo::scene::TransformDef::default(),
         material_override: None,
     });
-    scene.add_entity(EntityDescriptor {
+    scene.add_entity(ignit_procgeo::scene::EntityDescriptor {
         physics: None,
         id: Some("cube".into()),
         label: Some("Cube".into()),
@@ -3117,6 +3265,7 @@ fn starter_scene() -> SceneEditorDocument {
     SceneEditorDocument::new(scene)
 }
 
+#[cfg(test)]
 fn starter_ui() -> UiEditorDocument {
     let mut document = UiDocument::default();
     document.roots.push(
@@ -3142,11 +3291,6 @@ fn starter_ui() -> UiEditorDocument {
     UiEditorDocument::new(document)
 }
 
-fn path_exists(path: &str) -> bool {
-    Path::new(path).exists()
-        || ignit_file_manager::FileManager::global().is_ok_and(|manager| manager.asset_exists(path))
-}
-
 // ---------------------------------------------------------------------------
 // Events and input
 // ---------------------------------------------------------------------------
@@ -3163,7 +3307,16 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
     if ctrl
         && (input.key_pressed(UiKey::Character('s')) || input.key_pressed(UiKey::Character('S')))
     {
-        save_document(world, state);
+        if input.modifiers.shift {
+            save_all(world, state);
+        } else {
+            save_document(world, state);
+        }
+    }
+    if ctrl
+        && (input.key_pressed(UiKey::Character('w')) || input.key_pressed(UiKey::Character('W')))
+    {
+        close_active(world, state);
     }
     if ctrl
         && (input.key_pressed(UiKey::Character('z')) || input.key_pressed(UiKey::Character('Z')))
@@ -3224,9 +3377,23 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
 }
 
 fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEvent]) {
+    let unsaved_action = events.iter().find_map(|event| {
+        let UiEvent::Click { id, .. } = event else {
+            return None;
+        };
+        matches!(id.as_str(), UNSAVED_SAVE | UNSAVED_DISCARD | UNSAVED_CANCEL)
+            .then(|| id.to_string())
+    });
+    if state.unsaved_prompt.is_some() {
+        if let Some(action) = unsaved_action {
+            handle_unsaved_dialog_action(world, state, &action);
+        }
+        return;
+    }
     let mut selection = None;
     let mut outliner_click = None;
-    let mut activate: Option<usize> = None;
+    let mut activate: Option<DocumentId> = None;
+    let mut close_tab: Option<DocumentId> = None;
     let mut toolbar = Vec::new();
     let mut properties = Vec::new();
     let mut preview_channel_events = Vec::new();
@@ -3249,9 +3416,13 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
                     picker_close = true;
                 } else if id.starts_with(&format!("{COLOR_PICKER_PREFIX}_")) {
                     picker_clicks.push(id.to_string());
-                } else if let Some(index) = id.strip_prefix(TAB_PREFIX) {
-                    if let Ok(index) = index.parse::<usize>() {
-                        activate = Some(index);
+                } else if let Some(raw) = id.strip_prefix(DOC_TAB_CLOSE_PREFIX) {
+                    if let Ok(raw) = raw.parse::<u64>() {
+                        close_tab = Some(DocumentId(raw));
+                    }
+                } else if let Some(raw) = id.strip_prefix(DOC_TAB_PREFIX) {
+                    if let Ok(raw) = raw.parse::<u64>() {
+                        activate = Some(DocumentId(raw));
                     }
                 } else if id.starts_with(OUTLINER_TOGGLE_PREFIX) {
                     toolbar.push(id.to_string());
@@ -3326,25 +3497,19 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
         set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, &value);
         submit_project_rename(world, state);
     }
-    if let Some(index) = activate {
-        let document = world
-            .get_resource::<EditorShell>()
-            .and_then(|shell| shell.document_ids().get(index).copied());
-        if let Some(document) = document
-            && let Some(mut shell) = world.get_resource_mut::<EditorShell>()
-        {
-            shell.commit_pending("Edit");
-            if shell.activate(document) {
-                state.status = format!(
-                    "Switched to {}",
-                    shell
-                        .active_document()
-                        .map(|document| document.title())
-                        .unwrap_or_default()
-                );
-                state.inspector_signature.clear();
-            }
-        }
+    if let Some(document) = activate
+        && activate_document_tab(world, state, document)
+    {
+        state.status = format!(
+            "Switched to {}",
+            world
+                .get_resource::<EditorShell>()
+                .and_then(|shell| shell.active_document().map(|document| document.title()))
+                .unwrap_or_default()
+        );
+    }
+    if let Some(document) = close_tab {
+        request_close_document(world, state, document);
     }
     if let Some(node) = selection {
         let now = Instant::now();
@@ -3449,7 +3614,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.save_all" => save_all(world, state),
         "editor.reload" => reload_active(world, state),
         "editor.close" => close_active(world, state),
-        "editor.exit" => request_close(world),
+        "editor.exit" => request_exit(world, state),
         "editor.undo" => undo(world, state),
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
@@ -3630,7 +3795,13 @@ fn reload_active(world: &mut World, state: &mut EditorAppState) {
             if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
                 shell.replace_document(id, document);
             }
+            if document_mode(world, id).is_some_and(EditorDocumentMode::is_ui) {
+                state.ui_revision = u64::MAX;
+            } else {
+                state.scene_view.invalidate();
+            }
             state.inspector_signature.clear();
+            state.outliner_document = None;
             state.status = format!("Reloaded {path}");
         }
         Err(error) => {
@@ -3653,15 +3824,29 @@ fn close_active(world: &mut World, state: &mut EditorAppState) {
     else {
         return;
     };
-    if let Some(mut shell) = world.get_resource_mut::<EditorShell>()
-        && shell.close_document(id)
-    {
-        state.status = "Closed document".to_string();
-        state.inspector_signature.clear();
-    }
+    request_close_document(world, state, id);
 }
 
 fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
+    if let Some(raw) = id.strip_prefix(DOC_TAB_CLOSE_PREFIX)
+        && let Ok(raw) = raw.parse::<u64>()
+    {
+        request_close_document(world, state, DocumentId(raw));
+        return;
+    }
+    if let Some(raw) = id.strip_prefix(DOC_TAB_PREFIX)
+        && let Ok(raw) = raw.parse::<u64>()
+    {
+        let document = DocumentId(raw);
+        if activate_document_tab(world, state, document) {
+            let title = world
+                .get_resource::<EditorShell>()
+                .and_then(|shell| shell.active_document().map(|document| document.title()))
+                .unwrap_or_default();
+            state.status = format!("Switched to {title}");
+        }
+        return;
+    }
     if let Some(index) = id
         .strip_prefix(OUTLINER_TOGGLE_PREFIX)
         .and_then(|index| index.parse::<usize>().ok())
@@ -3696,8 +3881,9 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         return;
     }
     match id {
-        "editor_app_save" => save_document(world, state),
+        "editor_app_save" | GLOBAL_SAVE_BUTTON => save_document(world, state),
         "editor_app_save_all" => save_all(world, state),
+        GLOBAL_CLOSE_BUTTON => close_active(world, state),
         "editor_app_undo" => undo(world, state),
         "editor_app_redo" => redo(world, state),
         "editor_app_add" => run_command(world, state, EditorCommand::AddItem),
@@ -3717,7 +3903,7 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         }
         OBJECT_SETTINGS_DESELECT_BUTTON => deselect_all(world, state),
         "editor_app_open_model_preview" => show_model_preview(world, state),
-        CLOSE_BUTTON => request_close(world),
+        CLOSE_BUTTON => request_exit(world, state),
         OUTLINER_ADD_BUTTON => show_add_shape_window(world, state),
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
@@ -3757,6 +3943,450 @@ fn request_close(world: &mut World) {
     if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
         events.push(EngineEvent::RequestClose);
     }
+}
+
+fn active_document_mode(world: &World) -> Option<EditorDocumentMode> {
+    world
+        .get_resource::<EditorShell>()?
+        .active_document()
+        .and_then(EditorDocumentMode::from_document)
+}
+
+fn document_mode(world: &World, id: DocumentId) -> Option<EditorDocumentMode> {
+    world
+        .get_resource::<EditorShell>()?
+        .document(id)
+        .and_then(EditorDocumentMode::from_document)
+}
+
+fn clear_active_editor_overlays(world: &mut World, state: &mut EditorAppState) {
+    state.ui_pan = None;
+    state.ui_drag = None;
+    color_picker::close(world, &mut state.color_picker, COLOR_PICKER_PREFIX);
+    state.color_picker = None;
+    state.preview_selected_material = 0;
+    state.preview_path = None;
+    state.preview_error = None;
+    state.preview_data = None;
+    state.preview_summary_signature.clear();
+    state.preview_materials_signature.clear();
+    state.project_picker = None;
+    state.show_object_settings = false;
+    state.transform_tooltip.clear();
+    state.last_viewport_click = None;
+    state.last_outliner_click = None;
+    state.outliner_document = None;
+    state.outliner_selection = None;
+    state.inspector_signature.clear();
+    state.viewport_tabs_signature.clear();
+    hide_ui_selection_outline(world);
+    hide_marker(world);
+    set_node_visible(world, TRANSFORM_TOOLBAR, false);
+    set_node_visible(world, ORIENTATION_TOOLBAR, false);
+    set_node_visible(world, TRANSFORM_TOOLTIP, false);
+    set_node_visible(world, TRANSFORM_HUD, false);
+    set_node_visible(world, OBJECT_SETTINGS, false);
+}
+
+fn leave_active_view(world: &mut World, state: &mut EditorAppState) {
+    clear_ui_preview(world, state);
+    let Some(active_id) = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.active_id())
+    else {
+        state.scene_view.clear(world);
+        state.scene_view = SceneViewport::default();
+        state.outliner_expanded.clear();
+        clear_active_editor_overlays(world, state);
+        return;
+    };
+    let mode = document_mode(world, active_id);
+    let preview = world
+        .get_resource::<EditorShell>()
+        .map(|shell| *shell.preview())
+        .unwrap_or_default();
+    let outliner_expanded = std::mem::take(&mut state.outliner_expanded);
+    let fly_mode = mode.is_some_and(EditorDocumentMode::is_scene) && state.scene_view.is_flying();
+    state.scene_view.clear(world);
+    let scene_view = std::mem::take(&mut state.scene_view);
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        *shell.preview_mut() = PreviewSurface::default();
+    }
+    state.views.insert(
+        active_id,
+        DocumentViewState {
+            scene_view: mode
+                .is_some_and(EditorDocumentMode::is_scene)
+                .then_some(scene_view),
+            fly_mode,
+            preview,
+            outliner_expanded,
+        },
+    );
+    clear_active_editor_overlays(world, state);
+}
+
+fn enter_active_view(world: &mut World, state: &mut EditorAppState) {
+    clear_ui_preview(world, state);
+    let Some(active_id) = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.active_id())
+    else {
+        state.scene_view = SceneViewport::default();
+        state.outliner_expanded.clear();
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            *shell.preview_mut() = PreviewSurface::default();
+        }
+        state.ui_revision = u64::MAX;
+        state.inspector_signature.clear();
+        state.outliner_document = None;
+        state.viewport_tabs_signature.clear();
+        return;
+    };
+    let saved = state.views.remove(&active_id).unwrap_or_default();
+    let mode = document_mode(world, active_id);
+    state.outliner_expanded = saved.outliner_expanded;
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        *shell.preview_mut() = saved.preview;
+    }
+    if mode.is_some_and(EditorDocumentMode::is_scene) {
+        state.scene_view = saved.scene_view.unwrap_or_default();
+        if saved.fly_mode && state.visible {
+            state
+                .scene_view
+                .set_camera_mode(world, ViewportCameraMode::Fly);
+        }
+    } else {
+        state.scene_view = SceneViewport::default();
+    }
+    state.ui_revision = u64::MAX;
+    state.outliner_document = None;
+    state.outliner_selection = None;
+    state.inspector_signature.clear();
+    state.viewport_tabs_signature.clear();
+    state.preview_selected_material = 0;
+    state.color_picker = None;
+}
+
+fn open_document_in_tab(
+    world: &mut World,
+    state: &mut EditorAppState,
+    document: Box<dyn EditorDocument>,
+    path: Option<String>,
+) -> DocumentId {
+    leave_active_view(world, state);
+    let id = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| shell.open_document(document, path))
+        .unwrap_or_else(DocumentId::next);
+    enter_active_view(world, state);
+    id
+}
+
+fn activate_document_tab(world: &mut World, state: &mut EditorAppState, id: DocumentId) -> bool {
+    let Some(shell) = world.get_resource::<EditorShell>() else {
+        return false;
+    };
+    if shell.document(id).is_none() {
+        return false;
+    }
+    if shell.active_id() == Some(id) {
+        return true;
+    }
+    drop(shell);
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        shell.commit_pending("Edit");
+    }
+    leave_active_view(world, state);
+    let activated = world
+        .get_resource_mut::<EditorShell>()
+        .is_some_and(|mut shell| shell.activate(id));
+    if activated {
+        enter_active_view(world, state);
+    }
+    activated
+}
+
+fn close_document_tab(world: &mut World, state: &mut EditorAppState, id: DocumentId) {
+    let (exists, active) = world
+        .get_resource::<EditorShell>()
+        .map(|shell| (shell.document(id).is_some(), shell.active_id() == Some(id)))
+        .unwrap_or((false, false));
+    if !exists {
+        return;
+    }
+    if active {
+        leave_active_view(world, state);
+    }
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        shell.close_document(id);
+    }
+    state.views.remove(&id);
+    if active
+        || world
+            .get_resource::<EditorShell>()
+            .is_some_and(|shell| shell.active_id().is_none())
+    {
+        enter_active_view(world, state);
+    }
+}
+
+fn close_all_document_tabs(world: &mut World, state: &mut EditorAppState) {
+    let ids: Vec<DocumentId> = world
+        .get_resource::<EditorShell>()
+        .map(|shell| shell.document_ids().to_vec())
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return;
+    }
+    leave_active_view(world, state);
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        for id in ids {
+            shell.close_document(id);
+        }
+    }
+    state.views.clear();
+    enter_active_view(world, state);
+}
+
+fn unsaved_dialog_content(world: &World, prompt: &UnsavedPrompt) -> (String, String, String) {
+    match &prompt.action {
+        UnsavedAction::CloseDocument(id) => {
+            let title = world
+                .get_resource::<EditorShell>()
+                .and_then(|shell| shell.document(*id).map(|document| document.title()))
+                .unwrap_or_else(|| id.to_string());
+            (
+                format!("Save changes to \"{title}\" before closing?"),
+                "Save".to_string(),
+                "Discard".to_string(),
+            )
+        }
+        UnsavedAction::Exit => {
+            let dirty = world
+                .get_resource::<EditorShell>()
+                .map(|shell| {
+                    shell
+                        .documents()
+                        .into_iter()
+                        .filter(|document| document.dirty)
+                        .count()
+                })
+                .unwrap_or(0);
+            (
+                format!(
+                    "You have {dirty} document(s) with unsaved changes. Save all changes before exiting?"
+                ),
+                "Save All".to_string(),
+                "Discard All".to_string(),
+            )
+        }
+    }
+}
+
+fn sync_unsaved_dialog(world: &mut World, state: &EditorAppState) {
+    let Some(prompt) = state.unsaved_prompt.as_ref() else {
+        set_modal_visible(world, UNSAVED_DIALOG, false);
+        return;
+    };
+    let (message, save_label, discard_label) = unsaved_dialog_content(world, prompt);
+    set_label(world, UNSAVED_MESSAGE, &message);
+    set_label(world, UNSAVED_SAVE, &save_label);
+    set_label(world, UNSAVED_DISCARD, &discard_label);
+    set_modal_visible(world, UNSAVED_DIALOG, true);
+}
+
+fn open_unsaved_prompt(world: &mut World, state: &mut EditorAppState, action: UnsavedAction) {
+    state.unsaved_prompt = Some(UnsavedPrompt { action });
+    sync_unsaved_dialog(world, state);
+}
+
+fn cancel_unsaved_prompt(world: &mut World, state: &mut EditorAppState) {
+    if state.unsaved_prompt.take().is_some() {
+        set_modal_visible(world, UNSAVED_DIALOG, false);
+        state.status = "Close cancelled".to_string();
+    }
+}
+
+fn request_close_document(world: &mut World, state: &mut EditorAppState, id: DocumentId) -> bool {
+    let Some(dirty) = world
+        .get_resource::<EditorShell>()
+        .map(|shell| shell.document(id).map(|document| document.is_dirty()))
+    else {
+        return false;
+    };
+    let Some(dirty) = dirty else {
+        return false;
+    };
+    if dirty {
+        open_unsaved_prompt(world, state, UnsavedAction::CloseDocument(id));
+    } else {
+        close_document_tab(world, state, id);
+        state.status = "Closed document".to_string();
+    }
+    true
+}
+
+fn request_exit(world: &mut World, state: &mut EditorAppState) {
+    if state.unsaved_prompt.is_some() {
+        sync_unsaved_dialog(world, state);
+        return;
+    }
+    let dirty = world
+        .get_resource::<EditorShell>()
+        .map(|shell| {
+            shell
+                .documents()
+                .into_iter()
+                .filter(|document| document.dirty)
+                .count()
+        })
+        .unwrap_or(0);
+    if dirty == 0 {
+        request_close(world);
+        return;
+    }
+    open_unsaved_prompt(world, state, UnsavedAction::Exit);
+    state.status = format!("{dirty} document(s) have unsaved changes");
+}
+
+fn intercept_close_request(world: &mut World) -> bool {
+    let Some(mut state) = world
+        .get_resource::<EditorAppState>()
+        .map(|state| (*state).clone())
+    else {
+        return false;
+    };
+    if !state.visible {
+        return false;
+    }
+    if state.unsaved_prompt.is_some() {
+        sync_unsaved_dialog(world, &state);
+        world.insert_resource(state);
+        return true;
+    }
+    let dirty = world
+        .get_resource::<EditorShell>()
+        .map(|shell| {
+            shell
+                .documents()
+                .into_iter()
+                .filter(|document| document.dirty)
+                .count()
+        })
+        .unwrap_or(0);
+    if dirty == 0 {
+        return false;
+    }
+    state.unsaved_prompt = Some(UnsavedPrompt {
+        action: UnsavedAction::Exit,
+    });
+    state.status = format!("{dirty} document(s) have unsaved changes");
+    sync_unsaved_dialog(world, &state);
+    world.insert_resource(state);
+    true
+}
+
+fn handle_unsaved_dialog_action(world: &mut World, state: &mut EditorAppState, action_id: &str) {
+    let Some(prompt) = state.unsaved_prompt.clone() else {
+        return;
+    };
+    match action_id {
+        UNSAVED_CANCEL => cancel_unsaved_prompt(world, state),
+        UNSAVED_SAVE => match &prompt.action {
+            UnsavedAction::CloseDocument(id) => {
+                let id = *id;
+                let result = world
+                    .get_resource_mut::<EditorShell>()
+                    .map(|mut shell| shell.save_document(id))
+                    .unwrap_or_else(|| Err("editor shell missing".to_string()));
+                match result {
+                    Ok(()) => {
+                        state.unsaved_prompt = None;
+                        set_modal_visible(world, UNSAVED_DIALOG, false);
+                        close_document_tab(world, state, id);
+                        state.status = "Saved and closed".to_string();
+                    }
+                    Err(error) => {
+                        state.status = format!("Save failed: {error}");
+                        notify(
+                            world,
+                            UiNotificationSeverity::Critical,
+                            "Save failed",
+                            error,
+                            "editor-save",
+                        );
+                        sync_unsaved_dialog(world, state);
+                    }
+                }
+            }
+            UnsavedAction::Exit => {
+                let result = world
+                    .get_resource_mut::<EditorShell>()
+                    .map(|mut shell| shell.save_all())
+                    .unwrap_or_else(|| Err("editor shell missing".to_string()));
+                match result {
+                    Ok(_) => {
+                        state.unsaved_prompt = None;
+                        set_modal_visible(world, UNSAVED_DIALOG, false);
+                        close_all_document_tabs(world, state);
+                        state.status = "Saved all documents".to_string();
+                        request_close(world);
+                    }
+                    Err(error) => {
+                        state.status = format!("Save all failed: {error}");
+                        notify(
+                            world,
+                            UiNotificationSeverity::Critical,
+                            "Save all failed",
+                            error,
+                            "editor-save-all",
+                        );
+                        sync_unsaved_dialog(world, state);
+                    }
+                }
+            }
+        },
+        UNSAVED_DISCARD => {
+            state.unsaved_prompt = None;
+            set_modal_visible(world, UNSAVED_DIALOG, false);
+            match prompt.action {
+                UnsavedAction::CloseDocument(id) => {
+                    close_document_tab(world, state, id);
+                    state.status = "Discarded changes and closed".to_string();
+                }
+                UnsavedAction::Exit => {
+                    close_all_document_tabs(world, state);
+                    state.status = "Discarded changes".to_string();
+                    request_close(world);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn open_document_from_path(
+    world: &mut World,
+    state: &mut EditorAppState,
+    path: &str,
+) -> Result<DocumentId, String> {
+    let existing = world.get_resource::<EditorShell>().and_then(|shell| {
+        shell
+            .documents()
+            .into_iter()
+            .find(|document| document.path.as_deref() == Some(path))
+            .map(|document| document.id)
+    });
+    if let Some(id) = existing {
+        activate_document_tab(world, state, id);
+        state.status = format!("Switched to {path}");
+        return Ok(id);
+    }
+    let document = load_document_for_path(path)?;
+    let id = open_document_in_tab(world, state, document, Some(path.to_string()));
+    state.status = format!("Opened {path}");
+    Ok(id)
 }
 
 fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCommand) {
@@ -3918,6 +4548,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             {
                 state.scene_view.sync(world, &scene, revision);
             }
+            state.scene_view.activate_camera(world);
             state.scene_view.update_camera(world);
             state.scene_view.update_marker(world, SELECTION_MARKER);
             hide_ui_selection_outline(world);
@@ -4154,6 +4785,7 @@ fn pointer_over_transform_overlay(world: &World, pointer: UiPoint) -> bool {
     if id == TRANSFORM_TOOLBAR
         || id == ORIENTATION_TOOLBAR
         || id == TRANSFORM_HUD
+        || id == VIEWPORT_TABS
         || id.starts_with(ORIENTATION_BUTTON_PREFIX)
         || id.starts_with("editor_app_tool_")
     {
@@ -4164,6 +4796,7 @@ fn pointer_over_transform_overlay(world: &World, pointer: UiPoint) -> bool {
         TRANSFORM_TOOLBAR,
         ORIENTATION_TOOLBAR,
         TRANSFORM_HUD,
+        VIEWPORT_TABS,
     ]
     .iter()
     .any(|id| {
@@ -4180,6 +4813,16 @@ fn camera_mode_status(view: &SceneViewport) -> String {
     }
 }
 
+fn pointer_over_ui_tabs(world: &World, pointer: UiPoint) -> bool {
+    let Some(tabs) = ui_entity(world, VIEWPORT_TABS) else {
+        return false;
+    };
+    let Some(hit) = ignit_ui::hit_test(world, pointer) else {
+        return false;
+    };
+    ui_ancestor_or_self(world, tabs, hit.entity)
+}
+
 fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
     let Some(viewport) = viewport_rect(world) else {
         state.ui_pan = None;
@@ -4193,7 +4836,9 @@ fn handle_ui_input(world: &mut World, state: &mut EditorAppState, input: &UiInpu
         }
         return;
     }
-    if ignit_ui::window_at(world, input.pointer).is_some() {
+    if ignit_ui::window_at(world, input.pointer).is_some()
+        || pointer_over_ui_tabs(world, input.pointer)
+    {
         if input.primary_released {
             state.ui_pan = None;
             state.ui_drag = None;
@@ -6336,9 +6981,6 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
     let filter = state.outliner_filter.trim().to_lowercase();
     let document_changed = active != state.outliner_document;
     let selection_changed = selection != state.outliner_selection;
-    if document_changed {
-        state.outliner_expanded.clear();
-    }
     if is_scene
         && selection_changed
         && single_selection
@@ -7081,7 +7723,19 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
         return;
     };
     clear_children(world, menu_entity);
-    let mut rows = vec![(PROJECT_EXPLORER_CONTEXT_NEW_FOLDER, "New Folder")];
+    let openable = menu.target.as_ref().is_some_and(|target| {
+        state
+            .project_assets
+            .entries()
+            .iter()
+            .find(|entry| entry.path == *target)
+            .is_some_and(|entry| matches!(entry.kind, AssetKind::Scene | AssetKind::UiDocument))
+    });
+    let mut rows = Vec::new();
+    if openable {
+        rows.push((PROJECT_EXPLORER_CONTEXT_OPEN, "Open"));
+    }
+    rows.push((PROJECT_EXPLORER_CONTEXT_NEW_FOLDER, "New Folder"));
     if menu.target.is_some() {
         rows.push((PROJECT_EXPLORER_CONTEXT_RENAME, "Rename"));
         rows.push((PROJECT_EXPLORER_CONTEXT_DELETE, "Delete"));
@@ -7301,8 +7955,14 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
         }
         let kind = kind.unwrap_or(AssetKind::Other);
         state.status = format!("Selected {path} ({})", kind.label());
-        if double_click && kind == AssetKind::Model {
-            import_model_from_explorer(world, state, &path);
+        if double_click {
+            match kind {
+                AssetKind::Model => import_model_from_explorer(world, state, &path),
+                AssetKind::Scene | AssetKind::UiDocument => {
+                    open_document_from_explorer(world, state, &path);
+                }
+                _ => {}
+            }
         }
         return true;
     }
@@ -7327,6 +7987,16 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
         return true;
     }
     match id {
+        PROJECT_EXPLORER_CONTEXT_OPEN => {
+            let Some(path) = project_context_menu_target(state) else {
+                state.status = "Select a scene or UI document to open".to_string();
+                return true;
+            };
+            close_project_context_menu(world, state);
+            state.project_selected = Some(path.clone());
+            open_document_from_explorer(world, state, &path);
+            true
+        }
         PROJECT_EXPLORER_SEARCH_CLEAR => {
             state.project_filter.clear();
             state.project_selected = None;
@@ -7667,6 +8337,19 @@ fn paste_clipboard_asset_into(state: &mut EditorAppState, folder: String) {
     }
 }
 
+fn open_document_from_explorer(world: &mut World, state: &mut EditorAppState, path: &str) {
+    if let Err(error) = open_document_from_path(world, state, path) {
+        state.status = format!("Could not open {path}: {error}");
+        notify(
+            world,
+            UiNotificationSeverity::Warning,
+            "Document open failed",
+            format!("{path}: {error}"),
+            "editor-document-open",
+        );
+    }
+}
+
 fn import_model_from_explorer(world: &mut World, state: &mut EditorAppState, path: &str) {
     if let Err(error) = import_model_from_path(world, state, path, None, None) {
         state.status = error.clone();
@@ -7899,6 +8582,7 @@ fn pointer_over_scene_viewport(world: &World, pointer: UiPoint) -> bool {
             ORIENTATION_TOOLBAR,
             TRANSFORM_HUD,
             TRANSFORM_TOOLTIP,
+            VIEWPORT_TABS,
         ] {
             if let Some(overlay) = ui_entity(world, id)
                 && ui_ancestor_or_self(world, overlay, hit.entity)
@@ -8049,19 +8733,14 @@ fn update_asset_drag(world: &mut World, state: &mut EditorAppState, input: &UiIn
 }
 
 fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
-    let (active, selection, properties, is_scene) = {
+    let mode = active_document_mode(world);
+    let is_scene = mode.is_some_and(EditorDocumentMode::is_scene);
+    let is_ui = mode.is_some_and(EditorDocumentMode::is_ui);
+    let (active, selection, properties) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
             return;
         };
-        let is_scene = shell
-            .active_document()
-            .is_some_and(|document| document.as_any().is::<SceneEditorDocument>());
-        (
-            shell.active_id(),
-            shell.selection(),
-            shell.properties(),
-            is_scene,
-        )
+        (shell.active_id(), shell.selection(), shell.properties())
     };
     if state.color_picker.as_ref().is_some_and(|picker| {
         !properties
@@ -8087,7 +8766,8 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
     state.inspector_signature = signature;
     state.inspector_kinds.clear();
     state.show_object_settings = is_scene && !properties.is_empty();
-    set_node_visible(world, INSPECTOR_BODY, !is_scene);
+    set_node_visible(world, INSPECTOR_BODY, is_ui);
+    set_node_visible(world, OUTLINER_ACTIONS, is_scene);
     set_node_visible(world, OBJECT_SETTINGS, state.show_object_settings);
     let list_id = if is_scene {
         OBJECT_SETTINGS_LIST
@@ -8300,7 +8980,82 @@ fn inspector_input_with_width(property: &PropertyDescriptor, width: f32) -> UiDo
     }
 }
 
-fn update_tabs(world: &mut World, state: &mut EditorAppState) {
+fn viewport_tab_node(document: &ignit_editor::DocumentInfo, active: bool) -> UiDocumentNode {
+    let dirty = if document.dirty { " ●" } else { "" };
+    let label = format!("{}{}", document.title, dirty);
+    let tab_id = format!("{DOC_TAB_PREFIX}{}", document.id.0);
+    let close_id = format!("{DOC_TAB_CLOSE_PREFIX}{}", document.id.0);
+    let mut tab_style = UiStyle::default().class("panel").radius(4.0);
+    tab_style.background = active.then(|| UiColor::token("surface_alt"));
+    let tab_button = UiDocumentNode::new(tab_id.clone())
+        .layout(
+            UiLayout::row()
+                .height(24.0)
+                .padding_edges(UiEdges {
+                    left: UiLengthPercentage::Length(8.0),
+                    right: UiLengthPercentage::Length(8.0),
+                    top: UiLengthPercentage::Zero,
+                    bottom: UiLengthPercentage::Zero,
+                })
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Button {
+            label: label.clone(),
+        })
+        .focusable()
+        .style(tab_style)
+        .child(
+            UiDocumentNode::new(format!("{tab_id}_label"))
+                .text(label)
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    weight: if active { 600 } else { 400 },
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: if active {
+                        UiColor::token("text")
+                    } else {
+                        UiColor::token("text_muted")
+                    },
+                    ..Default::default()
+                })),
+        );
+    let close_button = UiDocumentNode::new(close_id.clone())
+        .layout(
+            UiLayout::row()
+                .size(22.0, 24.0)
+                .justify(ignit_ui::UiJustify::Center)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Button {
+            label: format!("Close {}", document.title),
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").radius(4.0))
+        .child(
+            UiDocumentNode::new(format!("{close_id}_label"))
+                .text("×")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 13.0,
+                    weight: 600,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ..Default::default()
+                })),
+        );
+    UiDocumentNode::new(format!("editor_app_tab_item_{}", document.id.0))
+        .layout(
+            UiLayout::row()
+                .height(26.0)
+                .gap(1.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .child(tab_button)
+        .child(close_button)
+}
+
+fn rebuild_viewport_tabs(world: &mut World, state: &mut EditorAppState) {
     let (documents, active) = world
         .get_resource::<EditorShell>()
         .map(|shell| (shell.documents(), shell.active_id()))
@@ -8318,23 +9073,30 @@ fn update_tabs(world: &mut World, state: &mut EditorAppState) {
         })
         .collect::<Vec<_>>()
         .join("|");
-    if signature == state.tabs_signature {
+    let Some(tabs_entity) = ui_entity(world, VIEWPORT_TABS) else {
         return;
+    };
+    if signature != state.viewport_tabs_signature {
+        state.viewport_tabs_signature = signature;
+        clear_children(world, tabs_entity);
+        for document in &documents {
+            let node = viewport_tab_node(document, active == Some(document.id));
+            ignit_ui::spawn_subtree(world, &node, tabs_entity);
+        }
     }
-    state.tabs_signature = signature;
-    for (index, document) in documents.iter().enumerate().take(2) {
-        let marker = if active == Some(document.id) {
-            "▸ "
-        } else {
-            ""
-        };
-        let dirty = if document.dirty { " ●" } else { "" };
-        set_label(
-            world,
-            &format!("{TAB_PREFIX}{index}_label"),
-            &format!("{marker}{}{dirty}", document.title),
-        );
-    }
+    let Some(viewport) = viewport_rect(world).filter(|_| !documents.is_empty()) else {
+        set_node_visible(world, VIEWPORT_TABS, false);
+        return;
+    };
+    set_overlay_layout(
+        world,
+        VIEWPORT_TABS,
+        viewport.x,
+        viewport.y,
+        viewport.width,
+        VIEWPORT_TAB_HEIGHT,
+    );
+    set_node_visible(world, VIEWPORT_TABS, true);
 }
 
 fn update_toolbar(world: &mut World, state: &EditorAppState) {
@@ -8361,11 +9123,17 @@ fn update_toolbar(world: &mut World, state: &EditorAppState) {
                 "nothing".into(),
             )
         });
+    let mode = active_document_mode(world);
+    let tool = if mode.is_some_and(EditorDocumentMode::is_scene) {
+        format!("tool: {} · ", state.scene_view.tool.label())
+    } else {
+        String::new()
+    };
     let text = format!(
-        "{} {} · tool: {} · undo: {} · redo: {} · {}",
+        "{} {} · {}undo: {} · redo: {} · {}",
         title,
         if dirty { "●" } else { "" },
-        state.scene_view.tool.label(),
+        tool,
         undo,
         redo,
         state.status
@@ -8435,7 +9203,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         TRANSFORM_TOOLBAR_WIDTH + TRANSFORM_TOOLBAR_GAP + ORIENTATION_TOOLBAR_WIDTH;
     let (toolbar_x, toolbar_y) = adjust(
         viewport.x + (viewport.width - combined_width).max(0.0) * 0.5,
-        viewport.y + 8.0,
+        viewport.y + VIEWPORT_TAB_HEIGHT + 8.0,
     );
     set_overlay_layout(
         world,
@@ -8450,7 +9218,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
             + (viewport.width - combined_width).max(0.0) * 0.5
             + TRANSFORM_TOOLBAR_WIDTH
             + TRANSFORM_TOOLBAR_GAP,
-        viewport.y + 8.0,
+        viewport.y + VIEWPORT_TAB_HEIGHT + 8.0,
     );
     set_overlay_layout(
         world,
@@ -8490,7 +9258,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         set_hud_text_color(world, color);
         let (hud_x, hud_y) = adjust(
             viewport.x + (viewport.width - 340.0).max(0.0) * 0.5,
-            viewport.y + 50.0,
+            viewport.y + VIEWPORT_TAB_HEIGHT + 50.0,
         );
         set_overlay_layout(world, TRANSFORM_HUD, hud_x, hud_y, 340.0, 30.0);
         set_node_visible(world, TRANSFORM_HUD, true);
@@ -8990,7 +9758,7 @@ mod tests {
             assert!(forest.find(&id.into()).is_some(), "missing {id}");
         }
         drop(forest);
-        let viewport = world.get_resource::<UiViewportRect>().unwrap().clone();
+        let viewport = *world.get_resource::<UiViewportRect>().unwrap();
         assert!(viewport.valid);
         assert!(viewport.width > 0.0);
         assert!(viewport.height > 0.0);
@@ -9091,27 +9859,22 @@ mod tests {
     }
 
     #[test]
-    fn topbar_close_button_requests_exit_from_editor_chrome() {
+    fn global_action_buttons_live_outside_a_global_top_bar_and_exit_requests_close() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
         let root = build_root(1440.0, 900.0);
         UiBuilder::new().root(root).build(&mut world).unwrap();
 
-        let topbar = ui_entity(&world, TOPBAR).expect("topbar");
-        let close = ui_entity(&world, CLOSE_BUTTON).expect("close button");
-        let children = world
-            .get_component_store::<ignit_ui::UiNode>()
-            .and_then(|store| {
-                store
-                    .get_component(topbar.index)
-                    .map(|node| node.children.clone())
-            })
-            .unwrap_or_default();
-        assert!(
-            children.contains(&close),
-            "the close button belongs to the editor top bar"
-        );
-
+        assert!(ui_entity(&world, "editor_app_topbar").is_none());
+        for id in [
+            GLOBAL_SAVE_BUTTON,
+            GLOBAL_CLOSE_BUTTON,
+            CLOSE_BUTTON,
+            MENU_BAR,
+            STATUS,
+        ] {
+            assert!(ui_entity(&world, id).is_some(), "missing {id}");
+        }
         world.insert_resource(EngineEvents::default());
         let mut state = EditorAppState::default();
         handle_toolbar(&mut world, &mut state, CLOSE_BUTTON);
@@ -9199,13 +9962,10 @@ mod tests {
         UiBuilder::new().root(root).build(&mut world).unwrap();
 
         let mut shell = EditorShell::new();
-        let ui = shell.open_document(Box::new(starter_ui()), None);
+        let _ui = shell.open_document(Box::new(starter_ui()), None);
         shell.select_one("headline");
         world.insert_resource(shell);
-        let mut state = EditorAppState {
-            ui_document: ui,
-            ..Default::default()
-        };
+        let mut state = EditorAppState::default();
         let document = active_ui(&world).expect("active UI document");
         sync_ui_preview(&mut world, &mut state, &document, 1);
         let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -9840,7 +10600,7 @@ mod tests {
             },
         );
         for index in 0..80 {
-            scene.add_entity(EntityDescriptor {
+            scene.add_entity(ignit_procgeo::scene::EntityDescriptor {
                 physics: None,
                 id: Some(format!("entity_{index}")),
                 label: Some(format!("Entity {index}")),
@@ -12102,17 +12862,13 @@ mod tests {
         let root = build_root(1440.0, 900.0);
         UiBuilder::new().root(root).build(&mut world).unwrap();
         let mut shell = EditorShell::new();
-        let ui = shell.open_document(Box::new(starter_ui()), None);
+        let _ui = shell.open_document(Box::new(starter_ui()), None);
         let scene = shell.open_document(Box::new(starter_scene()), None);
         assert!(shell.activate(scene));
         let entity = shell.outliner().first().expect("starter floor").id.clone();
         shell.select_one(entity);
         world.insert_resource(shell);
-        let mut state = EditorAppState {
-            scene_document: scene,
-            ui_document: ui,
-            ..Default::default()
-        };
+        let mut state = EditorAppState::default();
         rebuild_inspector(&mut world, &mut state);
 
         let input_id = format!("{INSPECTOR_PREFIX}scene.material.albedo");
@@ -12206,7 +12962,7 @@ mod tests {
         ignit_ui::init(&mut world);
         let mut shell = EditorShell::new();
         let ui = shell.open_document(Box::new(starter_ui()), None);
-        let scene = shell.open_document(Box::new(starter_scene()), None);
+        let _scene = shell.open_document(Box::new(starter_scene()), None);
         assert!(shell.activate(ui));
         let root = shell
             .outliner()
@@ -12227,11 +12983,7 @@ mod tests {
         } else {
             321.0
         };
-        let mut state = EditorAppState {
-            scene_document: scene,
-            ui_document: ui,
-            ..Default::default()
-        };
+        let mut state = EditorAppState::default();
         state
             .inspector_kinds
             .insert(property_id.clone(), property_kind);
@@ -12275,5 +13027,628 @@ mod tests {
             .and_then(|candidate| candidate.value.number())
             .unwrap_or_default();
         assert!((restored - before).abs() < 1.0e-6);
+    }
+
+    fn test_editor_world() -> World {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        world.insert_resource(dock);
+        world.insert_resource(UiViewportRect::full(1440.0, 900.0));
+        world.insert_resource(EngineEvents::default());
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        world
+    }
+
+    fn temp_document_path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "ignit-editor-app-{}-{}-{label}",
+            std::process::id(),
+            DocumentId::next().0
+        ))
+    }
+
+    #[test]
+    fn document_modes_are_detected_by_extension() {
+        assert_eq!(
+            EditorDocumentMode::from_path("Assets/Scenes/demo.ui.ron"),
+            EditorDocumentMode::Ui
+        );
+        assert_eq!(
+            EditorDocumentMode::from_path("Assets/Scenes/demo.ui.yaml"),
+            EditorDocumentMode::Ui
+        );
+        assert_eq!(
+            EditorDocumentMode::from_path("Assets/Scenes/demo.ron"),
+            EditorDocumentMode::Scene3d
+        );
+        assert_eq!(
+            EditorDocumentMode::from_path("Assets/Scenes/demo.scene2d.ron"),
+            EditorDocumentMode::Scene2d
+        );
+        assert!(EditorDocumentMode::Ui.is_ui());
+        assert!(EditorDocumentMode::Scene3d.is_scene());
+        assert!(EditorDocumentMode::Scene2d.is_scene());
+    }
+
+    #[test]
+    fn opening_documents_from_paths_creates_and_reuses_tabs_without_breaking_on_errors() {
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+
+        let scene_path = temp_document_path("scene.ron");
+        std::fs::write(&scene_path, starter_scene().to_ron().unwrap()).unwrap();
+        let ui_path = temp_document_path("demo.ui.ron");
+        std::fs::write(&ui_path, starter_ui().to_ron().unwrap()).unwrap();
+        let invalid_path = temp_document_path("broken.ui.ron");
+        std::fs::write(&invalid_path, "this is not valid ron [[[").unwrap();
+
+        let scene = open_document_from_path(&mut world, &mut state, scene_path.to_str().unwrap())
+            .expect("scene opens");
+        let scene_again =
+            open_document_from_path(&mut world, &mut state, scene_path.to_str().unwrap())
+                .expect("existing tab is reused");
+        assert_eq!(scene, scene_again);
+        let ui = open_document_from_path(&mut world, &mut state, ui_path.to_str().unwrap())
+            .expect("ui opens");
+        assert_ne!(scene, ui);
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            2
+        );
+        assert_eq!(
+            world.get_resource::<EditorShell>().unwrap().active_id(),
+            Some(ui)
+        );
+
+        assert!(
+            open_document_from_path(&mut world, &mut state, invalid_path.to_str().unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            2,
+            "a failed load must not close or add tabs"
+        );
+        assert_eq!(
+            world.get_resource::<EditorShell>().unwrap().active_id(),
+            Some(ui),
+            "a failed load keeps the active tab"
+        );
+
+        let _ = std::fs::remove_file(scene_path);
+        let _ = std::fs::remove_file(ui_path);
+        let _ = std::fs::remove_file(invalid_path);
+    }
+
+    #[test]
+    fn tabs_keep_per_document_view_state_and_tear_down_inactive_previews() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene_id = shell.open_document(Box::new(starter_scene()), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        sync_center(&mut world, &mut state);
+        assert_ne!(state.scene_view.revision(), u64::MAX);
+        state.scene_view.orbit.distance = 13.5;
+        state.outliner_expanded.insert("floor".to_string());
+
+        let ui_id = open_document_in_tab(&mut world, &mut state, Box::new(starter_ui()), None);
+        assert_eq!(state.scene_view.revision(), u64::MAX);
+        assert!(
+            state
+                .views
+                .get(&scene_id)
+                .and_then(|view| view.scene_view.as_ref())
+                .is_some_and(|view| (view.orbit.distance - 13.5).abs() < 1.0e-6)
+        );
+        assert!(
+            state
+                .views
+                .get(&scene_id)
+                .is_some_and(|view| view.outliner_expanded.contains("floor"))
+        );
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .preview_mut()
+            .set_zoom(1.75);
+        state.outliner_expanded.insert("screen".to_string());
+        sync_center(&mut world, &mut state);
+        assert!(!state.ui_roots.is_empty());
+        ignit_ui::update(&mut world, &mut text);
+
+        assert!(activate_document_tab(&mut world, &mut state, scene_id));
+        assert!((state.scene_view.orbit.distance - 13.5).abs() < 1.0e-6);
+        assert!(state.outliner_expanded.contains("floor"));
+        assert!(
+            state.ui_roots.is_empty(),
+            "inactive UI preview is torn down"
+        );
+        assert_eq!(state.ui_revision, u64::MAX);
+        let ui_view = state.views.get(&ui_id).expect("ui view state");
+        assert!((ui_view.preview.zoom - 1.75).abs() < 1.0e-6);
+        assert!(ui_view.outliner_expanded.contains("screen"));
+
+        assert!(activate_document_tab(&mut world, &mut state, ui_id));
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        assert!((shell.preview().zoom - 1.75).abs() < 1.0e-6);
+        assert!(state.outliner_expanded.contains("screen"));
+        assert_eq!(
+            state.scene_view.revision(),
+            u64::MAX,
+            "scene viewport content is torn down while a UI tab is active"
+        );
+    }
+
+    #[test]
+    fn mode_specific_chrome_follows_the_active_tab() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene_id = shell.open_document(Box::new(starter_scene()), None);
+        let ui_id = shell.open_document(Box::new(starter_ui()), None);
+        assert!(shell.activate(scene_id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        let visible = |world: &World, id: &str| {
+            let entity = ui_entity(world, id).unwrap();
+            world.get_component_store::<UiStyle>().and_then(|store| {
+                store
+                    .get_component(entity.index)
+                    .and_then(|style| style.visible)
+            })
+        };
+
+        rebuild_inspector(&mut world, &mut state);
+        assert_eq!(visible(&world, OUTLINER_ACTIONS), Some(true));
+        assert_eq!(visible(&world, INSPECTOR_BODY), Some(false));
+
+        assert!(activate_document_tab(&mut world, &mut state, ui_id));
+        rebuild_inspector(&mut world, &mut state);
+        assert_eq!(visible(&world, OUTLINER_ACTIONS), Some(false));
+        assert_eq!(visible(&world, INSPECTOR_BODY), Some(true));
+
+        assert!(activate_document_tab(&mut world, &mut state, scene_id));
+        rebuild_inspector(&mut world, &mut state);
+        assert_eq!(visible(&world, OUTLINER_ACTIONS), Some(true));
+        assert_eq!(visible(&world, INSPECTOR_BODY), Some(false));
+    }
+
+    #[test]
+    fn dirty_tab_close_prompts_and_cancel_save_discard_behave() {
+        let mut world = test_editor_world();
+        let path = temp_document_path("dirty.ron");
+        let mut shell = EditorShell::new();
+        let scene_id = shell.open_document(
+            Box::new(starter_scene()),
+            Some(path.to_string_lossy().into_owned()),
+        );
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        assert!(shell.active_document().unwrap().is_dirty());
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+
+        assert!(request_close_document(&mut world, &mut state, scene_id));
+        assert!(state.unsaved_prompt.is_some());
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            1
+        );
+        // Cancel preserves the dirty document.
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UNSAVED_CANCEL.into(),
+            }],
+        );
+        assert!(state.unsaved_prompt.is_none());
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            1
+        );
+        assert!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .active_document()
+                .unwrap()
+                .is_dirty()
+        );
+
+        // Save writes the document and closes it.
+        assert!(request_close_document(&mut world, &mut state, scene_id));
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UNSAVED_SAVE.into(),
+            }],
+        );
+        assert!(state.unsaved_prompt.is_none());
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            0
+        );
+        assert!(path.exists(), "Save must write the document");
+        let reloaded = SceneEditorDocument::load(&path).expect("saved scene parses");
+        assert_eq!(reloaded.scene().entities.len(), 3);
+        let _ = std::fs::remove_file(&path);
+
+        // Discard closes without writing.
+        let discard_path = temp_document_path("discard.ron");
+        let mut shell = EditorShell::new();
+        let scene_id = shell.open_document(
+            Box::new(starter_scene()),
+            Some(discard_path.to_string_lossy().into_owned()),
+        );
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        world.insert_resource(shell);
+        assert!(request_close_document(&mut world, &mut state, scene_id));
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UNSAVED_DISCARD.into(),
+            }],
+        );
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            0
+        );
+        assert!(!discard_path.exists());
+    }
+
+    #[test]
+    fn failed_save_keeps_the_unsaved_dialog_and_document_open() {
+        let mut world = test_editor_world();
+        let blocked = temp_document_path("blocked");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let mut shell = EditorShell::new();
+        let scene_id = shell.open_document(
+            Box::new(starter_scene()),
+            Some(blocked.to_string_lossy().into_owned()),
+        );
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+
+        assert!(request_close_document(&mut world, &mut state, scene_id));
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UNSAVED_SAVE.into(),
+            }],
+        );
+        assert!(state.unsaved_prompt.is_some(), "failed save keeps prompt");
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            1
+        );
+        assert!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .active_document()
+                .unwrap()
+                .is_dirty()
+        );
+        let dialog = ui_entity(&world, UNSAVED_DIALOG).unwrap();
+        let visible = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(dialog.index)
+                .and_then(|style| style.visible)
+        });
+        assert_eq!(visible, Some(true));
+        let _ = std::fs::remove_dir_all(&blocked);
+    }
+
+    #[test]
+    fn aggregate_exit_prompt_saves_or_discards_all_and_cancel_keeps_workspace() {
+        let mut world = test_editor_world();
+        let path = temp_document_path("exit.ron");
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(starter_scene()),
+            Some(path.to_string_lossy().into_owned()),
+        );
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        shell.open_document(Box::new(starter_ui()), None);
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+
+        request_exit(&mut world, &mut state);
+        assert!(matches!(
+            state.unsaved_prompt.as_ref().map(|prompt| &prompt.action),
+            Some(UnsavedAction::Exit)
+        ));
+        let save = ui_entity(&world, UNSAVED_SAVE).unwrap();
+        let label = world
+            .get_component_store::<UiText>()
+            .and_then(|store| {
+                store
+                    .get_component(save.index)
+                    .map(|text| text.value.clone())
+            })
+            .unwrap_or_default();
+        assert_eq!(label, "Save All");
+        assert!(world.get_resource::<EngineEvents>().unwrap().0.is_empty());
+
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UNSAVED_CANCEL.into(),
+            }],
+        );
+        assert!(state.unsaved_prompt.is_none());
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            2
+        );
+        assert!(world.get_resource::<EngineEvents>().unwrap().0.is_empty());
+
+        // Discard All closes the tabs and requests application exit.
+        request_exit(&mut world, &mut state);
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UNSAVED_DISCARD.into(),
+            }],
+        );
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            0
+        );
+        assert!(matches!(
+            world.get_resource::<EngineEvents>().unwrap().0.as_slice(),
+            [EngineEvent::RequestClose]
+        ));
+        assert!(!path.exists());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn window_close_interceptor_prompts_only_when_visible_and_dirty() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let _id = shell.open_document(Box::new(starter_scene()), None);
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        world.insert_resource(shell);
+        world.insert_resource(EditorAppState {
+            visible: false,
+            ..Default::default()
+        });
+        assert!(
+            !intercept_close_request(&mut world),
+            "hidden editor overlays do not block window close"
+        );
+        let mut state = EditorAppState::default();
+        world.insert_resource(state.clone());
+        assert!(
+            intercept_close_request(&mut world),
+            "visible dirty editor prompts before closing"
+        );
+        state = world.get_resource::<EditorAppState>().unwrap().clone();
+        cancel_unsaved_prompt(&mut world, &mut state);
+        world.insert_resource(state);
+        assert!(intercept_close_request(&mut world));
+        let state = world.get_resource::<EditorAppState>().unwrap();
+        assert!(state.unsaved_prompt.is_some());
+        let dialog = ui_entity(&world, UNSAVED_DIALOG).unwrap();
+        let open = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store.get_component(dialog.index).map(|widget| {
+                    matches!(&widget.spec, ignit_ui::UiWidgetSpec::Modal { open: true })
+                })
+            })
+            .unwrap_or(false);
+        assert!(open);
+    }
+
+    #[test]
+    fn project_explorer_double_click_opens_scene_and_ui_tabs() {
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+        let scene_path = temp_document_path("explorer.ron");
+        let ui_path = temp_document_path("explorer.ui.ron");
+        std::fs::write(&scene_path, starter_scene().to_ron().unwrap()).unwrap();
+        std::fs::write(&ui_path, starter_ui().to_ron().unwrap()).unwrap();
+
+        for (index, (path, kind)) in [
+            (&scene_path, AssetKind::Scene),
+            (&ui_path, AssetKind::UiDocument),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path_str = path.to_string_lossy().into_owned();
+            state.project_grid = vec![ProjectExplorerItem::File(
+                crate::project_explorer::AssetEntry {
+                    path: path_str.clone(),
+                    name: path.file_name().unwrap().to_string_lossy().into_owned(),
+                    kind,
+                },
+            )];
+            state.last_explorer_click = None;
+            state.project_selected = None;
+            let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}0");
+            assert!(handle_project_explorer_action(&mut world, &mut state, &id));
+            assert_eq!(
+                world
+                    .get_resource::<EditorShell>()
+                    .unwrap()
+                    .document_count(),
+                index,
+                "single click only selects"
+            );
+            assert_eq!(state.project_selected.as_deref(), Some(path_str.as_str()));
+            assert!(handle_project_explorer_action(&mut world, &mut state, &id));
+            assert_eq!(
+                world
+                    .get_resource::<EditorShell>()
+                    .unwrap()
+                    .document_count(),
+                index + 1
+            );
+        }
+        let _ = std::fs::remove_file(scene_path);
+        let _ = std::fs::remove_file(ui_path);
+    }
+
+    #[test]
+    fn default_settings_start_without_forcing_two_documents() {
+        let settings = EditorAppSettings::default();
+        assert!(settings.initial_document.is_none());
+    }
+
+    #[test]
+    fn viewport_tabs_show_titles_dirty_markers_close_buttons_and_activate_tabs() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = shell.open_document(Box::new(starter_scene()), None);
+        let ui = shell.open_document(Box::new(starter_ui()), None);
+        assert!(shell.activate(scene));
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        rebuild_viewport_tabs(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+
+        let documents = world.get_resource::<EditorShell>().unwrap().documents();
+        for document in &documents {
+            let tab = format!("{DOC_TAB_PREFIX}{}", document.id.0);
+            let close = format!("{DOC_TAB_CLOSE_PREFIX}{}", document.id.0);
+            assert!(ui_entity(&world, &tab).is_some(), "missing tab {tab}");
+            assert!(ui_entity(&world, &close).is_some(), "missing close {close}");
+            let label_id = format!("{tab}_label");
+            let label = ui_entity(&world, &label_id).unwrap();
+            let text_value = world
+                .get_component_store::<UiText>()
+                .and_then(|store| {
+                    store
+                        .get_component(label.index)
+                        .map(|text| text.value.clone())
+                })
+                .unwrap_or_default();
+            assert!(text_value.contains(&document.title));
+            if document.dirty {
+                assert!(text_value.contains('●'));
+            }
+        }
+        let scene_tab = format!("{DOC_TAB_PREFIX}{}", scene.0);
+        let ui_tab = format!("{DOC_TAB_PREFIX}{}", ui.0);
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: ui_tab.into(),
+            }],
+        );
+        assert_eq!(
+            world.get_resource::<EditorShell>().unwrap().active_id(),
+            Some(ui)
+        );
+        // Dirty tab close opens the prompt instead of closing.
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: format!("{DOC_TAB_CLOSE_PREFIX}{}", scene.0).into(),
+            }],
+        );
+        assert!(state.unsaved_prompt.is_some());
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            2
+        );
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: UNSAVED_CANCEL.into(),
+            }],
+        );
+        assert!(state.unsaved_prompt.is_none());
+
+        // Clean UI tab closes without a prompt.
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Click {
+                entity: Entity::new(0, 0),
+                id: format!("{DOC_TAB_CLOSE_PREFIX}{}", ui.0).into(),
+            }],
+        );
+        assert!(state.unsaved_prompt.is_none());
+        assert_eq!(
+            world.get_resource::<EditorShell>().unwrap().active_id(),
+            Some(scene)
+        );
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .document_count(),
+            1
+        );
+        let _ = scene_tab;
     }
 }

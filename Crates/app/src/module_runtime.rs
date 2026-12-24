@@ -2368,8 +2368,12 @@ impl ModuleRuntime {
                     ctx_lock!(ctx).window().set_cursor_visible(visible);
                 }
                 EngineEvent::RequestClose => {
-                    warn!("App closure was requested!");
-                    exit_requested = true;
+                    if self.module.handle_close_request(&mut self.ecs_world) {
+                        info!("App closure deferred by module");
+                    } else {
+                        warn!("App closure was requested!");
+                        exit_requested = true;
+                    }
                 }
                 EngineEvent::ForceClose { exit_code } => {
                     warn!("Force app closure was requested with exit code {exit_code}!");
@@ -2942,6 +2946,10 @@ impl ApplicationHandler for ModuleRuntime {
 
         let input_event = match event {
             WindowEvent::CloseRequested => {
+                if self.module.handle_close_request(&mut self.ecs_world) {
+                    info!("App shutdown deferred by module");
+                    return;
+                }
                 info!("App shutdown requested!");
                 self.exit(event_loop);
                 return;

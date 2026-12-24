@@ -25,9 +25,20 @@ paths follow the same rule. Opaque `dock_layout` and `editor_state` strings
 inside a project keep their own encoding.
 
 `ignit_editor_app` composes the document-specific crates into one application.
-It opens both document types in one `EditorShell` and switches the centre view
-between the 3D scene and the UI preview canvas. Undo/redo is scoped to the
-active document by the shell. The Scene window lists the active scene outliner
+`EditorAppSettings::initial_document` opens at most one document at startup
+(scene or UI, selected by extension); `None` starts with an empty workspace.
+Scene and UI documents share one `EditorShell` and open as multiple tabs in the
+centre viewport. Each tab carries a title, dirty marker, and close button; the
+active tab selects whether the centre shows the 3D scene viewport or the UI
+preview canvas. Undo/redo is scoped to the active document by the shell.
+Per-document view state (scene camera orbit/free-flight, UI preview zoom/pan,
+outliner expansion, and selection) is stored per `DocumentId`. Inactive tabs
+keep their document and history but tear down preview entities and UI roots;
+activating a tab resynchronizes them from the saved view state. Mode-specific
+chrome follows the active tab: scene tabs show the viewport transform toolbars
+and Object Settings, while UI tabs show the canvas and docked Inspector. The
+extension-based mode classifier already has a 2D scene variant for a future
+document crate. The Scene window lists the active scene outliner
 with a search filter, and scene properties are edited in a persistent
 bottom-left **Object Settings** viewport overlay instead of the right-hand
 Inspector column; UI documents keep the docked Inspector column beside the
@@ -76,11 +87,17 @@ and toggle are disabled when the editor owns the panels.
 On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
-The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus,
-alongside a Preview button, the document tabs, and a top-right **×** close
-button that requests application exit while the editor chrome is visible. This
-keeps a close control available in fullscreen mode and hides it with the
-overlay outside editor scope. The active viewport has two
+There is no global top bar. The document tabs live inside the centre viewport
+strip and act as the document switcher. The `UiMenuBar` with File, Edit, Scene,
+View, and Help menus, the status line, and compact Save, Close, and Exit
+controls live in the Project Explorer header so save/close/exit remain directly
+reachable in fullscreen mode and disappear with the overlay outside editor
+scope. Closing a dirty tab, using File → Close Active, or requesting
+application exit (close button, window close request, or File → Exit) opens a
+modal unsaved-changes dialog with Save/Discard/Cancel actions. A multi-document
+exit uses one aggregate Save All / Discard All / Cancel prompt; a failed save
+keeps the dialog and document open, and Cancel or `Esc` preserves state. The
+active viewport has two
 centered sticky panels separated by a visible gap: a Move/Rotate/Scale icon box
 and a separate World/Local/View orientation box (`⊕`/`❖`/`○`), plus a
 transform shortcut HUD overlay; these stay inside the docked or floating
@@ -90,7 +107,7 @@ action and shortcut; orientation shortcuts are `4` (World), `5` (Local), and
 Preview, and opens the optional Outliner, Inspector, and debug panel windows;
 F2–F7 and F10 remain shortcuts for the debug panels, with ECS on F6. The Scene
 window has a search field with an inline `×` clear control above Add/Import
-Model and scrolls its full row list (including models trailing after procedural
+Model/Preview and scrolls its full row list (including models trailing after procedural
 entities). Scene object rows with realized preview entities have a `▸`/`▾`
 disclosure arrow; expanding one lists the short names of the ECS components
 attached to its preview or adopted entities (including model, skin, animation,
@@ -217,7 +234,7 @@ its base on the ground, covering import-size and offset corrections without
 modifying the source file.
 
 The unified editor exposes this through the dockable **Model Preview** panel
-(`View → Model Preview` or the top-bar `Preview` button). Selecting a glTF
+(`View → Model Preview` or the Scene outliner **Preview** button). Selecting a glTF
 model in the Scene panel shows its path, geometry counts, size, bounds, import
 adjustments, scene placement, material overrides, and import warnings.
 Selecting a procedural scene entity instead shows its material slot and lets
@@ -516,8 +533,10 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Material overrides edit standard PBR channel layouts. Imported embedded
   textures remain inherited unless replaced by an asset texture file; arbitrary
   custom material shaders are left untouched.
-- The unified editor does not yet implement file open dialogs; it opens the
-  scene and UI paths supplied in `EditorAppSettings`.
+- The unified editor does not yet implement native file open dialogs. It opens
+  the single path supplied in `EditorAppSettings::initial_document` and opens
+  additional scene/UI documents from Project Explorer; an OS picker can be
+  added later on top of the same mode/loader entry point.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,
   clicks do not pick a scene entity.
 

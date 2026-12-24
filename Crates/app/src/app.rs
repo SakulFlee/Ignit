@@ -123,4 +123,13 @@ impl Module for CombinedModule {
         }
         all
     }
+
+    fn handle_close_request(&self, ecs: &mut World) -> bool {
+        for module in &self.modules {
+            if module.handle_close_request(ecs) {
+                return true;
+            }
+        }
+        false
+    }
 }

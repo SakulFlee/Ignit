@@ -25,10 +25,22 @@ cargo run -p ignit_editor_demo
 ```
 
 The editor opens UI documents (`.ui.ron`, `.ui.json`, `.ui.toml`, `.ui.yaml`)
-and procedural scenes. Both are edited in one window with a shared searchable
-outliner; UI documents keep the docked inspector, while scene documents edit
-the selected object in a persistent bottom-left viewport **Object Settings**
-panel. Undo/redo is scoped per document.
+and procedural scenes. `EditorAppSettings::initial_document` opens one document
+at startup (or none for an empty workspace); further scene and UI documents
+open from Project Explorer into additional centre-viewport tabs, reusing an
+existing tab when the same path is already open. Mode detection is
+extension-based and structured for a future 2D scene document type. Every tab
+in the centre viewport shows its title, dirty marker, and close button, and the
+active tab owns the outliner, inspector, viewport, undo/redo, and per-tab view
+state (camera orbit/fly, UI zoom/pan, outliner expansion, and selection).
+Inactive tabs keep their document and history but tear down their previews
+until activated again. Closing a dirty tab (or exiting with dirty documents)
+opens a modal Save/Discard/Cancel prompt; cancelling or pressing `Esc` leaves
+the document untouched, and failed saves keep the prompt open. Global menus
+and Save/Close/Exit controls live in the Project Explorer header instead of a
+global top bar, so mode-specific chrome stays scoped to the active tab. UI
+documents keep the docked inspector, while scene documents edit the selected
+object in a persistent bottom-left viewport **Object Settings** panel.
 
 ## What it does
 
@@ -46,14 +58,17 @@ panel. Undo/redo is scoped per document.
   visualization. The
   viewport uses the normal render path, so AA, bloom, volumetrics, and resize
   behaviour match the game.
-- **Project Explorer** — bottom-docked split browser with a collapsible,
+- **Project Explorer** — bottom-docked split browser with double-click/Open
+  for scene and UI documents, global File/Edit/Scene/View/Help menus and
+  compact Save/Close/Exit controls, with a collapsible,
   indented folder hierarchy tree and direct-child asset-card grid (texture image
   previews plus PBR-shaded geometry-rendered glTF model thumbnails that play
   their first animation clip on hover), a single toolbar with Refresh and
   clickable chevron path breadcrumbs aligned to the grid column, inline `×`
   search clear, footer asset count, catalog-backed search across the whole
   project, and a desktop-gated right-click context menu for
-  New Folder/Rename/Delete/Cut/Copy/Paste file operations. Backed by the
+  New Folder/Rename/Delete/Cut/Copy/Paste file operations (plus Open for
+  scene and UI documents). Backed by the
   platform-agnostic asset catalog (including manifest-backed logical paths for
   web), with metadata/mtime invalidation and drag-and-drop import of glTF
   models and textures onto material slots or previews. Object Settings exposes
@@ -64,8 +79,10 @@ panel. Undo/redo is scoped per document.
   the game's camera, aspect, cursor grab, adaptive render scale, and full-window
   viewport. On Android and iOS a touch button toggles it where no function key
   exists.
-- **Menus and shortcuts** — File, Edit, Scene, View, and Help menus; viewport
-  float/close/reopen; camera orbit and free-flight controls.
+- **Menus and shortcuts** — File, Edit, Scene, View, and Help menus in the
+  Project Explorer header; viewport float/close/reopen; camera orbit and
+  free-flight controls; mode-specific 3D viewport toolbars/Object Settings and
+  UI canvas/Inspector chrome.
 
 ## Deep dive
 

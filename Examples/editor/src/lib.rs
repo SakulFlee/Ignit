@@ -27,8 +27,7 @@ pub fn entrypoint(
     let text = Arc::new(Mutex::new(TextEngine::new()));
     let settings = EditorAppSettings {
         title: NAME.to_string(),
-        scene_path: Some("Assets/Scenes/scene_demo.ron".to_string()),
-        ui_path: Some("Assets/Scenes/editor_demo.ui.ron".to_string()),
+        initial_document: Some("Assets/Scenes/scene_demo.ron".to_string()),
         toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
         manage_debug_ui: true,
         ..Default::default()

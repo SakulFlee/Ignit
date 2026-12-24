@@ -1993,8 +1993,7 @@ pub fn entrypoint(
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
                 title: NAME.to_string(),
-                scene_path: Some("Scenes/procgeo_demo.ron".to_string()),
-                ui_path: None,
+                initial_document: Some("Scenes/procgeo_demo.ron".to_string()),
                 toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
                 start_visible: false,
                 manage_debug_ui: true,
