@@ -20,7 +20,8 @@
 //!   anti-aliased direct transform gizmo for [`SceneTransformTool`] using
 //!   [`TransformOrientation`] (world, local, or view axes), supports modal
 //!   G/R/S numeric transforms, modifier-assisted multi-selection and selection
-//!   isolation, and picks entities under the pointer.
+//!   isolation, draws an accent outline around each selected entity, model, or
+//!   light, and picks entities under the pointer.
 //!
 //! # Standalone editor
 //!

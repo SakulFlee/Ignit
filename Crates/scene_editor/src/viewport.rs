@@ -31,7 +31,7 @@ use ignit_ui::{
 };
 
 use crate::document::SceneEditorDocument;
-use crate::gizmo::SceneGizmoLines;
+use crate::gizmo::{MAX_SELECTION_OUTLINES, SceneGizmoLines, SceneSelectionOutline};
 
 /// Orbit camera used by the editor viewport.
 #[derive(Clone, Debug)]
@@ -2135,16 +2135,13 @@ impl SceneViewport {
         hide_gizmo(world);
     }
 
-    /// Projects the selected entity or light into the viewport marker and
-    /// refreshes the always-on source markers and transform gizmo lines.
+    /// Projects the selected entity or light into the viewport marker,
+    /// publishes accent outlines around every selected object, and refreshes
+    /// the always-on source markers and transform gizmo lines.
     pub fn update_marker(&self, world: &mut World, marker_id: &str) {
         crate::markers::ensure_source_marker_resources(world);
         let Some(handle) = UiHandle::find(world, &UiId::from(marker_id)) else {
-            publish_editor_lines(world, Vec::new());
-            return;
-        };
-        let Some(position) = selected_position(world) else {
-            set_marker_visible(world, &handle, false);
+            clear_selection_outline(world);
             publish_editor_lines(world, Vec::new());
             return;
         };
@@ -2154,6 +2151,7 @@ impl SceneViewport {
             .unwrap_or_default()
             .rect();
         let Some(viewport) = viewport else {
+            clear_selection_outline(world);
             set_marker_visible(world, &handle, false);
             publish_editor_lines(world, Vec::new());
             return;
@@ -2171,24 +2169,29 @@ impl SceneViewport {
         if let Some(parent_id) = parent.as_ref() {
             ignit_ui::reparent(world, &handle.id, parent_id);
         }
-        let Some(camera) = ({
+        let Some(view_projection) = ({
             world.get_resource::<ActiveCamera>().and_then(|active| {
                 let store = world.get_resource::<CameraStore>()?;
-                store.get(active.0.index).cloned()
+                let camera = store.get(active.0.index)?.clone();
+                let camera = camera.read().ok()?;
+                Some(*camera.perspective_view_projection_matrix())
             })
         }) else {
+            clear_selection_outline(world);
             set_marker_visible(world, &handle, false);
             publish_editor_lines(world, Vec::new());
             return;
         };
-        let camera = camera.read().ok();
-        let Some(camera) = camera else {
+        publish_selection_outline(
+            world,
+            selection_outline_rects(world, &viewport, &view_projection),
+        );
+        let Some(position) = selected_position(world) else {
             set_marker_visible(world, &handle, false);
             publish_editor_lines(world, Vec::new());
             return;
         };
-        let clip = *camera.perspective_view_projection_matrix()
-            * Vector4::new(position.x, position.y, position.z, 1.0);
+        let clip = view_projection * Vector4::new(position.x, position.y, position.z, 1.0);
         if clip.w <= 0.0 {
             set_marker_visible(world, &handle, false);
             publish_editor_lines(world, Vec::new());
@@ -2306,6 +2309,9 @@ fn selected_node_id(world: &World) -> Option<String> {
 }
 
 const GIZMO_RING_SEGMENTS: usize = 48;
+/// Logical-pixel margin between a selected object's projected bounds and its
+/// outline rectangle.
+const SELECTION_OUTLINE_PADDING_PX: f32 = 4.0;
 
 fn camera_position(world: &World) -> Option<Point3<f32>> {
     let active = world.get_resource::<ActiveCamera>()?;
@@ -2541,6 +2547,7 @@ fn publish_editor_lines(world: &mut World, transform_lines: Vec<[f32; 6]>) {
 
 fn hide_gizmo(world: &mut World) {
     set_gizmo_lines(world, Vec::new());
+    clear_selection_outline(world);
     crate::markers::clear_source_overlay(world);
 }
 
@@ -3645,6 +3652,243 @@ fn selected_position(world: &World) -> Option<Point3<f32>> {
     object_position(world, document, &id)
 }
 
+fn selection_outline_rects(
+    world: &World,
+    viewport: &UiRect,
+    view_projection: &Matrix4<f32>,
+) -> Vec<[f32; 4]> {
+    let Some(shell) = world.get_resource::<EditorShell>() else {
+        return Vec::new();
+    };
+    let Some(document) = shell
+        .active_document()
+        .and_then(|document| document.as_any().downcast_ref::<SceneEditorDocument>())
+    else {
+        return Vec::new();
+    };
+    let selection = shell.selection();
+    if selection.is_empty() || viewport.width <= 0.0 || viewport.height <= 0.0 {
+        return Vec::new();
+    }
+    let pick_bounds = world.get_resource::<SceneModelPickBounds>();
+    let mut rects = Vec::new();
+    for id in selection.ids() {
+        if rects.len() >= MAX_SELECTION_OUTLINES {
+            break;
+        }
+        let corners = object_outline_corners(document, id, pick_bounds.as_deref());
+        if let Some(rect) = project_outline_rect(view_projection, viewport, &corners) {
+            rects.push(rect);
+        }
+    }
+    rects
+}
+
+fn object_outline_corners(
+    document: &SceneEditorDocument,
+    id: &str,
+    pick_bounds: Option<&SceneModelPickBounds>,
+) -> Vec<Point3<f32>> {
+    if let Some(entity) = document
+        .scene()
+        .entities
+        .iter()
+        .find(|entity| entity.id.as_deref() == Some(id))
+    {
+        let mut corners = Vec::with_capacity(8);
+        push_box_corners(
+            &mut corners,
+            Point3::new(
+                entity.transform.position[0],
+                entity.transform.position[1],
+                entity.transform.position[2],
+            ),
+            transform_quaternion(entity.transform.rotation),
+            transform_scale(entity.transform.scale),
+            crate::markers::shape_half_extents(&entity.shape),
+        );
+        return corners;
+    }
+    if let Some(model) = document
+        .scene()
+        .models
+        .iter()
+        .find(|model| model.id.as_deref() == Some(id))
+    {
+        if let Some(bounds) = pick_bounds
+            && let Some(model_bounds) = bounds.0.iter().find(|bounds| bounds.id == id)
+        {
+            // Use both ends of each part's local bounds so negative or scaled
+            // transforms still outline the complete imported mesh.
+            let mut corners = Vec::new();
+            for part in &model_bounds.parts {
+                for transform in &part.transforms {
+                    for sign in BOX_CORNER_SIGNS {
+                        let local = Vector3::new(
+                            if sign.0 > 0.0 {
+                                part.local_max.x
+                            } else {
+                                part.local_min.x
+                            },
+                            if sign.1 > 0.0 {
+                                part.local_max.y
+                            } else {
+                                part.local_min.y
+                            },
+                            if sign.2 > 0.0 {
+                                part.local_max.z
+                            } else {
+                                part.local_min.z
+                            },
+                        );
+                        let world = transform.position
+                            + transform.rotation * scaled(local, transform.scale);
+                        corners.push(Point3::new(world.x, world.y, world.z));
+                    }
+                }
+            }
+            if !corners.is_empty() {
+                return corners;
+            }
+        }
+        let effective = model.effective_transform();
+        let mut corners = Vec::with_capacity(8);
+        push_box_corners(
+            &mut corners,
+            Point3::new(
+                effective.position[0],
+                effective.position[1],
+                effective.position[2],
+            ),
+            transform_quaternion(effective.rotation),
+            transform_scale(effective.scale),
+            [0.5, 0.5, 0.5],
+        );
+        return corners;
+    }
+    if let Some(light) = document
+        .scene()
+        .lights
+        .iter()
+        .find(|light| light.id.as_deref() == Some(id))
+    {
+        let mut corners = Vec::with_capacity(8);
+        push_box_corners(
+            &mut corners,
+            Point3::new(light.position[0], light.position[1], light.position[2]),
+            Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            Vector3::new(1.0, 1.0, 1.0),
+            [0.5, 0.5, 0.5],
+        );
+        return corners;
+    }
+    Vec::new()
+}
+
+const BOX_CORNER_SIGNS: [(f32, f32, f32); 8] = [
+    (-1.0, -1.0, -1.0),
+    (1.0, -1.0, -1.0),
+    (1.0, 1.0, -1.0),
+    (-1.0, 1.0, -1.0),
+    (-1.0, -1.0, 1.0),
+    (1.0, -1.0, 1.0),
+    (1.0, 1.0, 1.0),
+    (-1.0, 1.0, 1.0),
+];
+
+fn transform_scale(scale: [f32; 3]) -> Vector3<f32> {
+    Vector3::new(scale[0], scale[1], scale[2])
+}
+
+fn push_box_corners(
+    corners: &mut Vec<Point3<f32>>,
+    center: Point3<f32>,
+    rotation: Quaternion<f32>,
+    scale: Vector3<f32>,
+    half_extents: [f32; 3],
+) {
+    for sign in BOX_CORNER_SIGNS {
+        let local = Vector3::new(
+            sign.0 * half_extents[0],
+            sign.1 * half_extents[1],
+            sign.2 * half_extents[2],
+        );
+        let offset = rotation * scaled(local, scale);
+        corners.push(Point3::new(
+            center.x + offset.x,
+            center.y + offset.y,
+            center.z + offset.z,
+        ));
+    }
+}
+
+fn project_outline_rect(
+    view_projection: &Matrix4<f32>,
+    viewport: &UiRect,
+    corners: &[Point3<f32>],
+) -> Option<[f32; 4]> {
+    if corners.is_empty() {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for point in corners {
+        let clip = *view_projection * Vector4::new(point.x, point.y, point.z, 1.0);
+        if clip.w <= 1.0e-4 {
+            return None;
+        }
+        let ndc_x = clip.x / clip.w;
+        let ndc_y = clip.y / clip.w;
+        let x = viewport.x + (ndc_x * 0.5 + 0.5) * viewport.width;
+        let y = viewport.y + (0.5 - ndc_y * 0.5) * viewport.height;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let left = (min_x - SELECTION_OUTLINE_PADDING_PX).max(viewport.x);
+    let top = (min_y - SELECTION_OUTLINE_PADDING_PX).max(viewport.y);
+    let right = (max_x + SELECTION_OUTLINE_PADDING_PX).min(viewport.x + viewport.width);
+    let bottom = (max_y + SELECTION_OUTLINE_PADDING_PX).min(viewport.y + viewport.height);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some([
+        (left - viewport.x) / viewport.width,
+        (top - viewport.y) / viewport.height,
+        (right - viewport.x) / viewport.width,
+        (bottom - viewport.y) / viewport.height,
+    ])
+}
+
+fn selection_outline_color(world: &World) -> [f32; 3] {
+    world
+        .get_resource::<ignit_ui::UiThemes>()
+        .and_then(|themes| themes.active.color("accent"))
+        .map(|color| [color[0], color[1], color[2]])
+        .unwrap_or([0.26, 0.62, 0.92])
+}
+
+fn publish_selection_outline(world: &mut World, rects: Vec<[f32; 4]>) {
+    let outline = SceneSelectionOutline {
+        rects,
+        color: selection_outline_color(world),
+    };
+    if let Some(mut resource) = world.get_resource_mut::<SceneSelectionOutline>() {
+        *resource = outline;
+    } else {
+        world.insert_resource(outline);
+    }
+}
+
+fn clear_selection_outline(world: &mut World) {
+    if let Some(mut resource) = world.get_resource_mut::<SceneSelectionOutline>() {
+        resource.rects.clear();
+    }
+}
+
 fn model_focus(world: &World, id: Option<&str>) -> Option<(Point3<f32>, f32)> {
     let id = id?;
     let bounds = world.get_resource::<SceneModelPickBounds>()?;
@@ -3706,6 +3950,7 @@ fn set_marker_visible(world: &mut World, handle: &UiHandle, visible: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ignit_editor::Selection;
     use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape, TransformDef};
 
     #[test]
@@ -3767,6 +4012,212 @@ mod tests {
             markers.lines.is_empty(),
             "non-sensor colliders must not publish outline lines"
         );
+    }
+
+    #[test]
+    fn selection_outline_covers_single_multiple_and_light_selections() {
+        let mut scene = test_scene("a");
+        scene.lights[0].position = [0.0, 0.5, 0.0];
+        add_box_entity(&mut scene, "b", [1.0, 0.0, 0.0]);
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(scene)),
+            None,
+        );
+        let mut world = World::new();
+        world.insert_resource(shell);
+        let viewport = UiRect::new(0.0, 0.0, 800.0, 600.0);
+        let identity = Matrix4::identity();
+
+        {
+            let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
+            shell.select(Selection::single("a"));
+        }
+        let rects = selection_outline_rects(&world, &viewport, &identity);
+        assert_eq!(rects.len(), 1);
+        let rect = rects[0];
+        assert!((rect[0] - 0.245).abs() < 1.0e-4, "{rect:?}");
+        assert!((rect[1] - 146.0 / 600.0).abs() < 1.0e-4, "{rect:?}");
+        assert!((rect[2] - 0.755).abs() < 1.0e-4, "{rect:?}");
+        assert!((rect[3] - 454.0 / 600.0).abs() < 1.0e-4, "{rect:?}");
+
+        // Camera motion projects the same bounds through a different matrix.
+        let moved_camera = selection_outline_rects(
+            &world,
+            &viewport,
+            &Matrix4::from_translation(Vector3::new(-0.25, 0.0, 0.0)),
+        );
+        assert_eq!(moved_camera.len(), 1);
+        assert!((moved_camera[0][0] - (rect[0] - 0.125)).abs() < 1.0e-4);
+
+        // Moving the selected object moves and resizes its projected outline.
+        {
+            let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
+            let document = shell
+                .active_document_mut()
+                .unwrap()
+                .as_any_mut()
+                .downcast_mut::<SceneEditorDocument>()
+                .unwrap();
+            document.scene_mut().entities[0].transform.position[0] = 0.25;
+        }
+        let moved = selection_outline_rects(&world, &viewport, &identity);
+        assert_eq!(moved.len(), 1);
+        assert!(moved[0][0] > rect[0]);
+        assert!(moved[0][2] > rect[2]);
+        assert!((moved[0][1] - rect[1]).abs() < 1.0e-4);
+
+        // Multi-selection outlines every selected scene object independently.
+        {
+            let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
+            shell.select(Selection::multiple(["a", "b", "light"]));
+        }
+        let multiple = selection_outline_rects(&world, &viewport, &identity);
+        assert_eq!(multiple.len(), 3);
+        assert!(
+            multiple
+                .iter()
+                .all(|rect| rect[2] > rect[0] && rect[3] > rect[1])
+        );
+        assert_ne!(multiple[0], multiple[1]);
+
+        // Unknown ids and empty selections publish nothing.
+        {
+            let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
+            shell.select(Selection::single("missing"));
+        }
+        assert!(selection_outline_rects(&world, &viewport, &identity).is_empty());
+        {
+            let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
+            shell.select(Selection::none());
+        }
+        assert!(selection_outline_rects(&world, &viewport, &identity).is_empty());
+    }
+
+    #[test]
+    fn selection_outline_uses_imported_model_pick_bounds() {
+        let mut scene = test_scene("a");
+        scene.models.push(ignit_procgeo::scene::SceneModel {
+            id: Some("fox".into()),
+            label: Some("Fox".into()),
+            path: "Models/Fox.glb".into(),
+            transform: TransformDef::default(),
+            import_adjustments: TransformDef::default(),
+            material_overrides: Vec::new(),
+        });
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(scene)),
+            None,
+        );
+        shell.select(Selection::single("fox"));
+        let mut world = World::new();
+        world.insert_resource(shell);
+        world.insert_resource(SceneModelPickBounds(vec![ModelPickBounds {
+            id: "fox".into(),
+            parts: vec![ModelPartPickBounds {
+                mesh: Arc::new(ignit_mesh::MeshDescriptor::new(Vec::new(), Vec::new())),
+                local_min: Vector3::new(-1.0, -1.0, -1.0),
+                local_max: Vector3::new(1.0, 1.0, 1.0),
+                transforms: vec![MathTransform::new(
+                    Vector3::new(0.0, 0.0, 0.0),
+                    Quaternion::new(1.0, 0.0, 0.0, 0.0),
+                    Vector3::new(0.25, 0.25, 0.25),
+                )],
+            }],
+        }]));
+        let rects = selection_outline_rects(
+            &world,
+            &UiRect::new(0.0, 0.0, 800.0, 600.0),
+            &Matrix4::identity(),
+        );
+        assert_eq!(rects.len(), 1);
+        // Local ±1 at 0.25 scale projects to ±0.25 NDC → pixels 300..500 and
+        // 225..375, plus the 4 px outline padding.
+        assert!((rects[0][0] - 296.0 / 800.0).abs() < 1.0e-4, "{:?}", rects);
+        assert!((rects[0][1] - 221.0 / 600.0).abs() < 1.0e-4, "{:?}", rects);
+        assert!((rects[0][2] - 504.0 / 800.0).abs() < 1.0e-4, "{:?}", rects);
+        assert!((rects[0][3] - 379.0 / 600.0).abs() < 1.0e-4, "{:?}", rects);
+    }
+
+    #[test]
+    fn selection_outline_is_cleared_by_hiding_and_missing_camera() {
+        let mut world = viewport_world();
+        let mut scene = test_scene("a");
+        add_box_entity(&mut scene, "b", [1.0, 0.0, 0.0]);
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(scene)),
+            None,
+        );
+        shell.select(Selection::multiple(["a", "b"]));
+        world.insert_resource(shell);
+        let mut viewport = SceneViewport::default();
+        publish_selection_outline(&mut world, vec![[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]);
+        assert_eq!(
+            world
+                .get_resource::<SceneSelectionOutline>()
+                .unwrap()
+                .rects
+                .len(),
+            2
+        );
+
+        // Cleared when the editor viewport hides or switches away from a scene.
+        viewport.hide_content(&mut world);
+        assert!(
+            world
+                .get_resource::<SceneSelectionOutline>()
+                .unwrap()
+                .rects
+                .is_empty()
+        );
+
+        // Refreshing without an active camera clears stale bounds too.
+        publish_selection_outline(&mut world, vec![[0.1, 0.2, 0.3, 0.4]]);
+        viewport.update_marker(&mut world, "missing-marker");
+        assert!(
+            world
+                .get_resource::<SceneSelectionOutline>()
+                .unwrap()
+                .rects
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn selection_outline_limits_the_number_of_published_rects() {
+        let mut scene = SceneBuilder::new();
+        let mut ids = Vec::new();
+        for index in 0..(MAX_SELECTION_OUTLINES + 12) {
+            let id = format!("e{index}");
+            scene.entities.push(EntityDescriptor {
+                physics: None,
+                id: Some(id.clone()),
+                label: None,
+                shape: SceneShape::Box {
+                    size: [0.5, 0.5, 0.5],
+                },
+                material: "m".into(),
+                transform: TransformDef::default(),
+                material_override: None,
+            });
+            ids.push(id);
+        }
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(scene)),
+            None,
+        );
+        shell.select(Selection::multiple(ids));
+        let mut world = World::new();
+        world.insert_resource(shell);
+        let rects = selection_outline_rects(
+            &world,
+            &UiRect::new(0.0, 0.0, 800.0, 600.0),
+            &Matrix4::identity(),
+        );
+        assert_eq!(rects.len(), MAX_SELECTION_OUTLINES);
     }
 
     #[test]

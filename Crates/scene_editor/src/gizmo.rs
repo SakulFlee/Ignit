@@ -1,13 +1,16 @@
-//! GPU overlay for the scene editor transform gizmo, trigger volumes, and
-//! source marker billboards.
+//! GPU overlay for the scene editor transform gizmo, trigger volumes, source
+//! marker billboards, and selection outlines.
 //!
 //! [`SceneViewport`](crate::SceneViewport) publishes world-space gizmo line
 //! segments through [`SceneGizmoLines`] and source overlay data through the
-//! crate-internal `SceneSourceOverlay` resource. This module's [`LayerRenderer`]
-//! expands each line segment into a screen-space anti-aliased ribbon and draws
-//! small camera-facing icon billboards for lights and audio sources on top of
-//! the scene. Line geometry avoids the distorted dot-node gizmo that UI
-//! rectangles produced and keeps rotation rings smooth at any size.
+//! crate-internal `SceneSourceOverlay` resource. Selection bounds are published
+//! through the crate-internal selection outline resource and drawn as thin
+//! accent rectangles around each selected object. This module's
+//! [`LayerRenderer`] expands each line
+//! segment into a screen-space anti-aliased ribbon and draws small
+//! camera-facing icon billboards for lights and audio sources on top of the
+//! scene. Line geometry avoids the distorted dot-node gizmo that UI rectangles
+//! produced and keeps rotation rings smooth at any size.
 
 use ignit_app::{LayerRenderer, RenderLayer, RenderOverlayContext};
 use ignit_ecs::World;
@@ -28,6 +31,8 @@ use crate::markers::SceneSourceOverlay;
 const GIZMO_LINE_WIDTH_PX: f32 = 3.2;
 /// Width of thin trigger-volume outline lines in logical pixels.
 const SOURCE_LINE_WIDTH_PX: f32 = 1.3;
+/// Width of the selected-object outline in logical pixels.
+const SELECTION_OUTLINE_WIDTH_PX: f32 = 1.6;
 /// Screen-space size of source marker icon billboards in logical pixels.
 const SOURCE_MARKER_SIZE_PX: f32 = 28.0;
 /// Maximum number of line segments uploaded for one transform gizmo frame.
@@ -36,6 +41,8 @@ const MAX_GIZMO_SEGMENTS: usize = 2048;
 const MAX_SOURCE_SEGMENTS: usize = 2048;
 /// Maximum number of source marker billboards uploaded per frame.
 const MAX_SOURCE_MARKERS: usize = 256;
+/// Maximum number of selected-object outline rectangles published per frame.
+pub(crate) const MAX_SELECTION_OUTLINES: usize = 256;
 
 /// One line segment uploaded to the ribbon shader.
 #[repr(C)]
@@ -62,6 +69,39 @@ struct GizmoParams {
     viewport_px: [f32; 2],
     line_width_px: f32,
     marker_size_px: f32,
+}
+
+/// One screen-space selection outline rectangle uploaded to the overlay.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct SelectionOutlineInstance {
+    /// Normalized viewport-local bounds `[min_x, min_y, max_x, max_y]`.
+    rect: [f32; 4],
+    /// RGB outline color.
+    color: [f32; 3],
+}
+
+/// Accent bounds published for each selected scene object.
+///
+/// Each rectangle uses normalized viewport-local coordinates `[0, 1]`, but
+/// the overlay clamps and draws on the physical scene target. The viewport
+/// keeps one entry per selected entity, model, or light and clears the list
+/// when the selection is empty or the editor hides.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SceneSelectionOutline {
+    /// Normalized viewport-local bounds `[min_x, min_y, max_x, max_y]`.
+    pub rects: Vec<[f32; 4]>,
+    /// RGB outline color resolved from the active UI theme accent.
+    pub color: [f32; 3],
+}
+
+impl Default for SceneSelectionOutline {
+    fn default() -> Self {
+        Self {
+            rects: Vec::new(),
+            color: [0.26, 0.62, 0.92],
+        }
+    }
 }
 
 /// World-space line segments published by the scene viewport for the gizmo.
@@ -175,6 +215,71 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
+const SELECTION_OUTLINE_SHADER_SRC: &str = r#"
+struct GizmoParams {
+    viewport_px: vec2<f32>,
+    line_width_px: f32,
+    marker_size_px: f32,
+};
+
+@group(0) @binding(1) var<uniform> params: GizmoParams;
+
+struct SelectionInput {
+    @location(0) rect: vec4<f32>,
+    @location(1) color: vec3<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) local_px: vec2<f32>,
+    @location(1) rect_px: vec4<f32>,
+    @location(2) color: vec3<f32>,
+};
+
+@vertex
+fn vs_main(input: SelectionInput, @builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+    );
+    let corner = corners[vertex_index];
+    let viewport = max(params.viewport_px, vec2<f32>(1.0, 1.0));
+    let min_px = input.rect.xy * viewport;
+    let max_px = input.rect.zw * viewport;
+    let pad = params.line_width_px * 0.5 + 1.0;
+    let pixel = mix(min_px, max_px, corner) + mix(vec2<f32>(-pad), vec2<f32>(pad), corner);
+    var output: VertexOutput;
+    output.clip_position = vec4<f32>(
+        pixel.x / viewport.x * 2.0 - 1.0,
+        1.0 - pixel.y / viewport.y * 2.0,
+        0.0,
+        1.0,
+    );
+    output.local_px = pixel;
+    output.rect_px = vec4<f32>(min_px, max_px);
+    output.color = input.color;
+    return output;
+}
+
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let center = (input.rect_px.xy + input.rect_px.zw) * 0.5;
+    let half_size = (input.rect_px.zw - input.rect_px.xy) * 0.5;
+    let q = abs(input.local_px - center) - half_size;
+    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+    let half_width = params.line_width_px * 0.5;
+    let coverage = clamp(half_width + 0.5 - abs(dist), 0.0, 1.0);
+    if coverage <= 0.0 {
+        discard;
+    }
+    return vec4<f32>(input.color, coverage * 0.9);
+}
+"#;
+
 const SOURCE_MARKER_SHADER_SRC: &str = include_str!("source_marker.wgsl");
 
 /// Registers the editor gizmo and source marker overlays when GPU resources are
@@ -201,12 +306,15 @@ pub fn register_scene_gizmo_overlay(
 struct SceneGizmoOverlay {
     pipeline: wgpu::RenderPipeline,
     marker_pipeline: wgpu::RenderPipeline,
+    selection_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     vertex_buffer: wgpu::Buffer,
     source_vertex_buffer: wgpu::Buffer,
     marker_buffer: wgpu::Buffer,
+    selection_buffer: wgpu::Buffer,
     params_buffer: wgpu::Buffer,
     source_params_buffer: wgpu::Buffer,
+    selection_params_buffer: wgpu::Buffer,
 }
 
 fn overlay_blend_state() -> BlendState {
@@ -245,6 +353,10 @@ impl SceneGizmoOverlay {
         let marker_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Scene Source Marker Shader"),
             source: ShaderSource::Wgsl(SOURCE_MARKER_SHADER_SRC.into()),
+        });
+        let selection_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Scene Selection Outline Shader"),
+            source: ShaderSource::Wgsl(SELECTION_OUTLINE_SHADER_SRC.into()),
         });
         let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Scene Gizmo BindGroup Layout"),
@@ -313,6 +425,22 @@ impl SceneGizmoOverlay {
                 },
             ],
         };
+        let selection_layout = VertexBufferLayout {
+            array_stride: std::mem::size_of::<SelectionOutlineInstance>() as u64,
+            step_mode: VertexStepMode::Instance,
+            attributes: &[
+                VertexAttribute {
+                    format: VertexFormat::Float32x4,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                VertexAttribute {
+                    format: VertexFormat::Float32x3,
+                    offset: 16,
+                    shader_location: 1,
+                },
+            ],
+        };
         let color_target = Some(ColorTargetState {
             format,
             blend: Some(overlay_blend_state()),
@@ -355,7 +483,28 @@ impl SceneGizmoOverlay {
                 module: &marker_shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[color_target],
+                targets: std::slice::from_ref(&color_target),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let selection_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Scene Selection Outline Pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &selection_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(selection_layout)],
+            },
+            primitive: overlay_primitive_state(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            fragment: Some(FragmentState {
+                module: &selection_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: std::slice::from_ref(&color_target),
             }),
             multiview_mask: None,
             cache: None,
@@ -378,6 +527,12 @@ impl SceneGizmoOverlay {
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let selection_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Scene Selection Outline Buffer"),
+            size: (MAX_SELECTION_OUTLINES * std::mem::size_of::<SelectionOutlineInstance>()) as u64,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let params_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("Scene Gizmo Params Buffer"),
             size: std::mem::size_of::<GizmoParams>() as u64,
@@ -390,15 +545,24 @@ impl SceneGizmoOverlay {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let selection_params_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Scene Selection Params Buffer"),
+            size: std::mem::size_of::<GizmoParams>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             pipeline,
             marker_pipeline,
+            selection_pipeline,
             bind_group_layout,
             vertex_buffer,
             source_vertex_buffer,
             marker_buffer,
+            selection_buffer,
             params_buffer,
             source_params_buffer,
+            selection_params_buffer,
         }
     }
 }
@@ -452,7 +616,10 @@ impl LayerRenderer for SceneGizmoOverlay {
         let source_visible = ecs
             .get_resource::<SceneSourceOverlay>()
             .is_some_and(|overlay| !overlay.lines.is_empty() || !overlay.markers.is_empty());
-        gizmo_visible || source_visible
+        let selection_visible = ecs
+            .get_resource::<SceneSelectionOutline>()
+            .is_some_and(|outline| !outline.rects.is_empty());
+        gizmo_visible || source_visible || selection_visible
     }
 
     fn render(&mut self, ctx: RenderOverlayContext) {
@@ -485,7 +652,25 @@ impl LayerRenderer for SceneGizmoOverlay {
                     .collect()
             })
             .unwrap_or_default();
-        if segments.is_empty() && source_segments.is_empty() && marker_instances.is_empty() {
+        let selection_outline = ctx.ecs.get_resource::<SceneSelectionOutline>();
+        let selection_instances: Vec<SelectionOutlineInstance> = selection_outline
+            .map(|outline| {
+                outline
+                    .rects
+                    .iter()
+                    .take(MAX_SELECTION_OUTLINES)
+                    .map(|rect| SelectionOutlineInstance {
+                        rect: *rect,
+                        color: outline.color,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if segments.is_empty()
+            && source_segments.is_empty()
+            && marker_instances.is_empty()
+            && selection_instances.is_empty()
+        {
             return;
         }
         let Some(encoder) = ctx.encoder else {
@@ -512,10 +697,20 @@ impl LayerRenderer for SceneGizmoOverlay {
             line_width_px: SOURCE_LINE_WIDTH_PX * scale,
             marker_size_px: SOURCE_MARKER_SIZE_PX * scale,
         };
+        let selection_params = GizmoParams {
+            viewport_px,
+            line_width_px: SELECTION_OUTLINE_WIDTH_PX * scale,
+            marker_size_px: 0.0,
+        };
         ctx.queue
             .write_buffer(&self.params_buffer, 0, bytes_of(&params));
         ctx.queue
             .write_buffer(&self.source_params_buffer, 0, bytes_of(&source_params));
+        ctx.queue.write_buffer(
+            &self.selection_params_buffer,
+            0,
+            bytes_of(&selection_params),
+        );
         if !segments.is_empty() {
             ctx.queue
                 .write_buffer(&self.vertex_buffer, 0, bytes_of_slice(&segments));
@@ -530,6 +725,13 @@ impl LayerRenderer for SceneGizmoOverlay {
         if !marker_instances.is_empty() {
             ctx.queue
                 .write_buffer(&self.marker_buffer, 0, bytes_of_slice(&marker_instances));
+        }
+        if !selection_instances.is_empty() {
+            ctx.queue.write_buffer(
+                &self.selection_buffer,
+                0,
+                bytes_of_slice(&selection_instances),
+            );
         }
         let source_bind_group =
             (!source_segments.is_empty() || !marker_instances.is_empty()).then(|| {
@@ -560,6 +762,22 @@ impl LayerRenderer for SceneGizmoOverlay {
                     BindGroupEntry {
                         binding: 1,
                         resource: self.params_buffer.as_entire_binding(),
+                    },
+                ],
+            })
+        });
+        let selection_bind_group = (!selection_instances.is_empty()).then(|| {
+            ctx.device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Scene Selection Outline BindGroup"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: ctx.camera_buffer.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: self.selection_params_buffer.as_entire_binding(),
                     },
                 ],
             })
@@ -602,6 +820,12 @@ impl LayerRenderer for SceneGizmoOverlay {
             pass.set_bind_group(0, bind_group, &[]);
             pass.set_vertex_buffer(0, self.marker_buffer.slice(..));
             pass.draw(0..6, 0..marker_instances.len() as u32);
+        }
+        if let Some(bind_group) = &selection_bind_group {
+            pass.set_pipeline(&self.selection_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(0, self.selection_buffer.slice(..));
+            pass.draw(0..6, 0..selection_instances.len() as u32);
         }
     }
 }

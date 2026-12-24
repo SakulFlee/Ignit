@@ -39,7 +39,8 @@ panel. Undo/redo is scoped per document.
 - **Scene editing** — outliner with expandable object rows that show their
   attached ECS components, modifier-assisted multi-selection (Shift-click range
   and Ctrl/Cmd-click toggle in the outliner, Shift/Ctrl picking in the
-  viewport) with multi-row highlighting, transforms and duplicate/delete
+  viewport) with multi-row highlighting, accent selection outlines around each
+  selected scene object's projected bounds, transforms and duplicate/delete
   applied across the compatible selection, bottom-left Object Settings with
   grouped Position/Rotation/Scale rows and Euler XYZ rotation degrees, separate floating
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D

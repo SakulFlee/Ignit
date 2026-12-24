@@ -518,7 +518,7 @@ fn push_capsule(
     }
 }
 
-fn shape_half_extents(shape: &SceneShape) -> [f32; 3] {
+pub(crate) fn shape_half_extents(shape: &SceneShape) -> [f32; 3] {
     match shape {
         SceneShape::Plane { size, .. } => [size[0] * 0.5, 0.04, size[1] * 0.5],
         SceneShape::Box { size } => [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5],

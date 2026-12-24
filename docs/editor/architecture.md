@@ -358,21 +358,26 @@ hides Object Settings.
 
 ## Scene transforms and camera
 
-Selecting an entity or model draws a GPU line/ring transform gizmo with X/Y/Z
-axis handles, plane/center handles, and a selection marker. The gizmo uses
-compact screen-constant sizing and expands each segment into a 3.2 logical-pixel
-screen-space ribbon in the vertex and fragment shaders, with anti-aliased edges
-and round caps, so it stays readable without growing larger as the camera
-moves; hovered and actively dragged handles are highlighted. It redraws per
-tool: Move uses arrow/plane/center handles, Rotate uses three orthogonal rings
-plus a view-facing outer ring, and Scale uses axis markers with plane/center
-handles.
+Selecting an entity, model, or light draws a thin accent screen-space outline
+around its projected bounds in the 3D viewport, in addition to a GPU line/ring
+transform gizmo with X/Y/Z axis handles, plane/center handles, and a primary
+selection marker. The outline rectangle follows live transform and camera
+changes, clamps cleanly at the viewport edge, and draws one rectangle per
+selected object for multi-selection (capped at 256 outline rectangles per
+frame). The gizmo uses compact screen-constant sizing and expands each segment
+into a 3.2 logical-pixel screen-space ribbon in the vertex and fragment shaders,
+with anti-aliased edges and round caps, so it stays readable without growing
+larger as the camera moves; hovered and actively dragged handles are
+highlighted. It redraws per tool: Move uses arrow/plane/center handles, Rotate
+uses three orthogonal rings plus a view-facing outer ring, and Scale uses axis
+markers with plane/center handles.
 
 With multiple entities or models selected, the gizmo is anchored at the
 primary selection and direct drags plus modal `G`/`R`/`S` transforms apply the
 same move delta, rotation delta, or scale factor to every compatible selected
-object. The selection marker stays on the primary object, while `F` frames the
-combined bounds of the whole selection and isolation follows the primary. The
+object. The selection marker stays on the primary object while each selected
+object gets its own accent outline, `F` frames the combined bounds of the whole
+selection, and isolation follows the primary. The
 gizmo and constrained transforms use the three orientation icon buttons
 (`⊕` World, `❖` Local, `○` View) in their own centered viewport panel apart
 from Move/Rotate/Scale, the `Scene → Transform Orientation` submenu, and the
@@ -394,8 +399,9 @@ The active tool is chosen with the centered viewport toolbar (compact `↔`, `�
 buttons are highlighted. Hover tooltips describe each button and its shortcut.
 Shape or material edits update the same realized preview entity in place rather
 than spawning a replacement, so editing a shape never leaves the old object
-behind. Hiding the editor clears the gizmo line buffer and selection marker so
-they cannot leak into the running game.
+behind. Hiding the editor or switching the centre view away from a scene clears
+the gizmo line buffer, selection outlines, and selection marker so they cannot
+leak into the running game or a UI document preview.
 
 The same editor overlay always indicates scene sources without requiring the
 debug render overlay and without replacing its full wireframe diagnostics. Live
