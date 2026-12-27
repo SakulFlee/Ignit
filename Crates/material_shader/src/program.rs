@@ -128,6 +128,32 @@ impl ShaderProgram {
         self.id
     }
 
+    /// Vertex-buffer layouts bound by the forward, G-buffer, and shadow
+    /// pipelines in slot order.
+    pub fn vertex_buffer_layouts(&self) -> &[Option<VertexBufferLayout<'static>>] {
+        &self.vertex_buffer_layouts
+    }
+
+    /// Primitive topology used by the material pipelines.
+    pub fn primitive_topology(&self) -> PrimitiveTopology {
+        self.primitive_topology
+    }
+
+    /// Front-facing winding order used by the material pipelines.
+    pub fn front_face_order(&self) -> FrontFace {
+        self.front_face_order
+    }
+
+    /// Back-face culling mode used by the material pipelines.
+    pub fn cull_mode(&self) -> Option<Face> {
+        self.cull_mode
+    }
+
+    /// Polygon fill mode used by the material pipelines.
+    pub fn polygon_mode(&self) -> PolygonMode {
+        self.polygon_mode
+    }
+
     /// Material bind-group layout (group 1), if the descriptor declares
     /// bindings.
     pub fn material_bind_group_layout(&self) -> Option<&BindGroupLayout> {

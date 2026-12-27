@@ -16,6 +16,7 @@ ignit_cull = { path = "../cull", version = "1.9.0" }
 ignit_ecs = { path = "../ecs", version = "1.9.0" }
 ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0" }
 ignit_ibl_brdf = { path = "../ibl_brdf", version = "1.9.0" }
+ignit_instance = { path = "../instance", version = "1.9.0" }
 ignit_light = { path = "../light", version = "1.9.0" }
 ignit_material_shader = { path = "../material_shader", version = "1.9.0" }
 ignit_model = { path = "../model", version = "1.9.0" }

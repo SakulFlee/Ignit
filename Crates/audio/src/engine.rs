@@ -494,6 +494,9 @@ impl AudioEngine {
 
         match event {
             AudioEvent::Play(request) => {
+                if let Some(entity) = request.entity {
+                    remove_pending_for_entity(&mut self.pending, entity);
+                }
                 if matches!(assets.state(&request.clip), AudioClipState::Unloaded) {
                     assets.load(request.clip.clone());
                 }
@@ -509,7 +512,10 @@ impl AudioEngine {
                     sound.resume(Tween::default());
                 }
             }
-            AudioEvent::Stop(entity) => self.stop_entity(entity),
+            AudioEvent::Stop(entity) => {
+                remove_pending_for_entity(&mut self.pending, entity);
+                self.stop_entity(entity);
+            }
             AudioEvent::SetLooping { entity, looping } => {
                 if let Some(sound) = self.sound_mut(entity) {
                     sound.set_loop_region(looping.then_some(Region {
@@ -1134,6 +1140,15 @@ fn to_glam_point(point: Point3<f32>) -> Vec3 {
     Vec3::new(point.x, point.y, point.z)
 }
 
+/// Drops queued play requests already targeting `entity`.
+///
+/// Starting or stopping an entity-targeted playback must cancel a request that
+/// is still waiting for its clip to decode, otherwise it would start later
+/// against a stale entity or after the caller stopped it.
+fn remove_pending_for_entity(pending: &mut Vec<AudioPlayRequest>, entity: Entity) {
+    pending.retain(|request| request.entity != Some(entity));
+}
+
 fn tween_from_seconds(seconds: Option<f32>) -> Tween {
     match seconds {
         Some(seconds) if seconds > 0.0 => Tween {
@@ -1261,6 +1276,28 @@ mod tests {
         assert!((spatial_loudness_gain(1.0) - 1.5).abs() < 1e-6);
         assert!(spatial_loudness_gain(0.75) > spatial_loudness_gain(0.25));
         assert_eq!(spatial_loudness_gain(2.0), 1.5);
+    }
+
+    #[test]
+    fn pending_requests_for_an_entity_are_replaced_or_stopped() {
+        let entity = Entity::new(4, 1);
+        let other = Entity::new(5, 0);
+        let mut pending = vec![
+            AudioPlayRequest::new("Audio/first.wav").on_entity(entity),
+            AudioPlayRequest::new("Audio/other.wav").on_entity(other),
+            AudioPlayRequest::new("Audio/one-shot.wav"),
+        ];
+
+        remove_pending_for_entity(&mut pending, entity);
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|request| request.entity != Some(entity)));
+        assert!(pending.iter().any(|request| request.entity == Some(other)));
+        assert!(pending.iter().any(|request| request.entity.is_none()));
+
+        pending.push(AudioPlayRequest::new("Audio/second.wav").on_entity(entity));
+        pending.retain(|request| request.entity != Some(entity));
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|request| request.entity != Some(entity)));
     }
 
     #[test]

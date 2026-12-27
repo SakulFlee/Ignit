@@ -28,6 +28,7 @@ use crate::debug_view::{DebugChannels, DebugTile, DebugTileSource, DebugView, De
 use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
+use crate::motion::{MOTION_DEPTH_FORMAT, MOTION_UV_FORMAT};
 use crate::reflection::{ReflectionParams, ReflectionRenderer};
 use crate::reflection_probe::ReflectionProbe;
 use crate::scene::{PlanarReflection, RenderScene};
@@ -113,6 +114,7 @@ enum ScenePass {
     CloudComposite,
     VolumetricInject,
     Tonemap,
+    TaaMotion,
     Taa,
     Fxaa,
     Smaa,
@@ -178,6 +180,7 @@ const RES_PLANAR_GLARE: ResourceId = ResourceId::new(18);
 const RES_REFLECTION_PROBE: ResourceId = ResourceId::new(19);
 const RES_CLOUDS: ResourceId = ResourceId::new(20);
 const RES_SCENE_COLOR_CLOUDS: ResourceId = ResourceId::new(21);
+const RES_TAA_MOTION: ResourceId = ResourceId::new(22);
 
 /// Byte size of the deferred lighting `PlanarParams` uniform.
 const PLANAR_PARAMS_SIZE: usize = 160;
@@ -302,6 +305,7 @@ fn cull_probe_face(
     for model in models {
         let bounds = model.instance_bounds();
         let instance_data = model.instance_data();
+        let previous_instance_data = model.previous_instance_data();
         let instance_count = model.instance_count() as usize;
         let mut visible_indices = Vec::new();
         for (index, bound) in bounds.iter().take(instance_count).enumerate() {
@@ -329,7 +333,12 @@ fn cull_probe_face(
             let start = index * 64;
             let end = start + 64;
             if end <= instance_data.len() {
-                cull.push_instance(&instance_data[start..end]);
+                let current = &instance_data[start..end];
+                if let Some(previous) = previous_instance_data.get(start..end) {
+                    cull.push_instance_pair(current, previous);
+                } else {
+                    cull.push_instance(current);
+                }
                 visible += 1;
             }
         }
@@ -548,13 +557,19 @@ fn add_scene_passes(
     }
 
     // TAA resolves scene color + depth into its history texture, which the
-    // tonemap then consumes. Register it before the tonemap so the frame graph
-    // sees it as the writer of the TAA resource.
+    // tonemap then consumes. The motion pass runs once the opaque depth buffer
+    // is complete so its per-object vectors match the visible surfaces.
     if anti_aliasing == AntiAliasing::Taa {
+        graph.add_pass(
+            ScenePass::TaaMotion,
+            "taa-motion",
+            &[RES_DEPTH],
+            &[RES_TAA_MOTION],
+        );
         graph.add_pass(
             ScenePass::Taa,
             "taa",
-            &[color_resource, RES_DEPTH],
+            &[color_resource, RES_DEPTH, RES_TAA_MOTION],
             &[RES_TAA],
         );
     }
@@ -2671,6 +2686,26 @@ impl Renderer {
             apply_camera_jitter(scene, &mut self.fallbacks.camera, jitter, queue);
             taa.prepare(queue, taa_view_projection, taa_camera_position);
         }
+        let taa_motion = (self.anti_aliasing == AntiAliasing::Taa).then(|| {
+            (
+                self.texture_pool.acquire(
+                    device,
+                    &gbuffer_texture_descriptor(
+                        self.resolution,
+                        MOTION_UV_FORMAT,
+                        "Ignit::TaaMotion",
+                    ),
+                ),
+                self.texture_pool.acquire(
+                    device,
+                    &gbuffer_texture_descriptor(
+                        self.resolution,
+                        MOTION_DEPTH_FORMAT,
+                        "Ignit::TaaMotionDistance",
+                    ),
+                ),
+            )
+        });
 
         let depth_descriptor = wgpu::TextureDescriptor {
             label: Some("Ignit::Depth"),
@@ -3681,9 +3716,30 @@ impl Renderer {
                             timestamps.write_until(context.encoder, 14);
                         }
                     }
+                    ScenePass::TaaMotion => {
+                        if let (Some(taa), Some(motion)) = (taa.as_mut(), taa_motion.as_ref()) {
+                            taa.record_motion(
+                                context.device,
+                                context.encoder,
+                                &scene.models,
+                                cull,
+                                &depth.view,
+                                &motion.0.view,
+                                &motion.1.view,
+                                camera_position,
+                            );
+                        }
+                    }
                     ScenePass::Taa => {
-                        if let Some(taa) = taa.as_mut() {
-                            taa.record(context.device, context.encoder, color_view, &depth.view);
+                        if let (Some(taa), Some(motion)) = (taa.as_mut(), taa_motion.as_ref()) {
+                            taa.record(
+                                context.device,
+                                context.encoder,
+                                color_view,
+                                &depth.view,
+                                &motion.0.view,
+                                &motion.1.view,
+                            );
                         }
                     }
                     ScenePass::Fxaa => {
@@ -4071,6 +4127,7 @@ impl Renderer {
                 ScenePass::Bloom => models_ms += ms(timing.cpu),
                 ScenePass::Glare => models_ms += ms(timing.cpu),
                 ScenePass::Transparent => models_ms += ms(timing.cpu),
+                ScenePass::TaaMotion => models_ms += ms(timing.cpu),
                 ScenePass::PrepareWorld => skybox_ms += ms(timing.cpu),
                 ScenePass::Compute
                 | ScenePass::ClearDepth
@@ -4827,6 +4884,7 @@ mod tests {
                 "gbuffer",
                 "light-culling",
                 "deferred-lighting",
+                "taa-motion",
                 "taa",
                 "tonemap"
             ]

@@ -3,8 +3,8 @@ use ignit_ecs::{Events, System, World};
 use wgpu::{Device, Queue};
 
 use crate::{
-    AudioAssets, AudioDiagnostics, AudioEngine, AudioEvent, AudioOcclusionFactor, AudioPlayback,
-    AudioSettings, AudioSystem, AudioZoneEvent, AudioZoneState,
+    AudioAssets, AudioDiagnostics, AudioEngine, AudioEvent, AudioInspection, AudioOcclusionFactor,
+    AudioPlayback, AudioSettings, AudioSystem, AudioZoneEvent, AudioZoneState,
 };
 
 /// Installs the audio backend, its resources, and the audio system.
@@ -85,6 +85,7 @@ pub(crate) fn install(ecs: &mut World, engine: AudioEngine, settings: AudioSetti
     ecs.insert_resource(engine);
     ecs.insert_resource(settings);
     ecs.insert_resource(AudioAssets::new());
+    ecs.insert_resource(AudioInspection::new());
     ecs.insert_resource(Events::<AudioEvent>::new());
     ecs.insert_resource(Events::<AudioZoneEvent>::new());
     ecs.insert_resource(AudioZoneState::default());
@@ -112,6 +113,7 @@ mod tests {
         assert!(world.get_resource::<AudioEngine>().is_some());
         assert!(world.get_resource::<AudioSettings>().is_some());
         assert!(world.get_resource::<AudioAssets>().is_some());
+        assert!(world.get_resource::<AudioInspection>().is_some());
         assert!(world.get_resource::<Events<AudioEvent>>().is_some());
         assert!(world.get_resource::<AudioDiagnostics>().is_some());
     }

@@ -1264,13 +1264,13 @@ fn hide_floating_scene_body(world: &mut World) {
 }
 
 fn update_preview_view(world: &mut World, state: &EditorUiState) {
+    let window_scale = world
+        .get_resource::<WindowScaleFactor>()
+        .map(|scale| scale.0 as f32)
+        .unwrap_or(1.0)
+        .max(0.01);
     if state.play_mode {
         let (width, height) = window_logical_size(world);
-        let scale = world
-            .get_resource::<WindowScaleFactor>()
-            .map(|scale| scale.0 as f32)
-            .unwrap_or(1.0)
-            .max(0.01);
         for root in &state.preview_roots {
             if let Some(store) = world.get_component_store_mut::<UiView>()
                 && let Some(view) = store.get_mut_store().get_component_mut(root.index)
@@ -1278,7 +1278,7 @@ fn update_preview_view(world: &mut World, state: &EditorUiState) {
                 *view = UiView {
                     size: UiSize::new(width, height),
                     offset: UiPoint::ZERO,
-                    scale,
+                    scale: window_scale,
                     order: 20,
                     visible: true,
                     modal: false,
@@ -1306,7 +1306,7 @@ fn update_preview_view(world: &mut World, state: &EditorUiState) {
         return;
     };
     let canvas = canvas_rect(viewport);
-    let next = preview_view(canvas, &preview);
+    let next = preview_view(canvas, &preview, window_scale);
     for root in &state.preview_roots {
         if let Some(store) = world.get_component_store_mut::<UiView>()
             && let Some(view) = store.get_mut_store().get_component_mut(root.index)

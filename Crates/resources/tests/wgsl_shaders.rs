@@ -149,6 +149,16 @@ fn fxaa_shader_is_valid_wgsl() {
     validate_single("Crates/renderer/src/fxaa.wgsl");
 }
 
+#[test]
+fn taa_shader_is_valid_wgsl() {
+    validate_single("Crates/renderer/src/taa.wgsl");
+}
+
+#[test]
+fn taa_motion_shader_is_valid_wgsl() {
+    validate_single("Crates/renderer/src/motion.wgsl");
+}
+
 // --- Node-graph shader validation -----------------------------------------
 //
 // The new node system assembles shaders from named, reusable WGSL nodes. These

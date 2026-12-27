@@ -134,6 +134,11 @@ pub struct UiTextStyle {
     pub wrap: UiTextWrap,
     /// Whether overflowing text is shortened with an ellipsis.
     pub ellipsis: bool,
+    /// Whether each line's glyph ink bounds are vertically centered in its
+    /// line box. Use this for single-glyph icon labels, whose font designs can
+    /// otherwise sit at different heights relative to the baseline.
+    #[serde(default)]
+    pub center_glyphs: bool,
 }
 
 impl Default for UiTextStyle {
@@ -146,6 +151,7 @@ impl Default for UiTextStyle {
             weight: 400,
             wrap: UiTextWrap::Word,
             ellipsis: false,
+            center_glyphs: false,
         }
     }
 }
@@ -447,6 +453,10 @@ pub struct UiResolvedTextStyle {
     pub wrap: UiTextWrap,
     /// Whether overflowing text uses an ellipsis.
     pub ellipsis: bool,
+    /// Whether each line's glyph ink bounds are vertically centered in its
+    /// line box.
+    #[serde(default)]
+    pub center_glyphs: bool,
 }
 
 impl From<&UiTextStyle> for UiResolvedTextStyle {
@@ -459,6 +469,7 @@ impl From<&UiTextStyle> for UiResolvedTextStyle {
             weight: value.weight,
             wrap: value.wrap,
             ellipsis: value.ellipsis,
+            center_glyphs: value.center_glyphs,
         }
     }
 }

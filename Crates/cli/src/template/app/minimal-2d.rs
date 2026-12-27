@@ -80,6 +80,7 @@ pub fn entrypoint(
                 ..Default::default()
             },
         ))
+        .add_module(ignit::audio::AudioModule::new())
         .liftoff(event_loop, app_settings)
     {
         Ok(()) => info!("Cleanly exited!"),

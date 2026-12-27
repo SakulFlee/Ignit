@@ -101,6 +101,24 @@ Handles are cheap, path-based, and can be created before decoding starts.
 concurrent requests. `AudioClipState` reports `Unloaded`, `Pending`,
 `Loaded { duration }`, or `Failed { error }`.
 
+### Clip analysis and inspection
+
+Decoding also produces a bounded `AudioAnalysis` on the rayon worker: a
+waveform peak envelope (`minimums`/`maximums` buckets) and a small linear
+spectrogram (short-time frequency bins normalized to `0.0..=1.0`). The
+analysis helpers live in the always-compiled `ignit_audio::analysis` foundation
+module and accept mono samples or an indexed sample closure, so they work
+without a device or the `kira` feature.
+
+`AudioModule` installs the shared `AudioInspection` resource. The audio system
+syncs each cached clip's `AudioAnalysisState` (`Pending`, `Ready`, or `Failed`)
+into it and ensures an editor-previewed clip decodes for visualization even
+when no output device is active. Editors publish the previewed clip with
+`AudioInspection::set_preview`; UI crates render the waveform/spectrogram
+without depending on Kira types. The debug Audio panel shows the detailed
+waveform and spectrogram for the previewed clip or selected `AudioSource`, and
+the Project Explorer card shows a compact waveform strip while previewing.
+
 Start a one-shot through the event queue:
 
 ```text
@@ -347,7 +365,8 @@ Each zone selects an acoustics preset (`Outdoor`, `SmallRoom`, `Hall`, `Cave`,
 - Sources outside the listener's zone are muffled by `isolation`; set
   `audible_outside = false` to silence them entirely.
 - The F10 Audio panel lists the listener's active zone and each zone's shape,
-  acoustics, isolation, trigger mode, and membership.
+  acoustics, isolation, trigger mode, and membership, alongside the
+  waveform/spectrogram visualization of the previewed or selected clip.
 - Zone isolation muffle works for spatial sources even when
   `PlaybackSettings::occlusion` is disabled; the line-of-sight factor is then
   ignored.

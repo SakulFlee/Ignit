@@ -121,6 +121,7 @@ pub fn sys_frustum_cull(ecs: &mut World) {
     for model in &models {
         let bounds = model.instance_bounds();
         let instance_data = model.instance_data();
+        let previous_instance_data = model.previous_instance_data();
         let instance_count = model.instance_count() as usize;
         let mut visible_indices = Vec::new();
 
@@ -140,7 +141,12 @@ pub fn sys_frustum_cull(ecs: &mut World) {
             let start = index * 64;
             let end = start + 64;
             if end <= instance_data.len() {
-                cull.push_instance(&instance_data[start..end]);
+                let current = &instance_data[start..end];
+                if let Some(previous) = previous_instance_data.get(start..end) {
+                    cull.push_instance_pair(current, previous);
+                } else {
+                    cull.push_instance(current);
+                }
                 visible += 1;
             }
         }

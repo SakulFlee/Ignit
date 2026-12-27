@@ -72,6 +72,13 @@ pub struct Model {
     /// CPU copy of the instance buffer, used to compact visible instances
     /// without re-encoding every transform each frame.
     instance_data: Vec<u8>,
+    /// Previous-frame instance matrices used by the TAA motion-vector pass.
+    previous_instance_buffer: Buffer,
+    /// CPU copy of [`Self::previous_instance_buffer`].
+    previous_instance_data: Vec<u8>,
+    /// Last frame's model matrix per instance ULID so reordered instance lists
+    /// still pair the same transform with its previous matrix.
+    previous_matrices: HashMap<Ulid, Matrix4<f32>>,
     /// World-space bounding sphere per instance: `[center.x, center.y, center.z, radius]`.
     instance_bounds: Vec<[f32; 4]>,
     /// Hash of the mesh and materials. Instance transforms are excluded so an
@@ -145,6 +152,12 @@ impl Model {
         let instance_capacity = (descriptor.transforms.len() as u32).max(1);
         let instance_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("Model Instance Buffer"),
+            size: instance_capacity as u64 * 64,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let previous_instance_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("Model Previous Instance Buffer"),
             size: instance_capacity as u64 * 64,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -229,6 +242,9 @@ impl Model {
             instance_capacity,
             instance_buffer,
             instance_data: Vec::with_capacity(instance_capacity as usize * 64),
+            previous_instance_buffer,
+            previous_instance_data: Vec::with_capacity(instance_capacity as usize * 64),
+            previous_matrices: HashMap::with_capacity(instance_capacity as usize),
             instance_bounds: Vec::with_capacity(instance_capacity as usize),
             source_hash: descriptor.instance_hash(),
         };
@@ -236,10 +252,13 @@ impl Model {
         Ok(model)
     }
 
-    /// Update the instance buffer in place.
+    /// Updates the current and previous-frame instance buffers in place.
     ///
-    /// The buffer is only reallocated when the new instance count exceeds the
-    /// existing capacity. This is the path animation will use every frame.
+    /// The previous matrix for each instance ULID is kept so the TAA
+    /// motion-vector pass can project the same local vertex with both the
+    /// current and previous transforms. Buffers are only reallocated when the
+    /// new instance count exceeds the existing capacity. This is the path
+    /// animation and moving objects use every frame.
     pub fn update_instances(
         &mut self,
         transforms: &HashMap<Ulid, Transform>,
@@ -255,22 +274,34 @@ impl Model {
                 usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            self.previous_instance_buffer = device.create_buffer(&BufferDescriptor {
+                label: Some("Model Previous Instance Buffer"),
+                size: new_capacity as u64 * 64,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
             self.instance_capacity = new_capacity;
             self.instance_data.reserve(new_capacity as usize * 64);
+            self.previous_instance_data
+                .reserve(new_capacity as usize * 64);
             self.instance_bounds.reserve(new_capacity as usize);
         }
 
         self.instance_data.clear();
+        self.previous_instance_data.clear();
         self.instance_bounds.clear();
         let bounding_sphere = self.mesh.bounding_sphere();
+        let mut previous_matrices = HashMap::with_capacity(transforms.len());
 
-        for transform in transforms.values() {
+        for (ulid, transform) in transforms {
             let instance = Instance::from(transform);
-            self.instance_data
-                .extend(instance.to_buffer_data_flattened());
+            let matrix = instance.make_model_space_matrix();
+            Instance::append_matrix_buffer_data(&matrix, &mut self.instance_data);
+            let previous_matrix = self.previous_matrices.get(ulid).copied().unwrap_or(matrix);
+            Instance::append_matrix_buffer_data(&previous_matrix, &mut self.previous_instance_data);
+            previous_matrices.insert(*ulid, matrix);
 
             if let Some(sphere) = &bounding_sphere {
-                let matrix = transform.to_matrix();
                 let center =
                     matrix * Vector4::new(sphere.center.x, sphere.center.y, sphere.center.z, 1.0);
                 let max_scale = transform
@@ -288,9 +319,15 @@ impl Model {
                 self.instance_bounds.push([0.0, 0.0, 0.0, 0.0]);
             }
         }
+        self.previous_matrices = previous_matrices;
 
         if instance_count > 0 {
             queue.write_buffer(&self.instance_buffer, 0, &self.instance_data);
+            queue.write_buffer(
+                &self.previous_instance_buffer,
+                0,
+                &self.previous_instance_data,
+            );
         }
         self.instance_count = instance_count;
     }
@@ -429,6 +466,18 @@ impl Model {
         &self.instance_data
     }
 
+    /// GPU vertex buffer containing the previous frame's per-instance model
+    /// matrices, used by the TAA motion-vector pass.
+    pub fn previous_instance_buffer(&self) -> &Buffer {
+        &self.previous_instance_buffer
+    }
+
+    /// CPU copy of [`Self::previous_instance_buffer`], matching the current
+    /// instance order.
+    pub fn previous_instance_data(&self) -> &[u8] {
+        &self.previous_instance_data
+    }
+
     /// World-space bounding sphere per instance: `[center.x, center.y, center.z, radius]`.
     pub fn instance_bounds(&self) -> &[[f32; 4]] {
         &self.instance_bounds
@@ -516,5 +565,100 @@ fn option_arc_ptr_eq<T>(left: &Option<Arc<T>>, right: &Option<Arc<T>>) -> bool {
         (Some(left), Some(right)) => Arc::ptr_eq(left, right),
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use cgmath::{Quaternion, Vector2, Vector3};
+    use ignit_math::Transform;
+    use ignit_vertex::Vertex;
+
+    use super::*;
+
+    fn test_model(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        transforms: HashMap<Ulid, Transform>,
+    ) -> Model {
+        let vertices = vec![
+            Vertex::new(
+                Vector3::new(0.0, 0.0, 0.0),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+                Vector2::new(0.0, 0.0),
+            ),
+            Vertex::new(
+                Vector3::new(1.0, 0.0, 0.0),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+                Vector2::new(1.0, 0.0),
+            ),
+            Vertex::new(
+                Vector3::new(0.0, 1.0, 0.0),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+                Vector2::new(0.0, 1.0),
+            ),
+        ];
+        let descriptor = ModelDescriptor {
+            label: "motion test".into(),
+            mesh: Arc::new(MeshDescriptor::new(vertices, vec![0, 1, 2])),
+            materials: vec![Arc::new(MaterialShaderDescriptor::default())],
+            transforms,
+            skin: None,
+            skeleton: None,
+        };
+        let mesh_cache = RwLock::new(Cache::new(Duration::from_secs(60)));
+        let material_cache = RwLock::new(Cache::new(Duration::from_secs(60)));
+        let pipeline_cache = Mutex::new(PipelineCache::default());
+        Model::from_descriptor(
+            &descriptor,
+            &TextureFormat::Rgba16Float,
+            device,
+            queue,
+            &mesh_cache,
+            &material_cache,
+            &pipeline_cache,
+            None,
+        )
+        .expect("test model realization")
+    }
+
+    #[test]
+    fn previous_instances_track_the_last_updated_transform() {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let ulid = Ulid::generate();
+        let mut transforms = HashMap::new();
+        let mut transform = Transform::identity();
+        transform.position = Vector3::new(1.0, 2.0, 3.0);
+        transform.rotation = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        transform.scale = Vector3::new(1.0, 1.0, 1.0);
+        transforms.insert(ulid, transform);
+
+        let mut model = test_model(&device, &queue, transforms.clone());
+        assert_eq!(model.instance_data(), model.previous_instance_data());
+        let initial_current = model.instance_data().to_vec();
+
+        transforms.get_mut(&ulid).unwrap().position = Vector3::new(4.0, 2.0, 3.0);
+        model.update_instances(&transforms, &device, &queue);
+
+        assert_eq!(model.previous_instance_data(), initial_current.as_slice());
+        assert_ne!(model.instance_data(), model.previous_instance_data());
+        assert_eq!(model.instance_data().len(), 64);
+        assert_eq!(model.previous_instance_data().len(), 64);
+
+        // A new instance starts with no motion until its next update.
+        let second = Ulid::generate();
+        let mut second_transform = Transform::identity();
+        second_transform.position = Vector3::new(-1.0, 0.0, 0.0);
+        second_transform.rotation = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+        second_transform.scale = Vector3::new(1.0, 1.0, 1.0);
+        transforms.insert(second, second_transform);
+        model.update_instances(&transforms, &device, &queue);
+        assert_eq!(model.instance_data().len(), 128);
+        assert_eq!(model.previous_instance_data().len(), 128);
     }
 }

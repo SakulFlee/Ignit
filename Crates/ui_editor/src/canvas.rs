@@ -282,9 +282,15 @@ fn find_document_node<'a>(node: &'a UiDocumentNode, id: &str) -> Option<&'a UiDo
 }
 
 /// Centres and scales the preview document inside the canvas rectangle.
-pub fn preview_view(viewport: UiRect, preview: &PreviewSurface) -> UiView {
+///
+/// `window_scale` is the display's logical-to-physical window scale factor.
+/// The preview is painted at `zoom * window_scale` physical pixels per
+/// document pixel while its logical offset stays `origin / zoom`, so it fills
+/// the same logical canvas area on every display scale.
+pub fn preview_view(viewport: UiRect, preview: &PreviewSurface, window_scale: f32) -> UiView {
     let (device_width, device_height) = preview.size();
     let zoom = preview.zoom.max(0.05);
+    let window_scale = window_scale.max(0.01);
     let scaled_width = device_width * zoom;
     let scaled_height = device_height * zoom;
     let origin = UiPoint::new(
@@ -294,7 +300,7 @@ pub fn preview_view(viewport: UiRect, preview: &PreviewSurface) -> UiView {
     UiView {
         size: UiSize::new(device_width, device_height),
         offset: UiPoint::new(origin.x / zoom, origin.y / zoom),
-        scale: zoom,
+        scale: zoom * window_scale,
         order: 0,
         visible: true,
         modal: false,
@@ -358,9 +364,14 @@ mod tests {
             pan: [10.0, 20.0],
             ..Default::default()
         };
-        let view = preview_view(UiRect::new(100.0, 50.0, 800.0, 600.0), &preview);
+        let view = preview_view(UiRect::new(100.0, 50.0, 800.0, 600.0), &preview, 1.0);
         assert_eq!(view.size, UiSize::new(1920.0, 1080.0));
         assert_eq!(view.scale, 0.5);
         assert!(view.offset.x > 0.0);
+
+        let hidpi = preview_view(UiRect::new(100.0, 50.0, 800.0, 600.0), &preview, 1.5);
+        assert_eq!(hidpi.size, view.size);
+        assert_eq!(hidpi.offset, view.offset);
+        assert_eq!(hidpi.scale, 0.75);
     }
 }
