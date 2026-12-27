@@ -32,7 +32,7 @@ const GIZMO_LINE_WIDTH_PX: f32 = 3.2;
 /// Width of thin trigger-volume outline lines in logical pixels.
 const SOURCE_LINE_WIDTH_PX: f32 = 1.3;
 /// Width of the selected-object outline in logical pixels.
-const SELECTION_OUTLINE_WIDTH_PX: f32 = 1.6;
+const SELECTION_OUTLINE_WIDTH_PX: f32 = 2.6;
 /// Screen-space size of source marker icon billboards in logical pixels.
 const SOURCE_MARKER_SIZE_PX: f32 = 28.0;
 /// Maximum number of line segments uploaded for one transform gizmo frame.
@@ -102,7 +102,7 @@ impl Default for SceneSelectionOutline {
     fn default() -> Self {
         Self {
             segments: Vec::new(),
-            color: [0.26, 0.62, 0.92],
+            color: [1.0, 0.56, 0.03],
         }
     }
 }
@@ -290,7 +290,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if (coverage <= 0.0) {
         discard;
     }
-    return vec4<f32>(input.color, coverage * 0.9);
+    return vec4<f32>(input.color, coverage * 0.95);
 }
 "#;
 

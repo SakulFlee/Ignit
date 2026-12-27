@@ -9,9 +9,9 @@
 //! - [`shape::Shape`] is the small trait implemented by generator types that
 //!   want to expose a mesh plus a display name.
 //! - [`scene`] defines the serializable scene document: [`scene::SceneBuilder`]
-//!   groups procedural entities, materials, glTF models, lights, a camera, and
-//!   environment settings. Each entity can opt into physics with
-//!   [`scene::ScenePhysics`] and [`scene::SceneCollider`].
+//!   groups procedural entities, materials, glTF models, lights, audio sources
+//!   and zones, a camera, and environment settings. Each entity can opt into
+//!   physics with [`scene::ScenePhysics`] and [`scene::SceneCollider`].
 //!
 //! Use this crate when building demo scenes, editor documents, or runtime
 //! level descriptions without hand-authoring mesh buffers. The scene document
@@ -54,7 +54,8 @@
 //! assert!(!mesh.vertices.is_empty());
 //! ```
 
-/// Scene documents, materials, lighting, cameras, and per-entity physics metadata.
+/// Scene documents, materials, lighting, audio, cameras, and per-entity physics
+/// metadata.
 pub mod scene;
 /// The [`shape::Shape`] trait for named mesh generators.
 pub mod shape;
