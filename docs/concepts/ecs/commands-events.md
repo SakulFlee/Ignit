@@ -12,6 +12,19 @@ Two distinctions explain most surprises in systems:
 `setup` receives `&mut World` and can change its structure at once:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+
+#[derive(Debug)]
+struct Enemy;
+
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Frozen;
+
+let mut ecs = World::new();
 let enemy = ecs.spawn_bundle((Enemy, Health(50)));
 ecs.attach_component(&enemy, Frozen).expect("valid entity");
 ecs.detach_component::<Frozen>(&enemy).expect("store exists");
@@ -29,6 +42,17 @@ the structural operations: `spawn_entity`, `spawn_bundle`, `attach_component`,
 `attach_bundle`, `detach_component`, and `despawn_entity`.
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::{Commands, World};
+
+#[derive(Debug)]
+struct Enemy;
+
+#[derive(Debug)]
+struct Frozen;
+
+let mut world = World::new();
+let enemy = world.spawn_bundle((Enemy,));
 let mut commands = Commands::new();
 commands.attach_component(&enemy, Frozen);
 commands.detach_component::<Enemy>(&enemy);
@@ -45,6 +69,21 @@ Spawning returns an entity placeholder so later commands in the same buffer can
 target it:
 
 ```rust
+# extern crate ignit;
+use ignit::cgmath::Point3;
+use ignit::ecs::Commands;
+use ignit::ecs_bridge::Position;
+
+#[derive(Debug)]
+struct Pickup;
+
+#[derive(Debug)]
+struct Spin(f32);
+
+#[derive(Debug)]
+struct Health(u32);
+
+let mut commands = Commands::new();
 let pickup = commands.spawn_bundle((Pickup, Position(Point3::new(2.0, 1.0, 0.0))));
 commands.attach_component(&pickup, Spin(1.5));
 commands.attach_bundle(&pickup, (Health(10),));
@@ -68,33 +107,32 @@ ordered.
 typed queue stored as a resource. Define the event as plain data:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::{Events, World};
+
 #[derive(Debug)]
 struct Damaged {
     amount: f32,
 }
-```
 
-Insert the queue during setup and send from a system:
-
-```rust
+let mut ecs = World::new();
 ecs.insert_resource(Events::<Damaged>::new());
 ```
 
+A function system can send an event with `ResMut<Events<T>>`:
+
 ```rust
-use ignit::ecs::ResMut;
+# extern crate ignit;
+use ignit::ecs::{Events, Res, ResMut};
+
+#[derive(Debug)]
+struct Damaged {
+    amount: f32,
+}
 
 fn damage_player(mut events: ResMut<Events<Damaged>>) {
     events.send(Damaged { amount: 15.0 });
 }
-```
-
-Readers call `events.read()`, which iterates every queued event without
-removing it. Use `events.clear()` after all readers have run, or `events.drain()`
-when there is a single consumer that should consume the queue. `read()` is the
-right choice when several systems need to react to the same fact:
-
-```rust
-use ignit::ecs::Res;
 
 fn show_damage(events: Res<Events<Damaged>>) {
     for event in events.read() {
@@ -106,6 +144,11 @@ fn clear_damage(mut events: ResMut<Events<Damaged>>) {
     events.clear();
 }
 ```
+
+Readers call `events.read()`, which iterates every queued event without
+removing it. Use `events.clear()` after all readers have run, or `events.drain()`
+when there is a single consumer that should consume the queue. `read()` is the
+right choice when several systems need to react to the same fact.
 
 Register the cleanup after every reader. Sending and reading the same event
 type conflict on the resource access, so those systems run in registration

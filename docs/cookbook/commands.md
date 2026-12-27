@@ -1,15 +1,23 @@
 # Change the world from a system
 
 Systems see a shared world. Queue spawns, component changes, and despawns in
-`Commands`; the runtime applies them after the schedule. This is the pattern
-for any structural change after setup.
+[`Commands`](https://docs.rs/ignit/latest/ignit/ecs/struct.Commands.html); the
+runtime applies them after the schedule. This is the pattern for any structural
+change after setup.
 
 ## Attach, replace, detach, and despawn
 
-A custom system can hold the entity handle it targets:
+A custom system stores the entity handle it targets, and setup creates both the
+entity and the system:
 
 ```rust
+# extern crate ignit;
+use ignit::app::Module;
 use ignit::ecs::{Commands, ComponentAccess, Entity, System, World};
+use ignit::wgpu::{Device, Queue};
+
+#[derive(Debug)]
+struct Enemy;
 
 #[derive(Debug)]
 struct Frozen;
@@ -47,6 +55,20 @@ impl System for FreezeEnemy {
         commands.detach_component::<Burning>(&self.enemy);
     }
 }
+
+struct Game;
+
+impl Module for Game {
+    fn setup(
+        &self,
+        ecs: &mut World,
+        _device: &Device,
+        _queue: &Queue,
+    ) -> Vec<Box<dyn System>> {
+        let enemy = ecs.spawn_bundle((Enemy,));
+        vec![Box::new(FreezeEnemy::new(enemy))]
+    }
+}
 ```
 
 `attach_component` replaces an existing component of that type or adds a new
@@ -64,27 +86,52 @@ types are ordered rather than batched together. Types read directly from
 ## Spawn and refer to the new entity
 
 `spawn_entity` and `spawn_bundle` return a placeholder that later commands in
-**the same buffer** can use:
+**the same buffer** can use. Setup creates the long-lived system and returns it:
 
 ```rust
+# extern crate ignit;
+use ignit::app::Module;
 use ignit::cgmath::Point3;
+use ignit::ecs::{Commands, IntoSystem, System, World};
+use ignit::ecs_bridge::Position;
+use ignit::wgpu::{Device, Queue};
 
-let pickup = commands.spawn_bundle((
-    Pickup,
-    Position(Point3::new(2.0, 1.0, 0.0)),
-));
-commands.attach_component(&pickup, Spin(1.5));
-commands.attach_bundle(&pickup, (Health(10),));
+#[derive(Debug)]
+struct Pickup;
+
+#[derive(Debug)]
+struct Spin(f32);
+
+#[derive(Debug)]
+struct Health(u32);
+
+fn spawn_pickup(commands: &mut Commands) {
+    let pickup = commands.spawn_bundle((Pickup, Position(Point3::new(2.0, 1.0, 0.0))));
+    commands.attach_component(&pickup, Spin(1.5));
+    commands.attach_bundle(&pickup, (Health(10),));
+}
+
+struct Game;
+
+impl Module for Game {
+    fn setup(
+        &self,
+        _ecs: &mut World,
+        _device: &Device,
+        _queue: &Queue,
+    ) -> Vec<Box<dyn System>> {
+        let spawn: Box<dyn System> = spawn_pickup.into_system();
+        vec![spawn]
+    }
+}
 ```
 
-The placeholder is not a live entity. It only resolves when this buffer is
-flushed. It is not the real handle after the flush, so do not save it in a
-resource or another component and use it next frame.
-
-A real handle is available when you spawn during setup with `&mut World`.
-When an entity is created at runtime, identify it with a marker component and
-find it in a later system, or create the long-lived entity during setup and
-reuse it.
+The placeholder is a key into that command buffer, not a handle to a live
+entity. It becomes invalid when the buffer is flushed and must not be stored for
+later frames. To keep a handle across frames, spawn the entity during setup and
+store the returned `Entity`. For runtime-created entities, identify them with a
+marker component and locate them later, or create the entity that owns the
+long-lived handle during setup.
 
 ## What is visible this frame
 

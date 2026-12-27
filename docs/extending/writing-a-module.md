@@ -6,7 +6,8 @@ and optionally overlays and UI work.
 
 ## A minimal module
 
-```rust
+```rust,no_run
+# extern crate ignit;
 use ignit::app::{AppSettings, Module};
 use ignit::ecs::{System, World};
 
@@ -47,13 +48,36 @@ game schedule. The runtime merges every module's systems into one schedule; see
 Modules are combined in registration order. There is no implicit dependency
 resolution, so register infrastructure before gameplay that uses it:
 
-```rust
+```rust,no_run
+# extern crate ignit;
+# use std::sync::{Arc, Mutex};
+# use ignit::app::{App, AppSettings, Module};
+# use ignit::audio::AudioModule;
+# use ignit::physics_3d::PhysicsModule3D;
+# use ignit::ui_render::UiRenderModule;
+# struct MyGame;
+# impl Module for MyGame {
+#     fn setup(
+#         &self,
+#         _ecs: &mut ignit::ecs::World,
+#         _device: &ignit::wgpu::Device,
+#         _queue: &ignit::wgpu::Queue,
+#     ) -> Vec<Box<dyn ignit::ecs::System>> {
+#         vec![]
+#     }
+# }
+# let text = Arc::new(Mutex::new(ignit::ui_text::TextEngine::new()));
+# let event_loop = ignit::winit::event_loop::EventLoop::builder()
+#     .build()
+#     .expect("event loop");
+# let settings = AppSettings::default();
 App::new()
     .add_module(UiRenderModule::new(text))
     .add_module(PhysicsModule3D::new())
     .add_module(AudioModule::new())
     .add_module(MyGame)
     .liftoff(event_loop, settings)
+    .expect("run");
 ```
 
 Systems within a module and across modules live in the same game schedule.
@@ -81,6 +105,7 @@ changes. Inside systems you receive shared access and queue changes through
 `Commands`:
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{Commands, ComponentAccess, System, World};
 
 struct Spawner {

@@ -6,6 +6,7 @@ global state such as a score, configuration, or the selected camera.
 ## Insert the value in setup
 
 ```rust
+# extern crate ignit;
 use ignit::app::Module;
 use ignit::ecs::{System, World};
 use ignit::wgpu::{Device, Queue};
@@ -37,7 +38,11 @@ Function systems can ask for `Res<T>` or `ResMut<T>`. The ECS injects the
 resource and records the access automatically:
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{Res, ResMut};
+
+#[derive(Debug)]
+struct Score(u32);
 
 fn award_points(mut score: ResMut<Score>) {
     score.0 += 5;
@@ -52,7 +57,15 @@ Return the function from `setup` as a boxed system to put it in the game
 schedule:
 
 ```rust
-use ignit::ecs::{IntoSystem, System, World};
+# extern crate ignit;
+use ignit::ecs::{IntoSystem, ResMut, System, World};
+
+#[derive(Debug)]
+struct Score(u32);
+
+fn award_points(mut score: ResMut<Score>) {
+    score.0 += 5;
+}
 
 fn setup_systems(ecs: &mut World) -> Vec<Box<dyn System>> {
     ecs.insert_resource(Score(0));
@@ -71,7 +84,11 @@ system and handle `None`.
 A custom system uses `world.get_resource` and `world.get_resource_mut`:
 
 ```rust
-use ignit::ecs::{ComponentAccess, System, World};
+# extern crate ignit;
+use ignit::ecs::{Commands, ComponentAccess, System, World};
+
+#[derive(Debug)]
+struct Score(u32);
 
 struct TickScore {
     access: ComponentAccess,

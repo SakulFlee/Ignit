@@ -15,6 +15,18 @@ function that receives the result of building the `winit` event loop; the macro
 generates the desktop `run()` plus the Android and iOS entry points:
 
 ```rust
+# extern crate ignit;
+# struct MyGame;
+# impl ignit::app::Module for MyGame {
+#     fn setup(
+#         &self,
+#         _ecs: &mut ignit::ecs::World,
+#         _device: &ignit::wgpu::Device,
+#         _queue: &ignit::wgpu::Queue,
+#     ) -> Vec<Box<dyn ignit::ecs::System>> {
+#         vec![]
+#     }
+# }
 #[ignit::main]
 pub fn entrypoint(
     event_loop: Result<
@@ -49,6 +61,7 @@ needed. The `no_run` marker is only there because doctests have no GPU or
 window; the code is a normal application.
 
 ```rust no_run
+# extern crate ignit;
 use std::sync::Arc;
 
 use ignit::app::{App, AppSettings, Module, sys_camera_controller};
@@ -110,6 +123,7 @@ impl Module for GameModule {
                 subdivisions: 2,
             },
             material: "floor".into(),
+            material_override: None,
             transform: TransformDef::default(),
         });
         scene.add_entity(EntityDescriptor {
@@ -120,6 +134,7 @@ impl Module for GameModule {
                 size: [1.0, 1.0, 1.0],
             },
             material: "cube".into(),
+            material_override: None,
             transform: TransformDef {
                 position: [0.0, 0.5, 0.0],
                 ..Default::default()

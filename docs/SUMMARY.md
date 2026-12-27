@@ -29,19 +29,6 @@
 - [Godot](coming-from/godot.md)
 - [Bevy](coming-from/bevy.md)
 
-# Cookbook
-
-- [Cookbook](cookbook/README.md)
-  - [Spawn an entity](cookbook/spawn-an-entity.md)
-  - [Change or remove components](cookbook/change-components.md)
-  - [Change the world from a system](cookbook/commands.md)
-  - [Keep track of an entity](cookbook/entity-handles.md)
-  - [Use a resource](cookbook/resources.md)
-  - [Write a system](cookbook/systems.md)
-  - [Query components](cookbook/query-components.md)
-  - [Send and consume events](cookbook/events.md)
-  - [Add physics to an object](cookbook/add-physics.md)
-
 # Rendering
 
 - [Rendering overview](rendering/README.md)
@@ -94,6 +81,19 @@
 - [Nix and NixOS](ci/nixos.md)
 - [Containers](ci/containers.md)
 - [Distrobox](ci/distrobox.md)
+
+# Cookbook
+
+- [Cookbook](cookbook/README.md)
+  - [Spawn an entity](cookbook/spawn-an-entity.md)
+  - [Change or remove components](cookbook/change-components.md)
+  - [Change the world from a system](cookbook/commands.md)
+  - [Keep track of an entity](cookbook/entity-handles.md)
+  - [Use a resource](cookbook/resources.md)
+  - [Write a system](cookbook/systems.md)
+  - [Query components](cookbook/query-components.md)
+  - [Send and consume events](cookbook/events.md)
+  - [Add physics to an object](cookbook/add-physics.md)
 
 # Reference
 

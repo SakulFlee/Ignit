@@ -22,11 +22,14 @@ The facade re-exports them as `ignit::ui`, `ignit::ui_text`,
 ## Code-authored UI
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
 use ignit::ui::{
     UiAction, UiBuilder, UiDocumentNode, UiLayout, UiStyle, UiTextStyle, UiView,
     UiWidgetSpec,
 };
 
+let mut world = World::new();
 let mut root = UiDocumentNode::new("hud")
     .layout(UiLayout::column().width_full().height_full().padding(16.0).gap(8.0))
     .style(UiStyle::default().background(ignit::ui::UiColor::token("bg")))
@@ -50,7 +53,7 @@ let mut root = UiDocumentNode::new("hud")
     );
 root.view = Some(UiView::new(1280.0, 720.0));
 
-let handles = UiBuilder::new().root(root).build(&mut world)?;
+let handles = UiBuilder::new().root(root).build(&mut world).expect("build UI");
 handles[0].set_text(&mut world, "Updated at runtime");
 ```
 
@@ -144,6 +147,10 @@ shadows, and motion, plus style classes.
 - `set_spacing`, `set_typography`, and `set_class` bump the layout revision.
 
 ```rust
+# extern crate ignit;
+use ignit::ui::{UiColor, UiStyleClass, UiStylePatch, UiTheme};
+
+let mut theme = UiTheme::default();
 theme.set_color("accent", [0.3, 0.7, 1.0, 1.0]);
 theme.set_spacing("lg", 20.0);
 theme.set_class("danger", UiStyleClass {
@@ -230,6 +237,7 @@ editor app exposes the toggle as **View > Viewport**; the standalone editors
 add a toolbar button.
 
 ```rust
+# extern crate ignit;
 use ignit::ui::{UiDockAxis, UiDockLayout, UiDockNode, UiDockState};
 
 let layout = UiDockLayout::new(UiDockNode::split_with(

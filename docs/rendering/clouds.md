@@ -38,6 +38,11 @@ It is part of `GeneratedSkyParameters::clouds` and defaults to disabled
 runtime resource opts in:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+use ignit::ecs_bridge::CloudSettings;
+
+let mut ecs = World::new();
 ecs.insert_resource(CloudSettings::default());
 ```
 
@@ -72,8 +77,11 @@ scrolls the deck while the per-frame sun animation stays cheap.
 Select `Volume` to replace the analytic deck with the volumetric pass:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
 use ignit::ecs_bridge::{CloudMode, CloudSettings};
 
+let mut ecs = World::new();
 ecs.insert_resource(CloudSettings {
     mode: CloudMode::Volume,
     ..CloudSettings::default()

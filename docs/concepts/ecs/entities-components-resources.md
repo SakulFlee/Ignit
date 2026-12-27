@@ -13,6 +13,10 @@ bumps the generation, so an old handle cannot refer to whatever is spawned into
 that slot later.
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+
+let mut world = World::new();
 let first = world.spawn_entity();
 world.despawn_entity(&first);
 
@@ -54,6 +58,18 @@ values.
 `spawn_bundle` creates an entity and attaches a tuple of components in one call:
 
 ```rust
+# extern crate ignit;
+use ignit::cgmath::Point3;
+use ignit::ecs::World;
+use ignit::ecs_bridge::{Position, Rotation};
+
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Player;
+
+let mut world = World::new();
 let player = world.spawn_bundle((
     Position(Point3::new(0.0, 1.0, 0.0)),
     Rotation::identity(),
@@ -81,9 +97,18 @@ operations are queued and applied after the schedule.
 A resource is one value of a type, owned by the world:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+
 #[derive(Debug)]
 struct Score(u32);
 
+#[derive(Debug, Default)]
+struct GameSettings {
+    difficulty: f32,
+}
+
+let mut ecs = World::new();
 ecs.insert_resource(Score(0));
 ecs.insert_resource(GameSettings::default());
 ```

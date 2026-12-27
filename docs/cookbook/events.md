@@ -7,6 +7,7 @@ in components and resources.
 ## Define and insert a queue
 
 ```rust
+# extern crate ignit;
 use ignit::app::Module;
 use ignit::ecs::{Events, System, World};
 use ignit::wgpu::{Device, Queue};
@@ -38,7 +39,13 @@ drains it.
 ## Send, read, and clear
 
 ```rust
-use ignit::ecs::{Events, Res, ResMut};
+# extern crate ignit;
+use ignit::ecs::{Events, IntoSystem, Res, ResMut, System, World};
+
+#[derive(Debug)]
+struct Damaged {
+    amount: f32,
+}
 
 fn emit_damage(mut events: ResMut<Events<Damaged>>) {
     // Replace this condition with the game rule that triggers damage.
@@ -54,16 +61,6 @@ fn show_damage(events: Res<Events<Damaged>>) {
 fn clear_damage(mut events: ResMut<Events<Damaged>>) {
     events.clear();
 }
-```
-
-`send` appends to the queue. `read` iterates everything in it without removing
-anything, so several systems can read the same fact. `clear` removes the whole
-queue.
-
-Register the systems in producer → readers → clear order:
-
-```rust
-use ignit::ecs::{IntoSystem, System, World};
 
 fn setup_systems(ecs: &mut World) -> Vec<Box<dyn System>> {
     ecs.insert_resource(Events::<Damaged>::new());
@@ -73,6 +70,13 @@ fn setup_systems(ecs: &mut World) -> Vec<Box<dyn System>> {
     vec![emit, read, clear]
 }
 ```
+
+`send` appends to the queue. `read` iterates everything in it without removing
+anything, so several systems can read the same fact. `clear` removes the whole
+queue.
+
+Register the systems in producer → readers → clear order. The
+`setup_systems` function above does this by returning `[emit, read, clear]`.
 
 Writing and reading the same event type conflicts on the resource, so those
 systems run in registration order even though the access is a resource rather
@@ -87,7 +91,13 @@ If there is exactly one consumer and the event should not survive that read,
 use `drain` instead of `read` plus `clear`:
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{Events, ResMut};
+
+#[derive(Debug)]
+struct Damaged {
+    amount: f32,
+}
 
 fn apply_damage(mut events: ResMut<Events<Damaged>>) {
     for event in events.drain() {

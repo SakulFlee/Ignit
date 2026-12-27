@@ -10,12 +10,31 @@ can rely on.
 `App` is a builder. Each added `Module` is a plugin that contributes world state
 and systems; `liftoff` builds the runtime and starts the event loop.
 
-```rust
+```rust,no_run
+# extern crate ignit;
+# use ignit::app::{App, AppSettings, Module};
+# use ignit::audio::AudioModule;
+# use ignit::physics_3d::PhysicsModule3D;
+# struct MyGame;
+# impl Module for MyGame {
+#     fn setup(
+#         &self,
+#         _ecs: &mut ignit::ecs::World,
+#         _device: &ignit::wgpu::Device,
+#         _queue: &ignit::wgpu::Queue,
+#     ) -> Vec<Box<dyn ignit::ecs::System>> {
+#         vec![]
+#     }
+# }
+# let event_loop = ignit::winit::event_loop::EventLoop::builder()
+#     .build()
+#     .expect("event loop");
 App::new()
     .add_module(MyGame)
     .add_module(PhysicsModule3D::new())
     .add_module(AudioModule::new())
     .liftoff(event_loop, AppSettings::default())
+    .expect("run");
 ```
 
 Modules are combined in registration order. There is no implicit dependency
@@ -44,6 +63,13 @@ not conflict, and runs each batch in parallel with rayon. Systems in the same
 batch must not touch the same components.
 
 ```rust
+# extern crate ignit;
+#[derive(Debug, Clone)]
+struct Position(f32);
+
+#[derive(Debug)]
+struct Velocity(f32);
+
 fn integrate(position: &mut Position, velocity: &Velocity) {
     position.0 += velocity.0;
 }
@@ -53,6 +79,13 @@ Systems run with shared access to the world, so structural changes go through
 `Commands` and are flushed after the schedule:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::{Commands, Entity};
+
+#[derive(Debug)]
+struct Health(u32);
+
+let entity = Entity::new(0, 0);
 let mut commands = Commands::new();
 commands.attach_component(&entity, Health(100));
 let spawned = commands.spawn_entity();

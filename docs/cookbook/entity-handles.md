@@ -9,6 +9,7 @@ The usual pattern is to spawn a long-lived entity during module setup and pass
 its handle into the systems that need it:
 
 ```rust
+# extern crate ignit;
 use ignit::app::Module;
 use ignit::ecs::{Commands, ComponentAccess, Entity, System, World};
 use ignit::wgpu::{Device, Queue};
@@ -82,10 +83,20 @@ A query iterates matching component data without returning the entity. For a
 known handle, read its component store by the handle's `index`:
 
 ```rust
-let health = world
-    .get_component_store::<Health>()
-    .and_then(|store| store.get_component(entity.index))
-    .map(|health| health.0);
+# extern crate ignit;
+use ignit::ecs::{Entity, World};
+
+#[derive(Debug, Clone, Copy)]
+struct Health(u32);
+
+fn health_of(world: &World, entity: Entity) -> Option<u32> {
+    if !world.is_valid(&entity) {
+        return None;
+    }
+    world
+        .get_component_store::<Health>()
+        .and_then(|store| store.get_component(entity.index).map(|health| health.0))
+}
 ```
 
 The handle's generation was checked with `world.is_valid` first. The store may
@@ -102,13 +113,22 @@ Commands do not return a real handle after the flush. If another system only
 needs to find an entity created at runtime, use a marker and scan live handles:
 
 ```rust
-for entity in world.entities() {
-    let is_player = world
-        .get_component_store::<Player>()
-        .is_some_and(|store| store.get_component(entity.index).is_some());
-    if is_player {
-        // Target this entity for this frame.
+# extern crate ignit;
+use ignit::ecs::{Entity, World};
+
+#[derive(Debug)]
+struct Player;
+
+fn find_player(world: &World) -> Option<Entity> {
+    for entity in world.entities() {
+        let is_player = world
+            .get_component_store::<Player>()
+            .is_some_and(|store| store.get_component(entity.index).is_some());
+        if is_player {
+            return Some(entity);
+        }
     }
+    None
 }
 ```
 

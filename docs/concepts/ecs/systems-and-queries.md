@@ -15,6 +15,13 @@ A function system takes component references and/or resource and command
 parameters. The ECS builds the access set from the signature.
 
 ```rust
+# extern crate ignit;
+#[derive(Debug, Clone)]
+struct Velocity(f32);
+
+#[derive(Debug)]
+struct Drag(f32);
+
 fn apply_drag(velocity: &mut Velocity, drag: &Drag) {
     velocity.0 *= 1.0 - drag.0;
 }
@@ -30,7 +37,17 @@ custom system does not have that requirement.
 Functions can also take resources and commands:
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{Commands, Res, ResMut};
+
+#[derive(Debug)]
+struct Elapsed(f32);
+
+#[derive(Debug)]
+struct Enemy;
+
+#[derive(Debug)]
+struct WaveNumber(u32);
 
 fn tick_timer(mut elapsed: ResMut<Elapsed>) {
     elapsed.0 += 1.0;
@@ -63,18 +80,35 @@ entities that match component data and filters. It is constructed from a
 shared `&World`:
 
 ```rust
-let mut query: Query<(Write<Health>, Read<Regen>), (With<Player>, Without<Dead>)> =
-    Query::new(world);
+# extern crate ignit;
+use ignit::ecs::{Query, Read, With, Without, World, Write};
 
-for (health, regen) in query.iter() {
-    health.0 = health.0.saturating_add(regen.0 as u32);
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Regen(f32);
+
+#[derive(Debug)]
+struct Player;
+
+#[derive(Debug)]
+struct Dead;
+
+fn regenerate_players(world: &World) {
+    let mut query: Query<(Write<Health>, Read<Regen>), (With<Player>, Without<Dead>)> =
+        Query::new(world);
+
+    for (health, regen) in query.iter() {
+        health.0 = health.0.saturating_add(regen.0 as u32);
+    }
 }
 ```
 
 `Read<T>` and `Write<T>` request the component data. `With<T>` and `Without<T>`
 are filters; combined filters are tuples. `Write<Health>` gives mutable access
-to each matching value directly, without a command. The system must still
-declare that it writes `Health` so the scheduler does not run a conflicting
+to each matching value directly, without a command. A system using this query
+must declare that it writes `Health` so the scheduler does not run a conflicting
 system alongside it.
 
 Queries do **not** yield an entity handle. Their item is only the requested
@@ -101,7 +135,17 @@ It can keep state between frames, hold entity handles, run queries, read or
 write resources, and queue structural changes.
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{ComponentAccess, Commands, Query, Read, System, With, World, Write};
+
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Regen(f32);
+
+#[derive(Debug)]
+struct Player;
 
 struct HealPlayers {
     access: ComponentAccess,

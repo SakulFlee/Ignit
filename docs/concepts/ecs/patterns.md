@@ -10,13 +10,39 @@ Prefer several small components over one type that holds everything about an
 entity:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+
+#[derive(Debug)]
+struct Position([f32; 3]);
+
+#[derive(Debug)]
+struct Velocity([f32; 3]);
+
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Enemy;
+
+#[derive(Debug)]
+struct EnemyData {
+    position: Position,
+    velocity: Velocity,
+    health: u32,
+}
+
+let mut world = World::new();
+let pos = Position([0.0, 1.0, 0.0]);
+let vel = Velocity([1.0, 0.0, 0.0]);
+
 // Easier to query and compose.
-world.spawn_bundle((Position(pos), Velocity(vel), Health(100), Enemy));
+world.spawn_bundle((pos, vel, Health(100), Enemy));
 
 // Harder to query without walking an object graph.
 world.spawn_bundle((EnemyData {
-    position: pos,
-    velocity: vel,
+    position: Position([0.0, 1.0, 0.0]),
+    velocity: Velocity([1.0, 0.0, 0.0]),
     health: 100,
 },));
 ```
@@ -92,11 +118,14 @@ update listener and emitter poses.
 
 Components describe, the engine realizes:
 
-- A `ModelDescriptor` and `ModelInstances` describe a visible 3D model.
-  `Position` and `Rotation` alone do not move a rendered model. Update the
-  model's selected instance and set `ModelDirty` when its transform changes.
-- A `Shape2D` and `Transform2D` describe a 2D shape. The scene module extracts
-  them; 2D physics can derive a collider from the shape.
+- A visible 3D model is rendered from the engine's model components, and
+  physics writes a simulated body's pose back to that rendered model. Adding a
+  gameplay `Position` or `Rotation` to an arbitrary entity does not by itself
+  make it visible or move a rendered model.
+- A [`Shape2D`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Shape2D.html)
+  and [`Transform2D`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Transform2D.html)
+  describe a 2D shape. The scene module extracts them; 2D physics can derive a
+  collider from the shape.
 - A physics body owns its simulated pose. Write intent such as `Velocity3D`,
   `TeleportRequest3D`, or a character controller's desired velocity instead of
   writing a dynamic body's transform.
@@ -106,7 +135,7 @@ Components describe, the engine realizes:
 
 These are ordinary ECS patterns, but the responsibilities are deliberately
 separated. A “move” in gameplay might update an intent component, let physics
-produce the pose, and then let realization update the rendered instance.
+produce the pose, and then let realization update the rendered model.
 
 ## Events report; state decides
 

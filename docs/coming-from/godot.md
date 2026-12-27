@@ -2,56 +2,127 @@
 
 Godot scenes are trees of `Node`s with scripts and signals. Ignit has no node
 tree: an entity is an identity, components are data, systems run behaviour, and
-resources hold app-wide state. Signals map naturally to typed event queues;
-scene composition maps to spawning entities with components.
+resources hold app-wide state. Signals map to typed event queues; scene
+composition maps to spawning entities with components.
 
 ## Concept map
 
 | Godot | Ignit | Read |
 |---|---|---|
-| `Node` / node type | Entity with components; no node class or inheritance | [Entities, components, and resources](../concepts/ecs/entities-components-resources.md) |
-| Script attached to a node | Data components plus systems that operate on them | [Systems and queries](../concepts/ecs/systems-and-queries.md) |
+| `Node` / node type | [`Entity`](https://docs.rs/ignit/latest/ignit/ecs/struct.Entity.html) with components; no node class or inheritance | [Entities, components, and resources](../concepts/ecs/entities-components-resources.md) |
+| Script attached to a node | Data components plus systems | [Systems and queries](../concepts/ecs/systems-and-queries.md) |
 | `_process(delta)` | System in the game schedule; `DeltaTime` is a resource | [Write a system](../cookbook/systems.md) |
-| `_physics_process(delta)` | No per-node callback; the physics module steps and gameplay writes intent | [Add physics to an object](../cookbook/add-physics.md) |
-| `signal` / `emit_signal` / `connect` | Typed `Events<T>` queue and readers | [Send and consume events](../cookbook/events.md) |
+| `_physics_process(delta)` | Physics module step; gameplay writes movement intent | [Add physics to an object](../cookbook/add-physics.md) |
+| `signal` / `connect` | [`Events<T>`](https://docs.rs/ignit/latest/ignit/ecs/struct.Events.html) queue and reader systems | [Send and consume events](../cookbook/events.md) |
 | Autoload / singleton | Resource or module | [Use a resource](../cookbook/resources.md), [Writing a module](../extending/writing-a-module.md) |
 | `Resource` configuration data | Resource or engine descriptor | [Descriptors and realization](../concepts/descriptors.md) |
-| `PackedScene.instantiate()` / `queue_free()` | `spawn_bundle` / `despawn_entity`; `Commands` in systems | [Spawn an entity](../cookbook/spawn-an-entity.md), [Change the world from a system](../cookbook/commands.md) |
+| `instantiate()` / `queue_free()` | `spawn_bundle` / `despawn_entity`; [`Commands`](https://docs.rs/ignit/latest/ignit/ecs/struct.Commands.html) from systems | [Spawn an entity](../cookbook/spawn-an-entity.md), [Change the world from a system](../cookbook/commands.md) |
 | Groups | Marker components and `With`/`Without` query filters | [Query components](../cookbook/query-components.md) |
 | `get_node` / `NodePath` | No path lookup; store an `Entity` handle or query components | [Keep track of an entity](../cookbook/entity-handles.md) |
-| Node transform inheritance | Explicit transform logic; `Parent`/`Children` only records the relationship | [Patterns and pitfalls](../concepts/ecs/patterns.md) |
-| Signal connections in the editor | Reader systems registered in a module | [Send and consume events](../cookbook/events.md) |
-| UI control callbacks | Read `UiEvent`/`UiAction` in a system | [UI overview](../ui/README.md) |
+| Node transform | [`Transform2D`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Transform2D.html) in 2D; 3D gameplay uses [`Position`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Position.html) and [`Rotation`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Rotation.html) | [Descriptors and realization](../concepts/descriptors.md) |
+| UI control callbacks | Read `UiEvent` / `UiAction` in a system | [UI overview](../ui/README.md) |
 
-## What changes
+## A spinning `Node2D`
 
-There is no scene tree to walk, no node path, and no per-node script lifecycle.
-When a `_ready` equivalent is needed, spawn entities and attach their initial
-components in a module's `setup`. When `_process` equivalent is needed, return
-a system that reads the components it needs. A system does not belong to one
-node; it selects all entities that match its components, which makes it easy to
-update many objects without instancing a script for each.
+In Godot a node owns its script and updates its own rotation:
 
-Signals split into two ideas. Use an `Events<T>` queue for “this just
-happened”, and use a component or resource for “this is currently true”. Event
-readers are ordinary systems. A user-owned queue must be cleared after its
-readers run, or consumed with `drain`; signals do not disappear automatically.
-Physics, UI, and audio own their queues and republish them each frame.
+```gdscript
+extends Node2D
 
-Groups, tags, and node-type checks become components and filters. A marker
-component replaces a group membership, and a query's `With`/`Without` filters
-select the set a system processes. Finding a particular node becomes holding
-its `Entity` handle or querying the component that identifies it. A despawned
-handle is invalidated by generation rather than becoming a freed node path.
+const SPEED := 90.0
 
-Instancing a packed scene becomes a spawning function or a bundle of initial
-components. Procedural scene documents and UI documents provide data-driven
-authoring where a scene file is useful, but there is no hidden runtime node
-tree behind them. Rendering reads ECS components and descriptors.
+func _process(delta):
+    rotation_degrees += SPEED * delta
+```
 
-The physics lifecycle also differs. A dynamic body's `Transform2D` or
-`Position`/`Rotation` is written by physics, not by gameplay. Use velocity,
-teleport requests, or a character controller as intent. For 3D models, the
-rendered transform lives in `ModelInstances`; physics updates the selected
-instance and sets `ModelDirty` when it changes. Node-style transform
-inheritance is not implied by `Parent`/`Children`.
+In Ignit the entity has a visual and a `Spin` value; a system updates every
+matching transform. Register `Scene2DModule` before `Game`.
+
+```rust
+# extern crate ignit;
+use ignit::app::Module;
+use ignit::cgmath::Vector2;
+use ignit::ecs::{Commands, ComponentAccess, Query, Read, System, World, Write};
+use ignit::ecs_bridge::{DeltaTime, Shape2D, Transform2D};
+use ignit::wgpu::{Device, Queue};
+
+#[derive(Debug)]
+struct Spin(f32);
+
+struct Game;
+
+impl Module for Game {
+    fn setup(
+        &self,
+        ecs: &mut World,
+        _device: &Device,
+        _queue: &Queue,
+    ) -> Vec<Box<dyn System>> {
+        ecs.spawn_bundle((
+            Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+            Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
+            Spin(90.0_f32.to_radians()),
+        ));
+        vec![Box::new(SpinSystem::new())]
+    }
+}
+
+struct SpinSystem {
+    access: ComponentAccess,
+}
+
+impl SpinSystem {
+    fn new() -> Self {
+        Self {
+            access: ComponentAccess::new()
+                .reads::<Spin>()
+                .writes::<Transform2D>(),
+        }
+    }
+}
+
+impl System for SpinSystem {
+    fn name(&self) -> &str {
+        "spin"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, _commands: &mut Commands) {
+        let delta = world
+            .get_resource::<DeltaTime>()
+            .map_or(0.0, |time| time.0 as f32);
+        let mut query: Query<(Write<Transform2D>, Read<Spin>)> = Query::new(world);
+        for (transform, spin) in query.iter() {
+            transform.rotation += spin.0 * delta;
+        }
+    }
+}
+```
+
+Register the module with `add_module(Game)`. There is no node script or
+per-node callback: `Spin` is data, `SpinSystem` is selected by the components it
+asks for, and the entity is only identity.
+
+## What else changes
+
+There is no scene tree, node path, or per-node lifecycle. A `_ready` equivalent
+is module setup; a `_process` equivalent is a system. Signals split into state
+and notifications: use a component or resource for “this is currently true” and
+an `Events<T>` queue for “this just happened”. User-owned queues must be cleared
+after readers or consumed with `drain`; physics, UI, and audio own and republish
+their queues. See [Send and consume events](../cookbook/events.md) for ownership.
+
+Groups and node-type checks become components and query filters. Finding a node
+becomes holding its `Entity` handle or querying the component that identifies
+it. Instancing a packed scene becomes a spawn function or component bundle.
+Procedural scene documents and UI documents cover data-driven authoring where a
+scene file is useful, but there is no hidden runtime node tree behind them.
+
+Physics ownership differs too. Dynamic bodies own their simulated pose; use
+velocity, teleport requests, or a character controller as intent. A visible 3D
+model is moved through the engine's model components, not by assuming that
+attaching `Position` alone moves what is rendered, and `Parent`/`Children` do
+not propagate transforms.

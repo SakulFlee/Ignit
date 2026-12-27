@@ -67,7 +67,8 @@ contain absolute filesystem paths or storage URLs.
   paths and `Sources/`.
 
 ```rust
-use ignit_file_manager::FileManager;
+# extern crate ignit;
+use ignit::file_manager::FileManager;
 
 let catalog = FileManager::global()
     .expect("FileManager is initialized")
@@ -90,6 +91,7 @@ pool and reports results through the ECS; models, cameras, lights, and
 animation clips arrive as entities when the import completes.
 
 ```rust
+# extern crate ignit;
 use ignit::importer::{GltfImport, ImportTask};
 
 let task = ImportTask::Gltf {

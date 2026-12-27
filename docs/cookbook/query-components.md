@@ -7,6 +7,7 @@ It is the usual way to update many matching entities at once in a custom
 ## Query data and filters
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{
     Commands, ComponentAccess, Query, Read, System, With, Without, World, Write,
 };
@@ -81,7 +82,11 @@ Queries do not return entity handles. If the system already has an entity
 handle, use its component store:
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{Commands, ComponentAccess, Entity, System, World};
+
+#[derive(Debug, Clone, Copy)]
+struct Health(u32);
 
 struct HealPlayer {
     player: Entity,

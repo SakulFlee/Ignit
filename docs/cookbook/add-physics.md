@@ -13,11 +13,12 @@ In 2D a `Shape2D` is both the visual and the source of a collider when no
 explicit collider is attached. A dynamic body needs a `RigidBody2D`:
 
 ```rust
-use ignit::app::Module;
+# extern crate ignit;
+use ignit::app::{App, Module, Scene2DModule};
 use ignit::cgmath::Vector2;
 use ignit::ecs::{System, World};
 use ignit::ecs_bridge::{Shape2D, Transform2D};
-use ignit::physics_2d::{Collider2D, RigidBody2D};
+use ignit::physics_2d::{Collider2D, PhysicsModule2D, RigidBody2D};
 use ignit::twod::ColliderShape;
 use ignit::wgpu::{Device, Queue};
 
@@ -50,18 +51,13 @@ impl Module for GameModule {
         vec![]
     }
 }
-```
 
-Register the modules in this order:
-
-```rust
-use ignit::app::{App, Scene2DModule};
-use ignit::physics_2d::PhysicsModule2D;
-
-App::new()
-    .add_module(PhysicsModule2D::new())
-    .add_module(Scene2DModule::new())
-    .add_module(GameModule)
+fn build_app() -> App {
+    App::new()
+        .add_module(PhysicsModule2D::new())
+        .add_module(Scene2DModule::new())
+        .add_module(GameModule)
+}
 ```
 
 `PhysicsModule2D` installs the simulation and its frame system.
@@ -74,61 +70,87 @@ available when gameplay thinks in pixels.
 ## Move a dynamic body through intent
 
 Gameplay does not write a dynamic body's `Transform2D`. Physics owns that
-value. Write movement intent instead:
+value. Write movement intent instead. This system stores the body handle
+created in setup and queues a velocity change:
 
 ```rust
+# extern crate ignit;
+use ignit::cgmath::Vector2;
+use ignit::ecs::{Commands, ComponentAccess, Entity, System, World};
 use ignit::physics_2d::Velocity2D;
 
-// Inside a custom System that stored the body's Entity handle.
-commands.attach_component(
-    &self.body,
-    Velocity2D::new(Vector2::new(4.0, 0.0), 0.0),
-);
+struct Launch {
+    body: Entity,
+    access: ComponentAccess,
+}
+
+impl Launch {
+    fn new(body: Entity) -> Self {
+        Self {
+            body,
+            access: ComponentAccess::new().writes::<Velocity2D>(),
+        }
+    }
+}
+
+impl System for Launch {
+    fn name(&self) -> &str {
+        "launch"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, _world: &World, commands: &mut Commands) {
+        commands.attach_component(
+            &self.body,
+            Velocity2D::new(Vector2::new(4.0, 0.0), 0.0),
+        );
+    }
+}
 ```
 
 Use `Velocity2D` for continuous motion, `TeleportRequest2D` for an exact
 placement, and `CharacterController2D` for a kinematic character. Teleport and
 jump requests are consumed by the physics pass; writing a request once does not
-make it repeat. Write a velocity only when it changes, or apply forces through
-the physics API, rather than reattaching the same velocity every tick.
-
-`minimal-2d` in the repository is the complete working 2D reference.
+make it repeat. Write a velocity when intent changes rather than reattaching
+the same value every tick. `minimal-2d` in the repository is the complete
+working 2D reference.
 
 ## 3D models and bodies
 
-In 3D the visual is a model: `ModelDescriptor`, `ModelInstances`, and
-`ModelDirty`. Physics still works on the entity, but it updates the selected
-model instance instead of reading a shape:
+In 3D the visual is a model entity. Physics works on that same entity: attach a
+body and collider to the existing rendered object rather than creating a second
+physics-only object or copying transforms yourself.
 
 ```rust
+# extern crate ignit;
 use ignit::cgmath::{Point3, Vector3};
+use ignit::ecs::{Entity, World};
 use ignit::ecs_bridge::{Position, Rotation};
 use ignit::physics_3d::{Collider3D, ColliderShape3D, RigidBody3D};
 
-ecs.attach_bundle(
-    &model,
-    (
-        Position(Point3::new(0.0, 2.0, 0.0)),
-        Rotation::identity(),
-        RigidBody3D::dynamic(),
-        Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.5, 0.5, 0.5)))
-            .with_friction(0.8),
-    ),
-)
-.expect("model entity is alive");
+fn add_physics(ecs: &mut World, model: Entity) {
+    ecs.attach_bundle(
+        &model,
+        (
+            Position(Point3::new(0.0, 2.0, 0.0)),
+            Rotation::identity(),
+            RigidBody3D::dynamic(),
+            Collider3D::new(ColliderShape3D::cuboid(Vector3::new(0.5, 0.5, 0.5)))
+                .with_friction(0.8),
+        ),
+    )
+    .expect("model entity is alive");
+}
 ```
 
-The model must already have its `ModelDescriptor` and at least one entry in
-`ModelInstances`. Set `Position` and `Rotation` to the pose the body should
-start from; if the model is visibly somewhere else, do not let the body start at
-the component fallback (the origin). Physics writes the selected instance and
-sets `ModelDirty` when the pose changes. With multiple instances, add
-`ModelInstanceSelector3D`; otherwise the lowest-ULID instance is selected.
-
-For movement, use `Velocity3D`, `TeleportRequest3D`, `KinematicTarget3D`, or
-`CharacterController3D` rather than writing `Position`, `Rotation`, or the
-instance transform. A target component is consumed, and a dynamic body's pose
-is an output.
+Give the body the pose it should start from; physics writes the simulated pose
+back to the rendered model when it changes. For movement, use `Velocity3D`,
+`TeleportRequest3D`, `KinematicTarget3D`, or `CharacterController3D` rather than
+writing `Position`, `Rotation`, or the rendered transform. A target component
+is consumed, and a dynamic body's pose is an output.
 
 Register `PhysicsModule3D` before gameplay that writes intent. The
 `all-in-one` example contains the walkable 3D physics room.
@@ -140,6 +162,7 @@ Both backends republish `Events<CollisionEvent2D>` or
 directly:
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{Events, Res};
 use ignit::physics::CollisionPhase;
 use ignit::physics_2d::CollisionEvent2D;

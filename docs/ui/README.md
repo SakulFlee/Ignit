@@ -22,19 +22,44 @@ Add `UiRenderModule` before modules that create UI. It installs the UI phase
 (`UiSchedule`) and the overlay renderer. The text engine can be shared with
 other UI users such as the debug overlay:
 
-```rust
+```rust,no_run
+# extern crate ignit;
+# use std::sync::{Arc, Mutex};
+# use ignit::app::{App, AppSettings, Module};
+# use ignit::ui_render::UiRenderModule;
+# struct MyGame;
+# impl Module for MyGame {
+#     fn setup(
+#         &self,
+#         _ecs: &mut ignit::ecs::World,
+#         _device: &ignit::wgpu::Device,
+#         _queue: &ignit::wgpu::Queue,
+#     ) -> Vec<Box<dyn ignit::ecs::System>> {
+#         vec![]
+#     }
+# }
+# let event_loop = ignit::winit::event_loop::EventLoop::builder()
+#     .build()
+#     .expect("event loop");
+# let settings = AppSettings::default();
 let text = Arc::new(Mutex::new(ignit::ui_text::TextEngine::new()));
 
 App::new()
     .add_module(UiRenderModule::new(text))
     .add_module(MyGame)
     .liftoff(event_loop, settings)
+    .expect("run");
 ```
 
 Inside a module's `setup`, initialize the UI resources once, then build
 documents or nodes:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+use ignit::ui::{UiDocument, UiDocumentNode, spawn_document};
+
+let mut world = World::new();
 ignit::ui::init(&mut world);
 
 let document = UiDocument {

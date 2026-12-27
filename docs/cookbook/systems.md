@@ -10,11 +10,18 @@ A function takes component references, resources, or commands. The ECS derives
 its access from the parameter types and calls it each schedule tick.
 
 ```rust
-use ignit::ecs::{Commands, Res, ResMut};
+# extern crate ignit;
+use ignit::ecs::{Commands, Res};
 use ignit::ecs_bridge::DeltaTime;
 
 #[derive(Debug, Clone)]
 struct Spin(f32);
+
+#[derive(Debug)]
+struct Enemy;
+
+#[derive(Debug)]
+struct Health(u32);
 
 fn spin(spin: &mut Spin, delta: Res<DeltaTime>) {
     spin.0 += delta.0 as f32;
@@ -44,9 +51,19 @@ Implement the trait when the system has state to keep, needs to target a
 specific entity, or wants a query:
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::{
     Commands, ComponentAccess, Query, Read, System, With, World, Write,
 };
+
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Regen(f32);
+
+#[derive(Debug)]
+struct Player;
 
 struct HealPlayers {
     access: ComponentAccess,
@@ -101,7 +118,59 @@ A `Module::setup` returns boxed systems. Convert a function with
 `IntoSystem::into_system` and box a custom system:
 
 ```rust
-use ignit::ecs::{IntoSystem, System, World};
+# extern crate ignit;
+use ignit::ecs::{
+    Commands, ComponentAccess, IntoSystem, Query, Read, Res, System, With, World, Write,
+};
+use ignit::ecs_bridge::DeltaTime;
+
+#[derive(Debug, Clone)]
+struct Spin(f32);
+
+fn spin(spin: &mut Spin, delta: Res<DeltaTime>) {
+    spin.0 += delta.0 as f32;
+}
+
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Regen(f32);
+
+#[derive(Debug)]
+struct Player;
+
+struct HealPlayers {
+    access: ComponentAccess,
+}
+
+impl HealPlayers {
+    fn new() -> Self {
+        Self {
+            access: ComponentAccess::new()
+                .writes::<Health>()
+                .reads::<Regen>()
+                .reads::<Player>(),
+        }
+    }
+}
+
+impl System for HealPlayers {
+    fn name(&self) -> &str {
+        "heal_players"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, _commands: &mut Commands) {
+        let mut query: Query<(Write<Health>, Read<Regen>), With<Player>> = Query::new(world);
+        for (health, regen) in query.iter() {
+            health.0 = health.0.saturating_add(regen.0 as u32);
+        }
+    }
+}
 
 fn setup_systems(ecs: &mut World) -> Vec<Box<dyn System>> {
     ecs.insert_resource(DeltaTime(1.0 / 60.0));

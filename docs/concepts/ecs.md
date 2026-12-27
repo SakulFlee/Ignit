@@ -27,8 +27,10 @@ flowchart LR
     World --> Resources["Resources<br/>one instance per type"]
     World --> Events["Events<br/>per-frame queues"]
     Schedule["Schedule"] --> Systems["Systems"]
-    Systems -->|"read / write"| World
-    Systems -->|"deferred spawn, attach, despawn"| Commands["Commands"]
+    Systems -->|"read / write data"| Components
+    Systems -->|"read / write singletons"| Resources
+    Systems -->|"read / write messages"| Events
+    Systems -->|"deferred structural changes"| Commands["Commands"]
     Commands -->|"applied after the schedule"| World
 ```
 
@@ -38,6 +40,9 @@ Suppose a player has health and a regeneration rate. There is no `Player` base
 class to inherit from. There is an entity with plain component values:
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+
 #[derive(Debug)]
 struct Health(u32);
 
@@ -47,6 +52,7 @@ struct Regen(f32);
 #[derive(Debug)]
 struct Player;
 
+let mut world = World::new();
 let player = world.spawn_bundle((
     Health(100),
     Regen(2.0),
@@ -67,6 +73,13 @@ component later.
 A system does the work. A simple function system operates on component values:
 
 ```rust
+# extern crate ignit;
+#[derive(Debug, Clone)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Regen(f32);
+
 fn regenerate(health: &mut Health, regen: &Regen) {
     health.0 = health.0.saturating_add(regen.0 as u32);
 }
