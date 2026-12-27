@@ -130,6 +130,9 @@ pub use resources::*;
 pub mod components;
 pub use components::*;
 
+pub mod transform;
+pub use transform::*;
+
 pub mod scene_2d;
 pub use scene_2d::scene_2d_shape_from_runtime;
 

@@ -132,6 +132,35 @@ impl Transform {
         t * r * s
     }
 
+    /// Transforms a local-space point into the space described by this
+    /// transform.
+    pub fn transform_point(&self, point: Vector3<f32>) -> Vector3<f32> {
+        let scaled = Vector3::new(
+            point.x * self.scale.x,
+            point.y * self.scale.y,
+            point.z * self.scale.z,
+        );
+        self.rotation * scaled + self.position
+    }
+
+    /// Rotates and scales a direction vector from local space into the space
+    /// described by this transform, without applying translation.
+    pub fn transform_vector(&self, vector: Vector3<f32>) -> Vector3<f32> {
+        self.rotation
+            * Vector3::new(
+                vector.x * self.scale.x,
+                vector.y * self.scale.y,
+                vector.z * self.scale.z,
+            )
+    }
+
+    /// Composes two transforms, applying `child` first and then `self`.
+    ///
+    /// The result is equivalent to `self.to_matrix() * child.to_matrix()`.
+    pub fn compose(&self, child: &Transform) -> Transform {
+        Transform::from_matrix(self.to_matrix() * child.to_matrix())
+    }
+
     /// Decomposes an affine matrix back into translation, rotation, and scale.
     ///
     /// The matrix is assumed to be `translation * rotation * scale`, matching
@@ -205,6 +234,29 @@ mod tests {
         let probe = Vector3::new(0.3, -0.7, 1.1);
         let expected = transform.rotation * probe;
         let actual = decomposed.rotation * probe;
+        assert_relative_eq(actual.x, expected.x);
+        assert_relative_eq(actual.y, expected.y);
+        assert_relative_eq(actual.z, expected.z);
+    }
+
+    #[test]
+    fn compose_applies_child_before_parent() {
+        let parent = Transform::new(
+            Vector3::new(10.0, 0.0, 0.0),
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad::from(Deg(90.0))),
+            Vector3::new(2.0, 2.0, 2.0),
+        );
+        let child = Transform::new(
+            Vector3::new(1.0, 0.0, 0.0),
+            Quaternion::new(1.0, 0.0, 0.0, 0.0),
+            Vector3::new(1.0, 1.0, 1.0),
+        );
+
+        let composed = parent.compose(&child);
+        let point = Vector3::new(1.0, 2.0, 3.0);
+        let expected = parent.to_matrix() * (child.to_matrix() * point.extend(1.0));
+        let actual = composed.transform_point(point);
+
         assert_relative_eq(actual.x, expected.x);
         assert_relative_eq(actual.y, expected.y);
         assert_relative_eq(actual.z, expected.z);
