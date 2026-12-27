@@ -383,10 +383,14 @@ back-facing triangles in screen space, and outlines the shared edges between
 them (plus open-mesh boundary edges); flat-shaded duplicated vertices are keyed
 by quantized local position so shared geometric edges still collapse to the
 real contour instead of a wireframe. Selected lights get a small screen-space
-ring around their projected position. The silhouette follows live transform
-and camera changes and publishes one segment list for every selected object in
+ring around their projected position. Silhouette edges are clipped against the
+camera near plane and viewport bounds so large close-up meshes (such as a floor
+the camera stands on) keep a continuous outline instead of dropping edges whose
+vertices pass behind the camera. The silhouette follows live transform and
+camera changes and publishes one segment list for every selected object in
 multi-selection (capped at 8192 silhouette segments per frame), rendered as
-anti-aliased screen-space ribbons. The gizmo uses compact screen-constant sizing
+bright orange-yellow anti-aliased screen-space ribbons for contrast over both
+dark and bright surfaces. The gizmo uses compact screen-constant sizing
 and expands each segment into a 3.2 logical-pixel screen-space ribbon in the
 vertex and fragment shaders, with anti-aliased edges and round caps, so it stays
 readable without growing larger as the camera moves; hovered and actively
