@@ -38,6 +38,7 @@ from the surface or the docked scene viewport each redraw. The 2D path uses
 resource applied before each redraw:
 
 ```rust
+# extern crate ignit;
 use ignit::app::RenderSettings;
 use ignit::renderer::AntiAliasing;
 

@@ -15,12 +15,32 @@ foundation types; Kira handles stay inside `ignit_audio`.
 Register `AudioModule` after gameplay and physics so the mixer sees the final
 listener and emitter poses:
 
-```rust
+```rust,no_run
+# extern crate ignit;
+# use ignit::app::{App, AppSettings, Module};
+# use ignit::audio::AudioModule;
+# use ignit::physics_3d::PhysicsModule3D;
+# struct MyGame;
+# impl Module for MyGame {
+#     fn setup(
+#         &self,
+#         _ecs: &mut ignit::ecs::World,
+#         _device: &ignit::wgpu::Device,
+#         _queue: &ignit::wgpu::Queue,
+#     ) -> Vec<Box<dyn ignit::ecs::System>> {
+#         vec![]
+#     }
+# }
+# let event_loop = ignit::winit::event_loop::EventLoop::builder()
+#     .build()
+#     .expect("event loop");
+# let settings = AppSettings::default();
 App::new()
     .add_module(PhysicsModule3D::new())
     .add_module(MyGame)
     .add_module(AudioModule::new())
     .liftoff(event_loop, settings)
+    .expect("run");
 ```
 
 `AudioModule::new()` opens the default output device. A missing device is
@@ -34,6 +54,12 @@ Clips are paths under `Assets/`. Send a play request through the `AudioEvent`
 queue:
 
 ```rust
+# extern crate ignit;
+use ignit::audio::{AudioBusId, AudioEvent, AudioPlayRequest, PlaybackSettings};
+use ignit::cgmath::Point3;
+use ignit::ecs::Events;
+
+let mut events = Events::<AudioEvent>::new();
 events.send(AudioEvent::Play(
     AudioPlayRequest::new("Audio/room_enter.wav")
         .on_bus(AudioBusId::Sfx)
@@ -50,13 +76,23 @@ Clips decode on the rayon pool, are cached by path, and start when decoding
 finishes; a request queued while the clip is still pending is retried
 automatically. Entity-targeted voices can be paused, resumed, stopped, sought,
 faded, and have volume or playback rate adjusted with later `AudioEvent`
-variants.
+variants. The event queue is owned by `AudioModule`; gameplay sends requests
+and does not clear it. See
+[Send and consume events](../cookbook/events.md) for the general event
+ownership rules.
 
 ## Spatial sources
 
 Add `AudioSource` and a `Position` to an emitter:
 
 ```rust
+# extern crate ignit;
+use ignit::audio::{AudioBusId, AudioSource, PlaybackSettings};
+use ignit::cgmath::Point3;
+use ignit::ecs::World;
+use ignit::ecs_bridge::Position;
+
+let mut ecs = World::new();
 ecs.spawn_bundle((
     AudioSource::new("Audio/room_ambience.wav")
         .on_bus(AudioBusId::Ambient)

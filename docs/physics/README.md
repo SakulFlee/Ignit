@@ -9,16 +9,38 @@ compiled unless you ask for it.
 ignit = { version = "1.9", features = ["physics3d"] }
 ```
 
-```rust
+```rust,no_run
+# extern crate ignit;
+# use ignit::app::{App, AppSettings, Module};
+# use ignit::physics_3d::PhysicsModule3D;
+# struct MyGame;
+# impl Module for MyGame {
+#     fn setup(
+#         &self,
+#         _ecs: &mut ignit::ecs::World,
+#         _device: &ignit::wgpu::Device,
+#         _queue: &ignit::wgpu::Queue,
+#     ) -> Vec<Box<dyn ignit::ecs::System>> {
+#         vec![]
+#     }
+# }
+# let event_loop = ignit::winit::event_loop::EventLoop::builder()
+#     .build()
+#     .expect("event loop");
+# let settings = AppSettings::default();
 App::new()
     .add_module(PhysicsModule3D::new())
     .add_module(MyGame)
     .liftoff(event_loop, settings)
+    .expect("run");
 ```
 
 Register physics before gameplay that writes intent for it. The backend runs
 one ordered pass per frame: register → prepare → step → publish events →
 writeback.
+
+For the complete setup and intent pattern, see
+[Add physics to an object](../cookbook/add-physics.md).
 
 Physics is also a worked example of the engine's modular design: game-facing
 types and a data contract live in `ignit_physics`, while the Rapier bridge lives
@@ -74,16 +96,27 @@ visual and physical shapes stay aligned. Colliders enable every Rapier collision
 type so fixed sensors still see kinematic characters.
 
 ```rust
+# extern crate ignit;
+# use ignit::cgmath::Vector2;
+# use ignit::ecs::World;
+# use ignit::ecs_bridge::{Shape2D, Transform2D};
+# use ignit::physics_2d::{Collider2D, RigidBody2D};
+# use ignit::twod::ColliderShape;
+# let mut world = World::new();
+# let position = Vector2::new(0.0, 1.0);
+# let size = Vector2::new(1.0, 1.0);
+# let color = [0.8, 0.3, 0.2, 1.0];
+# let half_extents = Vector2::new(0.5, 0.5);
 let entity = world.spawn_entity();
-world.attach_component(&entity, Transform2D::from_translation(position))?;
-world.attach_component(&entity, Shape2D::quad(size, color))?;
-world.attach_component(&entity, RigidBody2D::dynamic())?;
+world.attach_component(&entity, Transform2D::from_translation(position)).expect("valid entity");
+world.attach_component(&entity, Shape2D::quad(size, color)).expect("valid entity");
+world.attach_component(&entity, RigidBody2D::dynamic()).expect("valid entity");
 world.attach_component(
     &entity,
     Collider2D::new(ColliderShape::Cuboid { half_extents })
         .with_restitution(0.4)
         .with_friction(0.6),
-)?;
+).expect("valid entity");
 ```
 
 ## Events, queries, and characters

@@ -27,7 +27,7 @@ the deferred general anchor API.
 
 ## Physics
 
-See [Physics overview](../physics/README.md) and [2D physics](../physics/2d.md)
+See [Physics overview](../physics/index.html) and [2D physics](../physics/2d.md)
 for bodies, colliders, characters, queries, events, and the `minimal-2d`
 reference. Colliders can be derived from `Shape2D`, so the visual shape and
 physical shape cannot drift.

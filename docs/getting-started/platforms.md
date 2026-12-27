@@ -11,13 +11,13 @@ Android and iOS have working build paths with some caveats.
 | Android | ⚠️ Works, with upkeep | CLI-managed SDK/NDK/JDK; API 26 minimum for AAudio audio. |
 | iOS | ⚠️ Simulator only | Requires macOS with Xcode; rendering and device signing are unverified. |
 
-See [CI and environments](../ci/README.md) for NixOS and container setup.
+See [CI and environments](../ci/index.html) for NixOS and container setup.
 
 ## Desktop
 
 On Linux, install `libasound2-dev` (Debian/Ubuntu) or `alsa-lib` (NixOS) for
 audio, plus your distribution's Wayland or X11 development packages. Without an
-audio output device the engine still runs; see [Audio overview](../audio/README.md).
+audio output device the engine still runs; see [Audio overview](../audio/index.html).
 
 ## Android
 

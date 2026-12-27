@@ -299,10 +299,16 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 ### Documentation
 
 - The root `docs/` tree is the mdbook user guide (`book.toml`, `docs/SUMMARY.md`). It is published to GitLab Pages by `.gitlab/docs.yml` when documentation paths change on `main` (and from a manual scheduled `main` pipeline) at <https://ignit-gfx.gitlab.io/Ignit/>. Add new pages to `docs/SUMMARY.md`.
+- Book page ownership:
+  - **Concept pages** (`docs/concepts/`, including the ECS chapter under `docs/concepts/ecs/`) explain the model with one short example per idea. Keep them clean and send full implementations to the Cookbook.
+  - **The Cookbook** (`docs/cookbook/`) is the task lookup: one goal per recipe, complete patterns, variants, and limits. A pattern has one canonical home there; concept pages link to it instead of duplicating the full code.
+  - **Coming-from pages** (`docs/coming-from/`) are short orientation maps for Unity, Unreal, Godot, and Bevy. They map concepts, list surprising differences, and link to the concept and Cookbook pages. Their Ignit examples are split into component, entity, and module parts and kept minimal; do not turn these chapters into full tutorials.
+  - **Subsystem overviews** (`docs/rendering/README.md`, `docs/physics/README.md`, `docs/audio/README.md`, `docs/ui/README.md`, and so on) cover capabilities, setup, and one quick example; deep dives keep architecture and limits.
+- Link internal type names to their docs.rs page where the prose refers to a specific public type, especially in the coming-from and Cookbook pages. When linking to a section overview, use its generated `index.html`, not `README.md`: mdbook serves a directory's README as `index.html`, so a `README.md` link renders as a broken `README.html` link.
 - Rustdoc is the detailed API reference and is published to docs.rs for `ignit` and every `ignit_*` crate. The `ignit` facade's `feature_flags` module is the only long-form guide carried in the crate; user-facing guides and deep dives live in the book so prose is not duplicated.
 - Every crate inherits `[lints] workspace = true`, including `Examples/`. The root `[workspace.lints.rustdoc]` denies broken intra-doc links, links to private items, bare URLs, invalid HTML tags, and redundant explicit link targets. The root `[workspace.lints.rust]` denies `missing_docs` workspace-wide. `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` is part of the pre-commit gate and the `lint:doc` CI job.
 - Document public items in their own module. Use a short intra-doc link such as ``[`Type`]`` and add an explicit target only when the label does not resolve; never link to a private item from public documentation.
-- Doc examples must compile. Use a plain `rust` fence when the example runs without a GPU or window, `no_run` when it needs a device, event loop, or filesystem, and `text` for pseudo-code. Do not leave Rust examples as `ignore`.
+- Doc examples must compile. Use a plain `rust` fence when the example runs without a GPU or window, `no_run` when it needs a device, event loop, or filesystem, and `text` for pseudo-code or command output. Ignit examples in the book must compile under `mdbook test`; `bash .ci/test-mdbook.sh` builds the required engine dependencies and runs the whole book. Use hidden `# ` lines for imports and unrelated boilerplate rather than leaving a snippet incomplete, and use `rust,ignore` only for comparison code from another engine whose dependency is not in this workspace. Do not leave Rust examples as `ignore` otherwise.
 - Feature-gated items in crates with `[package.metadata.docs.rs] all-features = true` use `#[cfg_attr(docsrs, doc(cfg(feature = "…")))]` so docs.rs shows the required feature.
 - New public modules and items must ship with doc comments. Do not add crate-level `#![warn(missing_docs)]`, `#[allow(missing_docs)]`, or `#[doc(hidden)]` to avoid the workspace lint; keep existing hidden items only when they are genuinely internal.
 
@@ -311,10 +317,12 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 Documentation lives in three layers. Keep each fact in the layer that owns it and cross-link instead of duplicating prose:
 
 - **API and technical definitions → rustdoc / docs.rs.** Update the owning crate's item and module docs when changing public types, fields, methods, traits, feature flags, or behaviour contracts. `Crates/ignit/src/lib.rs` also links the facade's re-exports to the relevant book chapters.
-- **User guide and concepts → mdbook (`docs/`).** Update the book when changing how users build, configure, or understand the engine: concepts, workflows, feature overviews, CLI usage, or deep-dive architecture. Do not copy API definitions into the book; mention the type by name and link its docs.rs page. Add new pages to `docs/SUMMARY.md` and run `bash .ci/run-mdbook.sh build` plus `bash .ci/check-docs-summary.sh`.
+- **User guide and concepts → mdbook (`docs/`).** Update the book when changing how users build, configure, or understand the engine: concepts, workflows, feature overviews, CLI usage, or deep-dive architecture. Do not copy API definitions into the book; mention the type by name and link its docs.rs page. Add new pages to `docs/SUMMARY.md`, update the table of contents in `docs/README.md` when a top-level section changes, and run `bash .ci/run-mdbook.sh build`, `bash .ci/check-docs-summary.sh`, and `bash .ci/test-mdbook.sh`.
 - **Overview → `README.md` (and generated crate READMEs).** README is deliberately short. Update it mainly when the feature overview, platform summary, quick start, showcase screenshots, or a new example/template/room changes. Do not add reference material or detailed guides there; link the book or docs.rs instead. After editing `README.md`, run `bash .ci/generate-crate-readmes.sh` and commit the updated `Crates/ignit/README.md` and `Crates/cli/README.md`.
 
 When a change affects more than one layer, update all affected layers in the same merge request and check the cross-links in both directions.
+
+When a feature or public workflow changes, update the documentation in this order: rustdoc for the API contract; the relevant subsystem overview and deep dive; a Cookbook recipe when the change creates or alters a user goal; and a coming-from mapping only when it changes how a familiar engine concept translates to Ignit. If the change moves pages, adds a book section, changes docs tooling, or changes these rules, update this `AGENTS.md` section and the key-files table in the same merge request. Do not leave `AGENTS.md` describing a book structure or docs gate that no longer exists.
 
 ---
 
@@ -370,6 +378,13 @@ opens the shortcut help window.
 | `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and a Quick Settings debug overlay; no asset files. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
+
+**Major-feature showcase rule:** every new big or important user-facing feature
+must be added to the all-in-one example in a **new dedicated room**, including a
+billboard for the room or feature. Do not fold a major feature into an existing
+room just to avoid layout work. If every existing room position is occupied,
+extend the gallery layout with another room instead. Update the room labels,
+collision/gallery tests, and the mirrored CLI template copy in the same change.
 
 The template app sources are canonical in `Examples/`. The publishable
 `ignit-cli` crate carries copies under `Crates/cli/src/template/app/`, and
@@ -454,7 +469,7 @@ GitLab runs CI for merge requests and releases. The Forgejo workflows are remove
 | GitHub (mirror) | `.github/workflows/main.yml`, `.github/workflows/release.yml`, `.github/workflows/release-github.yml` | `main.yml` runs fmt, clippy, the UI `F16` check, UI example smoke builds, and the physics feature matrix. Tests run on pushes and `release/*` pull requests only (`if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release/')`). The macOS iOS simulator check runs on a `macos-latest` runner. Release tags use `release.yml` → `release-github.yml`. |
 | TeamCity (legacy) | `.teamcity/settings.kts` | `cargo fmt --all -- --check`, `cargo clippy -- -D warnings`, `cargo test --no-fail-fast`. |
 
-All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup. The extra gates that are easy to miss locally are `bash .ci/check-ui-f16.sh`, `bash .ci/test-templates.sh`, `bash .ci/generate-crate-readmes.sh --check`, the `ignit` physics feature matrix, and `.ci/smart-test.mjs --dry-run`.
+All CI systems use the toolchain pinned in `rust-toolchain.toml` through rustup. The extra gates that are easy to miss locally are `bash .ci/check-ui-f16.sh`, `bash .ci/test-templates.sh`, `bash .ci/generate-crate-readmes.sh --check`, `bash .ci/test-mdbook.sh`, the `ignit` physics feature matrix, and `.ci/smart-test.mjs --dry-run`.
 
 The Linux merge-request jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-build:latest` (a lean Rust image). Release jobs that need the arm64 sysroot, mingw, the JDK, or LLVM run from `registry.gitlab.com/ignit-gfx/ignit/ci-release:latest`, which is built from the lean image. Both images are rebuilt from `.gitlab/image.yml`. Same-project merge requests that change `.ci/Dockerfile`, `.ci/Dockerfile.release`, or `rust-toolchain.toml` rebuild them automatically in the `.pre` stage before lint/test; changes to `.gitlab/image.yml` alone, fork merge requests, and web/tag pipelines keep the manual gate, so an untrusted or unrelated pipeline cannot replace the shared tags. If the automatic job was skipped, rebuild them before merging a Dockerfile change, then retry the jobs that pulled the old images. macOS jobs use `saas-macos-medium-m1` with `macos-26-xcode-26` and install Rust and sccache themselves. Windows x86_64 cross-compiles with mingw (`x86_64-pc-windows-gnu`) and Windows ARM64 with `cargo-xwin` (MSVC) on the release image; the native Windows runner is no longer used. Release jobs set `RUSTC_WRAPPER=sccache` and cache `.sccache` plus `target/` per target. The cache keys derive from `Cargo.lock`, so branches with the same lockfile share them, but GitLab's protected-branch cache setting separates tag/main caches from merge-request caches; the first tag after a lockfile change is cold.
 
@@ -578,6 +593,10 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
 | `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
 | `Crates/audio/src/debug.rs` | Listener/emitter/zone overlay through `AudioDebugLineSegments`; categories live in Quick Settings and the Rendering panel. |
+| `docs/README.md`, `docs/SUMMARY.md` | Book index with contents table and mdbook table of contents. |
+| `docs/concepts/ecs.md`, `docs/concepts/ecs/` | ECS concept chapter: mental model, data model, systems and queries, commands/events, patterns. |
+| `docs/cookbook/` | Goal-based task recipes with complete examples, variants, and limits. |
+| `docs/coming-from/` | Short Unity, Unreal, Godot, and Bevy concept maps and comparison examples. |
 | `docs/audio/architecture.md` | Audio architecture, backend decision, platforms, and testing. |
 | `Crates/ecs/src/world.rs` | ECS world, entities, components, resources. |
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |
@@ -615,6 +634,9 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `.gitlab/release.yml` | Tag/web release matrix, packaging, GitLab Release, and container image. |
 | `.gitlab/publish.yml` | crates.io dry-run gate and automatic publish. |
 | `.ci/smart-test.mjs` | Changed-crate test selection, JUnit report, and MR summary. |
+| `.ci/run-mdbook.sh` | Run mdbook with the pinned tooling fetched on demand. |
+| `.ci/test-mdbook.sh` | Build the engine dependencies and run `mdbook test` over all book examples. |
+| `.ci/check-docs-summary.sh` | Verify every docs page is listed in `docs/SUMMARY.md`. |
 | `.ci/publish-crates.sh` | Workspace dry-run and resumable crates.io publishing. |
 | `.ci/Dockerfile`, `.ci/Dockerfile.release` | Lean merge-request image and the release image built from it. |
 | `.ci/release/` | Desktop staging, archiving, Android, iOS, and release validation scripts. |

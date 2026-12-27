@@ -11,23 +11,25 @@ when you want to know exactly how a subsystem works.
 
 ## How to read this book
 
-Each part has a short overview and, where useful, deep-dive chapters:
+- If you are **learning the model**, read the concept pages in order. The ECS
+  chapter is the foundation for everything else.
+- If you are **coming from another engine**, start with the short orientation
+  pages for Unity, Unreal, Godot, or Bevy.
+- If you already know the **goal**, use the Cookbook directly.
+- Feature guides open with an overview; nested chapters go into detail.
 
-- **Getting started** takes you from an empty directory to a running template.
-- **Core concepts** explains the handful of ideas that make the rest of the
-  engine predictable: the ECS, descriptors and realization, modules and
-  replaceable backends, schedules, and the asset pipeline. Reading these five
-  pages is enough for most applications.
-- **Feature guides** cover rendering, physics, audio, UI, the editor, and 2D.
-  Each opens with a quick overview; the nested chapters go into detail.
-- **Extending Ignit** shows how to add your own modules, replace a subsystem
-  backend, and draw custom overlays.
-- **CI and environments** covers headless builds, NixOS, and containers.
-- **Reference** holds the CLI, configuration, feature flags, and performance
-  reporting.
+## Contents
 
-If you are skimming, read the overview pages and follow links only when you
-need them. Deep-dive chapters assume the concepts from the earlier part.
+| Section | Pages |
+|---|---|
+| **Getting started** | [Installation](getting-started/installation.md), [Your first app](getting-started/first-app.md), [Projects and the CLI](getting-started/projects.md), [Platforms](getting-started/platforms.md) |
+| **Core concepts** | [The ECS is the engine](concepts/ecs.md): [entities, components, and resources](concepts/ecs/entities-components-resources.md), [systems and queries](concepts/ecs/systems-and-queries.md), [commands and events](concepts/ecs/commands-events.md), [patterns and pitfalls](concepts/ecs/patterns.md); [Descriptors and realization](concepts/descriptors.md); [Core, modules, and replaceable backends](concepts/architecture.md); [Schedules and the frame](concepts/schedules.md); [Assets and the content pipeline](concepts/assets.md) |
+| **Coming from another engine** | [Overview](coming-from/index.html), [Unity](coming-from/unity.md), [Unreal Engine](coming-from/unreal.md), [Godot](coming-from/godot.md), [Bevy](coming-from/bevy.md) |
+| **Feature guides** | [Rendering](rendering/index.html), [Physics](physics/index.html), [Audio](audio/index.html), [UI](ui/index.html), [Editor](editor/index.html), [2D](2d/index.html) |
+| **Extending Ignit** | [Writing a module](extending/writing-a-module.md), [Replacing a subsystem backend](extending/replacing-a-backend.md), [Custom overlays and render layers](extending/overlays.md) |
+| **CI and environments** | [CI and headless builds](ci/index.html), [Nix and NixOS](ci/nixos.md), [Containers](ci/containers.md) |
+| **Cookbook** | [Index](cookbook/index.html), [Spawn an entity](cookbook/spawn-an-entity.md), [Change or remove components](cookbook/change-components.md), [Change the world from a system](cookbook/commands.md), [Keep track of an entity](cookbook/entity-handles.md), [Use a resource](cookbook/resources.md), [Write a system](cookbook/systems.md), [Query components](cookbook/query-components.md), [Send and consume events](cookbook/events.md), [Add physics to an object](cookbook/add-physics.md) |
+| **Reference** | [CLI reference](reference/cli.md), [Ignit.toml reference](reference/ignit-toml.md), [Feature flags](reference/feature-flags.md), [Asset conversion](reference/assets.md), [Performance reporting](reference/performance.md) |
 
 ## Other documentation
 
@@ -42,45 +44,3 @@ need them. Deep-dive chapters assume the concepts from the earlier part.
 This book tracks the `main` branch. The API reference on docs.rs corresponds to
 the latest published release, so a feature documented here may be newer than
 the docs.rs build.
-
-## A map of the engine
-
-```mermaid
-flowchart TB
-    subgraph application [Your application]
-        App["<b>Your game</b><br/>gameplay modules · components<br/>resources · systems"]
-    end
-
-    subgraph public_api [Public facade]
-        Facade["<b>ignit</b><br/>one crate to depend on<br/>stable re-exports · Cargo feature flags"]
-    end
-
-    subgraph engine [Ignit engine]
-        subgraph core [Core foundations]
-            ECS["<b>ignit_ecs</b><br/>World · entities · components<br/>resources · events · schedules"]
-            Runtime["<b>ignit_app</b><br/>runtime · modules · realization<br/>overlays"]
-            Renderer["<b>ignit_renderer</b><br/>scene passes · wgpu · WGSL"]
-        end
-        subgraph optional [Optional and feature-gated]
-            Physics["<b>Physics 2D / 3D</b><br/>ignit_physics_2d / 3d<br/>Rapier bridge"]
-            Audio["<b>Audio</b><br/>ignit_audio<br/>Kira / cpal bridge"]
-            Modules["<b>UI · editor · debug · importer</b><br/>optional crates and modules"]
-        end
-    end
-
-    application --> public_api
-    public_api --> engine
-```
-
-The facade is the normal dependency for an application: it re-exports the core
-and optional crates and lets Cargo feature flags control which optional
-backends are compiled. Inside the engine, every crate — core or optional —
-integrates through `ignit_ecs`: components, resources, and events are the shared
-data model. The optional crates are still Ignit crates; they are the bridges
-that keep external libraries such as Rapier and Kira, and optional facilities
-such as the UI, editor, debug overlays, and importer, behind engine data
-contracts.
-
-The rest of the book unpacks this picture: descriptors declare what should
-exist, realization turns that into engine and GPU resources, and modules connect
-the parts you choose to use.

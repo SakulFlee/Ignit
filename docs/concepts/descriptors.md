@@ -70,7 +70,7 @@ or check the dirty flag.
 
 ## Where to go deeper
 
-- [Rendering overview](../rendering/README.md) for the descriptor fields and
+- [Rendering overview](../rendering/index.html) for the descriptor fields and
   live `RenderSettings`.
 - [Reflections](../rendering/reflections.md) and
   [Clouds](../rendering/clouds.md) for examples of features that add renderer

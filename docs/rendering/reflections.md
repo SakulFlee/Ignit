@@ -34,7 +34,7 @@ Reflections only run for **deferred opaque** pixels. The passes are scheduled
 after deferred lighting and after forward opaque and transparent geometry have
 drawn, so reflection rays sample blended transparency and forward materials:
 
-```
+```text
 shadow -> prepare-world
     -> planar-reflection       (optional, layered full-resolution HDR mirror views)
     -> sky -> gbuffer -> backface-depth (opaque back faces for SSR thickness)
@@ -208,6 +208,11 @@ Insert a `PlanarReflectionSettings` resource to add a primary mirror plane and
 optional additional planes (up to four total):
 
 ```rust
+# extern crate ignit;
+use ignit::ecs::World;
+use ignit::ecs_bridge::{PlanarReflectionPlane, PlanarReflectionSettings};
+
+let mut ecs = World::new();
 ecs.insert_resource(PlanarReflectionSettings {
     enabled: true,
     plane_point: [0.0, 0.0, 0.0], // a point on the floor

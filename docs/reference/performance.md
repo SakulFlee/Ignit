@@ -28,6 +28,9 @@ surface; 2D, UI, and text overlays stay at native resolution.
   `1.0`).
 
 ```rust
+# extern crate ignit;
+use ignit::app::AppSettings;
+
 let settings = AppSettings {
     target_fps: 30,
     adaptive_render_scale: true,
@@ -75,10 +78,12 @@ records hardware, display, and renderer settings.
 ## Enable from code
 
 ```rust
+# extern crate ignit;
 use ignit::ecs::World;
 use ignit::ecs_bridge::PerformanceLogConfig;
 use ignit::wgpu::{Device, Queue};
-use ignit::{Module, ecs::System};
+use ignit::app::Module;
+use ignit::ecs::System;
 
 struct PerformanceLogging;
 

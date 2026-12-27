@@ -12,10 +12,22 @@
 # Core concepts
 
 - [The ECS is the engine](concepts/ecs.md)
+  - [Entities, components, and resources](concepts/ecs/entities-components-resources.md)
+  - [Systems and queries](concepts/ecs/systems-and-queries.md)
+  - [Commands, events, and frame boundaries](concepts/ecs/commands-events.md)
+  - [Patterns and pitfalls](concepts/ecs/patterns.md)
 - [Descriptors and realization](concepts/descriptors.md)
 - [Core, modules, and replaceable backends](concepts/architecture.md)
 - [Schedules and the frame](concepts/schedules.md)
 - [Assets and the content pipeline](concepts/assets.md)
+
+# Coming from another engine
+
+- [Overview](coming-from/README.md)
+- [Unity](coming-from/unity.md)
+- [Unreal Engine](coming-from/unreal.md)
+- [Godot](coming-from/godot.md)
+- [Bevy](coming-from/bevy.md)
 
 # Rendering
 
@@ -69,6 +81,19 @@
 - [Nix and NixOS](ci/nixos.md)
 - [Containers](ci/containers.md)
 - [Distrobox](ci/distrobox.md)
+
+# Cookbook
+
+- [Cookbook](cookbook/README.md)
+  - [Spawn an entity](cookbook/spawn-an-entity.md)
+  - [Change or remove components](cookbook/change-components.md)
+  - [Change the world from a system](cookbook/commands.md)
+  - [Keep track of an entity](cookbook/entity-handles.md)
+  - [Use a resource](cookbook/resources.md)
+  - [Write a system](cookbook/systems.md)
+  - [Query components](cookbook/query-components.md)
+  - [Send and consume events](cookbook/events.md)
+  - [Add physics to an object](cookbook/add-physics.md)
 
 # Reference
 

@@ -97,5 +97,5 @@ parity.
 - [Core, modules, and replaceable backends](../concepts/architecture.md)
 - [Descriptors and realization](../concepts/descriptors.md) for why writeback
   marks dirty flags instead of touching renderer resources.
-- [Physics overview](../physics/README.md) and
+- [Physics overview](../physics/index.html) and
   [3D physics](../physics/3d.md) for the current contract.

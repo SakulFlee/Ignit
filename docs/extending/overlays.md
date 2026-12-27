@@ -51,6 +51,7 @@ the overlay should be occluded by scene geometry.
 ## A small renderer
 
 ```rust
+# extern crate ignit;
 use ignit::app::render_overlay::{
     LayerRenderer, OverlaySubmission, RenderOverlayContext,
 };
@@ -81,12 +82,34 @@ impl LayerRenderer for Crosshair {
 Register it from `Module::register_overlays`:
 
 ```rust
-fn register_overlays(
-    &self,
-    _ecs: &mut ignit::ecs::World,
-    layer_renderers: &mut Vec<Box<dyn ignit::app::render_overlay::LayerRenderer>>,
-) {
-    layer_renderers.push(Box::new(Crosshair));
+# extern crate ignit;
+# use ignit::app::render_overlay::{
+#     LayerRenderer, OverlaySubmission, RenderOverlayContext,
+# };
+# struct Crosshair;
+# impl LayerRenderer for Crosshair {
+#     fn layer(&self) -> ignit::app::RenderLayer { ignit::app::RenderLayer::UI }
+#     fn debug_name(&self) -> &str { "crosshair" }
+#     fn submission(&self) -> OverlaySubmission { OverlaySubmission::MainEncoder }
+#     fn render(&mut self, _ctx: RenderOverlayContext) {}
+# }
+# struct Game;
+impl ignit::app::Module for Game {
+#     fn setup(
+#         &self,
+#         _ecs: &mut ignit::ecs::World,
+#         _device: &ignit::wgpu::Device,
+#         _queue: &ignit::wgpu::Queue,
+#     ) -> Vec<Box<dyn ignit::ecs::System>> {
+#         vec![]
+#     }
+    fn register_overlays(
+        &self,
+        _ecs: &mut ignit::ecs::World,
+        layer_renderers: &mut Vec<Box<dyn ignit::app::render_overlay::LayerRenderer>>,
+    ) {
+        layer_renderers.push(Box::new(Crosshair));
+    }
 }
 ```
 
