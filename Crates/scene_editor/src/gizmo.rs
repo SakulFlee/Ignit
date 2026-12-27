@@ -102,7 +102,7 @@ impl Default for SceneSelectionOutline {
     fn default() -> Self {
         Self {
             segments: Vec::new(),
-            color: [0.26, 0.62, 0.92],
+            color: [1.0, 0.56, 0.03],
         }
     }
 }
@@ -290,7 +290,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if (coverage <= 0.0) {
         discard;
     }
-    return vec4<f32>(input.color, coverage * 0.9);
+    return vec4<f32>(input.color, coverage * 0.95);
 }
 "#;
 

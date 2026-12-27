@@ -3672,6 +3672,7 @@ fn selection_outline_segments(
         return Vec::new();
     }
     let pick_bounds = world.get_resource::<SceneModelPickBounds>();
+    let camera = camera_position(world);
     let mut segments = Vec::new();
     for id in selection.ids() {
         if segments.len() >= MAX_SELECTION_OUTLINE_SEGMENTS {
@@ -3687,6 +3688,7 @@ fn selection_outline_segments(
                     &part.mesh,
                     &part.transforms,
                     view_projection,
+                    camera,
                     MAX_SELECTION_OUTLINE_SEGMENTS,
                 );
                 if segments.len() >= MAX_SELECTION_OUTLINE_SEGMENTS {
@@ -3720,6 +3722,7 @@ fn selection_outline_segments(
                 &mesh,
                 std::slice::from_ref(&transform),
                 view_projection,
+                camera,
                 MAX_SELECTION_OUTLINE_SEGMENTS,
             );
         } else if let Some(light) = document
@@ -3779,11 +3782,87 @@ fn project_selection_point(
     Some([ndc_x * 0.5 + 0.5, 0.5 - ndc_y * 0.5])
 }
 
+fn project_clip_point(clip: Vector4<f32>) -> Option<[f32; 2]> {
+    if clip.w <= 1.0e-4 || !clip.w.is_finite() {
+        return None;
+    }
+    let ndc_x = clip.x / clip.w;
+    let ndc_y = clip.y / clip.w;
+    if !ndc_x.is_finite() || !ndc_y.is_finite() {
+        return None;
+    }
+    Some([ndc_x * 0.5 + 0.5, 0.5 - ndc_y * 0.5])
+}
+
+fn clip_normalized_segment(start: [f32; 2], end: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+    let mut t0 = 0.0_f32;
+    let mut t1 = 1.0_f32;
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    for (p, q) in [
+        (-dx, start[0]),
+        (dx, 1.0 - start[0]),
+        (-dy, start[1]),
+        (dy, 1.0 - start[1]),
+    ] {
+        if p.abs() <= 1.0e-9 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            if r > t1 {
+                return None;
+            }
+            if r > t0 {
+                t0 = r;
+            }
+        } else {
+            if r < t0 {
+                return None;
+            }
+            if r < t1 {
+                t1 = r;
+            }
+        }
+    }
+    if t1 <= t0 {
+        return None;
+    }
+    Some((
+        [start[0] + dx * t0, start[1] + dy * t0],
+        [start[0] + dx * t1, start[1] + dy * t1],
+    ))
+}
+
+fn clip_segment_to_near_and_viewport(
+    mut start: Vector4<f32>,
+    mut end: Vector4<f32>,
+) -> Option<([f32; 2], [f32; 2])> {
+    const NEAR_W: f32 = 1.0e-4;
+    if start.w <= NEAR_W && end.w <= NEAR_W {
+        return None;
+    }
+    if start.w <= NEAR_W {
+        let t = (NEAR_W - start.w) / (end.w - start.w);
+        start += (end - start) * t;
+    } else if end.w <= NEAR_W {
+        let t = (NEAR_W - end.w) / (start.w - end.w);
+        end += (start - end) * t;
+    }
+    let projected_start = project_clip_point(start)?;
+    let projected_end = project_clip_point(end)?;
+    clip_normalized_segment(projected_start, projected_end)
+}
+
 fn push_mesh_silhouette(
     segments: &mut Vec<[f32; 4]>,
     mesh: &ignit_mesh::MeshDescriptor,
     transforms: &[MathTransform],
     view_projection: &Matrix4<f32>,
+    camera: Option<Point3<f32>>,
     max_segments: usize,
 ) {
     if mesh.indices.len() < 3 || transforms.is_empty() {
@@ -3803,25 +3882,45 @@ fn push_mesh_silhouette(
                 Vector3::new(transformed.x, transformed.y, transformed.z)
             })
             .collect();
-        let projected: Vec<Option<[f32; 2]>> = world_vertices
+        let clip_positions: Vec<Vector4<f32>> = world_vertices
             .iter()
-            .map(|point| project_selection_point(view_projection, *point))
+            .map(|point| *view_projection * Vector4::new(point.x, point.y, point.z, 1.0))
+            .collect();
+        let projected: Vec<Option<[f32; 2]>> = clip_positions
+            .iter()
+            .map(|clip| project_clip_point(*clip))
             .collect();
         let mut edges: BTreeMap<([i64; 3], [i64; 3]), SelectionEdge> = BTreeMap::new();
         for triangle in mesh.indices.as_chunks::<3>().0 {
             let [a, b, c] = *triangle;
-            let (Some(pa), Some(pb), Some(pc)) = (
-                projected.get(a as usize).copied().flatten(),
-                projected.get(b as usize).copied().flatten(),
-                projected.get(c as usize).copied().flatten(),
+            let (Some(p0), Some(p1), Some(p2)) = (
+                world_vertices.get(a as usize).copied(),
+                world_vertices.get(b as usize).copied(),
+                world_vertices.get(c as usize).copied(),
             ) else {
                 continue;
             };
-            let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-            if area.abs() <= 1.0e-12 {
-                continue;
-            }
-            let front = area > 0.0;
+            let front = if let Some(camera) = camera {
+                let normal = (p1 - p0).cross(p2 - p0);
+                if normal.magnitude2() <= 1.0e-18 {
+                    continue;
+                }
+                let to_camera = Vector3::new(camera.x - p0.x, camera.y - p0.y, camera.z - p0.z);
+                normal.dot(to_camera) >= 0.0
+            } else {
+                let (Some(pa), Some(pb), Some(pc)) = (
+                    projected.get(a as usize).copied().flatten(),
+                    projected.get(b as usize).copied().flatten(),
+                    projected.get(c as usize).copied().flatten(),
+                ) else {
+                    continue;
+                };
+                let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+                if area.abs() <= 1.0e-12 {
+                    continue;
+                }
+                area > 0.0
+            };
             for (first, second) in [(a, b), (b, c), (c, a)] {
                 let Some(first_vertex) = mesh.vertices.get(first as usize) else {
                     continue;
@@ -3847,10 +3946,13 @@ fn push_mesh_silhouette(
             if edge.count != 1 && !(edge.front && edge.back) {
                 continue;
             }
-            let (Some(start), Some(end)) = (
-                projected.get(edge.a as usize).copied().flatten(),
-                projected.get(edge.b as usize).copied().flatten(),
+            let (Some(start_clip), Some(end_clip)) = (
+                clip_positions.get(edge.a as usize).copied(),
+                clip_positions.get(edge.b as usize).copied(),
             ) else {
+                continue;
+            };
+            let Some((start, end)) = clip_segment_to_near_and_viewport(start_clip, end_clip) else {
                 continue;
             };
             if (start[0] - end[0]).abs() <= 1.0e-6 && (start[1] - end[1]).abs() <= 1.0e-6 {
@@ -3891,12 +3993,12 @@ fn push_light_selection_ring(
     }
 }
 
-fn selection_outline_color(world: &World) -> [f32; 3] {
-    world
-        .get_resource::<ignit_ui::UiThemes>()
-        .and_then(|themes| themes.active.color("accent"))
-        .map(|color| [color[0], color[1], color[2]])
-        .unwrap_or([0.26, 0.62, 0.92])
+/// Bright orange-yellow selection accent that stays readable over both dark
+/// and bright scene geometry.
+const SELECTION_OUTLINE_COLOR: [f32; 3] = [1.0, 0.56, 0.03];
+
+fn selection_outline_color(_world: &World) -> [f32; 3] {
+    SELECTION_OUTLINE_COLOR
 }
 
 fn publish_selection_outline(world: &mut World, segments: Vec<[f32; 4]>) {
@@ -4046,7 +4148,7 @@ mod tests {
     fn selection_outline_covers_single_multiple_and_light_selections() {
         let mut scene = test_scene("a");
         scene.lights[0].position = [0.0, 0.5, 0.0];
-        add_box_entity(&mut scene, "b", [1.0, 0.0, 0.0]);
+        add_box_entity(&mut scene, "b", [0.4, 0.0, 0.0]);
         let mut shell = EditorShell::new();
         shell.open_document(
             Box::new(crate::document::SceneEditorDocument::new(scene)),
@@ -4331,6 +4433,37 @@ mod tests {
             &Matrix4::identity(),
         );
         assert_eq!(segments.len(), MAX_SELECTION_OUTLINE_SEGMENTS);
+    }
+
+    #[test]
+    fn selection_outline_segments_clip_against_near_plane_and_viewport() {
+        let identity = Matrix4::identity();
+        // One endpoint behind the camera: the edge must be clipped to the near
+        // plane rather than discarded outright.
+        let clipped = clip_segment_to_near_and_viewport(
+            Vector4::new(-2.0, 0.0, -1.0, -1.0),
+            Vector4::new(0.0, 0.0, 0.1, 1.0),
+        )
+        .expect("near-plane crossing edge stays visible");
+        assert!(clipped.0[0] >= 0.0 && clipped.0[0] <= 1.0);
+        assert!(clipped.0[1] >= 0.0 && clipped.0[1] <= 1.0);
+        assert!(clipped.1[0] >= 0.0 && clipped.1[0] <= 1.0);
+        assert!((clipped.1[0] - 0.5).abs() < 1.0e-4);
+        // Edges extending far offscreen are clipped to the viewport bounds.
+        let offscreen = clip_segment_to_near_and_viewport(
+            identity * Vector4::new(-4.0, 0.0, 0.0, 1.0),
+            identity * Vector4::new(4.0, 0.0, 0.0, 1.0),
+        )
+        .expect("offscreen edge crosses the viewport");
+        assert!(offscreen.0[0] >= 0.0 && offscreen.1[0] <= 1.0);
+        assert!((offscreen.0[1] - 0.5).abs() < 1.0e-4);
+        assert!(
+            clip_segment_to_near_and_viewport(
+                identity * Vector4::new(-4.0, 2.0, 0.0, 1.0),
+                identity * Vector4::new(4.0, 2.0, 0.0, 1.0),
+            )
+            .is_none()
+        );
     }
 
     #[test]
