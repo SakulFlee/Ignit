@@ -1,6 +1,6 @@
 //! In-game debug overlay for Ignit: performance timings, an ECS inspector, a
 //! log console, rendering controls, animation controls, a pipeline overview,
-//! audio diagnostics, and light-camera views.
+//! audio diagnostics with waveform/spectrogram previews, and light-camera views.
 //!
 //! Add [`DebugUiModule`] to your app and press its toggle key (F1 by default) to
 //! show or hide the panels. Debug overlay categories are registered in the

@@ -5,13 +5,17 @@
 //! master and bus volume sliders.
 
 use ignit_audio::{
-    AudioBusId, AudioDiagnostics, AudioEvent, AudioPlayRequest, AudioPlayback, AudioPlaybackState,
-    AudioSettings, AudioSource, AudioZone, AudioZoneAcoustics, AudioZoneShape, AudioZoneState,
-    AudioZoneTrigger, AudioZoneTriggerMode,
+    AudioAnalysisState, AudioBusId, AudioClipHandle, AudioDiagnostics, AudioEvent, AudioInspection,
+    AudioPlayRequest, AudioPlayback, AudioPlaybackState, AudioSettings, AudioSource, AudioZone,
+    AudioZoneAcoustics, AudioZoneShape, AudioZoneState, AudioZoneTrigger, AudioZoneTriggerMode,
+    Spectrogram,
 };
 use ignit_ecs::{Entity, Events, World};
 use ignit_ecs_bridge::Position;
-use ignit_ui::{UiAction, UiDimension, UiDocumentNode, UiEvent, UiLayout, UiWidget, UiWidgetSpec};
+use ignit_ui::{
+    UiAction, UiDimension, UiDirty, UiDocumentNode, UiEvent, UiLayout, UiStyle, UiWidget,
+    UiWidgetSpec,
+};
 
 use crate::state::{DebugMessage, DebugUiState, PanelId};
 
@@ -29,6 +33,11 @@ const BUS_ROWS: [AudioBusId; 5] = [
     AudioBusId::Ambient,
     AudioBusId::Voice,
 ];
+const WAVEFORM_HEADING_ID: &str = "debug_audio_waveform_heading";
+const WAVEFORM_ID: &str = "debug_audio_waveform";
+const SPECTROGRAM_HEADING_ID: &str = "debug_audio_spectrogram_heading";
+const SPECTROGRAM_ID: &str = "debug_audio_spectrogram";
+const VISUALIZATION_STATUS_ID: &str = "debug_audio_visual_status";
 const ALL_BUSES: [AudioBusId; 6] = [
     AudioBusId::Master,
     AudioBusId::Music,
@@ -139,6 +148,41 @@ pub(super) fn build() -> UiDocumentNode {
                         .style(ignit_ui::UiStyle::default().class("panel"))
                         .child(UiDocumentNode::new("debug_audio_stop_label").text("Stop")),
                 ),
+        )
+        .child(
+            UiDocumentNode::new(VISUALIZATION_STATUS_ID)
+                .text("No previewed or selected clip")
+                .style(note_style()),
+        )
+        .child(
+            UiDocumentNode::new(WAVEFORM_HEADING_ID)
+                .text("Waveform")
+                .style(note_style().visible(false)),
+        )
+        .child(
+            UiDocumentNode::new(WAVEFORM_ID)
+                .layout(UiLayout::default().width_full().height(44.0).shrink(0.0))
+                .style(UiStyle::default().class("panel").radius(3.0).visible(false))
+                .widget(UiWidgetSpec::Waveform {
+                    minimums: Vec::new(),
+                    maximums: Vec::new(),
+                    range: 1.0,
+                }),
+        )
+        .child(
+            UiDocumentNode::new(SPECTROGRAM_HEADING_ID)
+                .text("Spectrogram")
+                .style(note_style().visible(false)),
+        )
+        .child(
+            UiDocumentNode::new(SPECTROGRAM_ID)
+                .layout(UiLayout::default().width_full().height(56.0).shrink(0.0))
+                .style(UiStyle::default().class("panel").radius(3.0).visible(false))
+                .widget(UiWidgetSpec::Heatmap {
+                    columns: 0,
+                    rows: 0,
+                    values: Vec::new(),
+                }),
         )
         .child(
             UiDocumentNode::new("debug_audio_volume_label")
@@ -286,7 +330,7 @@ pub(super) fn build() -> UiDocumentNode {
         .layout(
             UiLayout::column()
                 .width(480.0)
-                .height(470.0)
+                .height(640.0)
                 .absolute()
                 .inset(ignit_ui::UiEdges {
                     left: UiDimension::Length(560.0),
@@ -305,15 +349,19 @@ pub(super) fn build() -> UiDocumentNode {
 
 pub(super) fn refresh(world: &mut World) {
     let entities = audio_entities(world);
-    let empty = entities.is_empty();
+    let preview_path = world
+        .get_resource::<AudioInspection>()
+        .and_then(|inspection| inspection.preview().map(|clip| clip.path().to_string()));
+    let show_entities = !entities.is_empty();
+    let show_right = show_entities || preview_path.is_some();
     if let Some(entity) = super::find(world, "debug_audio_entities") {
-        super::set_visible(world, entity, !empty);
+        super::set_visible(world, entity, show_entities);
     }
     if let Some(entity) = super::find(world, "debug_audio_right") {
-        super::set_visible(world, entity, !empty);
+        super::set_visible(world, entity, show_right);
     }
     if let Some(entity) = super::find(world, "debug_audio_empty") {
-        super::set_visible(world, entity, empty);
+        super::set_visible(world, entity, !show_right);
     }
     let open = world
         .get_resource::<DebugUiState>()
@@ -340,6 +388,7 @@ pub(super) fn refresh(world: &mut World) {
 
     refresh_diagnostics(world);
     refresh_zones(world);
+    refresh_visualization(world, &entities, preview_path.as_deref());
 
     let Some(selected) = selected else {
         super::set_text(world, "debug_audio_selected", "No audio source".into());
@@ -396,6 +445,159 @@ pub(super) fn refresh(world: &mut World) {
     set_toggle(world, "debug_audio_spatial", source.settings.spatial);
     if let Some(index) = ALL_BUSES.iter().position(|bus| *bus == source.bus) {
         set_dropdown(world, "debug_audio_bus", index);
+    }
+}
+
+fn refresh_visualization(world: &mut World, entities: &[Entity], preview_path: Option<&str>) {
+    let source_path = if preview_path.is_none() {
+        selected_entity(world, entities)
+            .and_then(|entity| source_for(world, entity))
+            .map(|source| source.clip.path().to_string())
+    } else {
+        None
+    };
+    let (origin, clip_path) = if let Some(path) = preview_path {
+        ("Preview", path.to_string())
+    } else if let Some(path) = source_path {
+        ("Source", path)
+    } else {
+        set_visualization_visible(world, false);
+        super::set_text(
+            world,
+            VISUALIZATION_STATUS_ID,
+            "No previewed or selected clip".into(),
+        );
+        return;
+    };
+
+    let state = {
+        let Some(inspection) = world.get_resource::<AudioInspection>() else {
+            set_visualization_visible(world, false);
+            super::set_text(
+                world,
+                VISUALIZATION_STATUS_ID,
+                format!("{origin} · {clip_path} · audio module is not registered"),
+            );
+            return;
+        };
+        let handle = AudioClipHandle::new(clip_path.as_str());
+        inspection
+            .state(&handle)
+            .cloned()
+            .unwrap_or(AudioAnalysisState::Pending)
+    };
+
+    match state {
+        AudioAnalysisState::Pending => {
+            set_visualization_visible(world, false);
+            super::set_text(
+                world,
+                VISUALIZATION_STATUS_ID,
+                format!("{origin} · {clip_path} · decoding…"),
+            );
+        }
+        AudioAnalysisState::Failed(error) => {
+            set_visualization_visible(world, false);
+            super::set_text(
+                world,
+                VISUALIZATION_STATUS_ID,
+                format!("{origin} · {clip_path} · decode failed: {error}"),
+            );
+        }
+        AudioAnalysisState::Ready(analysis) => {
+            super::set_text(
+                world,
+                VISUALIZATION_STATUS_ID,
+                format!(
+                    "{origin} · {clip_path} · {:.2}s · {} Hz",
+                    analysis.duration_seconds, analysis.sample_rate
+                ),
+            );
+            let has_waveform = analysis.waveform.buckets() > 0;
+            let has_spectrogram = analysis.spectrogram.columns > 0 && analysis.spectrogram.bins > 0;
+            super::set_visible_by_id(world, WAVEFORM_HEADING_ID, has_waveform);
+            super::set_visible_by_id(world, WAVEFORM_ID, has_waveform);
+            super::set_visible_by_id(world, SPECTROGRAM_HEADING_ID, has_spectrogram);
+            super::set_visible_by_id(world, SPECTROGRAM_ID, has_spectrogram);
+            if has_waveform {
+                set_waveform(
+                    world,
+                    WAVEFORM_ID,
+                    &analysis.waveform.minimums,
+                    &analysis.waveform.maximums,
+                    analysis.waveform.peak().max(0.001),
+                );
+            }
+            if has_spectrogram {
+                set_spectrogram(world, SPECTROGRAM_ID, &analysis.spectrogram);
+            }
+        }
+    }
+}
+
+fn set_visualization_visible(world: &mut World, visible: bool) {
+    super::set_visible_by_id(world, WAVEFORM_HEADING_ID, visible);
+    super::set_visible_by_id(world, WAVEFORM_ID, visible);
+    super::set_visible_by_id(world, SPECTROGRAM_HEADING_ID, visible);
+    super::set_visible_by_id(world, SPECTROGRAM_ID, visible);
+}
+
+fn set_waveform(world: &mut World, id: &str, minimums: &[f32], maximums: &[f32], range: f32) {
+    let Some(entity) = super::find(world, id) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::Waveform {
+            minimums: current_minimums,
+            maximums: current_maximums,
+            range: current_range,
+        } = &mut widget.spec
+        && (current_minimums.as_slice() != minimums
+            || current_maximums.as_slice() != maximums
+            || *current_range != range)
+    {
+        *current_minimums = minimums.to_vec();
+        *current_maximums = maximums.to_vec();
+        *current_range = range;
+        changed = true;
+    }
+    if changed {
+        super::mark_dirty(world, entity, UiDirty::PAINT);
+    }
+}
+
+fn set_spectrogram(world: &mut World, id: &str, spectrogram: &Spectrogram) {
+    let Some(entity) = super::find(world, id) else {
+        return;
+    };
+    let columns = spectrogram.columns;
+    let rows = spectrogram.bins;
+    let mut values = vec![0.0_f32; columns * rows];
+    for row in 0..rows {
+        let bin = rows - 1 - row;
+        for column in 0..columns {
+            values[row * columns + column] = spectrogram.magnitude(column, bin);
+        }
+    }
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+        && let UiWidgetSpec::Heatmap {
+            columns: current_columns,
+            rows: current_rows,
+            values: current_values,
+        } = &mut widget.spec
+        && (*current_columns != columns || *current_rows != rows || *current_values != values)
+    {
+        *current_columns = columns;
+        *current_rows = rows;
+        *current_values = values;
+        changed = true;
+    }
+    if changed {
+        super::mark_dirty(world, entity, UiDirty::PAINT);
     }
 }
 
@@ -888,5 +1090,118 @@ mod tests {
             Some(12)
         );
         assert_eq!(parse_index("other_12", ENTITY_PREFIX), None);
+    }
+
+    #[test]
+    fn audio_panel_renders_preview_waveform_and_spectrogram_states() {
+        use std::sync::Arc;
+
+        use ignit_audio::{
+            AudioAnalysisConfig, AudioAnalysisState, AudioClipHandle, AudioInspection,
+            analyze_samples,
+        };
+        use ignit_ui::UiStyle;
+
+        let mut world = World::new();
+        let mut state = DebugUiState::new(winit::keyboard::KeyCode::F1);
+        state.next_visible = true;
+        state.next_panels[PanelId::Audio.index()] = true;
+        world.insert_resource(state);
+        let _ = crate::next::build_document(&mut world).expect("document");
+        let mut inspection = AudioInspection::new();
+        inspection.set_preview(Some(AudioClipHandle::new("Audio/room.ogg")));
+        world.insert_resource(inspection);
+        refresh(&mut world);
+
+        let text_of = |world: &World, id: &str| {
+            crate::next::find(world, id)
+                .and_then(|entity| {
+                    world
+                        .get_component_store::<ignit_ui::UiText>()
+                        .and_then(|store| store.get_component(entity.index).cloned())
+                })
+                .map(|text| text.value)
+                .unwrap_or_default()
+        };
+        let visible_of = |world: &World, id: &str| {
+            crate::next::find(world, id).is_some_and(|entity| {
+                world
+                    .get_component_store::<UiStyle>()
+                    .and_then(|store| store.get_component(entity.index).cloned())
+                    .is_some_and(|style| style.visible == Some(true))
+            })
+        };
+
+        assert!(text_of(&world, VISUALIZATION_STATUS_ID).contains("decoding"));
+        assert!(!visible_of(&world, WAVEFORM_ID));
+
+        let analysis = analyze_samples(
+            &[0.5, -0.5, 0.25, -0.25],
+            8_000,
+            AudioAnalysisConfig::default(),
+        );
+        world
+            .get_resource_mut::<AudioInspection>()
+            .unwrap()
+            .set_clip_state(
+                AudioClipHandle::new("Audio/room.ogg"),
+                AudioAnalysisState::Ready(Arc::new(analysis.clone())),
+            );
+        refresh(&mut world);
+        assert!(text_of(&world, VISUALIZATION_STATUS_ID).contains("Preview"));
+        assert!(text_of(&world, VISUALIZATION_STATUS_ID).contains("Audio/room.ogg"));
+        assert!(visible_of(&world, WAVEFORM_ID));
+        assert!(visible_of(&world, SPECTROGRAM_ID));
+        let waveform = crate::next::find(&world, WAVEFORM_ID).expect("waveform node");
+        let spec = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(waveform.index)
+                    .map(|widget| widget.spec.clone())
+            })
+            .expect("waveform widget");
+        match spec {
+            UiWidgetSpec::Waveform {
+                minimums, maximums, ..
+            } => {
+                assert_eq!(minimums, analysis.waveform.minimums);
+                assert_eq!(maximums, analysis.waveform.maximums);
+            }
+            other => panic!("expected waveform, got {other:?}"),
+        }
+        let spectrogram = crate::next::find(&world, SPECTROGRAM_ID).expect("spectrogram node");
+        let spec = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(spectrogram.index)
+                    .map(|widget| widget.spec.clone())
+            })
+            .expect("heatmap widget");
+        match spec {
+            UiWidgetSpec::Heatmap {
+                columns,
+                rows,
+                values,
+            } => {
+                assert_eq!(columns, analysis.spectrogram.columns);
+                assert_eq!(rows, analysis.spectrogram.bins);
+                assert_eq!(values.len(), columns * rows);
+            }
+            other => panic!("expected heatmap, got {other:?}"),
+        }
+
+        world
+            .get_resource_mut::<AudioInspection>()
+            .unwrap()
+            .set_clip_state(
+                AudioClipHandle::new("Audio/room.ogg"),
+                AudioAnalysisState::Failed(Arc::from("bad codec")),
+            );
+        refresh(&mut world);
+        assert!(text_of(&world, VISUALIZATION_STATUS_ID).contains("decode failed"));
+        assert!(!visible_of(&world, WAVEFORM_ID));
+        assert!(!visible_of(&world, SPECTROGRAM_ID));
     }
 }

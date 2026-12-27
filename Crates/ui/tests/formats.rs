@@ -82,6 +82,20 @@ fn variant_shapes_and_ambiguous_strings_round_trip() {
     );
     root.children
         .push(UiDocumentNode::new("divider").widget(UiWidgetSpec::Divider));
+    root.children.push(
+        UiDocumentNode::new("waveform").widget(UiWidgetSpec::Waveform {
+            minimums: vec![-0.5, 0.0],
+            maximums: vec![0.5, 0.25],
+            range: 1.0,
+        }),
+    );
+    root.children.push(
+        UiDocumentNode::new("heatmap").widget(UiWidgetSpec::Heatmap {
+            columns: 2,
+            rows: 1,
+            values: vec![0.0, 1.0],
+        }),
+    );
 
     for (index, text) in [
         "on",

@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 ignit = { path = "../../Crates/ignit", default-features = false, features = [
+  "audio",
   "auto_request_redraw",
   "gamepad_input",
 ] }

@@ -1320,6 +1320,8 @@ fn widget_kind(widget: &Option<UiWidgetSpec>) -> &'static str {
         Some(UiWidgetSpec::FloatingWindow { .. }) => "FloatingWindow",
         Some(UiWidgetSpec::Sparkline { .. }) => "Sparkline",
         Some(UiWidgetSpec::Graph { .. }) => "Graph",
+        Some(UiWidgetSpec::Waveform { .. }) => "Waveform",
+        Some(UiWidgetSpec::Heatmap { .. }) => "Heatmap",
         Some(UiWidgetSpec::Tooltip { .. }) => "Tooltip",
         Some(UiWidgetSpec::Popup { .. }) => "Popup",
         Some(UiWidgetSpec::Menu { .. }) => "Menu",

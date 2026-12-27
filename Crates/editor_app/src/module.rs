@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
+use ignit_audio::{AudioAnalysis, AudioClipHandle, AudioInspection};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
     ActiveCamera, CursorGrabState, EngineEvent, EngineEvents, WindowScaleFactor,
@@ -42,6 +43,10 @@ use ignit_ui_editor::canvas::{self, CanvasDrag};
 use ignit_ui_editor::{chrome, color_picker};
 use winit::keyboard::KeyCode;
 
+use crate::audio_preview::{
+    AudioPreview, AudioPreviewState, audio_events_available, send_preview_play, send_preview_stop,
+    set_inspection_preview,
+};
 use crate::project_explorer::{
     AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
     TEXTURE_CHANNELS, copy_asset_path, create_asset_folder, delete_asset_path, move_asset_path,
@@ -282,6 +287,7 @@ pub struct EditorAppState {
     project_picker: Option<ExplorerPicker>,
     project_drag: Option<AssetDrag>,
     last_explorer_click: Option<(String, Instant)>,
+    audio_preview: AudioPreviewState,
     transform_tooltip: String,
 }
 
@@ -430,6 +436,7 @@ impl Default for EditorAppState {
             project_picker: None,
             project_drag: None,
             last_explorer_click: None,
+            audio_preview: AudioPreviewState::default(),
             transform_tooltip: String::new(),
         }
     }
@@ -3418,7 +3425,10 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.save_all" => save_all(world, state),
         "editor.reload" => reload_active(world, state),
         "editor.close" => close_active(world, state),
-        "editor.exit" => request_close(world),
+        "editor.exit" => {
+            stop_audio_preview(world, state);
+            request_close(world);
+        }
         "editor.undo" => undo(world, state),
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
@@ -3686,7 +3696,10 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         }
         OBJECT_SETTINGS_DESELECT_BUTTON => deselect_all(world, state),
         "editor_app_open_model_preview" => show_model_preview(world, state),
-        CLOSE_BUTTON => request_close(world),
+        CLOSE_BUTTON => {
+            stop_audio_preview(world, state);
+            request_close(world);
+        }
         OUTLINER_ADD_BUTTON => show_add_shape_window(world, state),
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
@@ -6687,10 +6700,18 @@ fn project_asset_card(
     selected: bool,
     show_path: bool,
     thumbnail_key: Option<&str>,
+    audio_playing: bool,
+    audio_analysis: Option<&AudioAnalysis>,
 ) -> UiDocumentNode {
     let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}");
     let mut style = UiStyle::default().class("panel").radius(5.0);
     style.background = selected.then(|| UiColor::token("surface_alt"));
+    if audio_playing {
+        style.border = Some(ignit_ui::UiBorder {
+            width: 1.0,
+            color: UiColor::token("accent"),
+        });
+    }
     let (badge, label, texture) = match item {
         ProjectExplorerItem::Folder { name, .. } => ("DIR", format!("{name}/"), None),
         ProjectExplorerItem::File(entry) => {
@@ -6702,6 +6723,10 @@ fn project_asset_card(
             (entry.kind.badge(), label, thumbnail_key.map(str::to_string))
         }
     };
+    let is_audio = matches!(
+        item,
+        ProjectExplorerItem::File(entry) if entry.kind == AssetKind::Audio
+    );
     let preview = if let Some(texture) = texture {
         UiDocumentNode::new(format!("{id}_preview"))
             .layout(UiLayout::default().size(76.0, 76.0).shrink(0.0))
@@ -6712,6 +6737,56 @@ fn project_asset_card(
                     .image(UiImageStyle::default()),
             )
             .image(UiImage::new(texture))
+    } else if is_audio {
+        let mut audio_preview = UiDocumentNode::new(format!("{id}_preview"))
+            .layout(
+                UiLayout::column()
+                    .size(76.0, 76.0)
+                    .gap(2.0)
+                    .justify(ignit_ui::UiJustify::Center)
+                    .align_items(ignit_ui::UiAlign::Center)
+                    .shrink(0.0),
+            )
+            .style(UiStyle::default().class("panel").radius(3.0))
+            .child(
+                UiDocumentNode::new(format!("{id}_audio_icon"))
+                    .text(if audio_playing { "■" } else { "▶" })
+                    .style(UiStyle::default().padding_text(UiTextStyle {
+                        size: 22.0,
+                        weight: 600,
+                        wrap: ignit_ui::UiTextWrap::NoWrap,
+                        color: UiColor::token("accent"),
+                        ..Default::default()
+                    })),
+            );
+        if let Some(analysis) = audio_analysis
+            && analysis.waveform.buckets() > 0
+        {
+            audio_preview = audio_preview.child(
+                UiDocumentNode::new(format!("{id}_waveform"))
+                    .layout(UiLayout::default().size(64.0, 14.0).shrink(0.0))
+                    .widget(ignit_ui::UiWidgetSpec::Waveform {
+                        minimums: analysis.waveform.minimums.clone(),
+                        maximums: analysis.waveform.maximums.clone(),
+                        range: analysis.waveform.peak().max(0.001),
+                    }),
+            );
+        }
+        audio_preview.child(
+            UiDocumentNode::new(format!("{id}_badge"))
+                .text(if audio_playing {
+                    "AUD · Stop"
+                } else {
+                    "AUD · Play"
+                })
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 10.0,
+                    weight: 600,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
     } else {
         UiDocumentNode::new(format!("{id}_preview"))
             .layout(
@@ -6786,14 +6861,31 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     let folders = index.folders();
     let grid = index.items_for_view(&state.project_folder, &state.project_filter);
     let filter_active = !state.project_filter.trim().is_empty();
+    if let Some(active) = state.audio_preview.active_path().map(str::to_string)
+        && !grid.iter().any(|item| {
+            matches!(
+                item,
+                ProjectExplorerItem::File(entry)
+                    if entry.kind == AssetKind::Audio && entry.path == active
+            )
+        })
+    {
+        stop_audio_preview(world, state);
+        state.status = format!("Stopped audio preview: {active} is no longer visible");
+    }
     let mut collapsed: Vec<&str> = state.project_collapsed.iter().map(String::as_str).collect();
     collapsed.sort_unstable();
+    let audio_inspection_revision = world
+        .get_resource::<AudioInspection>()
+        .map_or(0, |inspection| inspection.revision());
     let signature = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         index.signature(),
         state.project_folder,
         state.project_filter,
         state.project_selected.as_deref().unwrap_or(""),
+        state.audio_preview.active_path().unwrap_or(""),
+        audio_inspection_revision,
         collapsed.join(","),
         filter_active
     );
@@ -6843,15 +6935,26 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
                     }));
                 ignit_ui::spawn_subtree(world, &empty, grid_entity);
             } else {
+                let active_audio_analysis = state.audio_preview.active_path().and_then(|path| {
+                    let handle = AudioClipHandle::new(path);
+                    world
+                        .get_resource::<AudioInspection>()
+                        .and_then(|inspection| inspection.analysis(&handle))
+                });
                 for (card_index, item) in state.project_grid.iter().enumerate() {
                     let selected = state.project_selected.as_deref() == Some(item.path());
                     let texture = project_item_texture_key(state, item);
+                    let audio_playing = state.audio_preview.is_playing(item.path());
                     let card = project_asset_card(
                         card_index,
                         item,
                         selected,
                         filter_active,
                         texture.as_deref(),
+                        audio_playing,
+                        audio_playing
+                            .then_some(active_audio_analysis.as_deref())
+                            .flatten(),
                     );
                     ignit_ui::spawn_subtree(world, &card, grid_entity);
                 }
@@ -6861,7 +6964,7 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     rebuild_project_explorer_breadcrumbs(world, state);
     sync_project_explorer_picker(world, state);
     sync_project_explorer_mutation_controls(world, state);
-    let status = if let Some(error) = index.error() {
+    let mut status = if let Some(error) = index.error() {
         format!("Error: {error}")
     } else if filter_active {
         format!(
@@ -6872,6 +6975,9 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     } else {
         format!("{} asset(s)", index.entries().len())
     };
+    if let Some(active) = state.audio_preview.active_path() {
+        status.push_str(&format!(" · ▶ {active}"));
+    }
     set_label(world, PROJECT_EXPLORER_STATUS, &status);
 }
 
@@ -7128,6 +7234,39 @@ fn channel_display_name(channel: &str) -> &'static str {
     }
 }
 
+fn stop_audio_preview_entry(world: &mut World, preview: AudioPreview) {
+    send_preview_stop(world, preview.entity);
+    world.despawn_entity(&preview.entity);
+}
+
+fn stop_audio_preview(world: &mut World, state: &mut EditorAppState) -> bool {
+    if let Some(preview) = state.audio_preview.stop() {
+        stop_audio_preview_entry(world, preview);
+        set_inspection_preview(world, None);
+        true
+    } else {
+        false
+    }
+}
+
+fn toggle_audio_preview(world: &mut World, state: &mut EditorAppState, path: &str) {
+    if state.audio_preview.is_playing(path) {
+        stop_audio_preview(world, state);
+        state.status = format!("Stopped audio preview: {path}");
+        return;
+    }
+    stop_audio_preview(world, state);
+    if !audio_events_available(world) {
+        state.status = "Audio preview unavailable: audio module is not registered".to_string();
+        return;
+    }
+    let entity = world.spawn_entity();
+    let _ = state.audio_preview.start(path, entity);
+    set_inspection_preview(world, Some(path));
+    send_preview_play(world, path, entity);
+    state.status = format!("Playing {path} (click again to stop)");
+}
+
 fn navigate_project_folder(world: &mut World, state: &mut EditorAppState, folder: &str) {
     close_project_context_menu(world, state);
     state.project_folder = folder.trim_matches('/').to_string();
@@ -7208,6 +7347,10 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             return true;
         }
         let kind = kind.unwrap_or(AssetKind::Other);
+        if kind == AssetKind::Audio {
+            toggle_audio_preview(world, state, &path);
+            return true;
+        }
         state.status = format!("Selected {path} ({})", kind.label());
         if double_click && kind == AssetKind::Model {
             import_model_from_explorer(world, state, &path);
@@ -7734,6 +7877,7 @@ fn deselect_all(world: &mut World, state: &mut EditorAppState) {
     }
     state.project_selected = None;
     state.project_picker = None;
+    stop_audio_preview(world, state);
     state.preview_selected_material = 0;
     state.outliner_selection = None;
     state.inspector_signature.clear();
@@ -8675,6 +8819,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
             install_docked_debug_state(world, true);
         }
     } else {
+        stop_audio_preview(world, state);
         state.scene_view.exit_free_flight(world);
         if let Some(camera) = state.saved_camera {
             world.insert_resource(ActiveCamera(camera));
@@ -12115,5 +12260,300 @@ mod tests {
             .and_then(|candidate| candidate.value.number())
             .unwrap_or_default();
         assert!((restored - before).abs() < 1.0e-6);
+    }
+    #[test]
+    fn project_explorer_audio_cards_preview_replace_stop_and_clean_up() {
+        use ignit_audio::AudioEvent;
+        use ignit_ecs::Events;
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(Events::<AudioEvent>::new());
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Audio/chime.wav".to_string(),
+                "Audio/room.ogg".to_string(),
+            ])),
+            project_folder: "Audio".to_string(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let card_index = |state: &EditorAppState, path: &str| {
+            state
+                .project_grid
+                .iter()
+                .position(|item| item.path() == path)
+                .unwrap_or_else(|| panic!("missing grid item {path}"))
+        };
+        let card_label = |world: &World, index: usize| {
+            let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}_badge");
+            let entity = ui_entity(world, &id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiText>()
+                .and_then(|store| {
+                    store
+                        .get_component(entity.index)
+                        .map(|text| text.value.clone())
+                })
+                .unwrap_or_default()
+        };
+        let drain_events = |world: &mut World| -> Vec<AudioEvent> {
+            world
+                .get_resource_mut::<Events<AudioEvent>>()
+                .expect("audio events")
+                .drain()
+                .collect()
+        };
+
+        let room = card_index(&state, "Audio/room.ogg");
+        let chime = card_index(&state, "Audio/chime.wav");
+        assert_eq!(card_label(&world, room), "AUD · Play");
+
+        // Clicking an audio card selects it and starts a looping UI-bus preview.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{room}"),
+        );
+        assert_eq!(state.project_selected.as_deref(), Some("Audio/room.ogg"));
+        assert!(state.status.contains("Playing Audio/room.ogg"));
+        let active = state
+            .audio_preview
+            .active()
+            .cloned()
+            .expect("active preview");
+        assert_eq!(active.path, "Audio/room.ogg");
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            AudioEvent::Play(request) => {
+                assert_eq!(request.clip.path(), "Audio/room.ogg");
+                assert_eq!(request.entity, Some(active.entity));
+                assert_eq!(request.bus, ignit_audio::AudioBusId::Ui);
+                assert!(request.settings.looping);
+                assert!(!request.settings.spatial);
+            }
+            other => panic!("expected play event, got {other:?}"),
+        }
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(card_label(&world, room), "AUD · Stop");
+        assert_eq!(card_label(&world, chime), "AUD · Play");
+
+        // Clicking a different audio card replaces the preview cleanly.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{chime}"),
+        );
+        assert!(!state.audio_preview.is_playing("Audio/room.ogg"));
+        let next = state.audio_preview.active().cloned().expect("new preview");
+        assert_eq!(next.path, "Audio/chime.wav");
+        assert_ne!(next.entity, active.entity);
+        assert!(!world.entities().any(|entity| entity == active.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 2);
+        assert!(
+            matches!(&events[0], AudioEvent::Stop(entity) if *entity == active.entity),
+            "replacement stops the previous preview entity first: {events:?}"
+        );
+        assert!(
+            matches!(&events[1], AudioEvent::Play(request)
+                if request.entity == Some(next.entity)
+                    && request.clip.path() == "Audio/chime.wav"),
+            "replacement starts the new preview: {events:?}"
+        );
+
+        // Clicking the same card again stops the preview and releases its entity.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{chime}"),
+        );
+        assert!(state.audio_preview.active().is_none());
+        assert!(
+            state
+                .status
+                .contains("Stopped audio preview: Audio/chime.wav")
+        );
+        assert!(!world.entities().any(|entity| entity == next.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AudioEvent::Stop(entity) if *entity == next.entity));
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(card_label(&world, chime), "AUD · Play");
+
+        // A preview stops when the card disappears from the current explorer view.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{room}"),
+        );
+        drain_events(&mut world);
+        let vanished = state
+            .audio_preview
+            .active()
+            .cloned()
+            .expect("active preview");
+        state.project_filter = "no-such-asset".to_string();
+        rebuild_project_explorer(&mut world, &mut state);
+        assert!(state.audio_preview.active().is_none());
+        assert!(state.status.contains("no longer visible"));
+        assert!(!world.entities().any(|entity| entity == vanished.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AudioEvent::Stop(entity) if *entity == vanished.entity));
+
+        // Hiding the editor stops any active preview.
+        state.project_filter.clear();
+        rebuild_project_explorer(&mut world, &mut state);
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{room}"),
+        );
+        drain_events(&mut world);
+        let hidden = state
+            .audio_preview
+            .active()
+            .cloned()
+            .expect("active preview");
+        set_editor_visible(&mut world, &mut state, false);
+        assert!(!state.visible);
+        assert!(state.audio_preview.active().is_none());
+        assert!(!world.entities().any(|entity| entity == hidden.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AudioEvent::Stop(entity) if *entity == hidden.entity));
+    }
+
+    #[test]
+    fn audio_preview_without_audio_module_is_a_safe_no_op() {
+        let mut world = World::new();
+        let mut state = EditorAppState::default();
+        toggle_audio_preview(&mut world, &mut state, "Audio/room.ogg");
+        assert!(state.audio_preview.active().is_none());
+        assert!(state.status.contains("unavailable"));
+        assert!(
+            world
+                .get_resource::<ignit_ecs::Events<ignit_audio::AudioEvent>>()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn project_explorer_audio_card_shows_ready_waveform_and_cleans_inspection() {
+        use ignit_audio::{
+            AudioAnalysisConfig, AudioAnalysisState, AudioClipHandle, AudioEvent, AudioInspection,
+            analyze_samples,
+        };
+        use ignit_ecs::Events;
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(Events::<AudioEvent>::new());
+        world.insert_resource(AudioInspection::new());
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Audio/room.ogg".to_string(),
+            ])),
+            project_folder: "Audio".to_string(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}0"),
+        );
+        assert_eq!(
+            world
+                .get_resource::<AudioInspection>()
+                .unwrap()
+                .preview()
+                .map(AudioClipHandle::path),
+            Some("Audio/room.ogg")
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let waveform_id = format!("{PROJECT_EXPLORER_CARD_PREFIX}0_waveform");
+        assert!(
+            ui_entity(&world, &waveform_id).is_none(),
+            "the strip appears only after analysis is ready"
+        );
+
+        let analysis = analyze_samples(
+            &[0.25, -0.5, 0.0, 0.75],
+            8_000,
+            AudioAnalysisConfig::default(),
+        );
+        world
+            .get_resource_mut::<AudioInspection>()
+            .unwrap()
+            .set_clip_state(
+                AudioClipHandle::new("Audio/room.ogg"),
+                AudioAnalysisState::Ready(Arc::new(analysis)),
+            );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let waveform = ui_entity(&world, &waveform_id).expect("waveform strip");
+        let widget = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| store.get_component(waveform.index).cloned())
+            .expect("waveform widget");
+        match widget.spec {
+            ignit_ui::UiWidgetSpec::Waveform {
+                minimums,
+                maximums,
+                range,
+            } => {
+                assert_eq!(minimums, vec![0.25, -0.5, 0.0, 0.75]);
+                assert_eq!(maximums, vec![0.25, -0.5, 0.0, 0.75]);
+                assert!((range - 0.75).abs() < 1.0e-6);
+            }
+            other => panic!("expected waveform spec, got {other:?}"),
+        }
+
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}0"),
+        );
+        assert!(
+            world
+                .get_resource::<AudioInspection>()
+                .unwrap()
+                .preview()
+                .is_none()
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert!(ui_entity(&world, &waveform_id).is_none());
     }
 }
