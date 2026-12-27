@@ -34,10 +34,10 @@ mod system;
 pub use component::{ParticleEmitter, ParticleEvent};
 pub use curve::{ColorGradient, ColorStop, Curve, CurvePoint, FloatRange};
 pub use effect::{
-    EmitterShape, ParticleAtlas, ParticleAttractor, ParticleBillboardMode, ParticleCollider,
-    ParticleCollisionHit, ParticleCollisionProvider, ParticleCollisionWorld, ParticleDimension,
-    ParticleEffect, ParticleEffectMaterial, ParticleEmission, ParticleSimulationMode,
-    ParticleSpace, additive_material,
+    EmitterShape, ParticleAtlas, ParticleAttractor, ParticleBillboardMode, ParticleBurst,
+    ParticleCollider, ParticleCollisionHit, ParticleCollisionProvider, ParticleCollisionWorld,
+    ParticleDimension, ParticleEffect, ParticleEffectMaterial, ParticleEmission,
+    ParticleSimulationMode, ParticleSpace, additive_material,
 };
 pub use ignit_renderer::{
     ParticleBatch, ParticleBlendMode, ParticleInstance, ParticleMaterial, ParticleRenderList,
