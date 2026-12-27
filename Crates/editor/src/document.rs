@@ -152,6 +152,35 @@ impl Selection {
             self.primary = self.ids.last().cloned();
         }
     }
+
+    /// Adds `id` when it is not selected, or removes it when it is.
+    ///
+    /// Adding makes the toggled item primary. Removing the primary moves the
+    /// primary to the last remaining item. Toggling off the only item leaves an
+    /// empty selection.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ignit_editor::Selection;
+    ///
+    /// let mut selection = Selection::single("a");
+    /// selection.toggle("b");
+    /// assert_eq!(selection.ids(), ["a", "b"]);
+    /// assert_eq!(selection.primary(), Some("b"));
+    /// selection.toggle("b");
+    /// assert_eq!(selection.ids(), ["a"]);
+    /// assert_eq!(selection.primary(), Some("a"));
+    /// ```
+    pub fn toggle(&mut self, id: impl Into<String>) {
+        let id = id.into();
+        if self.contains(&id) {
+            self.remove(&id);
+        } else {
+            self.ids.push(id.clone());
+            self.primary = Some(id);
+        }
+    }
 }
 
 /// One row in the outliner.

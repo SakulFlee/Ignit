@@ -9,7 +9,7 @@ use ignit_app::{Module, UiSystem};
 use ignit_ecs::{Entity, World};
 use ignit_editor::{
     DiagnosticSeverity, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
-    PropertyDescriptor, PropertyKind, PropertyValue,
+    PropertyDescriptor, PropertyKind, PropertyValue, Selection,
 };
 use ignit_procgeo::scene::{EntityDescriptor, SceneBuilder, SceneShape};
 use ignit_ui::{
@@ -91,7 +91,8 @@ pub struct SceneEditorState {
     /// controls.
     pub viewport: SceneViewport,
     outliner_revision: u64,
-    outliner_selection: Option<String>,
+    outliner_selection: Selection,
+    outliner_anchor: Option<String>,
     outliner_map: Vec<String>,
     outliner_expanded: HashSet<String>,
     outliner_expanded_signature: String,
@@ -109,7 +110,8 @@ impl Default for SceneEditorState {
             document: None,
             viewport: SceneViewport::default(),
             outliner_revision: u64::MAX,
-            outliner_selection: None,
+            outliner_selection: Selection::none(),
+            outliner_anchor: None,
             outliner_map: Vec::new(),
             outliner_expanded: HashSet::new(),
             outliner_expanded_signature: String::new(),
@@ -258,7 +260,7 @@ impl UiSystem for SceneEditorSystem {
             .unwrap_or_default();
 
         handle_shortcuts(world, &mut state, &input);
-        handle_events(world, &mut state, &events);
+        handle_events_with_modifiers(world, &mut state, &events, input.modifiers);
         color_picker::update_pointer(
             world,
             &mut state.color_picker,
@@ -284,8 +286,22 @@ impl UiSystem for SceneEditorSystem {
         if let Some(pick) = state.viewport.handle_input(world, &viewport_input) {
             state.inspector_signature.clear();
             state.status = match pick {
-                ViewportPick::Entity(id) => format!("Selected {id}"),
-                ViewportPick::Empty => "Cleared selection".to_string(),
+                ViewportPick::Entity(id) => {
+                    state.outliner_anchor = Some(id.clone());
+                    let count = world
+                        .get_resource::<EditorShell>()
+                        .map(|shell| shell.selection().len())
+                        .unwrap_or(1);
+                    if count > 1 {
+                        format!("Selected {count} objects ({id})")
+                    } else {
+                        format!("Selected {id}")
+                    }
+                }
+                ViewportPick::Empty => {
+                    state.outliner_anchor = None;
+                    "Cleared selection".to_string()
+                }
             };
         }
         if state.viewport.mode != mode {
@@ -570,7 +586,17 @@ fn handle_shortcuts(world: &mut World, state: &mut SceneEditorState, input: &UiI
     }
 }
 
+#[cfg(test)]
 fn handle_events(world: &mut World, state: &mut SceneEditorState, events: &[UiEvent]) {
+    handle_events_with_modifiers(world, state, events, ignit_ui::UiModifiers::default());
+}
+
+fn handle_events_with_modifiers(
+    world: &mut World,
+    state: &mut SceneEditorState,
+    events: &[UiEvent],
+    modifiers: ignit_ui::UiModifiers,
+) {
     let mut selection = None;
     let mut toolbar = Vec::new();
     let mut properties = Vec::new();
@@ -612,10 +638,46 @@ fn handle_events(world: &mut World, state: &mut SceneEditorState, events: &[UiEv
         }
     }
     if let Some(node) = selection {
+        let ctrl = modifiers.ctrl || modifiers.super_key;
         if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
             shell.commit_pending("Select");
-            shell.select_one(node.clone());
-            state.status = format!("Selected {node}");
+            let current = shell.selection();
+            let next = if ctrl {
+                let mut next = current;
+                next.toggle(node.clone());
+                next
+            } else if modifiers.shift {
+                let next = outliner_shift_selection(
+                    &current,
+                    &state.outliner_map,
+                    &node,
+                    state.outliner_anchor.as_deref(),
+                );
+                if state.outliner_anchor.is_none() {
+                    state.outliner_anchor = Some(node.clone());
+                }
+                next
+            } else {
+                state.outliner_anchor = Some(node.clone());
+                Selection::single(node.clone())
+            };
+            if ctrl {
+                state.outliner_anchor = Some(node.clone());
+            }
+            shell.select(next);
+            let count = shell.selection().len();
+            let primary = shell
+                .selection()
+                .primary()
+                .map(str::to_string)
+                .unwrap_or_else(|| node.clone());
+            if count > 1 {
+                state.status = format!("Selected {count} objects ({primary})");
+            } else if count == 1 {
+                state.status = format!("Selected {primary}");
+            } else {
+                state.status = "Cleared selection".to_string();
+            }
         }
         state.inspector_signature.clear();
     }
@@ -816,6 +878,38 @@ fn outliner_expanded_signature(expanded: &HashSet<String>) -> String {
     ids.join("|")
 }
 
+fn outliner_shift_selection(
+    current: &Selection,
+    visible_ids: &[String],
+    clicked: &str,
+    anchor: Option<&str>,
+) -> Selection {
+    if let Some(anchor) = anchor {
+        let mut unique = Vec::new();
+        for id in visible_ids {
+            if !unique.iter().any(|existing| existing == id) {
+                unique.push(id.clone());
+            }
+        }
+        if let (Some(start), Some(end)) = (
+            unique.iter().position(|id| id == anchor),
+            unique.iter().position(|id| id == clicked),
+        ) {
+            let (start, end) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            let mut range = Selection::multiple(unique[start..=end].iter().cloned());
+            range.set_primary(Some(clicked.to_string()));
+            return range;
+        }
+    }
+    let mut next = current.clone();
+    next.set_primary(Some(clicked.to_string()));
+    next
+}
+
 fn rebuild_outliner(world: &mut World, state: &mut SceneEditorState) {
     let (revision, selection, base_rows, single_selection) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
@@ -827,17 +921,12 @@ fn rebuild_outliner(world: &mut World, state: &mut SceneEditorState) {
             .unwrap_or(0);
         let selection = shell.selection();
         let single_selection = selection.ids().len() == 1;
-        (
-            revision,
-            selection.primary().map(str::to_string),
-            shell.outliner(),
-            single_selection,
-        )
+        (revision, selection, shell.outliner(), single_selection)
     };
     let selection_changed = selection != state.outliner_selection;
     if selection_changed
         && single_selection
-        && let Some(primary) = selection.as_deref()
+        && let Some(primary) = selection.primary()
         && !state
             .viewport
             .object_component_names(world, primary)
@@ -907,7 +996,7 @@ fn rebuild_outliner(world: &mut World, state: &mut SceneEditorState) {
     };
     clear_children(world, list);
     for (index, row) in rows.iter().enumerate() {
-        let selected = !row.component && selection.as_deref() == Some(row.owner_id.as_str());
+        let selected = !row.component && selection.contains(row.owner_id.as_str());
         let node = if row.expandable {
             chrome::expandable_outliner_row(
                 format!("scene_outliner_{index}"),
@@ -950,7 +1039,8 @@ fn rebuild_inspector(world: &mut World, state: &mut SceneEditorState) {
         color_picker::close(world, &mut state.color_picker, COLOR_PICKER_PREFIX);
     }
     let signature = format!(
-        "{}|{}",
+        "{}|{}|{}",
+        selection.ids().join(","),
         selection.primary().unwrap_or(""),
         properties
             .iter()
@@ -1376,7 +1466,7 @@ mod tests {
             .get_resource_mut::<EditorShell>()
             .unwrap()
             .select(ignit_editor::Selection::none());
-        state.outliner_selection = None;
+        state.outliner_selection = Selection::none();
         handle_events(
             &mut world,
             &mut state,
@@ -1391,6 +1481,141 @@ mod tests {
         assert_eq!(state.outliner_map.len(), base_len);
         rebuild_outliner(&mut world, &mut state);
         assert_eq!(state.outliner_map.len(), base_len);
+    }
+
+    #[test]
+    fn scene_outliner_modifier_clicks_build_multi_selection_and_highlight_rows() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let document = starter_document(None);
+        let scene = document.scene().clone();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(document), None);
+        world.insert_resource(shell);
+        let mut state = SceneEditorState::default();
+        state.viewport.sync(&mut world, &scene, 1);
+        rebuild_outliner(&mut world, &mut state);
+
+        let row_index = |state: &SceneEditorState, id: &str| {
+            state
+                .outliner_map
+                .iter()
+                .position(|candidate| candidate == id)
+                .unwrap_or_else(|| panic!("missing outliner row {id}"))
+        };
+        let entity = world.spawn_entity();
+        let click = |index: usize| UiEvent::Click {
+            entity,
+            id: format!("scene_outliner_{index}").into(),
+        };
+        let shift = ignit_ui::UiModifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl = ignit_ui::UiModifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let selection = |world: &World| {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            (
+                shell.selection().ids().to_vec(),
+                shell.selection().primary().map(str::to_string),
+            )
+        };
+        let row_background = |world: &World, index: usize| {
+            let entity = ui_entity(world, &format!("scene_outliner_{index}")).expect("row");
+            world.get_component_store::<UiStyle>().and_then(|store| {
+                store
+                    .get_component(entity.index)
+                    .and_then(|style| style.background.clone())
+            })
+        };
+
+        let floor_row = row_index(&state, "floor");
+        handle_events_with_modifiers(
+            &mut world,
+            &mut state,
+            &[click(floor_row)],
+            ignit_ui::UiModifiers::default(),
+        );
+        assert_eq!(
+            selection(&world),
+            (vec!["floor".to_string()], Some("floor".into()))
+        );
+        rebuild_outliner(&mut world, &mut state);
+
+        let cube_row = row_index(&state, "cube");
+        handle_events_with_modifiers(&mut world, &mut state, &[click(cube_row)], ctrl);
+        assert_eq!(
+            selection(&world),
+            (
+                vec!["floor".to_string(), "cube".to_string()],
+                Some("cube".into())
+            )
+        );
+        rebuild_outliner(&mut world, &mut state);
+        let floor_index = row_index(&state, "floor");
+        let cube_index = row_index(&state, "cube");
+        let key_index = row_index(&state, "key");
+        assert!(row_background(&world, floor_index).is_some());
+        assert!(row_background(&world, cube_index).is_some());
+        assert!(row_background(&world, key_index).is_none());
+        // Expanded component rows belong to their owner but are not selected rows.
+        let component_index = (floor_index + 1..cube_index)
+            .next()
+            .expect("component rows");
+        assert_eq!(state.outliner_map[component_index], "floor");
+        assert!(row_background(&world, component_index).is_none());
+
+        // Ctrl-click toggles floor off again.
+        let floor_row = row_index(&state, "floor");
+        handle_events_with_modifiers(&mut world, &mut state, &[click(floor_row)], ctrl);
+        assert_eq!(
+            selection(&world),
+            (vec!["cube".to_string()], Some("cube".into()))
+        );
+        rebuild_outliner(&mut world, &mut state);
+
+        // Plain click resets the anchor, then Shift-click selects the range.
+        let floor_row = row_index(&state, "floor");
+        handle_events_with_modifiers(
+            &mut world,
+            &mut state,
+            &[click(floor_row)],
+            ignit_ui::UiModifiers::default(),
+        );
+        rebuild_outliner(&mut world, &mut state);
+        let key_row = row_index(&state, "key");
+        handle_events_with_modifiers(&mut world, &mut state, &[click(key_row)], shift);
+        let (ids, primary) = selection(&world);
+        assert_eq!(ids, vec!["floor", "cube", "key"]);
+        assert_eq!(primary.as_deref(), Some("key"));
+
+        // Normal click replaces the whole selection with one item.
+        rebuild_outliner(&mut world, &mut state);
+        let cube_row = row_index(&state, "cube");
+        handle_events_with_modifiers(
+            &mut world,
+            &mut state,
+            &[click(cube_row)],
+            ignit_ui::UiModifiers::default(),
+        );
+        assert_eq!(
+            selection(&world),
+            (vec!["cube".to_string()], Some("cube".into()))
+        );
     }
 
     #[test]

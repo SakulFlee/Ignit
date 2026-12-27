@@ -169,6 +169,101 @@ impl SceneEditorDocument {
         self.selection.primary() == Some("__scene_environment") && self.scene.environment.is_some()
     }
 
+    /// Indices of every selected procedural entity, in selection order.
+    pub(crate) fn selected_entity_indices(&self) -> Vec<usize> {
+        self.selection
+            .ids()
+            .iter()
+            .filter_map(|id| {
+                self.scene
+                    .entities
+                    .iter()
+                    .position(|entity| entity.id.as_deref() == Some(id.as_str()))
+            })
+            .collect()
+    }
+
+    /// Indices of every selected model, in selection order.
+    pub(crate) fn selected_model_indices(&self) -> Vec<usize> {
+        self.selection
+            .ids()
+            .iter()
+            .filter_map(|id| {
+                self.scene
+                    .models
+                    .iter()
+                    .position(|model| model.id.as_deref() == Some(id.as_str()))
+            })
+            .collect()
+    }
+
+    /// Placement transform for a selected entity or model ID.
+    pub(crate) fn transform_for_id(&self, id: &str) -> Option<&TransformDef> {
+        if let Some(entity) = self
+            .scene
+            .entities
+            .iter()
+            .find(|entity| entity.id.as_deref() == Some(id))
+        {
+            return Some(&entity.transform);
+        }
+        self.scene
+            .models
+            .iter()
+            .find(|model| model.id.as_deref() == Some(id))
+            .map(|model| &model.transform)
+    }
+
+    /// Placement transforms of all selected entities and models.
+    pub(crate) fn selected_transform_targets(&self) -> Vec<(String, TransformDef)> {
+        self.selection
+            .ids()
+            .iter()
+            .filter_map(|id| {
+                self.transform_for_id(id)
+                    .cloned()
+                    .map(|transform| (id.clone(), transform))
+            })
+            .collect()
+    }
+
+    /// Applies explicit placement transforms to selected entities and models.
+    ///
+    /// Returns `true` when at least one transform changed.
+    pub(crate) fn set_selected_transforms(&mut self, updates: &[(String, TransformDef)]) -> bool {
+        let mut changed = false;
+        for (id, transform) in updates {
+            if !self.selection.contains(id) {
+                continue;
+            }
+            if let Some(entity) = self
+                .scene
+                .entities
+                .iter_mut()
+                .find(|entity| entity.id.as_deref() == Some(id.as_str()))
+            {
+                if entity.transform != *transform {
+                    entity.transform = transform.clone();
+                    changed = true;
+                }
+            } else if let Some(model) = self
+                .scene
+                .models
+                .iter_mut()
+                .find(|model| model.id.as_deref() == Some(id.as_str()))
+                && model.transform != *transform
+            {
+                model.transform = transform.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch();
+            self.refresh_diagnostics();
+        }
+        changed
+    }
+
     /// The selected glTF model entry, if a model is selected.
     pub fn selected_model_entry(&self) -> Option<&ignit_procgeo::scene::SceneModel> {
         let index = self.selected_model()?;
@@ -652,11 +747,15 @@ impl EditorDocument for SceneEditorDocument {
     }
 
     fn set_property(&mut self, id: &str, value: PropertyValue) -> Result<(), String> {
-        let handled = self.set_entity_property(id, &value)?
-            || self.set_model_property(id, &value)?
-            || self.set_light_property(id, &value)?
-            || self.set_camera_property(id, &value)?
-            || self.set_environment_property(id, &value)?;
+        let handled = if is_shared_transform_property(id) {
+            self.set_selected_transform_property(id, &value)?
+        } else {
+            self.set_entity_property(id, &value)?
+                || self.set_model_property(id, &value)?
+                || self.set_light_property(id, &value)?
+                || self.set_camera_property(id, &value)?
+                || self.set_environment_property(id, &value)?
+        };
         if !handled {
             return Err(format!("unknown scene property '{id}'"));
         }
@@ -700,43 +799,97 @@ impl EditorDocument for SceneEditorDocument {
                 self.selection = Selection::single(id);
             }
             EditorCommand::RemoveSelection => {
-                if let Some(index) = self.selected_entity() {
-                    self.scene.entities.remove(index);
-                } else if let Some(index) = self.selected_model() {
-                    self.scene.models.remove(index);
-                } else if let Some(index) = self.selected_light() {
-                    self.scene.lights.remove(index);
-                } else if self.is_camera_selected() {
+                let selected: HashSet<String> = self.selection.ids().iter().cloned().collect();
+                if selected.is_empty() {
+                    return Err("nothing selected".to_string());
+                }
+                let mut removed = false;
+                self.scene.entities.retain(|entity| {
+                    if entity.id.as_deref().is_some_and(|id| selected.contains(id)) {
+                        removed = true;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                self.scene.models.retain(|model| {
+                    if model.id.as_deref().is_some_and(|id| selected.contains(id)) {
+                        removed = true;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                self.scene.lights.retain(|light| {
+                    if light.id.as_deref().is_some_and(|id| selected.contains(id)) {
+                        removed = true;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if self
+                    .scene
+                    .camera
+                    .as_ref()
+                    .and_then(|camera| camera.id.as_deref())
+                    .is_some_and(|id| selected.contains(id))
+                {
                     self.scene.camera = None;
-                } else if self.is_environment_selected() {
+                    removed = true;
+                }
+                if self.scene.environment.is_some() && selected.contains("__scene_environment") {
                     self.scene.environment = None;
-                } else {
+                    removed = true;
+                }
+                if !removed {
                     return Err("nothing selected".to_string());
                 }
                 self.selection = Selection::none();
             }
             EditorCommand::DuplicateSelection => {
-                if let Some(index) = self.selected_entity() {
-                    let mut copy = self.scene.entities[index].clone();
-                    let id = self.unique_id("entity");
-                    copy.id = Some(id.clone());
-                    self.scene.entities.insert(index + 1, copy);
-                    self.selection = Selection::single(id);
-                } else if let Some(index) = self.selected_model() {
-                    let mut copy = self.scene.models[index].clone();
-                    let id = self.unique_id("model");
-                    copy.id = Some(id.clone());
-                    self.scene.models.insert(index + 1, copy);
-                    self.selection = Selection::single(id);
-                } else if let Some(index) = self.selected_light() {
-                    let mut copy = self.scene.lights[index].clone();
-                    let id = self.unique_id("light");
-                    copy.id = Some(id.clone());
-                    self.scene.lights.insert(index + 1, copy);
-                    self.selection = Selection::single(id);
-                } else {
+                let selected: Vec<String> = self.selection.ids().to_vec();
+                let mut new_ids = Vec::new();
+                for id in selected {
+                    if let Some(index) = self
+                        .scene
+                        .entities
+                        .iter()
+                        .position(|entity| entity.id.as_deref() == Some(id.as_str()))
+                    {
+                        let mut copy = self.scene.entities[index].clone();
+                        let new_id = self.unique_id("entity");
+                        copy.id = Some(new_id.clone());
+                        self.scene.entities.insert(index + 1, copy);
+                        new_ids.push(new_id);
+                    } else if let Some(index) = self
+                        .scene
+                        .models
+                        .iter()
+                        .position(|model| model.id.as_deref() == Some(id.as_str()))
+                    {
+                        let mut copy = self.scene.models[index].clone();
+                        let new_id = self.unique_id("model");
+                        copy.id = Some(new_id.clone());
+                        self.scene.models.insert(index + 1, copy);
+                        new_ids.push(new_id);
+                    } else if let Some(index) = self
+                        .scene
+                        .lights
+                        .iter()
+                        .position(|light| light.id.as_deref() == Some(id.as_str()))
+                    {
+                        let mut copy = self.scene.lights[index].clone();
+                        let new_id = self.unique_id("light");
+                        copy.id = Some(new_id.clone());
+                        self.scene.lights.insert(index + 1, copy);
+                        new_ids.push(new_id);
+                    }
+                }
+                if new_ids.is_empty() {
                     return Err("nothing duplicable selected".to_string());
                 }
+                self.selection = Selection::multiple(new_ids);
             }
             EditorCommand::MoveUp | EditorCommand::MoveDown => {
                 if let Some(index) = self.selected_entity() {
@@ -781,6 +934,27 @@ impl EditorDocument for SceneEditorDocument {
 }
 
 impl SceneEditorDocument {
+    fn set_selected_transform_property(
+        &mut self,
+        id: &str,
+        value: &PropertyValue,
+    ) -> Result<bool, String> {
+        let entity_indices = self.selected_entity_indices();
+        let model_indices = self.selected_model_indices();
+        let mut handled = false;
+        for index in entity_indices {
+            if set_transform_property(&mut self.scene.entities[index].transform, id, value)? {
+                handled = true;
+            }
+        }
+        for index in model_indices {
+            if set_transform_property(&mut self.scene.models[index].transform, id, value)? {
+                handled = true;
+            }
+        }
+        Ok(handled)
+    }
+
     fn entity_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
         let entity = &self.scene.entities[index];
         let id = entity.id.clone().unwrap_or_default();
@@ -1117,36 +1291,7 @@ impl SceneEditorDocument {
             set_shape_property(&mut self.scene.entities[index].shape, id, value)?;
             return Ok(true);
         }
-        if id.starts_with("scene.position.") {
-            set_axis3(
-                &mut self.scene.entities[index].transform.position,
-                id.strip_prefix("scene.position.").unwrap_or_default(),
-                value,
-            )?;
-            return Ok(true);
-        }
-        if id.starts_with("scene.rotation_euler.") {
-            set_euler_axis(
-                &mut self.scene.entities[index].transform.rotation,
-                id.strip_prefix("scene.rotation_euler.").unwrap_or_default(),
-                value,
-            )?;
-            return Ok(true);
-        }
-        if id.starts_with("scene.rotation.") {
-            set_axis4(
-                &mut self.scene.entities[index].transform.rotation,
-                id.strip_prefix("scene.rotation.").unwrap_or_default(),
-                value,
-            )?;
-            return Ok(true);
-        }
-        if id.starts_with("scene.scale.") {
-            set_axis3(
-                &mut self.scene.entities[index].transform.scale,
-                id.strip_prefix("scene.scale.").unwrap_or_default(),
-                value,
-            )?;
+        if set_transform_property(&mut self.scene.entities[index].transform, id, value)? {
             return Ok(true);
         }
         if id.starts_with("scene.material.") {
@@ -1208,39 +1353,7 @@ impl SceneEditorDocument {
             self.scene.models[index].path = path;
             return Ok(true);
         }
-        if id.starts_with("scene.position.") {
-            set_axis3(
-                &mut self.scene.models[index].transform.position,
-                id.strip_prefix("scene.position.").unwrap_or_default(),
-                value,
-            )?;
-            return Ok(true);
-        }
-        if id.starts_with("scene.rotation_euler.") {
-            set_euler_axis(
-                &mut self.scene.models[index].transform.rotation,
-                id.strip_prefix("scene.rotation_euler.").unwrap_or_default(),
-                value,
-            )?;
-            return Ok(true);
-        }
-        if id.starts_with("scene.rotation.") {
-            set_axis4(
-                &mut self.scene.models[index].transform.rotation,
-                id.strip_prefix("scene.rotation.").unwrap_or_default(),
-                value,
-            )?;
-            return Ok(true);
-        }
-        if id.starts_with("scene.scale.") {
-            set_axis3(
-                &mut self.scene.models[index].transform.scale,
-                id.strip_prefix("scene.scale.").unwrap_or_default(),
-                value,
-            )?;
-            return Ok(true);
-        }
-        Ok(false)
+        set_transform_property(&mut self.scene.models[index].transform, id, value)
     }
 
     fn set_light_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
@@ -1448,6 +1561,37 @@ fn bounded_number(
         PropertyValue::Number(value),
         PropertyKind::bounded_number(min, max, step),
     )
+}
+
+fn is_shared_transform_property(id: &str) -> bool {
+    id.starts_with("scene.position.")
+        || id.starts_with("scene.rotation_euler.")
+        || id.starts_with("scene.rotation.")
+        || id.starts_with("scene.scale.")
+}
+
+fn set_transform_property(
+    transform: &mut TransformDef,
+    id: &str,
+    value: &PropertyValue,
+) -> Result<bool, String> {
+    if let Some(axis) = id.strip_prefix("scene.position.") {
+        set_axis3(&mut transform.position, axis, value)?;
+        return Ok(true);
+    }
+    if let Some(axis) = id.strip_prefix("scene.rotation_euler.") {
+        set_euler_axis(&mut transform.rotation, axis, value)?;
+        return Ok(true);
+    }
+    if let Some(axis) = id.strip_prefix("scene.rotation.") {
+        set_axis4(&mut transform.rotation, axis, value)?;
+        return Ok(true);
+    }
+    if let Some(axis) = id.strip_prefix("scene.scale.") {
+        set_axis3(&mut transform.scale, axis, value)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn set_axis4(target: &mut [f32; 4], axis: &str, value: &PropertyValue) -> Result<(), String> {
@@ -2296,6 +2440,146 @@ mod tests {
         assert_eq!(document.scene.entities.len(), 2);
         document.command(EditorCommand::RemoveSelection).unwrap();
         assert_eq!(document.scene.entities.len(), 1);
+    }
+
+    fn multi_selection_scene() -> SceneEditorDocument {
+        let mut scene = scene().scene().clone();
+        scene.entities.push(EntityDescriptor {
+            physics: None,
+            id: Some("sphere".into()),
+            label: Some("Sphere".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "red".into(),
+            transform: TransformDef {
+                position: [1.0, 2.0, 3.0],
+                ..Default::default()
+            },
+            material_override: None,
+        });
+        scene.models.push(ignit_procgeo::scene::SceneModel {
+            id: Some("fox".into()),
+            label: Some("Fox".into()),
+            path: "Models/Fox.glb".into(),
+            transform: TransformDef {
+                position: [4.0, 5.0, 6.0],
+                ..Default::default()
+            },
+            import_adjustments: TransformDef::default(),
+            material_overrides: Vec::new(),
+        });
+        SceneEditorDocument::new(scene)
+    }
+
+    #[test]
+    fn multi_selection_transform_properties_apply_to_all_compatible_objects() {
+        let mut document = multi_selection_scene();
+        document.set_selection(Selection::multiple(["cube", "fox", "sphere"]));
+        assert_eq!(document.selection().primary(), Some("sphere"));
+        assert_eq!(document.selected_entity(), Some(1));
+        assert_eq!(document.selected_model(), None);
+
+        document
+            .set_property("scene.position.x", PropertyValue::Number(9.0))
+            .unwrap();
+        document
+            .set_property("scene.scale.y", PropertyValue::Number(2.0))
+            .unwrap();
+        document
+            .set_property("scene.rotation_euler.y", PropertyValue::Number(90.0))
+            .unwrap();
+        assert_eq!(document.scene.entities[0].transform.position[0], 9.0);
+        assert_eq!(document.scene.entities[1].transform.position[0], 9.0);
+        assert_eq!(document.scene.models[0].transform.position[0], 9.0);
+        assert_eq!(document.scene.entities[0].transform.scale[1], 2.0);
+        assert_eq!(document.scene.entities[1].transform.scale[1], 2.0);
+        assert_eq!(document.scene.models[0].transform.scale[1], 2.0);
+        for rotation in [
+            document.scene.entities[0].transform.rotation,
+            document.scene.entities[1].transform.rotation,
+            document.scene.models[0].transform.rotation,
+        ] {
+            assert!((rotation[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+            assert!((rotation[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1.0e-4);
+        }
+
+        // Non-transform properties still edit only the primary item.
+        document
+            .set_property("scene.label", PropertyValue::Text("Renamed".into()))
+            .unwrap();
+        assert_eq!(document.scene.entities[1].label.as_deref(), Some("Renamed"));
+        assert_eq!(document.scene.entities[0].label.as_deref(), Some("Cube"));
+        assert_eq!(document.scene.models[0].label.as_deref(), Some("Fox"));
+    }
+
+    #[test]
+    fn multi_selection_model_primary_resolves_entity_and_model_ids() {
+        let mut document = multi_selection_scene();
+        document.set_selection(Selection::multiple(["cube", "fox"]));
+        assert_eq!(document.selection().primary(), Some("fox"));
+        assert_eq!(document.selected_entity(), None);
+        assert_eq!(document.selected_model(), Some(0));
+        assert!(
+            document
+                .properties()
+                .iter()
+                .any(|property| property.id == "scene.model.path")
+        );
+        document
+            .set_property(
+                "scene.model.path",
+                PropertyValue::Text("Models/Other.glb".into()),
+            )
+            .unwrap();
+        assert_eq!(document.scene.models[0].path, "Models/Other.glb");
+    }
+
+    #[test]
+    fn multi_selection_duplicate_and_delete_operate_on_the_whole_selection() {
+        let mut document = multi_selection_scene();
+        document.set_selection(Selection::multiple(["cube", "fox", "key"]));
+        document.command(EditorCommand::DuplicateSelection).unwrap();
+        assert_eq!(document.scene.entities.len(), 3);
+        assert_eq!(document.scene.models.len(), 2);
+        assert_eq!(document.scene.lights.len(), 2);
+        assert_eq!(document.selection().len(), 3);
+        let duplicates = document.selection().ids().to_vec();
+        assert!(duplicates.iter().all(|id| id != "cube"));
+        assert!(duplicates.iter().all(|id| id != "fox"));
+        assert!(duplicates.iter().all(|id| id != "key"));
+
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert_eq!(document.scene.entities.len(), 2);
+        assert_eq!(document.scene.models.len(), 1);
+        assert_eq!(document.scene.lights.len(), 1);
+        assert!(document.selection().is_empty());
+
+        // Single-item duplicate/delete keeps the single primary selection.
+        document.set_selection(Selection::single("cube"));
+        document.command(EditorCommand::DuplicateSelection).unwrap();
+        assert_eq!(document.scene.entities.len(), 3);
+        assert_eq!(document.selection().len(), 1);
+        let duplicate = document.selection().primary().unwrap().to_string();
+        assert_ne!(duplicate, "cube");
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert_eq!(document.scene.entities.len(), 2);
+        assert!(
+            document
+                .scene
+                .entities
+                .iter()
+                .any(|e| e.id.as_deref() == Some("cube"))
+        );
+
+        document.set_selection(Selection::multiple([
+            "__scene_camera",
+            "__scene_environment",
+        ]));
+        document.command(EditorCommand::RemoveSelection).unwrap();
+        assert!(document.scene.camera.is_none());
+        assert!(document.scene.environment.is_none());
+        assert!(document.selection().is_empty());
     }
 
     #[test]
