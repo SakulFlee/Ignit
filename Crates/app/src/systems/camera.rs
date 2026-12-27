@@ -341,7 +341,6 @@ impl System for OrthoDollySystem {
         };
         let cameras: Vec<usize> = store
             .dense
-            .as_slice()
             .iter()
             .filter_map(|&entity_id| store.sparse.get(entity_id).copied().flatten())
             .collect();
