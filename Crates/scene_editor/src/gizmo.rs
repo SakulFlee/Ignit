@@ -3,14 +3,14 @@
 //!
 //! [`SceneViewport`](crate::SceneViewport) publishes world-space gizmo line
 //! segments through [`SceneGizmoLines`] and source overlay data through the
-//! crate-internal `SceneSourceOverlay` resource. Selection bounds are published
-//! through the crate-internal selection outline resource and drawn as thin
-//! accent rectangles around each selected object. This module's
-//! [`LayerRenderer`] expands each line
-//! segment into a screen-space anti-aliased ribbon and draws small
-//! camera-facing icon billboards for lights and audio sources on top of the
-//! scene. Line geometry avoids the distorted dot-node gizmo that UI rectangles
-//! produced and keeps rotation rings smooth at any size.
+//! crate-internal `SceneSourceOverlay` resource. Selection silhouettes are
+//! published through the crate-internal selection outline resource as
+//! screen-space mesh silhouette edges and drawn as thin accent lines over the
+//! selected model. This module's [`LayerRenderer`] expands each line segment
+//! into a screen-space anti-aliased ribbon and draws small camera-facing icon
+//! billboards for lights and audio sources on top of the scene. Line geometry
+//! avoids the distorted dot-node gizmo that UI rectangles produced and keeps
+//! rotation rings smooth at any size.
 
 use ignit_app::{LayerRenderer, RenderLayer, RenderOverlayContext};
 use ignit_ecs::World;
@@ -41,8 +41,8 @@ const MAX_GIZMO_SEGMENTS: usize = 2048;
 const MAX_SOURCE_SEGMENTS: usize = 2048;
 /// Maximum number of source marker billboards uploaded per frame.
 const MAX_SOURCE_MARKERS: usize = 256;
-/// Maximum number of selected-object outline rectangles published per frame.
-pub(crate) const MAX_SELECTION_OUTLINES: usize = 256;
+/// Maximum number of selection-silhouette segments uploaded per frame.
+pub(crate) const MAX_SELECTION_OUTLINE_SEGMENTS: usize = 8192;
 
 /// One line segment uploaded to the ribbon shader.
 #[repr(C)]
@@ -71,26 +71,29 @@ struct GizmoParams {
     marker_size_px: f32,
 }
 
-/// One screen-space selection outline rectangle uploaded to the overlay.
+/// One screen-space selection outline line segment uploaded to the overlay.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 struct SelectionOutlineInstance {
-    /// Normalized viewport-local bounds `[min_x, min_y, max_x, max_y]`.
-    rect: [f32; 4],
+    /// Start point in normalized viewport-local coordinates.
+    start: [f32; 2],
+    /// End point in normalized viewport-local coordinates.
+    end: [f32; 2],
     /// RGB outline color.
     color: [f32; 3],
 }
 
-/// Accent bounds published for each selected scene object.
+/// Accent silhouette edges published for selected scene objects.
 ///
-/// Each rectangle uses normalized viewport-local coordinates `[0, 1]`, but
-/// the overlay clamps and draws on the physical scene target. The viewport
-/// keeps one entry per selected entity, model, or light and clears the list
-/// when the selection is empty or the editor hides.
+/// Each segment uses normalized viewport-local coordinates
+/// `[x0, y0, x1, y1]`. Mesh selections publish their front/back-facing
+/// silhouette edges projected to the viewport; lights publish a small screen
+/// ring around their projected position. The viewport clears the list when the
+/// selection is empty or the editor hides.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SceneSelectionOutline {
-    /// Normalized viewport-local bounds `[min_x, min_y, max_x, max_y]`.
-    pub rects: Vec<[f32; 4]>,
+    /// Normalized viewport-local line segments `[x0, y0, x1, y1]`.
+    pub segments: Vec<[f32; 4]>,
     /// RGB outline color resolved from the active UI theme accent.
     pub color: [f32; 3],
 }
@@ -98,7 +101,7 @@ pub(crate) struct SceneSelectionOutline {
 impl Default for SceneSelectionOutline {
     fn default() -> Self {
         Self {
-            rects: Vec::new(),
+            segments: Vec::new(),
             color: [0.26, 0.62, 0.92],
         }
     }
@@ -225,55 +228,66 @@ struct GizmoParams {
 @group(0) @binding(1) var<uniform> params: GizmoParams;
 
 struct SelectionInput {
-    @location(0) rect: vec4<f32>,
-    @location(1) color: vec3<f32>,
+    @location(0) start: vec2<f32>,
+    @location(1) end: vec2<f32>,
+    @location(2) color: vec3<f32>,
 };
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
-    @location(0) local_px: vec2<f32>,
-    @location(1) rect_px: vec4<f32>,
-    @location(2) color: vec3<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) color: vec3<f32>,
+    @location(2) segment_len: f32,
 };
 
 @vertex
 fn vs_main(input: SelectionInput, @builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     var corners = array<vec2<f32>, 6>(
-        vec2<f32>(0.0, 0.0),
+        vec2<f32>(-1.0, 0.0),
         vec2<f32>(1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
         vec2<f32>(1.0, 0.0),
         vec2<f32>(1.0, 1.0),
-        vec2<f32>(0.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
     );
     let corner = corners[vertex_index];
     let viewport = max(params.viewport_px, vec2<f32>(1.0, 1.0));
-    let min_px = input.rect.xy * viewport;
-    let max_px = input.rect.zw * viewport;
-    let pad = params.line_width_px * 0.5 + 1.0;
-    let pixel = mix(min_px, max_px, corner) + mix(vec2<f32>(-pad), vec2<f32>(pad), corner);
+    let start_px = input.start * viewport;
+    let end_px = input.end * viewport;
+    let delta = end_px - start_px;
+    let length_px = length(delta);
     var output: VertexOutput;
+    output.color = input.color;
+    output.segment_len = length_px;
+    output.local = vec2<f32>(0.0);
+    if (length_px < 0.001) {
+        output.clip_position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        return output;
+    }
+    let dir = delta / length_px;
+    let perp = vec2<f32>(-dir.y, dir.x);
+    let half_width = params.line_width_px * 0.5;
+    let extent = half_width + 0.75;
+    let along = select(-extent, length_px + extent, corner.y > 0.5);
+    let across = corner.x * extent;
+    let pixel = start_px + dir * along + perp * across;
     output.clip_position = vec4<f32>(
         pixel.x / viewport.x * 2.0 - 1.0,
         1.0 - pixel.y / viewport.y * 2.0,
         0.0,
         1.0,
     );
-    output.local_px = pixel;
-    output.rect_px = vec4<f32>(min_px, max_px);
-    output.color = input.color;
+    output.local = vec2<f32>(along, across);
     return output;
 }
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let center = (input.rect_px.xy + input.rect_px.zw) * 0.5;
-    let half_size = (input.rect_px.zw - input.rect_px.xy) * 0.5;
-    let q = abs(input.local_px - center) - half_size;
-    let dist = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+    let clamped = clamp(input.local.x, 0.0, input.segment_len);
+    let dist = length(input.local - vec2<f32>(clamped, 0.0));
     let half_width = params.line_width_px * 0.5;
-    let coverage = clamp(half_width + 0.5 - abs(dist), 0.0, 1.0);
-    if coverage <= 0.0 {
+    let coverage = clamp(half_width + 0.5 - dist, 0.0, 1.0);
+    if (coverage <= 0.0) {
         discard;
     }
     return vec4<f32>(input.color, coverage * 0.9);
@@ -430,14 +444,19 @@ impl SceneGizmoOverlay {
             step_mode: VertexStepMode::Instance,
             attributes: &[
                 VertexAttribute {
-                    format: VertexFormat::Float32x4,
+                    format: VertexFormat::Float32x2,
                     offset: 0,
                     shader_location: 0,
                 },
                 VertexAttribute {
+                    format: VertexFormat::Float32x2,
+                    offset: 8,
+                    shader_location: 1,
+                },
+                VertexAttribute {
                     format: VertexFormat::Float32x3,
                     offset: 16,
-                    shader_location: 1,
+                    shader_location: 2,
                 },
             ],
         };
@@ -529,7 +548,8 @@ impl SceneGizmoOverlay {
         });
         let selection_buffer = device.create_buffer(&BufferDescriptor {
             label: Some("Scene Selection Outline Buffer"),
-            size: (MAX_SELECTION_OUTLINES * std::mem::size_of::<SelectionOutlineInstance>()) as u64,
+            size: (MAX_SELECTION_OUTLINE_SEGMENTS * std::mem::size_of::<SelectionOutlineInstance>())
+                as u64,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -618,7 +638,7 @@ impl LayerRenderer for SceneGizmoOverlay {
             .is_some_and(|overlay| !overlay.lines.is_empty() || !overlay.markers.is_empty());
         let selection_visible = ecs
             .get_resource::<SceneSelectionOutline>()
-            .is_some_and(|outline| !outline.rects.is_empty());
+            .is_some_and(|outline| !outline.segments.is_empty());
         gizmo_visible || source_visible || selection_visible
     }
 
@@ -656,11 +676,12 @@ impl LayerRenderer for SceneGizmoOverlay {
         let selection_instances: Vec<SelectionOutlineInstance> = selection_outline
             .map(|outline| {
                 outline
-                    .rects
+                    .segments
                     .iter()
-                    .take(MAX_SELECTION_OUTLINES)
-                    .map(|rect| SelectionOutlineInstance {
-                        rect: *rect,
+                    .take(MAX_SELECTION_OUTLINE_SEGMENTS)
+                    .map(|segment| SelectionOutlineInstance {
+                        start: [segment[0], segment[1]],
+                        end: [segment[2], segment[3]],
                         color: outline.color,
                     })
                     .collect()

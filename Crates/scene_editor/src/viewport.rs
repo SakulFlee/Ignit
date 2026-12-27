@@ -4,7 +4,7 @@
 //! type. It owns the preview entities for the active scene document and keeps
 //! an editor camera independent from the scene's own authoring camera.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,7 @@ use ignit_ui::{
 };
 
 use crate::document::SceneEditorDocument;
-use crate::gizmo::{MAX_SELECTION_OUTLINES, SceneGizmoLines, SceneSelectionOutline};
+use crate::gizmo::{MAX_SELECTION_OUTLINE_SEGMENTS, SceneGizmoLines, SceneSelectionOutline};
 
 /// Orbit camera used by the editor viewport.
 #[derive(Clone, Debug)]
@@ -2184,7 +2184,7 @@ impl SceneViewport {
         };
         publish_selection_outline(
             world,
-            selection_outline_rects(world, &viewport, &view_projection),
+            selection_outline_segments(world, &viewport, &view_projection),
         );
         let Some(position) = selected_position(world) else {
             set_marker_visible(world, &handle, false);
@@ -2309,9 +2309,10 @@ fn selected_node_id(world: &World) -> Option<String> {
 }
 
 const GIZMO_RING_SEGMENTS: usize = 48;
-/// Logical-pixel margin between a selected object's projected bounds and its
-/// outline rectangle.
-const SELECTION_OUTLINE_PADDING_PX: f32 = 4.0;
+/// Screen-space radius of the selection ring drawn around selected lights.
+const SELECTION_LIGHT_RING_PX: f32 = 10.0;
+/// Number of segments used for the selected-light ring.
+const SELECTION_LIGHT_RING_SEGMENTS: usize = 16;
 
 fn camera_position(world: &World) -> Option<Point3<f32>> {
     let active = world.get_resource::<ActiveCamera>()?;
@@ -3652,7 +3653,7 @@ fn selected_position(world: &World) -> Option<Point3<f32>> {
     object_position(world, document, &id)
 }
 
-fn selection_outline_rects(
+fn selection_outline_segments(
     world: &World,
     viewport: &UiRect,
     view_projection: &Matrix4<f32>,
@@ -3671,196 +3672,223 @@ fn selection_outline_rects(
         return Vec::new();
     }
     let pick_bounds = world.get_resource::<SceneModelPickBounds>();
-    let mut rects = Vec::new();
+    let mut segments = Vec::new();
     for id in selection.ids() {
-        if rects.len() >= MAX_SELECTION_OUTLINES {
+        if segments.len() >= MAX_SELECTION_OUTLINE_SEGMENTS {
             break;
         }
-        let corners = object_outline_corners(document, id, pick_bounds.as_deref());
-        if let Some(rect) = project_outline_rect(view_projection, viewport, &corners) {
-            rects.push(rect);
-        }
-    }
-    rects
-}
-
-fn object_outline_corners(
-    document: &SceneEditorDocument,
-    id: &str,
-    pick_bounds: Option<&SceneModelPickBounds>,
-) -> Vec<Point3<f32>> {
-    if let Some(entity) = document
-        .scene()
-        .entities
-        .iter()
-        .find(|entity| entity.id.as_deref() == Some(id))
-    {
-        let mut corners = Vec::with_capacity(8);
-        push_box_corners(
-            &mut corners,
-            Point3::new(
-                entity.transform.position[0],
-                entity.transform.position[1],
-                entity.transform.position[2],
-            ),
-            transform_quaternion(entity.transform.rotation),
-            transform_scale(entity.transform.scale),
-            crate::markers::shape_half_extents(&entity.shape),
-        );
-        return corners;
-    }
-    if let Some(model) = document
-        .scene()
-        .models
-        .iter()
-        .find(|model| model.id.as_deref() == Some(id))
-    {
-        if let Some(bounds) = pick_bounds
-            && let Some(model_bounds) = bounds.0.iter().find(|bounds| bounds.id == id)
+        if let Some(model_bounds) = pick_bounds
+            .as_ref()
+            .and_then(|bounds| bounds.0.iter().find(|bounds| bounds.id == *id))
         {
-            // Use both ends of each part's local bounds so negative or scaled
-            // transforms still outline the complete imported mesh.
-            let mut corners = Vec::new();
             for part in &model_bounds.parts {
-                for transform in &part.transforms {
-                    for sign in BOX_CORNER_SIGNS {
-                        let local = Vector3::new(
-                            if sign.0 > 0.0 {
-                                part.local_max.x
-                            } else {
-                                part.local_min.x
-                            },
-                            if sign.1 > 0.0 {
-                                part.local_max.y
-                            } else {
-                                part.local_min.y
-                            },
-                            if sign.2 > 0.0 {
-                                part.local_max.z
-                            } else {
-                                part.local_min.z
-                            },
-                        );
-                        let world = transform.position
-                            + transform.rotation * scaled(local, transform.scale);
-                        corners.push(Point3::new(world.x, world.y, world.z));
-                    }
+                push_mesh_silhouette(
+                    &mut segments,
+                    &part.mesh,
+                    &part.transforms,
+                    view_projection,
+                    MAX_SELECTION_OUTLINE_SEGMENTS,
+                );
+                if segments.len() >= MAX_SELECTION_OUTLINE_SEGMENTS {
+                    break;
                 }
             }
-            if !corners.is_empty() {
-                return corners;
+            continue;
+        }
+        if let Some(entity) = document
+            .scene()
+            .entities
+            .iter()
+            .find(|entity| entity.id.as_deref() == Some(id.as_str()))
+        {
+            let mesh = entity.shape.generate();
+            let transform = MathTransform::new(
+                Vector3::new(
+                    entity.transform.position[0],
+                    entity.transform.position[1],
+                    entity.transform.position[2],
+                ),
+                transform_quaternion(entity.transform.rotation),
+                Vector3::new(
+                    entity.transform.scale[0],
+                    entity.transform.scale[1],
+                    entity.transform.scale[2],
+                ),
+            );
+            push_mesh_silhouette(
+                &mut segments,
+                &mesh,
+                std::slice::from_ref(&transform),
+                view_projection,
+                MAX_SELECTION_OUTLINE_SEGMENTS,
+            );
+        } else if let Some(light) = document
+            .scene()
+            .lights
+            .iter()
+            .find(|light| light.id.as_deref() == Some(id.as_str()))
+        {
+            push_light_selection_ring(
+                &mut segments,
+                Point3::new(light.position[0], light.position[1], light.position[2]),
+                view_projection,
+                viewport,
+            );
+        }
+    }
+    segments
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SelectionEdge {
+    a: u32,
+    b: u32,
+    count: u32,
+    front: bool,
+    back: bool,
+}
+
+fn quantized_position(position: Vector3<f32>) -> [i64; 3] {
+    let quantize = |value: f32| (f64::from(value) * 10_000.0).round() as i64;
+    [
+        quantize(position.x),
+        quantize(position.y),
+        quantize(position.z),
+    ]
+}
+
+fn selection_edge_key(a: Vector3<f32>, b: Vector3<f32>) -> ([i64; 3], [i64; 3]) {
+    let a = quantized_position(a);
+    let b = quantized_position(b);
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+fn project_selection_point(
+    view_projection: &Matrix4<f32>,
+    point: Vector3<f32>,
+) -> Option<[f32; 2]> {
+    let clip = *view_projection * Vector4::new(point.x, point.y, point.z, 1.0);
+    if clip.w <= 1.0e-4 || !clip.w.is_finite() {
+        return None;
+    }
+    let ndc_x = clip.x / clip.w;
+    let ndc_y = clip.y / clip.w;
+    if !ndc_x.is_finite() || !ndc_y.is_finite() {
+        return None;
+    }
+    Some([ndc_x * 0.5 + 0.5, 0.5 - ndc_y * 0.5])
+}
+
+fn push_mesh_silhouette(
+    segments: &mut Vec<[f32; 4]>,
+    mesh: &ignit_mesh::MeshDescriptor,
+    transforms: &[MathTransform],
+    view_projection: &Matrix4<f32>,
+    max_segments: usize,
+) {
+    if mesh.indices.len() < 3 || transforms.is_empty() {
+        return;
+    }
+    for transform in transforms {
+        if segments.len() >= max_segments {
+            break;
+        }
+        let matrix = transform.to_matrix();
+        let world_vertices: Vec<Vector3<f32>> = mesh
+            .vertices
+            .iter()
+            .map(|vertex| {
+                let transformed = matrix
+                    * Vector4::new(vertex.position.x, vertex.position.y, vertex.position.z, 1.0);
+                Vector3::new(transformed.x, transformed.y, transformed.z)
+            })
+            .collect();
+        let projected: Vec<Option<[f32; 2]>> = world_vertices
+            .iter()
+            .map(|point| project_selection_point(view_projection, *point))
+            .collect();
+        let mut edges: BTreeMap<([i64; 3], [i64; 3]), SelectionEdge> = BTreeMap::new();
+        for triangle in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = *triangle;
+            let (Some(pa), Some(pb), Some(pc)) = (
+                projected.get(a as usize).copied().flatten(),
+                projected.get(b as usize).copied().flatten(),
+                projected.get(c as usize).copied().flatten(),
+            ) else {
+                continue;
+            };
+            let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+            if area.abs() <= 1.0e-12 {
+                continue;
+            }
+            let front = area > 0.0;
+            for (first, second) in [(a, b), (b, c), (c, a)] {
+                let Some(first_vertex) = mesh.vertices.get(first as usize) else {
+                    continue;
+                };
+                let Some(second_vertex) = mesh.vertices.get(second as usize) else {
+                    continue;
+                };
+                let key = selection_edge_key(first_vertex.position, second_vertex.position);
+                let edge = edges.entry(key).or_insert(SelectionEdge {
+                    a: first,
+                    b: second,
+                    ..Default::default()
+                });
+                edge.count += 1;
+                edge.front |= front;
+                edge.back |= !front;
             }
         }
-        let effective = model.effective_transform();
-        let mut corners = Vec::with_capacity(8);
-        push_box_corners(
-            &mut corners,
-            Point3::new(
-                effective.position[0],
-                effective.position[1],
-                effective.position[2],
-            ),
-            transform_quaternion(effective.rotation),
-            transform_scale(effective.scale),
-            [0.5, 0.5, 0.5],
-        );
-        return corners;
-    }
-    if let Some(light) = document
-        .scene()
-        .lights
-        .iter()
-        .find(|light| light.id.as_deref() == Some(id))
-    {
-        let mut corners = Vec::with_capacity(8);
-        push_box_corners(
-            &mut corners,
-            Point3::new(light.position[0], light.position[1], light.position[2]),
-            Quaternion::new(1.0, 0.0, 0.0, 0.0),
-            Vector3::new(1.0, 1.0, 1.0),
-            [0.5, 0.5, 0.5],
-        );
-        return corners;
-    }
-    Vec::new()
-}
-
-const BOX_CORNER_SIGNS: [(f32, f32, f32); 8] = [
-    (-1.0, -1.0, -1.0),
-    (1.0, -1.0, -1.0),
-    (1.0, 1.0, -1.0),
-    (-1.0, 1.0, -1.0),
-    (-1.0, -1.0, 1.0),
-    (1.0, -1.0, 1.0),
-    (1.0, 1.0, 1.0),
-    (-1.0, 1.0, 1.0),
-];
-
-fn transform_scale(scale: [f32; 3]) -> Vector3<f32> {
-    Vector3::new(scale[0], scale[1], scale[2])
-}
-
-fn push_box_corners(
-    corners: &mut Vec<Point3<f32>>,
-    center: Point3<f32>,
-    rotation: Quaternion<f32>,
-    scale: Vector3<f32>,
-    half_extents: [f32; 3],
-) {
-    for sign in BOX_CORNER_SIGNS {
-        let local = Vector3::new(
-            sign.0 * half_extents[0],
-            sign.1 * half_extents[1],
-            sign.2 * half_extents[2],
-        );
-        let offset = rotation * scaled(local, scale);
-        corners.push(Point3::new(
-            center.x + offset.x,
-            center.y + offset.y,
-            center.z + offset.z,
-        ));
+        for edge in edges.values() {
+            if segments.len() >= max_segments {
+                break;
+            }
+            if edge.count != 1 && !(edge.front && edge.back) {
+                continue;
+            }
+            let (Some(start), Some(end)) = (
+                projected.get(edge.a as usize).copied().flatten(),
+                projected.get(edge.b as usize).copied().flatten(),
+            ) else {
+                continue;
+            };
+            if (start[0] - end[0]).abs() <= 1.0e-6 && (start[1] - end[1]).abs() <= 1.0e-6 {
+                continue;
+            }
+            segments.push([start[0], start[1], end[0], end[1]]);
+        }
     }
 }
 
-fn project_outline_rect(
+fn push_light_selection_ring(
+    segments: &mut Vec<[f32; 4]>,
+    position: Point3<f32>,
     view_projection: &Matrix4<f32>,
     viewport: &UiRect,
-    corners: &[Point3<f32>],
-) -> Option<[f32; 4]> {
-    if corners.is_empty() {
-        return None;
-    }
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for point in corners {
-        let clip = *view_projection * Vector4::new(point.x, point.y, point.z, 1.0);
-        if clip.w <= 1.0e-4 {
-            return None;
+) {
+    let Some(center) = project_selection_point(
+        view_projection,
+        Vector3::new(position.x, position.y, position.z),
+    ) else {
+        return;
+    };
+    let radius_x = SELECTION_LIGHT_RING_PX / viewport.width.max(1.0);
+    let radius_y = SELECTION_LIGHT_RING_PX / viewport.height.max(1.0);
+    let step = std::f32::consts::TAU / SELECTION_LIGHT_RING_SEGMENTS as f32;
+    for index in 0..SELECTION_LIGHT_RING_SEGMENTS {
+        if segments.len() >= MAX_SELECTION_OUTLINE_SEGMENTS {
+            break;
         }
-        let ndc_x = clip.x / clip.w;
-        let ndc_y = clip.y / clip.w;
-        let x = viewport.x + (ndc_x * 0.5 + 0.5) * viewport.width;
-        let y = viewport.y + (0.5 - ndc_y * 0.5) * viewport.height;
-        min_x = min_x.min(x);
-        min_y = min_y.min(y);
-        max_x = max_x.max(x);
-        max_y = max_y.max(y);
+        let a = index as f32 * step;
+        let b = (index + 1) as f32 * step;
+        segments.push([
+            center[0] + a.cos() * radius_x,
+            center[1] + a.sin() * radius_y,
+            center[0] + b.cos() * radius_x,
+            center[1] + b.sin() * radius_y,
+        ]);
     }
-    let left = (min_x - SELECTION_OUTLINE_PADDING_PX).max(viewport.x);
-    let top = (min_y - SELECTION_OUTLINE_PADDING_PX).max(viewport.y);
-    let right = (max_x + SELECTION_OUTLINE_PADDING_PX).min(viewport.x + viewport.width);
-    let bottom = (max_y + SELECTION_OUTLINE_PADDING_PX).min(viewport.y + viewport.height);
-    if right <= left || bottom <= top {
-        return None;
-    }
-    Some([
-        (left - viewport.x) / viewport.width,
-        (top - viewport.y) / viewport.height,
-        (right - viewport.x) / viewport.width,
-        (bottom - viewport.y) / viewport.height,
-    ])
 }
 
 fn selection_outline_color(world: &World) -> [f32; 3] {
@@ -3871,9 +3899,9 @@ fn selection_outline_color(world: &World) -> [f32; 3] {
         .unwrap_or([0.26, 0.62, 0.92])
 }
 
-fn publish_selection_outline(world: &mut World, rects: Vec<[f32; 4]>) {
+fn publish_selection_outline(world: &mut World, segments: Vec<[f32; 4]>) {
     let outline = SceneSelectionOutline {
-        rects,
+        segments,
         color: selection_outline_color(world),
     };
     if let Some(mut resource) = world.get_resource_mut::<SceneSelectionOutline>() {
@@ -3885,7 +3913,7 @@ fn publish_selection_outline(world: &mut World, rects: Vec<[f32; 4]>) {
 
 fn clear_selection_outline(world: &mut World) {
     if let Some(mut resource) = world.get_resource_mut::<SceneSelectionOutline>() {
-        resource.rects.clear();
+        resource.segments.clear();
     }
 }
 
@@ -4033,24 +4061,31 @@ mod tests {
             let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
             shell.select(Selection::single("a"));
         }
-        let rects = selection_outline_rects(&world, &viewport, &identity);
-        assert_eq!(rects.len(), 1);
-        let rect = rects[0];
-        assert!((rect[0] - 0.245).abs() < 1.0e-4, "{rect:?}");
-        assert!((rect[1] - 146.0 / 600.0).abs() < 1.0e-4, "{rect:?}");
-        assert!((rect[2] - 0.755).abs() < 1.0e-4, "{rect:?}");
-        assert!((rect[3] - 454.0 / 600.0).abs() < 1.0e-4, "{rect:?}");
+        let segments = selection_outline_segments(&world, &viewport, &identity);
+        assert!(!segments.is_empty());
+        assert!(segments.iter().flatten().all(|value| value.is_finite()));
+        assert!(segments.iter().all(|segment| {
+            let dx = segment[2] - segment[0];
+            let dy = segment[3] - segment[1];
+            dx * dx + dy * dy > 1.0e-10
+        }));
+        let baseline = segments;
 
-        // Camera motion projects the same bounds through a different matrix.
-        let moved_camera = selection_outline_rects(
+        // Camera motion translates every projected silhouette edge.
+        let moved_camera = selection_outline_segments(
             &world,
             &viewport,
             &Matrix4::from_translation(Vector3::new(-0.25, 0.0, 0.0)),
         );
-        assert_eq!(moved_camera.len(), 1);
-        assert!((moved_camera[0][0] - (rect[0] - 0.125)).abs() < 1.0e-4);
+        assert_eq!(moved_camera.len(), baseline.len());
+        for (original, moved) in baseline.iter().zip(&moved_camera) {
+            assert!((moved[0] - (original[0] - 0.125)).abs() < 1.0e-4);
+            assert!((moved[1] - original[1]).abs() < 1.0e-4);
+            assert!((moved[2] - (original[2] - 0.125)).abs() < 1.0e-4);
+            assert!((moved[3] - original[3]).abs() < 1.0e-4);
+        }
 
-        // Moving the selected object moves and resizes its projected outline.
+        // Moving the selected object moves its projected silhouette.
         {
             let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
             let document = shell
@@ -4061,41 +4096,108 @@ mod tests {
                 .unwrap();
             document.scene_mut().entities[0].transform.position[0] = 0.25;
         }
-        let moved = selection_outline_rects(&world, &viewport, &identity);
-        assert_eq!(moved.len(), 1);
-        assert!(moved[0][0] > rect[0]);
-        assert!(moved[0][2] > rect[2]);
-        assert!((moved[0][1] - rect[1]).abs() < 1.0e-4);
+        let moved = selection_outline_segments(&world, &viewport, &identity);
+        assert_eq!(moved.len(), baseline.len());
+        for (original, moved) in baseline.iter().zip(&moved) {
+            assert!((moved[0] - (original[0] + 0.125)).abs() < 1.0e-4);
+            assert!((moved[2] - (original[2] + 0.125)).abs() < 1.0e-4);
+        }
 
-        // Multi-selection outlines every selected scene object independently.
+        // Multi-selection outlines every selected mesh plus a ring for lights.
         {
             let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
             shell.select(Selection::multiple(["a", "b", "light"]));
         }
-        let multiple = selection_outline_rects(&world, &viewport, &identity);
-        assert_eq!(multiple.len(), 3);
+        let multiple = selection_outline_segments(&world, &viewport, &identity);
         assert!(
-            multiple
-                .iter()
-                .all(|rect| rect[2] > rect[0] && rect[3] > rect[1])
+            multiple.len() >= baseline.len() * 2 + SELECTION_LIGHT_RING_SEGMENTS,
+            "silhouette edges plus light ring should be published"
         );
-        assert_ne!(multiple[0], multiple[1]);
 
         // Unknown ids and empty selections publish nothing.
         {
             let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
             shell.select(Selection::single("missing"));
         }
-        assert!(selection_outline_rects(&world, &viewport, &identity).is_empty());
+        assert!(selection_outline_segments(&world, &viewport, &identity).is_empty());
         {
             let mut shell = world.get_resource_mut::<EditorShell>().unwrap();
             shell.select(Selection::none());
         }
-        assert!(selection_outline_rects(&world, &viewport, &identity).is_empty());
+        assert!(selection_outline_segments(&world, &viewport, &identity).is_empty());
     }
 
     #[test]
-    fn selection_outline_uses_imported_model_pick_bounds() {
+    fn selection_outline_traces_the_mesh_silhouette_instead_of_a_bounding_box() {
+        let mut scene = SceneBuilder::new();
+        scene.entities.push(EntityDescriptor {
+            physics: None,
+            id: Some("sphere".into()),
+            label: None,
+            shape: SceneShape::UvSphere {
+                radius: 0.5,
+                segments: 16,
+                rings: 8,
+            },
+            material: "m".into(),
+            transform: TransformDef::default(),
+            material_override: None,
+        });
+        let mut shell = EditorShell::new();
+        shell.open_document(
+            Box::new(crate::document::SceneEditorDocument::new(scene)),
+            None,
+        );
+        shell.select(Selection::single("sphere"));
+        let mut world = World::new();
+        world.insert_resource(shell);
+        let segments = selection_outline_segments(
+            &world,
+            &UiRect::new(0.0, 0.0, 800.0, 600.0),
+            &Matrix4::identity(),
+        );
+        assert!(
+            segments.len() > 12,
+            "sphere silhouette should trace curved mesh edges, got {}",
+            segments.len()
+        );
+        let min_x = segments
+            .iter()
+            .flat_map(|segment| [segment[0], segment[2]])
+            .fold(f32::INFINITY, f32::min);
+        let max_x = segments
+            .iter()
+            .flat_map(|segment| [segment[0], segment[2]])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let min_y = segments
+            .iter()
+            .flat_map(|segment| [segment[1], segment[3]])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = segments
+            .iter()
+            .flat_map(|segment| [segment[1], segment[3]])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_x - min_x > 0.1 && max_y - min_y > 0.1);
+        // A bounding box has vertices at its corners; a sphere silhouette has
+        // points on its curved perimeter instead.
+        let has_corner = segments.iter().any(|segment| {
+            [0, 2].iter().any(|x_index| {
+                [1, 3].iter().any(|y_index| {
+                    let x = segment[*x_index];
+                    let y = segment[*y_index];
+                    ((x - min_x).abs() < 1.0e-4 || (x - max_x).abs() < 1.0e-4)
+                        && ((y - min_y).abs() < 1.0e-4 || (y - max_y).abs() < 1.0e-4)
+                })
+            })
+        });
+        assert!(
+            !has_corner,
+            "silhouette edges should not collapse to bounding-box corners"
+        );
+    }
+
+    #[test]
+    fn selection_outline_uses_imported_model_meshes() {
         let mut scene = test_scene("a");
         scene.models.push(ignit_procgeo::scene::SceneModel {
             id: Some("fox".into()),
@@ -4116,7 +4218,7 @@ mod tests {
         world.insert_resource(SceneModelPickBounds(vec![ModelPickBounds {
             id: "fox".into(),
             parts: vec![ModelPartPickBounds {
-                mesh: Arc::new(ignit_mesh::MeshDescriptor::new(Vec::new(), Vec::new())),
+                mesh: Arc::new(ignit_procgeo::shapes::box_(Vector3::new(2.0, 2.0, 2.0))),
                 local_min: Vector3::new(-1.0, -1.0, -1.0),
                 local_max: Vector3::new(1.0, 1.0, 1.0),
                 transforms: vec![MathTransform::new(
@@ -4126,18 +4228,29 @@ mod tests {
                 )],
             }],
         }]));
-        let rects = selection_outline_rects(
+        let segments = selection_outline_segments(
             &world,
             &UiRect::new(0.0, 0.0, 800.0, 600.0),
             &Matrix4::identity(),
         );
-        assert_eq!(rects.len(), 1);
-        // Local ±1 at 0.25 scale projects to ±0.25 NDC → pixels 300..500 and
-        // 225..375, plus the 4 px outline padding.
-        assert!((rects[0][0] - 296.0 / 800.0).abs() < 1.0e-4, "{:?}", rects);
-        assert!((rects[0][1] - 221.0 / 600.0).abs() < 1.0e-4, "{:?}", rects);
-        assert!((rects[0][2] - 504.0 / 800.0).abs() < 1.0e-4, "{:?}", rects);
-        assert!((rects[0][3] - 379.0 / 600.0).abs() < 1.0e-4, "{:?}", rects);
+        assert!(!segments.is_empty());
+        // Local ±1 at 0.25 scale projects to ±0.25 NDC → normalized 0.375..0.625.
+        for value in segments.iter().flatten() {
+            assert!(
+                *value >= 0.374 && *value <= 0.626,
+                "unexpected outline coordinate {value}"
+            );
+        }
+        let min_x = segments
+            .iter()
+            .flat_map(|segment| [segment[0], segment[2]])
+            .fold(f32::INFINITY, f32::min);
+        let max_x = segments
+            .iter()
+            .flat_map(|segment| [segment[0], segment[2]])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - 0.375).abs() < 1.0e-3);
+        assert!((max_x - 0.625).abs() < 1.0e-3);
     }
 
     #[test]
@@ -4158,7 +4271,7 @@ mod tests {
             world
                 .get_resource::<SceneSelectionOutline>()
                 .unwrap()
-                .rects
+                .segments
                 .len(),
             2
         );
@@ -4169,27 +4282,27 @@ mod tests {
             world
                 .get_resource::<SceneSelectionOutline>()
                 .unwrap()
-                .rects
+                .segments
                 .is_empty()
         );
 
-        // Refreshing without an active camera clears stale bounds too.
+        // Refreshing without an active camera clears stale silhouette edges too.
         publish_selection_outline(&mut world, vec![[0.1, 0.2, 0.3, 0.4]]);
         viewport.update_marker(&mut world, "missing-marker");
         assert!(
             world
                 .get_resource::<SceneSelectionOutline>()
                 .unwrap()
-                .rects
+                .segments
                 .is_empty()
         );
     }
 
     #[test]
-    fn selection_outline_limits_the_number_of_published_rects() {
+    fn selection_outline_limits_the_number_of_published_segments() {
         let mut scene = SceneBuilder::new();
         let mut ids = Vec::new();
-        for index in 0..(MAX_SELECTION_OUTLINES + 12) {
+        for index in 0..(MAX_SELECTION_OUTLINE_SEGMENTS / 2 + 12) {
             let id = format!("e{index}");
             scene.entities.push(EntityDescriptor {
                 physics: None,
@@ -4212,12 +4325,12 @@ mod tests {
         shell.select(Selection::multiple(ids));
         let mut world = World::new();
         world.insert_resource(shell);
-        let rects = selection_outline_rects(
+        let segments = selection_outline_segments(
             &world,
             &UiRect::new(0.0, 0.0, 800.0, 600.0),
             &Matrix4::identity(),
         );
-        assert_eq!(rects.len(), MAX_SELECTION_OUTLINES);
+        assert_eq!(segments.len(), MAX_SELECTION_OUTLINE_SEGMENTS);
     }
 
     #[test]

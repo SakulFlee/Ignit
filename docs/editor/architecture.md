@@ -358,25 +358,30 @@ hides Object Settings.
 
 ## Scene transforms and camera
 
-Selecting an entity, model, or light draws a thin accent screen-space outline
-around its projected bounds in the 3D viewport, in addition to a GPU line/ring
-transform gizmo with X/Y/Z axis handles, plane/center handles, and a primary
-selection marker. The outline rectangle follows live transform and camera
-changes, clamps cleanly at the viewport edge, and draws one rectangle per
-selected object for multi-selection (capped at 256 outline rectangles per
-frame). The gizmo uses compact screen-constant sizing and expands each segment
-into a 3.2 logical-pixel screen-space ribbon in the vertex and fragment shaders,
-with anti-aliased edges and round caps, so it stays readable without growing
-larger as the camera moves; hovered and actively dragged handles are
-highlighted. It redraws per tool: Move uses arrow/plane/center handles, Rotate
-uses three orthogonal rings plus a view-facing outer ring, and Scale uses axis
-markers with plane/center handles.
+Selecting an entity, model, or light draws a thin accent selection silhouette
+in the 3D viewport, in addition to a GPU line/ring transform gizmo with X/Y/Z
+axis handles, plane/center handles, and a primary selection marker. For mesh
+objects the viewport projects the actual mesh triangles, classifies front- and
+back-facing triangles in screen space, and outlines the shared edges between
+them (plus open-mesh boundary edges); flat-shaded duplicated vertices are keyed
+by quantized local position so shared geometric edges still collapse to the
+real contour instead of a wireframe. Selected lights get a small screen-space
+ring around their projected position. The silhouette follows live transform
+and camera changes and publishes one segment list for every selected object in
+multi-selection (capped at 8192 silhouette segments per frame), rendered as
+anti-aliased screen-space ribbons. The gizmo uses compact screen-constant sizing
+and expands each segment into a 3.2 logical-pixel screen-space ribbon in the
+vertex and fragment shaders, with anti-aliased edges and round caps, so it stays
+readable without growing larger as the camera moves; hovered and actively
+dragged handles are highlighted. It redraws per tool: Move uses
+arrow/plane/center handles, Rotate uses three orthogonal rings plus a
+view-facing outer ring, and Scale uses axis markers with plane/center handles.
 
 With multiple entities or models selected, the gizmo is anchored at the
 primary selection and direct drags plus modal `G`/`R`/`S` transforms apply the
 same move delta, rotation delta, or scale factor to every compatible selected
 object. The selection marker stays on the primary object while each selected
-object gets its own accent outline, `F` frames the combined bounds of the whole
+object gets its own accent silhouette outline, `F` frames the combined bounds of the whole
 selection, and isolation follows the primary. The
 gizmo and constrained transforms use the three orientation icon buttons
 (`⊕` World, `❖` Local, `○` View) in their own centered viewport panel apart
@@ -400,7 +405,7 @@ buttons are highlighted. Hover tooltips describe each button and its shortcut.
 Shape or material edits update the same realized preview entity in place rather
 than spawning a replacement, so editing a shape never leaves the old object
 behind. Hiding the editor or switching the centre view away from a scene clears
-the gizmo line buffer, selection outlines, and selection marker so they cannot
+the gizmo line buffer, selection silhouettes, and selection marker so they cannot
 leak into the running game or a UI document preview.
 
 The same editor overlay always indicates scene sources without requiring the
