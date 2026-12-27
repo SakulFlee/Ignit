@@ -44,7 +44,9 @@
 //! `"editor_preview"` whenever the document's state revision changes. The
 //! spawned roots are tracked in [`EditorUiState::preview_roots`]; their
 //! [`ignit_ui::UiView`] is fitted to the editor canvas by [`canvas::preview_view`]
-//! and canvas pointer input is resolved against the same computed rectangles
+//! with the display's window scale factor applied, so the preview stays
+//! physically consistent at HiDPI scales. Canvas pointer input is resolved
+//! against the same computed rectangles
 //! through [`canvas::hit_test_document`] and [`canvas::start_drag`]. Entering
 //! play mode hides the editor chrome and stretches the preview to the window.
 //! The preview uses the normal UI document path, so the editor and the game
