@@ -16,10 +16,6 @@ use ignit::ecs_bridge::{
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use ignit::logging;
 use ignit::logging::{error, info};
-use ignit::particles::{
-    ColorGradient, FloatRange, ParticleBlendMode, ParticleEffect, ParticleEmission,
-    ParticleEmitter, ParticleMaterial, ParticleModule,
-};
 use ignit::procgeo::scene::{
     EntityDescriptor, SceneBuilder, SceneMaterial, SceneShape, TransformDef,
 };
@@ -56,7 +52,6 @@ pub fn entrypoint(
     match App::new()
         .add_module(ignit::ui_render::UiRenderModule::new(ui_text))
         .add_module(GameModule)
-        .add_module(ParticleModule)
         .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
         .add_module(ignit::editor_app::EditorAppModule::new(
             ignit::editor_app::EditorAppSettings {
@@ -215,40 +210,6 @@ impl Module for GameModule {
             },
         )
         .unwrap();
-
-        // A small additive ember column above the cube showcases the particle
-        // simulation and billboard render path without any external assets.
-        let ember_effect = ParticleEffect {
-            label: "Ember Column".into(),
-            capacity: 512,
-            material: ParticleMaterial {
-                blend_mode: ParticleBlendMode::Additive,
-                tint: [1.0, 0.65, 0.25, 0.7],
-                ..Default::default()
-            },
-            emission: ParticleEmission {
-                rate: 42.0,
-                ..Default::default()
-            },
-            lifetime: FloatRange::new(0.8, 1.6),
-            speed: FloatRange::new(0.25, 0.8),
-            size: FloatRange::new(0.035, 0.09),
-            velocity_direction: Vector3::new(0.0, 1.0, 0.0),
-            velocity_spread: 0.65,
-            color_over_lifetime: ColorGradient::linear(
-                [1.0, 0.65, 0.25, 1.0],
-                [1.0, 0.15, 0.05, 0.0],
-            ),
-            acceleration: Vector3::new(0.0, 0.2, 0.0),
-            drag: 0.15,
-            seed: 0xE3BE_1234,
-            ..Default::default()
-        };
-        ecs.spawn_bundle((
-            Position(Point3::new(0.0, 1.1, 0.0)),
-            Rotation::identity(),
-            ParticleEmitter::new(Arc::new(ember_effect)),
-        ));
 
         vec![sys_camera_controller(), sys_ortho_dolly()]
     }

@@ -9,21 +9,15 @@
 //! Press **`** (or controller **L1+R1**) to open Quick Settings and toggle the
 //! collider, axis, contact, and sensor overlay categories.
 
-use std::sync::Arc;
-
 use ignit::app::input::InputButton;
 use ignit::app::{App, AppSettings, Module, Scene2DModule};
-use ignit::cgmath::{Point2, Vector2, Vector3};
+use ignit::cgmath::{Point2, Vector2};
 use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
     ActiveCamera2D, Camera2DComponent, DeltaTime, EnvironmentDescriptorResource, InputSnapshot,
     Shape2D, Transform2D,
 };
 use ignit::logging::{self, error, info};
-use ignit::particles::{
-    ColorGradient, EmitterShape, FloatRange, ParticleBlendMode, ParticleDimension, ParticleEffect,
-    ParticleEmitter, ParticleMaterial, ParticleModule,
-};
 use ignit::physics::{CollisionPhase, PhysicsPose2D};
 use ignit::physics_2d::{
     CharacterController2D, CharacterState2D, Collider2D, CollisionEvent2D, JumpRequest2D,
@@ -70,7 +64,6 @@ pub fn entrypoint(
         .add_module(PhysicsModule2D::new())
         .add_module(Scene2DModule::new())
         .add_module(GameModule)
-        .add_module(ParticleModule)
         // Quick Settings (` or L1+R1) exposes the collider, axis, contact, and
         // sensor overlay categories.
         .add_module(PhysicsDebug2D::new())
@@ -212,39 +205,6 @@ fn spawn_physics_demo(ecs: &mut World) -> DemoState {
         );
         resets.push((entity, pose));
     }
-
-    // A 2D torch-like particle emitter above the trigger shows the shared
-    // particle simulation rendered through the world-2D layer.
-    let ember_effect = ParticleEffect {
-        label: "2D Embers".into(),
-        capacity: 256,
-        dimension: ParticleDimension::Scene2D,
-        material: ParticleMaterial {
-            blend_mode: ParticleBlendMode::Additive,
-            tint: [0.35, 0.85, 1.0, 0.8],
-            ..Default::default()
-        },
-        shape: EmitterShape::Circle { radius: 0.12 },
-        emission: ignit::particles::ParticleEmission {
-            rate: 28.0,
-            ..Default::default()
-        },
-        lifetime: FloatRange::new(0.7, 1.4),
-        speed: FloatRange::new(0.4, 1.0),
-        size: FloatRange::new(0.05, 0.11),
-        velocity_direction: Vector3::new(0.0, 1.0, 0.0),
-        velocity_spread: 0.5,
-        color_over_lifetime: ColorGradient::linear([0.35, 0.85, 1.0, 1.0], [0.15, 0.25, 0.8, 0.0]),
-        acceleration: Vector3::new(0.0, 0.6, 0.0),
-        drag: 0.35,
-        sort_order: 5.0,
-        seed: 0x2D_1234,
-        ..Default::default()
-    };
-    ecs.spawn_bundle((
-        Transform2D::from_translation(Vector2::new(5.3, -0.5)),
-        ParticleEmitter::new(Arc::new(ember_effect)),
-    ));
 
     // The character is kinematic: the controller resolves slopes and steps,
     // and the solver lets it push dynamic props around.
