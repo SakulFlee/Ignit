@@ -708,6 +708,7 @@ const PARTICLE_3D_WGSL: &str = r#"
 struct CameraUniform {
     position: vec3<f32>,
     view_projection_matrix: mat4x4<f32>,
+    perspective_view_projection_matrix: mat4x4<f32>,
 };
 
 struct Light {
@@ -761,7 +762,7 @@ fn vs_main(input: VertexInput, @builtin(vertex_index) vertex_index: u32) -> Vert
         + input.axis_y.xyz * corner.y;
 
     var output: VertexOutput;
-    output.clip_position = camera.view_projection_matrix * vec4<f32>(world_position, 1.0);
+    output.clip_position = camera.perspective_view_projection_matrix * vec4<f32>(world_position, 1.0);
     output.color = input.color;
     output.uv = mix(input.uv_rect.xy, input.uv_rect.zw, corner * 0.5 + vec2<f32>(0.5, 0.5));
     output.world_position = world_position;
@@ -900,6 +901,18 @@ mod tests {
         assert_eq!(ParticleInstance::BYTE_SIZE, 80);
         assert_eq!(ParticleInstance::vertex_buffer_layout().array_stride, 80);
         assert_eq!(ParticleInstance::vertex_buffer_layout().attributes.len(), 5);
+    }
+
+    #[test]
+    fn particle_3d_shader_projects_with_the_clip_matrix() {
+        assert!(PARTICLE_3D_WGSL.contains("perspective_view_projection_matrix: mat4x4<f32>"));
+        assert!(PARTICLE_3D_WGSL.contains(
+            "camera.perspective_view_projection_matrix * vec4<f32>(world_position, 1.0)"
+        ));
+        assert!(
+            !PARTICLE_3D_WGSL
+                .contains("camera.view_projection_matrix * vec4<f32>(world_position, 1.0)")
+        );
     }
 
     #[test]
