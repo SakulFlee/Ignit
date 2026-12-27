@@ -1503,15 +1503,15 @@ fn transform_rect(rect: UiRect, scale: f32, origin: UiPoint) -> UiRect {
 /// Aligns a physical-space glyph quad to the pixel grid.
 ///
 /// Fractional display scales (such as 1.5x) and arbitrary zoom turn logical
-/// coordinates into half-pixel physical origins. Snapping the origin keeps
-/// the rasterized glyph bitmap aligned with the destination texels instead of
-/// shifting or dropping columns.
+/// coordinates into half-pixel physical origins and edges. Aligning all four
+/// quad edges to whole physical pixels keeps the rasterized glyph bitmap
+/// centered on destination texels without shifting or dropping columns/rows.
 fn snap_glyph_rect(rect: UiRect) -> UiRect {
-    UiRect {
-        x: rect.x.round(),
-        y: rect.y.round(),
-        ..rect
-    }
+    let x = rect.x.round();
+    let y = rect.y.round();
+    let right = (rect.x + rect.width).round().max(x + 1.0);
+    let bottom = (rect.y + rect.height).round().max(y + 1.0);
+    UiRect::new(x, y, right - x, bottom - y)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1722,5 +1722,17 @@ mod tests {
         assert_eq!(snapped.y, 20.0);
         assert_eq!(snapped.width, transformed.width);
         assert_eq!(snapped.height, transformed.height);
+    }
+
+    #[test]
+    fn glyph_rects_snap_all_edges_to_physical_pixels() {
+        let snapped = snap_glyph_rect(rect(10.625, 20.375, 13.5, 14.25));
+        assert_eq!(snapped, rect(11.0, 20.0, 13.0, 15.0));
+        let boundary = snap_glyph_rect(rect(89.0, 90.5, 18.0, 19.0));
+        assert_eq!(boundary, rect(89.0, 91.0, 18.0, 19.0));
+        assert_eq!(
+            snap_glyph_rect(rect(0.2, 0.2, 0.1, 0.1)),
+            rect(0.0, 0.0, 1.0, 1.0)
+        );
     }
 }
