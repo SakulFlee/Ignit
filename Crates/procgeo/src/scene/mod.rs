@@ -1,4 +1,6 @@
+mod audio;
 mod material;
+pub use audio::*;
 pub use material::*;
 
 mod format;
@@ -111,10 +113,43 @@ pub struct ScenePhysics {
     /// Bounciness in `0..=1`. Defaults to `0.0` (no bounce).
     #[serde(default)]
     pub restitution: f32,
+    /// Mass density in kilograms per cubic metre. Defaults to `1.0`.
+    #[serde(default = "default_density")]
+    pub density: f32,
+    /// Multiplier for world gravity. `0.0` disables gravity for this body.
+    #[serde(default = "default_gravity_scale")]
+    pub gravity_scale: f32,
+    /// Linear velocity damping per second. Defaults to `0.0`.
+    #[serde(default)]
+    pub linear_damping: f32,
+    /// Angular velocity damping per second. Defaults to `0.0`.
+    #[serde(default)]
+    pub angular_damping: f32,
+    /// Collision membership bitmask. Defaults to all layers.
+    #[serde(default = "default_collision_mask")]
+    pub collision_memberships: u32,
+    /// Collision filter bitmask. Defaults to all layers.
+    #[serde(default = "default_collision_mask")]
+    pub collision_filters: u32,
+    /// Opts into contact-force events above this threshold in newtons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_force_threshold: Option<f32>,
 }
 
 fn default_friction() -> f32 {
     0.5
+}
+
+fn default_density() -> f32 {
+    1.0
+}
+
+fn default_gravity_scale() -> f32 {
+    1.0
+}
+
+fn default_collision_mask() -> u32 {
+    u32::MAX
 }
 
 impl Default for ScenePhysics {
@@ -125,6 +160,13 @@ impl Default for ScenePhysics {
             sensor: false,
             friction: default_friction(),
             restitution: 0.0,
+            density: default_density(),
+            gravity_scale: default_gravity_scale(),
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            collision_memberships: default_collision_mask(),
+            collision_filters: default_collision_mask(),
+            contact_force_threshold: None,
         }
     }
 }
@@ -565,7 +607,8 @@ impl SceneShape {
 ///
 /// A scene groups generated [`EntityDescriptor`] meshes, a name-keyed material
 /// table, external glTF [`SceneModel`] placements, first-class [`SceneLight`]s,
-/// an optional [`SceneCamera`], and optional [`SceneEnvironment`] settings.
+/// authorable [`SceneAudioSource`] and [`SceneAudioZone`] entries, an optional
+/// [`SceneCamera`], and optional [`SceneEnvironment`] settings.
 /// Documents can be built in code, round-tripped through
 /// `ignit_serialization::DocumentFormat`, or loaded from the asset root.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -580,6 +623,12 @@ pub struct SceneBuilder {
     /// First-class lights stored alongside the geometry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<SceneLight>,
+    /// Positional or non-spatial audio sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_sources: Vec<SceneAudioSource>,
+    /// Room acoustics zones with optional entry triggers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_zones: Vec<SceneAudioZone>,
     /// Optional scene camera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<SceneCamera>,
@@ -590,13 +639,15 @@ pub struct SceneBuilder {
 
 impl SceneBuilder {
     /// Creates an empty scene with no entities, materials, models, lights,
-    /// camera, or environment.
+    /// audio, camera, or environment.
     pub fn new() -> Self {
         Self {
             entities: Vec::new(),
             materials: HashMap::new(),
             models: Vec::new(),
             lights: Vec::new(),
+            audio_sources: Vec::new(),
+            audio_zones: Vec::new(),
             camera: None,
             environment: None,
         }
@@ -611,6 +662,18 @@ impl SceneBuilder {
     /// Appends a first-class light to the scene.
     pub fn add_light(&mut self, light: SceneLight) -> &mut Self {
         self.lights.push(light);
+        self
+    }
+
+    /// Appends an audio source to the scene.
+    pub fn add_audio_source(&mut self, source: SceneAudioSource) -> &mut Self {
+        self.audio_sources.push(source);
+        self
+    }
+
+    /// Appends an audio zone to the scene.
+    pub fn add_audio_zone(&mut self, zone: SceneAudioZone) -> &mut Self {
+        self.audio_zones.push(zone);
         self
     }
 
@@ -1011,7 +1074,208 @@ SceneBuilder(
             }
         );
         assert_eq!(physics.friction, 0.8);
+        assert_eq!(physics.density, 1.0);
+        assert_eq!(physics.gravity_scale, 1.0);
+        assert_eq!(physics.collision_memberships, u32::MAX);
+        assert_eq!(physics.collision_filters, u32::MAX);
+        assert!(physics.contact_force_threshold.is_none());
         assert!(scene.entities[1].physics.is_none());
+    }
+
+    #[test]
+    fn audio_sources_and_zones_parse_with_defaults_and_round_trip() {
+        let input = r#"
+SceneBuilder(
+    entities: [],
+    materials: {},
+    audio_sources: [
+        SceneAudioSource(
+            id: Some("ambience"),
+            label: Some("Room ambience"),
+            clip: "Audio/room_ambience.wav",
+            position: (30.0, 2.0, 0.0),
+            bus: Ambient,
+            volume: 0.5,
+            looping: true,
+            min_distance: 1.5,
+            max_distance: 16.0,
+            hrtf: (
+                enabled: true,
+                quality: High,
+            ),
+        ),
+    ],
+    audio_zones: [
+        SceneAudioZone(
+            id: Some("room"),
+            label: Some("Audio room"),
+            shape: Box(half_extents: (5.0, 5.0, 5.0)),
+            position: (30.0, 5.0, 0.0),
+            priority: 2,
+            acoustics: Cave,
+            isolation: 0.55,
+            trigger: Some(SceneAudioTrigger(
+                clip: "Audio/room_enter.wav",
+                mode: EveryEnter,
+                volume: 0.85,
+                cooldown: 0.5,
+            )),
+        ),
+    ],
+)
+"#;
+        let scene = SceneBuilder::from_ron(input).expect("audio scene must parse");
+        assert_eq!(scene.audio_sources.len(), 1);
+        assert_eq!(scene.audio_zones.len(), 1);
+
+        let source = &scene.audio_sources[0];
+        assert_eq!(source.clip, "Audio/room_ambience.wav");
+        assert_eq!(source.position, [30.0, 2.0, 0.0]);
+        assert_eq!(source.bus, SceneAudioBus::Ambient);
+        assert_eq!(source.volume, 0.5);
+        assert_eq!(source.playback_rate, 1.0);
+        assert!(source.looping);
+        assert!(source.spatial);
+        assert_eq!(source.attenuation, SceneAudioAttenuation::Linear);
+        assert_eq!(source.min_distance, 1.5);
+        assert_eq!(source.max_distance, 16.0);
+        assert!(source.hrtf.enabled);
+        assert_eq!(source.hrtf.quality, SceneAudioHrtfQuality::High);
+        assert!(source.autoplay);
+
+        let zone = &scene.audio_zones[0];
+        assert_eq!(
+            zone.shape,
+            SceneAudioZoneShape::Box {
+                half_extents: [5.0, 5.0, 5.0]
+            }
+        );
+        assert_eq!(zone.position, [30.0, 5.0, 0.0]);
+        assert_eq!(zone.rotation, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(zone.priority, 2);
+        assert_eq!(zone.acoustics, SceneAudioAcoustics::Cave);
+        assert_eq!(zone.isolation, 0.55);
+        assert!(zone.audible_outside);
+        assert!(zone.enabled);
+        let trigger = zone.trigger.as_ref().expect("trigger");
+        assert_eq!(trigger.clip, "Audio/room_enter.wav");
+        assert_eq!(trigger.bus, SceneAudioBus::Sfx);
+        assert_eq!(trigger.mode, SceneAudioTriggerMode::EveryEnter);
+        assert_eq!(trigger.volume, 0.85);
+        assert_eq!(trigger.cooldown, 0.5);
+
+        round_trip_formats(&scene);
+    }
+
+    #[test]
+    fn audio_defaults_and_legacy_scenes_parse_without_audio_fields() {
+        let source = SceneAudioSource {
+            clip: "Audio/click.wav".into(),
+            ..Default::default()
+        };
+        assert_eq!(source.bus, SceneAudioBus::Sfx);
+        assert_eq!(source.volume, 1.0);
+        assert_eq!(source.playback_rate, 1.0);
+        assert!(!source.looping);
+        assert!(source.spatial);
+        assert_eq!(source.attenuation, SceneAudioAttenuation::Linear);
+        assert_eq!(source.min_distance, 1.0);
+        assert_eq!(source.max_distance, 100.0);
+        assert!(source.lowpass);
+        assert_eq!(source.spatialization_strength, 1.0);
+        assert!(!source.doppler);
+        assert_eq!(source.doppler_strength, 1.0);
+        assert_eq!(source.speed_of_sound, 343.0);
+        assert_eq!(source.max_doppler_ratio, 2.0);
+        assert!(!source.hrtf.enabled);
+        assert_eq!(source.hrtf.quality, SceneAudioHrtfQuality::Medium);
+        assert!(source.occlusion);
+        assert_eq!(source.occlusion_lowpass, 800.0);
+        assert_eq!(source.occlusion_gain, 0.35);
+        assert!(source.autoplay);
+
+        let zone = SceneAudioZone::default();
+        assert_eq!(
+            zone.shape,
+            SceneAudioZoneShape::Box {
+                half_extents: [5.0, 5.0, 5.0]
+            }
+        );
+        assert_eq!(zone.priority, 0);
+        assert_eq!(zone.acoustics, SceneAudioAcoustics::Hall);
+        assert_eq!(zone.isolation, 0.0);
+        assert!(zone.audible_outside);
+        assert!(zone.enabled);
+        assert!(zone.trigger.is_none());
+
+        let legacy =
+            SceneBuilder::from_ron(r#"SceneBuilder(entities: [], materials: {}, lights: [])"#)
+                .expect("legacy scene without audio must parse");
+        assert!(legacy.audio_sources.is_empty());
+        assert!(legacy.audio_zones.is_empty());
+        let serialized = legacy.to_ron().unwrap();
+        assert!(!serialized.contains("audio_sources"));
+        assert!(!serialized.contains("audio_zones"));
+
+        let mut built = SceneBuilder::new();
+        built
+            .add_audio_source(source.clone())
+            .add_audio_zone(SceneAudioZone {
+                trigger: Some(SceneAudioTrigger::default()),
+                ..Default::default()
+            });
+        assert_eq!(built.audio_sources, vec![source]);
+        assert_eq!(built.audio_zones.len(), 1);
+        round_trip_formats(&built);
+    }
+
+    #[test]
+    fn audio_bus_names_map_builtins_and_custom() {
+        assert_eq!(SceneAudioBus::default(), SceneAudioBus::Sfx);
+        assert_eq!(SceneAudioBus::from_name("ambient"), SceneAudioBus::Ambient);
+        assert_eq!(
+            SceneAudioBus::from_name("radio"),
+            SceneAudioBus::Custom("radio".into())
+        );
+        assert_eq!(SceneAudioBus::Custom("radio".into()).name(), "radio");
+    }
+
+    #[test]
+    fn physics_settings_round_trip_and_default_when_omitted() {
+        let mut scene = SceneBuilder::new();
+        scene.add_entity(EntityDescriptor {
+            id: Some("crate".into()),
+            label: Some("Crate".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "red".into(),
+            transform: TransformDef::default(),
+            material_override: None,
+            physics: Some(ScenePhysics {
+                motion: SceneMotion::Dynamic,
+                collider: SceneCollider::Ball { radius: 0.5 },
+                sensor: true,
+                friction: 0.8,
+                restitution: 0.25,
+                density: 2.5,
+                gravity_scale: 0.5,
+                linear_damping: 0.1,
+                angular_damping: 0.2,
+                collision_memberships: 0b0010,
+                collision_filters: 0b0101,
+                contact_force_threshold: Some(12.0),
+            }),
+        });
+        round_trip_formats(&scene);
+        let physics = scene.entities[0].physics.as_ref().unwrap();
+        assert_eq!(physics.density, 2.5);
+        assert_eq!(physics.gravity_scale, 0.5);
+        assert_eq!(physics.linear_damping, 0.1);
+        assert_eq!(physics.angular_damping, 0.2);
+        assert_eq!(physics.collision_memberships, 0b0010);
+        assert_eq!(physics.collision_filters, 0b0101);
+        assert_eq!(physics.contact_force_threshold, Some(12.0));
     }
 
     fn round_trip_formats<T>(value: &T)
