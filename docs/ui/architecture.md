@@ -179,7 +179,11 @@ physical window size divided by the factor, and `UiView.scale` drives the
 renderer's logical-to-physical transform. Text is shaped and rasterized at the
 scaled size by `ignit_ui_text`; glyph quads are snapped to physical pixels
 after the root transform and the atlas is sampled linearly, keeping fractional
-display scales and preview zooms crisp.
+display scales and preview zooms crisp. Winit cursor, touch, and pixel-scroll
+deltas arrive in physical pixels and are converted to logical UI units before
+they reach `UiInputState`; gameplay `InputState` and `CursorPosition` stay
+physical. Window scale-factor changes refresh root views even when no separate
+resize event follows.
 
 ## Showcase
 
