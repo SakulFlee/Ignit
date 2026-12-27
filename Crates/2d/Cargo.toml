@@ -12,6 +12,7 @@ repository.workspace = true
 bytemuck = { workspace = true }
 cgmath = { workspace = true }
 ignit_math = { path = "../math", version = "1.9.0" }
+serde = { workspace = true }
 wgpu = { workspace = true }
 
 [lints]

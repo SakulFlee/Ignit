@@ -8,6 +8,8 @@ plugins.
 | `ignit_editor` | Documents, selection, property descriptors, panel registry, project layout, snapshot undo/redo |
 | `ignit_ui_editor` | WYSIWYG `.ui.*` editing: outliner, canvas, inspector, themes, docking |
 | `ignit_scene_editor` | Procedural scene editing: outliner, 3D viewport picking, transforms, shapes, materials, lights, camera, environment |
+| `ignit_scene_document` | Unified 3D/2D/UI scene envelope, ordered layer references and resolver, 2D scene model editor document |
+| `ignit_2d::document` | Serializable 2D scene, shape, camera, transform, and physics declarations matching `ShapeGeometry` |
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 
@@ -25,13 +27,30 @@ paths follow the same rule. Opaque `dock_layout` and `editor_state` strings
 inside a project keep their own encoding.
 
 `ignit_editor_app` composes the document-specific crates into one application.
-It opens both document types in one `EditorShell` and switches the centre view
-between the 3D scene and the UI preview canvas. Undo/redo is scoped to the
-active document by the shell. The Scene window lists the active scene outliner
+`EditorAppSettings::initial_document` opens at most one document at startup;
+`None` starts with an empty workspace. The loader parses every file through the
+unified `SceneDocument` envelope (with legacy 3D/UI fallbacks) and selects an
+editor document from the parsed kind: `Scene3D` uses `SceneEditorDocument`,
+`Scene2D` uses `Scene2DEditorDocument`, and `Ui` uses `UiEditorDocument`, so
+the content kind wins over the file extension. Documents share one
+`EditorShell` and open as multiple tabs in the centre viewport. Each tab
+carries a title, dirty marker, and close button; the active tab selects whether
+the centre shows the 3D scene viewport, the 2D scene viewport, or the UI preview
+canvas. Undo/redo is scoped to the active document by the shell. Per-document
+view state (3D camera orbit/free-flight, 2D pan/zoom, UI preview zoom/pan,
+outliner expansion, and selection) is stored per `DocumentId`. Inactive tabs
+keep their document and history but tear down preview entities and UI roots;
+activating a tab resynchronizes them from the saved view state. Mode-specific
+chrome follows the active tab: 3D scene tabs show the viewport transform
+toolbars and Object Settings, 2D tabs show Object Settings without the 3D
+toolbars, and UI tabs show the canvas and docked Inspector. The Scene window lists the active scene outliner
 with a search filter, and scene properties are edited in a persistent
 bottom-left **Object Settings** viewport overlay instead of the right-hand
 Inspector column; UI documents keep the docked Inspector column beside the
-preview canvas. The editor also adopts the standalone debug ECS panel alongside
+preview canvas. The active UI preview canvas draws an accent selection outline
+around the selected preview node and shows the resize cursor over its
+bottom-right grip, matching the standalone UI editor. The editor also adopts
+the standalone debug ECS panel alongside
 the document panels: the ECS panel lists every attached ECS component and field
 preview for checking realization, animation, and runtime state directly.
 
@@ -73,11 +92,17 @@ and toggle are disabled when the editor owns the panels.
 On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
-The top bar is a `UiMenuBar` with File, Edit, Scene, View, and Help menus,
-alongside a Preview button, the document tabs, and a top-right **×** close
-button that requests application exit while the editor chrome is visible. This
-keeps a close control available in fullscreen mode and hides it with the
-overlay outside editor scope. The active viewport has two
+There is no global top bar. The document tabs live inside the centre viewport
+strip and act as the document switcher. The `UiMenuBar` with File, Edit, Scene,
+View, and Help menus, the status line, and compact Save, Close, and Exit
+controls live in the Project Explorer header so save/close/exit remain directly
+reachable in fullscreen mode and disappear with the overlay outside editor
+scope. Closing a dirty tab, using File → Close Active, or requesting
+application exit (close button, window close request, or File → Exit) opens a
+modal unsaved-changes dialog with Save/Discard/Cancel actions. A multi-document
+exit uses one aggregate Save All / Discard All / Cancel prompt; a failed save
+keeps the dialog and document open, and Cancel or `Esc` preserves state. The
+active viewport has two
 centered sticky panels separated by a visible gap: a Move/Rotate/Scale icon box
 and a separate World/Local/View orientation box (`⊕`/`❖`/`○`), plus a
 transform shortcut HUD overlay; these stay inside the docked or floating
@@ -87,7 +112,7 @@ action and shortcut; orientation shortcuts are `4` (World), `5` (Local), and
 Preview, and opens the optional Outliner, Inspector, and debug panel windows;
 F2–F7 and F10 remain shortcuts for the debug panels, with ECS on F6. The Scene
 window has a search field with an inline `×` clear control above Add/Import
-Model and scrolls its full row list (including models trailing after procedural
+Model/Preview and scrolls its full row list (including models trailing after procedural
 entities). Scene object rows with realized preview entities have a `▸`/`▾`
 disclosure arrow; expanding one lists the short names of the ECS components
 attached to its preview or adopted entities (including model, skin, animation,
@@ -269,6 +294,121 @@ clips as warnings. `SceneViewport` maps authored entries onto live preview
 editing and are removed when the preview clears. The unified editor groups
 audio source and zone positions with the shared inline vector controls.
 
+## Unified scene documents and 2D scenes
+
+`ignit_scene_document` defines the `SceneDocument` envelope so one file format
+can describe a 3D procedural scene, a 2D scene, or a UI document, and can
+reference other scene files as ordered layers:
+
+```ron
+(
+    version: 1,
+    kind: Scene2D,
+    content: Scene2D((
+        shapes: [
+            (
+                id: Some("ball"),
+                label: Some("Ball"),
+                shape: Circle,
+                size: (1.0, 1.0),
+                transform: (position: (2.0, 3.0), rotation: 0.0, scale: (1.0, 1.0)),
+                color: (0.9, 0.2, 0.2, 1.0),
+                pivot: (0.5, 0.5),
+                z: 1.0,
+                visible: true,
+                physics: Some((motion: Dynamic, collider: Ball(radius: 0.5))),
+            ),
+        ],
+        camera: Some((projection: Orthographic(eye: (0.0, 0.0), zoom: 64.0, near: 0.0, far: 100.0))),
+        physics: Some((gravity: (0.0, -9.81), rate_hz: 60.0, pixels_per_meter: 100.0)),
+    )),
+    layers: [
+        (
+            id: "foreground",
+            label: Some("Foreground"),
+            path: "Scenes/foreground.ron",
+            visible: true,
+        ),
+    ],
+)
+```
+
+`version`, `kind`, `content`, and `layers` serialize through
+`ignit_serialization::DocumentFormat` in RON, JSON, TOML, and YAML. `kind` is
+explicit (`Scene3D`, `Scene2D`, or `Ui`) and must agree with the tagged
+`content` variant. Layer paths are asset-root logical paths (forward slashes
+relative to `Assets/`, no `Assets/` prefix), and vector order is the layer
+order.
+
+Loading is backward compatible:
+
+- legacy `SceneBuilder(...)` / 3D scene files load as `Scene3D`;
+- legacy `UiDocument(...)` and `.ui.<format>` files load as `Ui`;
+- saving through `SceneDocument::save` always writes the canonical unified
+  envelope in the destination path's format.
+
+`ignit_scene_document::resolve_scene_document` loads a root scene through a
+`SceneDocumentSource` (the global `FileManager`, an in-memory source, or a
+closure) and recursively resolves every layer. It reports missing targets,
+invalid logical paths, duplicate layer IDs, direct self-references, and
+indirect cycles as structured `SceneDocumentError` values. Hidden/invisible
+layers are still resolved and validated. Resolution is pure data and has no ECS
+dependency.
+
+The 2D payload lives in `ignit_2d::document` as `Scene2D`: shapes
+(`Rect`, `Triangle`, `Circle`, `Polygon`), extents, pivot, transform, color, z
+order, visibility, optional clip rectangle, optional per-shape physics
+declarations (`Static`/`Dynamic`/`Kinematic` bodies and auto/explicit
+colliders), optional camera, and optional physics world settings. The geometry
+matches `ignit_2d::ShapeGeometry` and `Shape2D` pivot/collider semantics.
+`Scene2DTransform` converts to and from `ignit_math::Transform2D`;
+`Scene2DCamera` converts to and from `Camera2D`; `Shape2D` and
+`Camera2DComponent` conversions live in `ignit_ecs_bridge::scene_2d`; and
+`RigidBody2D`, `Collider2D`, and `PhysicsModule2D` conversions live in
+`ignit_physics_2d::scene_2d`, keeping Rapier out of the document model.
+
+`Scene2DEditorDocument` implements `ignit_editor::EditorDocument` for unified
+2D scenes. It exposes shapes plus optional camera and physics rows in the
+outliner, property descriptors for geometry/transform/color/visibility/z/
+physics/camera settings, add/remove/duplicate/move commands, selection,
+diagnostics, snapshot undo/redo, and `save_to`/`load` through `SceneDocument`.
+It is a reusable document type; the shared editor shell can open it alongside
+the 3D and UI documents without the headless schema depending on the editor
+application module.
+
+
+### 2D editor viewport and scene layer previews
+
+`Scene2DEditorDocument` tabs render through the shared `ignit_app::Scene2DModule`
+layer and `Extract2DSystem`. The editor inserts those systems only when the app
+did not already register `Scene2DModule` (so a 2D game with the editor overlay
+does not duplicate extraction). Each rendered shape spawns preview `Shape2D` and
+`Transform2D` entities and a private `Camera2DComponent`/`ActiveCamera2D`;
+switching tabs or hiding the editor clears them and the extracted batch. The
+active document's optional 2D camera seeds the initial pan/zoom; left-click
+picks the topmost visible shape by its transformed polygon, dragging moves it
+through `scene2d.position.*` live properties as one undo step, right-drag or
+Alt+left-drag pans, and the wheel zooms around the pointer. The selected shape
+gets the same accent screen-space outline used on the UI canvas. The
+`World2DLayer` also respects `SceneViewportRect` now, so docked/floating
+editor viewports clip and center 2D content correctly.
+
+For 3D and 2D scene tabs, `SceneEditorDocument` and `Scene2DEditorDocument`
+preserve the document's ordered `SceneLayer` list and expose each layer as an
+outliner row plus ID, label, path, and visibility properties; duplicate,
+move-up/down, and delete use the normal structural commands. Dragging a UI scene
+asset from Project Explorer onto an active 3D/2D scene viewport opens a layer
+compatibility check, rejects missing/duplicate/invalid paths through the shared
+validator, and adds the layer as one undoable edit. On each active scene
+revision, `ignit_scene_document` resolves the layers from the document plus
+asset sources and spawns visible UI layers via
+`ignit_ui::spawn_document_with_prefix`. Layer node IDs are namespaced with the
+layer index, root views are fitted to the current viewport with `UiView::fit_in`
+and ordered below the editor chrome, and hidden or removed layers despawn their
+roots through the `editor_app_scene_ui_layers` document name. Runtime games use
+the same resolver and `spawn_resolved_ui_layers` helper (the all-in-one example
+loads its root scene through `resolve_scene_document_from_file_manager` and
+refits any UI layers on window resize).
 ## Model preview
 
 `ignit_scene_editor::preview` provides the headless model/material inspection
@@ -280,7 +420,7 @@ its base on the ground, covering import-size and offset corrections without
 modifying the source file.
 
 The unified editor exposes this through the dockable **Model Preview** panel
-(`View → Model Preview` or the top-bar `Preview` button). Selecting a glTF
+(`View → Model Preview` or the Scene outliner **Preview** button). Selecting a glTF
 model in the Scene panel shows its path, geometry counts, size, bounds, import
 adjustments, scene placement, material overrides, and import warnings.
 Selecting a procedural scene entity instead shows its material slot and lets
@@ -626,8 +766,17 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - Material overrides edit standard PBR channel layouts. Imported embedded
   textures remain inherited unless replaced by an asset texture file; arbitrary
   custom material shaders are left untouched.
-- The unified editor does not yet implement file open dialogs; it opens the
-  scene and UI paths supplied in `EditorAppSettings`.
+- The unified editor does not yet implement native file open dialogs. It opens
+  the single path supplied in `EditorAppSettings::initial_document` and opens
+  additional scene/UI/2D documents from Project Explorer; an OS picker can be
+  added later on top of the same mode/loader entry point.
+- Layer previews in the editor spawn UI layers only; nested 3D or 2D scene
+  layers are validated and resolved by the shared loader but not composited
+  into the editor viewport yet. UI layer files are resolved when added/toggled,
+  not hot-reloaded from disk.
+- The 2D editor viewport edits shapes and scene layers; it does not yet draw
+  transform gizmos or simulate 2D physics declarations during preview. Moving a
+  shape is a screen-plane drag through Object Settings position properties.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,
   clicks do not pick a scene entity.
 

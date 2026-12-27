@@ -1972,6 +1972,7 @@ dependencies = [
  "ignit_procgeo",
  "ignit_renderer",
  "ignit_resources",
+ "ignit_scene_document",
  "ignit_scene_editor",
  "ignit_serialization",
  "ignit_shader_compute",
@@ -2069,6 +2070,7 @@ dependencies = [
  "bytemuck",
  "cgmath",
  "ignit_math",
+ "serde",
  "wgpu",
 ]
 
@@ -2297,6 +2299,7 @@ version = "1.9.0"
 dependencies = [
  "cgmath",
  "ignit-winit",
+ "ignit_2d",
  "ignit_app",
  "ignit_audio",
  "ignit_debug_render",
@@ -2306,6 +2309,7 @@ dependencies = [
  "ignit_editor",
  "ignit_file_manager",
  "ignit_procgeo",
+ "ignit_scene_document",
  "ignit_scene_editor",
  "ignit_shader_pbr",
  "ignit_ui",
@@ -2588,6 +2592,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignit_scene_document"
+version = "1.9.0"
+dependencies = [
+ "cgmath",
+ "ignit_2d",
+ "ignit_ecs",
+ "ignit_editor",
+ "ignit_file_manager",
+ "ignit_procgeo",
+ "ignit_serialization",
+ "ignit_ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ignit_scene_editor"
 version = "1.9.0"
 dependencies = [
@@ -2607,6 +2627,7 @@ dependencies = [
  "ignit_model",
  "ignit_physics",
  "ignit_procgeo",
+ "ignit_scene_document",
  "ignit_serialization",
  "ignit_shader_pbr",
  "ignit_texture",
@@ -2788,6 +2809,7 @@ dependencies = [
  "ignit_ecs_bridge",
  "ignit_editor",
  "ignit_file_manager",
+ "ignit_scene_document",
  "ignit_serialization",
  "ignit_ui",
  "ignit_world_environment",

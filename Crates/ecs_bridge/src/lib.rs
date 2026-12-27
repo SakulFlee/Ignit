@@ -32,7 +32,8 @@
 //! - [`AnimationPlayer`], [`AnimationClips`], [`SkeletonComponent`], and
 //!   [`SkinComponent`] drive CPU or compute skinning of imported models.
 //! - 2D entities use [`Shape2D`] with [`Transform2D`],
-//!   [`Camera2DComponent`], and [`ActiveCamera2D`].
+//!   [`Camera2DComponent`], and [`ActiveCamera2D`]. The [`scene_2d`] module
+//!   converts these components to and from serializable 2D scene documents.
 //!
 //! The [`fields`] and [`editable`] modules expose editing metadata so the debug
 //! UI can edit component values and fields generically.
@@ -128,6 +129,9 @@ pub use resources::*;
 
 pub mod components;
 pub use components::*;
+
+pub mod scene_2d;
+pub use scene_2d::scene_2d_shape_from_runtime;
 
 pub mod editable;
 pub mod fields;

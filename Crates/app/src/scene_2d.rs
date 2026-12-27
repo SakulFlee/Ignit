@@ -359,13 +359,22 @@ impl LayerRenderer for World2DLayer {
             return;
         }
 
+        let viewport = ctx.scene_viewport.filter(|viewport| !viewport.is_empty());
+        let (origin_x, origin_y, width, height) = match viewport {
+            Some(viewport) => (
+                viewport.x,
+                viewport.y,
+                viewport.width as f32,
+                viewport.height as f32,
+            ),
+            None => (0, 0, ctx.screen_size.0, ctx.screen_size.1),
+        };
         let camera = active_camera(ctx.ecs);
-        let view_projection =
-            camera.build_view_projection_matrix(ctx.screen_size.0, ctx.screen_size.1);
+        let view_projection = camera.build_view_projection_matrix(width, height);
         let view_projection: [[f32; 4]; 4] = view_projection.into();
         let uniform = Camera2DUniform {
             view_proj: view_projection,
-            screen_size: [ctx.screen_size.0, ctx.screen_size.1],
+            screen_size: [width, height],
             _padding: [0.0; 2],
         };
         ctx.queue
@@ -395,20 +404,32 @@ impl LayerRenderer for World2DLayer {
             multiview_mask: None,
         });
 
+        RenderOverlayContext::apply_viewport(&mut render_pass, viewport);
         render_pass.set_pipeline(self.renderer.pipeline());
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         render_pass.set_vertex_buffer(0, self.renderer.vertex_buffer().slice(..));
 
-        let full = ignit_2d::full_scissor(ctx.screen_size.0, ctx.screen_size.1);
+        let full = match viewport {
+            Some(_) => [
+                origin_x,
+                origin_y,
+                width.ceil() as u32,
+                height.ceil() as u32,
+            ],
+            None => ignit_2d::full_scissor(width, height),
+        };
         for call in &scene.batch.draw_calls {
             let scissor = match call.clip {
                 Some(clip) => {
-                    let Some(scissor) =
-                        clip.to_scissor(&camera, ctx.screen_size.0, ctx.screen_size.1)
-                    else {
+                    let Some(scissor) = clip.to_scissor(&camera, width, height) else {
                         continue;
                     };
-                    scissor
+                    [
+                        scissor[0] + origin_x,
+                        scissor[1] + origin_y,
+                        scissor[2],
+                        scissor[3],
+                    ]
                 }
                 None => full,
             };
