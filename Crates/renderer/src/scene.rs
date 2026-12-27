@@ -28,6 +28,8 @@ use ignit_world_environment::{
 };
 use wgpu::Buffer;
 
+use crate::particles::{ParticleBatch, ParticleRenderList};
+
 /// Maximum number of point/spot lights considered for screen-space glare.
 pub const MAX_GLARE_LIGHTS: usize = 32;
 
@@ -158,6 +160,8 @@ pub struct RenderScene {
     pub environment: Option<Arc<WorldEnvironment>>,
     /// Realized models and their instances.
     pub models: Vec<Arc<Model>>,
+    /// Realized particle batches for this frame.
+    pub particles: Vec<Arc<ParticleBatch>>,
     /// Shadow-casting lights for this frame.
     pub shadow_lights: Vec<ShadowLightInfo>,
     /// Number of active lights in `light_buffer`.
@@ -186,6 +190,10 @@ impl RenderScene {
                 .get_resource::<EnvironmentGpuResource>()
                 .and_then(|resource| resource.0.clone()),
             models: collect_models(world),
+            particles: world
+                .get_resource::<ParticleRenderList>()
+                .map(|list| list.snapshot())
+                .unwrap_or_default(),
             shadow_lights: collect_shadow_lights(world),
             light_count: world
                 .get_component_store::<LightDescriptor>()
@@ -454,6 +462,32 @@ mod tests {
 
     fn point_light() -> LightDescriptor {
         LightDescriptor::new_point(cgmath::Vector3::new(1.0, 1.0, 1.0), 1.0)
+    }
+
+    #[test]
+    fn extracts_particle_batches_from_resource() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let buffer = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Particle Test Buffer"),
+            size: 80,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        }));
+        let list = ParticleRenderList::default();
+        list.replace(vec![Arc::new(crate::particles::ParticleBatch {
+            instances: buffer,
+            count: 3,
+            material: crate::particles::ParticleMaterial::default(),
+            target: crate::particles::ParticleRenderTarget::Scene3D,
+            sort_key: 1.0,
+            owner: 7,
+        })]);
+        let mut world = World::new();
+        world.insert_resource(list);
+
+        let scene = RenderScene::from_world(&world);
+        assert_eq!(scene.particles.len(), 1);
+        assert_eq!(scene.particles[0].count, 3);
     }
 
     #[test]

@@ -19,22 +19,24 @@
 //! 8. `DeferredLighting` — fullscreen deferred PBR lighting.
 //! 9. `ClearDepth` — forward depth reset when deferred is disabled.
 //! 10. `Models` / `Transparent` — forward opaque and sorted transparent draws.
-//! 11. `ReflectionProbe` — optional camera-centered scene cube map and mip
+//! 11. `Particles` — instanced 3D particle batches with canonical per-particle
+//!     quads, material blending, and optional lit shading.
+//! 12. `ReflectionProbe` — optional camera-centered scene cube map and mip
 //!     chain used for reflection rays that leave the screen.
-//! 12. `Glare` — optional positional-light glare, rendered before reflections
+//! 13. `Glare` — optional positional-light glare, rendered before reflections
 //!     so reflection rays can sample the glow.
-//! 13. `Reflections` / `ReflectionComposite` — optional screen-space
+//! 14. `Reflections` / `ReflectionComposite` — optional screen-space
 //!     reflections, traced after transparency so reflected rays sample both
 //!     opaque and blended geometry.
-//! 14. `Clouds` / `CloudComposite` — optional raymarched volumetric clouds and
+//! 15. `Clouds` / `CloudComposite` — optional raymarched volumetric clouds and
 //!     scene-cloud-shadow composite.
-//! 15. `Bloom` — HDR bloom chain.
-//! 16. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
-//! 17. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
-//! 18. Anti-aliasing — for `Taa`, a `TaaMotion` per-object motion-vector pass
+//! 16. `Bloom` — HDR bloom chain.
+//! 17. `VolumetricInject` — froxel volumetric scattering (composited in tonemap).
+//! 18. `Tonemap` — exposure, bloom/glare, volumetric composite, gamma/contrast.
+//! 19. Anti-aliasing — for `Taa`, a `TaaMotion` per-object motion-vector pass
 //!     followed by the `Taa` HDR resolve via the jittered camera; otherwise
 //!     `Fxaa` / `Smaa` on the LDR output.
-//! 19. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
+//! 20. `DebugOverview` / `DebugView` — pipeline stage atlas and fullscreen
 //!     debug stage, recorded last when enabled via [`DebugView`] and
 //!     [`DebugChannels`].
 //!
@@ -88,6 +90,7 @@ mod deferred;
 mod fxaa;
 mod light_culling;
 mod motion;
+mod particles;
 mod reflection;
 mod reflection_probe;
 mod renderer;
@@ -103,6 +106,10 @@ mod tonemap;
 mod volumetric;
 
 pub use debug_view::{DebugChannel, DebugChannels, DebugView};
+pub use particles::{
+    Particle2DRenderer, ParticleBatch, ParticleBlendMode, ParticleInstance, ParticleMaterial,
+    ParticleRenderList, ParticleRenderTarget,
+};
 pub use renderer::*;
 pub use renderer_2d::{Camera2DUniform, Renderer2D};
 pub use renderer_text::{SdfParamsUniform, TextRenderer};

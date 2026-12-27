@@ -29,6 +29,7 @@ use crate::deferred::DeferredLighting;
 use crate::fxaa::Fxaa;
 use crate::light_culling::LightCulling;
 use crate::motion::{MOTION_DEPTH_FORMAT, MOTION_UV_FORMAT};
+use crate::particles::{ParticleRenderTarget, ParticleRenderer};
 use crate::reflection::{ReflectionParams, ReflectionRenderer};
 use crate::reflection_probe::ReflectionProbe;
 use crate::scene::{PlanarReflection, RenderScene};
@@ -108,6 +109,7 @@ enum ScenePass {
     ClearDepth,
     Models,
     Transparent,
+    Particles,
     Bloom,
     Glare,
     Clouds,
@@ -377,6 +379,7 @@ fn add_scene_passes(
     has_deferred: bool,
     has_forward_opaque: bool,
     has_transparent: bool,
+    has_particles: bool,
     has_volumetrics: bool,
     has_bloom: bool,
     has_glare: bool,
@@ -469,6 +472,21 @@ fn add_scene_passes(
         graph.add_pass(
             ScenePass::Transparent,
             "transparent",
+            &[
+                RES_SCENE_COLOR,
+                RES_DEPTH,
+                RES_SHADOW_MAPS,
+                RES_ENVIRONMENT,
+                RES_WORLD,
+            ],
+            &[RES_SCENE_COLOR],
+        );
+    }
+
+    if has_particles {
+        graph.add_pass(
+            ScenePass::Particles,
+            "particles",
             &[
                 RES_SCENE_COLOR,
                 RES_DEPTH,
@@ -1113,6 +1131,7 @@ pub struct Renderer {
     volumetric: VolumetricRenderer,
     clouds: CloudRenderer,
     reflection: ReflectionRenderer,
+    particles: ParticleRenderer,
     deferred_enabled: bool,
     reflections_enabled: bool,
     reflection_intensity: f32,
@@ -1614,6 +1633,11 @@ impl Renderer {
             scene_color_format,
             &fallbacks.world_bind_group_layout,
         );
+        let particles = ParticleRenderer::new(
+            device,
+            scene_color_format,
+            &fallbacks.world_bind_group_layout,
+        );
         // The planar passes mirror the active camera across each reflector
         // plane every frame; the initial descriptors only allocate uniforms.
         let planar_cameras: [Camera; MAX_PLANAR_REFLECTORS] = std::array::from_fn(|_| {
@@ -1721,6 +1745,7 @@ impl Renderer {
             volumetric,
             clouds,
             reflection,
+            particles,
             deferred_enabled: true,
             reflections_enabled: false,
             reflection_intensity: 1.0,
@@ -3245,12 +3270,17 @@ impl Renderer {
         if compute.is_some() {
             graph.add_pass(ScenePass::Compute, "compute", &[], &[]);
         }
+        let has_particles = scene
+            .particles
+            .iter()
+            .any(|batch| batch.count > 0 && batch.target == ParticleRenderTarget::Scene3D);
         add_scene_passes(
             &mut graph,
             self.anti_aliasing,
             has_deferred,
             has_forward_opaque,
             has_transparent,
+            has_particles,
             has_volumetrics,
             has_bloom,
             has_glare,
@@ -3594,6 +3624,19 @@ impl Renderer {
                             );
                         }
                         timestamps.write_until(context.encoder, 7);
+                    }
+                    ScenePass::Particles => {
+                        if let Some(bind_group) = world_bind_group.as_ref() {
+                            self.particles.render(
+                                context.device,
+                                context.queue,
+                                context.encoder,
+                                &scene_color.view,
+                                &depth.view,
+                                bind_group,
+                                &scene.particles,
+                            );
+                        }
                     }
                     ScenePass::Clouds => {
                         self.clouds
@@ -4127,6 +4170,7 @@ impl Renderer {
                 ScenePass::Bloom => models_ms += ms(timing.cpu),
                 ScenePass::Glare => models_ms += ms(timing.cpu),
                 ScenePass::Transparent => models_ms += ms(timing.cpu),
+                ScenePass::Particles => models_ms += ms(timing.cpu),
                 ScenePass::TaaMotion => models_ms += ms(timing.cpu),
                 ScenePass::PrepareWorld => skybox_ms += ms(timing.cpu),
                 ScenePass::Compute
@@ -4786,6 +4830,7 @@ mod tests {
             has_deferred,
             has_forward_opaque,
             has_transparent,
+            false,
             has_volumetrics,
             has_bloom,
             has_glare,
@@ -5081,6 +5126,7 @@ mod tests {
             true,
             false,
             true,
+            false,
             false,
             false,
             false,
@@ -5819,12 +5865,42 @@ mod tests {
     }
 
     #[test]
+    fn particle_pass_runs_after_transparent_and_before_post() {
+        let mut graph = RenderGraph::new();
+        add_scene_passes(
+            &mut graph,
+            AntiAliasing::Off,
+            true,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        graph.compile().unwrap();
+        let order: Vec<&str> = graph.ordered_passes().map(|(_, name)| name).collect();
+        let transparent = order
+            .iter()
+            .position(|name| *name == "transparent")
+            .unwrap();
+        let particles = order.iter().position(|name| *name == "particles").unwrap();
+        let tonemap = order.iter().position(|name| *name == "tonemap").unwrap();
+        assert!(transparent < particles);
+        assert!(particles < tonemap);
+    }
+
+    #[test]
     fn planar_reflection_runs_between_prepare_world_and_the_trace() {
         let mut graph = RenderGraph::new();
         add_scene_passes(
             &mut graph,
             AntiAliasing::Off,
             true,
+            false,
             false,
             false,
             false,

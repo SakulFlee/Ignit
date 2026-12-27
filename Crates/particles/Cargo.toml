@@ -1,0 +1,28 @@
+[package]
+name = "ignit_particles"
+description = "CPU-simulated, GPU-ready particle systems for Ignit"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytemuck = { workspace = true }
+cgmath = { workspace = true }
+ignit_2d = { path = "../2d", version = "1.9.0" }
+ignit_app = { path = "../app", version = "1.9.0" }
+ignit_ecs = { path = "../ecs", version = "1.9.0" }
+ignit_ecs_bridge = { path = "../ecs_bridge", version = "1.9.0" }
+ignit_math = { path = "../math", version = "1.9.0" }
+ignit_renderer = { path = "../renderer", version = "1.9.0" }
+ignit_texture = { path = "../texture", version = "1.9.0" }
+rayon = { workspace = true }
+wgpu = { workspace = true }
+
+[dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
+
+[lints]
+workspace = true

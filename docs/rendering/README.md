@@ -71,6 +71,10 @@ and limits:
 - **Compressed textures** — load BC1/BC3/BC5/BC7 `.dds` files directly, with a
   clean fallback when an adapter does not support them.
   [Read more](compressed-textures.md).
+- **Particles** — CPU-simulated emitters pack a canonical GPU instance stream
+  drawn by the 3D scene pass and the 2D world layer, with curves, bursts,
+  atlases, blend modes, stretch billboards, and analytic/external collisions.
+  [Read more](particles.md).
 - **Light glare and bloom** — glare renders positional light diffraction and
   halos; bloom blurs bright HDR light. Both are controlled by `RenderSettings`.
 - **Shadows** — cascaded directional shadow maps and point-light cube faces,

@@ -1966,6 +1966,7 @@ dependencies = [
  "ignit_importer_gltf",
  "ignit_input",
  "ignit_macros",
+ "ignit_particles",
  "ignit_physics",
  "ignit_physics_2d",
  "ignit_physics_3d",
@@ -2455,6 +2456,23 @@ dependencies = [
  "ignit_mesh",
  "ignit_vertex",
  "ulid",
+ "wgpu",
+]
+
+[[package]]
+name = "ignit_particles"
+version = "1.9.0"
+dependencies = [
+ "bytemuck",
+ "cgmath",
+ "ignit_2d",
+ "ignit_app",
+ "ignit_ecs",
+ "ignit_ecs_bridge",
+ "ignit_math",
+ "ignit_renderer",
+ "ignit_texture",
+ "rayon",
  "wgpu",
 ]
 

@@ -146,6 +146,8 @@ pub use ignit_file_manager as file_manager;
 ///
 /// See [Assets and the content pipeline](https://ignit-gfx.gitlab.io/Ignit/concepts/assets.html).
 pub use ignit_importer_gltf as importer;
+/// CPU-simulated, GPU-ready particle emitters and 3D/2D rendering.
+pub use ignit_particles as particles;
 /// Backend-agnostic physics types shared by the 2D and 3D backends.
 ///
 /// See [Physics](https://ignit-gfx.gitlab.io/Ignit/physics/) and
