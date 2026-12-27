@@ -289,6 +289,7 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
         .max(0.5);
 
     let mut resize = None;
+    let mut scale_changed = false;
     let mut dead_key = world
         .get_resource::<DeadKeyPending>()
         .is_some_and(|state| state.0);
@@ -300,7 +301,9 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
     for event in events {
         match event {
             WindowEvent::CursorMoved { position } => {
-                let next = UiPoint::new(position.x as f32, position.y as f32);
+                // UI layout and hit-testing use logical pixels; winit reports
+                // cursor and touch coordinates in physical pixels.
+                let next = UiPoint::new(position.x as f32 / scale, position.y as f32 / scale);
                 input.pointer_delta.x += next.x - input.pointer.x;
                 input.pointer_delta.y += next.y - input.pointer.y;
                 input.pointer = next;
@@ -341,7 +344,9 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 let (x, y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 40.0, -y * 40.0),
                     MouseScrollDelta::PixelDelta(position) => {
-                        (position.x as f32, -(position.y as f32))
+                        // Pixel deltas are physical pixels too; convert to UI
+                        // logical units so scrolling speed matches the layout.
+                        (position.x as f32 / scale, -(position.y as f32) / scale)
                     }
                 };
                 input.wheel.x += x;
@@ -374,6 +379,7 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
             }
             WindowEvent::ScaleFactorChanged(new_scale) => {
                 scale = new_scale as f32;
+                scale_changed = true;
                 if let Some(mut factor) = world.get_resource_mut::<WindowScaleFactor>() {
                     factor.0 = new_scale;
                 }
@@ -390,8 +396,10 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
                 }
             }
             WindowEvent::Touch(touch_event) => {
-                input.pointer =
-                    UiPoint::new(touch_event.location.x as f32, touch_event.location.y as f32);
+                input.pointer = UiPoint::new(
+                    touch_event.location.x as f32 / scale,
+                    touch_event.location.y as f32 / scale,
+                );
                 match touch_event.phase {
                     TouchPhase::Started => {
                         input.primary_down = true;
@@ -427,7 +435,15 @@ fn apply_window_events(world: &mut World, touch: &mut Option<u64>) {
         world.insert_resource(DeadKeyPending(true));
     }
     world.insert_resource(input);
-    if let Some(size) = resize {
+    let physical_size = resize.or_else(|| {
+        scale_changed.then(|| {
+            world
+                .get_resource::<WindowSize>()
+                .map(|size| winit::dpi::PhysicalSize::new(size.0.x, size.0.y))
+                .unwrap_or(winit::dpi::PhysicalSize::new(0, 0))
+        })
+    });
+    if let Some(size) = physical_size.filter(|size| size.width > 0 && size.height > 0) {
         let logical = (size.width as f32 / scale, size.height as f32 / scale);
         let roots = world
             .get_resource::<ignit_ui::UiForest>()
@@ -628,6 +644,7 @@ fn ui_key(key: &Key) -> Option<UiKey> {
 mod tests {
     use super::*;
     use ignit_ecs_bridge::{CursorIcon, WindowEvent};
+    use ignit_ui::{UiBuilder, UiDocumentNode, UiLayout};
 
     #[test]
     fn window_events_update_pointer_and_buttons() {
@@ -655,6 +672,79 @@ mod tests {
         assert!(input.primary_down);
         assert!(input.primary_pressed);
         assert_eq!(input.wheel.y, -40.0);
+    }
+
+    #[test]
+    fn pointer_touch_and_wheel_convert_from_physical_to_logical() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowEventQueue::default());
+        world.insert_resource(WindowScaleFactor(1.5));
+        world.insert_resource(InputCapture::default());
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::CursorMoved {
+                position: winit::dpi::PhysicalPosition::new(240.0, 120.0),
+            });
+            queue.push(WindowEvent::MouseWheel {
+                delta: MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(30.0, -15.0)),
+            });
+        }
+        let mut touch = None;
+        apply_window_events(&mut world, &mut touch);
+        {
+            let input = world.get_resource::<UiInputState>().unwrap();
+            assert_eq!(input.pointer, UiPoint::new(160.0, 80.0));
+            assert_eq!(input.pointer_delta, UiPoint::new(160.0, 80.0));
+            assert_eq!(input.wheel, UiPoint::new(20.0, 10.0));
+        }
+
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::Touch(winit::event::Touch {
+                device_id: winit::event::DeviceId::dummy(),
+                phase: TouchPhase::Started,
+                location: winit::dpi::PhysicalPosition::new(150.0, 300.0),
+                force: None,
+                id: 7,
+            }));
+        }
+        apply_window_events(&mut world, &mut touch);
+        let input = world.get_resource::<UiInputState>().unwrap();
+        assert_eq!(input.pointer, UiPoint::new(100.0, 200.0));
+        assert!(input.primary_down);
+        assert_eq!(touch, Some(7));
+    }
+
+    #[test]
+    fn scale_factor_change_updates_root_view_without_resize() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(WindowEventQueue::default());
+        world.insert_resource(WindowScaleFactor(1.0));
+        world.insert_resource(WindowSize(cgmath::Vector2::new(1920, 1080)));
+        world.insert_resource(InputCapture::default());
+        let mut root =
+            UiDocumentNode::new("scaled_root").layout(UiLayout::column().size(1920.0, 1080.0));
+        root.view = Some(UiView::new(1920.0, 1080.0));
+        let root_handle = UiBuilder::new()
+            .root(root)
+            .build(&mut world)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        if let Some(mut queue) = world.get_resource_mut::<WindowEventQueue>() {
+            queue.push(WindowEvent::ScaleFactorChanged(1.5));
+        }
+        let mut touch = None;
+        apply_window_events(&mut world, &mut touch);
+        let view = world
+            .get_component_store::<UiView>()
+            .unwrap()
+            .get_component(root_handle.entity.index)
+            .copied()
+            .unwrap();
+        assert_eq!(view.scale, 1.5);
+        assert_eq!(view.size, ignit_ui::UiSize::new(1280.0, 720.0));
     }
 
     #[test]
