@@ -20,7 +20,7 @@ composition maps to spawning entities with components.
 | Groups | Marker components and `With`/`Without` query filters | [Query components](../cookbook/query-components.md) |
 | `get_node` / `NodePath` | No path lookup; store an `Entity` handle or query components | [Keep track of an entity](../cookbook/entity-handles.md) |
 | Node transform | [`Transform2D`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Transform2D.html) in 2D; 3D gameplay uses [`Position`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Position.html) and [`Rotation`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Rotation.html) | [Descriptors and realization](../concepts/descriptors.md) |
-| UI control callbacks | Read `UiEvent` / `UiAction` in a system | [UI overview](../ui/README.md) |
+| UI control callbacks | Read `UiEvent` / `UiAction` in a system | [UI overview](../ui/index.html) |
 
 ## A spinning `Node2D`
 
@@ -40,37 +40,26 @@ matching transform. Register `Scene2DModule` before `Game`.
 
 ```rust
 # extern crate ignit;
-# use ignit::app::Module;
 # use ignit::cgmath::Vector2;
 # use ignit::ecs::{Commands, ComponentAccess, Query, Read, System, World, Write};
 # use ignit::ecs_bridge::{DeltaTime, Shape2D, Transform2D};
-# use ignit::wgpu::{Device, Queue};
 // `Spin` is a component: plain data attached to an entity.
 #[derive(Debug)]
 struct Spin(f32);
 
-# struct Game;
-# impl Module for Game {
-#     fn setup(
-#         &self,
-#         ecs: &mut World,
-#         _device: &Device,
-#         _queue: &Queue,
-#     ) -> Vec<Box<dyn System>> {
-// In setup, spawn an entity with a shape, transform, and spin value.
-ecs.spawn_bundle((
-    Transform2D::from_translation(Vector2::new(0.0, 0.0)),
-    Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
-    Spin(90.0_f32.to_radians()),
-));
+// A module's setup runs once. It adds entities and returns their systems.
+fn setup(ecs: &mut World) -> Vec<Box<dyn System>> {
+    ecs.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+        Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
+        Spin(90.0_f32.to_radians()),
+    ));
 
-// Return the behaviour from setup.
-vec![Box::new(SpinSystem::new())]
-#     }
-# }
+    vec![Box::new(SpinSystem::new())]
+}
 
 // A system is not attached to one object. It declares the data it touches and
-// runs for every entity that matches its query.
+// runs for every matching entity every game tick.
 struct SpinSystem {
     access: ComponentAccess,
 }

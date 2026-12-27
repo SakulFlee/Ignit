@@ -127,7 +127,7 @@ The practical consequences are:
   communicate.
 - [Patterns and pitfalls](ecs/patterns.md) covers common designs and the
   engine-specific rules that are easy to miss.
-- The [Cookbook](../cookbook/README.md) has complete patterns for specific
+- The [Cookbook](../cookbook/index.html) has complete patterns for specific
   goals, such as spawning an entity, querying components, or adding physics.
 
 For the API types, see the [`ignit_ecs`](https://docs.rs/ignit/latest/ignit/ecs/index.html)

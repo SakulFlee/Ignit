@@ -36,7 +36,7 @@ so and show the supported pattern instead of implying an equivalent.
 ## Related pages
 
 - [The ECS is the engine](../concepts/ecs.md) for the mental model.
-- [Coming from another engine](../coming-from/README.md) maps familiar engine
+- [Coming from another engine](../coming-from/index.html) maps familiar engine
   concepts to Ignit pages.
 - [Schedules and the frame](../concepts/schedules.md) for where systems run.
 - [Descriptors and realization](../concepts/descriptors.md) for why engine

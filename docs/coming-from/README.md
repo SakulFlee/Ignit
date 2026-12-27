@@ -27,7 +27,7 @@ with attached scripts. Ignit starts with data and systems:
   and audio all read and write components and resources in the same world.
 
 The [ECS chapter](../concepts/ecs.md) explains these ideas in full. The
-[Cookbook](../cookbook/README.md) shows how to do specific things.
+[Cookbook](../cookbook/index.html) shows how to do specific things.
 
 ## Common mappings
 
@@ -54,6 +54,6 @@ The Bevy page is the most technical because both engines are ECS-first; it
 includes the Bevy features that Ignit does not provide today.
 
 If your engine is not listed, the shared shift above and the
-[Cookbook](../cookbook/README.md) apply. The main questions to ask are: what is
+[Cookbook](../cookbook/index.html) apply. The main questions to ask are: what is
 identity, where does behaviour live, how is global state stored, and who owns
 the transform or rendered pose?

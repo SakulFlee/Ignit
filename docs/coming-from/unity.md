@@ -19,7 +19,7 @@ an entity is an identity, components are plain data, and systems hold the code.
 | `OnCollisionEnter` / trigger callbacks | [`Events<CollisionEvent3D>`](https://docs.rs/ignit/latest/ignit/ecs/struct.Events.html) or `CollisionEvent2D` | [Add physics to an object](../cookbook/add-physics.md) |
 | `ScriptableObject` | Resource or descriptor | [Use a resource](../cookbook/resources.md) |
 | Coroutine | Component or resource state advanced by a system | [Write a system](../cookbook/systems.md) |
-| UI button callback | Read `UiEvent` / `UiAction` in a system | [UI overview](../ui/README.md) |
+| UI button callback | Read `UiEvent` / `UiAction` in a system | [UI overview](../ui/index.html) |
 
 ## A spinning `GameObject`
 
@@ -43,37 +43,26 @@ system that updates every matching transform. Register `Scene2DModule` before
 
 ```rust
 # extern crate ignit;
-# use ignit::app::Module;
 # use ignit::cgmath::Vector2;
 # use ignit::ecs::{Commands, ComponentAccess, Query, Read, System, World, Write};
 # use ignit::ecs_bridge::{DeltaTime, Shape2D, Transform2D};
-# use ignit::wgpu::{Device, Queue};
 // `Spin` is a component: plain data attached to an entity.
 #[derive(Debug)]
 struct Spin(f32);
 
-# struct Game;
-# impl Module for Game {
-#     fn setup(
-#         &self,
-#         ecs: &mut World,
-#         _device: &Device,
-#         _queue: &Queue,
-#     ) -> Vec<Box<dyn System>> {
-// In setup, spawn an entity with a shape, transform, and spin value.
-ecs.spawn_bundle((
-    Transform2D::from_translation(Vector2::new(0.0, 0.0)),
-    Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
-    Spin(90.0_f32.to_radians()),
-));
+// A module's setup runs once. It adds entities and returns their systems.
+fn setup(ecs: &mut World) -> Vec<Box<dyn System>> {
+    ecs.spawn_bundle((
+        Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+        Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
+        Spin(90.0_f32.to_radians()),
+    ));
 
-// Return the behaviour from setup.
-vec![Box::new(SpinSystem::new())]
-#     }
-# }
+    vec![Box::new(SpinSystem::new())]
+}
 
 // A system is not attached to one object. It declares the data it touches and
-// runs for every entity that matches its query.
+// runs for every matching entity every game tick.
 struct SpinSystem {
     access: ComponentAccess,
 }

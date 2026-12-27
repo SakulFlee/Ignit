@@ -189,7 +189,7 @@ the `PhysicsWorld2D` or `PhysicsWorld3D` resource; results are entity handles.
 
 ## Related
 
-- [Physics overview](../physics/README.md)
+- [Physics overview](../physics/index.html)
 - [2D physics](../physics/2d.md) and [3D physics](../physics/3d.md)
 - [Commands, events, and frame boundaries](../concepts/ecs/commands-events.md)
 - [Patterns and pitfalls](../concepts/ecs/patterns.md)

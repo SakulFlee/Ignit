@@ -140,7 +140,7 @@ closure is shorter. Use a custom `System` when it needs its own state or a
 hand-written access set.
 
 See [The ECS is the engine](../concepts/ecs.md) for components, queries,
-resources, events, and bundles. The [Cookbook](../cookbook/README.md) has the
+resources, events, and bundles. The [Cookbook](../cookbook/index.html) has the
 complete patterns for [writing a system](../cookbook/systems.md),
 [changing the world from one](../cookbook/commands.md), and
 [keeping entity handles](../cookbook/entity-handles.md).
@@ -151,11 +151,11 @@ Most of the engine is written as modules. Reading how they are assembled is the
 best reference:
 
 - `AudioModule` installs the mixer resources and `AudioSystem`; see
-  [Audio overview](../audio/README.md).
+  [Audio overview](../audio/index.html).
 - `PhysicsModule2D` / `PhysicsModule3D` install the physics world, diagnostics,
-  and one frame system; see [Physics overview](../physics/README.md).
+  and one frame system; see [Physics overview](../physics/index.html).
 - `UiRenderModule` installs the UI resources, overlay renderer, and UI phase
-  systems; see [UI overview](../ui/README.md).
+  systems; see [UI overview](../ui/index.html).
 - `DebugUiModule` and `EditorAppModule` show overlay-style modules that can be
   rendered above the game.
 

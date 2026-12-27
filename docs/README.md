@@ -24,11 +24,11 @@ when you want to know exactly how a subsystem works.
 |---|---|
 | **Getting started** | [Installation](getting-started/installation.md), [Your first app](getting-started/first-app.md), [Projects and the CLI](getting-started/projects.md), [Platforms](getting-started/platforms.md) |
 | **Core concepts** | [The ECS is the engine](concepts/ecs.md): [entities, components, and resources](concepts/ecs/entities-components-resources.md), [systems and queries](concepts/ecs/systems-and-queries.md), [commands and events](concepts/ecs/commands-events.md), [patterns and pitfalls](concepts/ecs/patterns.md); [Descriptors and realization](concepts/descriptors.md); [Core, modules, and replaceable backends](concepts/architecture.md); [Schedules and the frame](concepts/schedules.md); [Assets and the content pipeline](concepts/assets.md) |
-| **Coming from another engine** | [Overview](coming-from/README.md), [Unity](coming-from/unity.md), [Unreal Engine](coming-from/unreal.md), [Godot](coming-from/godot.md), [Bevy](coming-from/bevy.md) |
-| **Feature guides** | [Rendering](rendering/README.md), [Physics](physics/README.md), [Audio](audio/README.md), [UI](ui/README.md), [Editor](editor/README.md), [2D](2d/README.md) |
+| **Coming from another engine** | [Overview](coming-from/index.html), [Unity](coming-from/unity.md), [Unreal Engine](coming-from/unreal.md), [Godot](coming-from/godot.md), [Bevy](coming-from/bevy.md) |
+| **Feature guides** | [Rendering](rendering/index.html), [Physics](physics/index.html), [Audio](audio/index.html), [UI](ui/index.html), [Editor](editor/index.html), [2D](2d/index.html) |
 | **Extending Ignit** | [Writing a module](extending/writing-a-module.md), [Replacing a subsystem backend](extending/replacing-a-backend.md), [Custom overlays and render layers](extending/overlays.md) |
-| **CI and environments** | [CI and headless builds](ci/README.md), [Nix and NixOS](ci/nixos.md), [Containers](ci/containers.md) |
-| **Cookbook** | [Cookbook index](cookbook/README.md), with goal-based recipes for spawning, components, systems, queries, commands, events, resources, and physics |
+| **CI and environments** | [CI and headless builds](ci/index.html), [Nix and NixOS](ci/nixos.md), [Containers](ci/containers.md) |
+| **Cookbook** | [Index](cookbook/index.html), [Spawn an entity](cookbook/spawn-an-entity.md), [Change or remove components](cookbook/change-components.md), [Change the world from a system](cookbook/commands.md), [Keep track of an entity](cookbook/entity-handles.md), [Use a resource](cookbook/resources.md), [Write a system](cookbook/systems.md), [Query components](cookbook/query-components.md), [Send and consume events](cookbook/events.md), [Add physics to an object](cookbook/add-physics.md) |
 | **Reference** | [CLI reference](reference/cli.md), [Ignit.toml reference](reference/ignit-toml.md), [Feature flags](reference/feature-flags.md), [Asset conversion](reference/assets.md), [Performance reporting](reference/performance.md) |
 
 ## Other documentation

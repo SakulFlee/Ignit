@@ -122,7 +122,7 @@ models. The all-in-one scene and several examples are authored this way.
 
 - Audio clips are addressed by paths under `Assets/`, such as
   `Audio/room_enter.wav`, and decoded on a worker thread. See
-  [Audio overview](../audio/README.md).
+  [Audio overview](../audio/index.html).
 - Textures, including block-compressed DDS files, load through
   `TextureDescriptor`. See
   [Compressed textures](../rendering/compressed-textures.md).

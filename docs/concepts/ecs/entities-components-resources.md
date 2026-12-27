@@ -148,4 +148,4 @@ must calculate and apply them explicitly.
 - [`Commands`](https://docs.rs/ignit/latest/ignit/ecs/struct.Commands.html)
 
 For the corresponding tasks, start with the
-[Cookbook](../../cookbook/README.md).
+[Cookbook](../../cookbook/index.html).

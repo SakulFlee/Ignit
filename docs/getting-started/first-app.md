@@ -200,12 +200,12 @@ App::new()
 
 - [The ECS is the engine](../concepts/ecs.md) — the data model behind every
   engine feature.
-- [Cookbook](../cookbook/README.md) — goal-based patterns for spawning,
+- [Cookbook](../cookbook/index.html) — goal-based patterns for spawning,
   systems, queries, events, and physics.
 - [Descriptors and realization](../concepts/descriptors.md) — why descriptors
   are not rendered directly.
 - [Core, modules, and replaceable backends](../concepts/architecture.md) — how
   the engine is assembled and what you can replace.
-- [Rendering overview](../rendering/README.md), [Physics overview](../physics/README.md),
-  [Audio overview](../audio/README.md), and [UI overview](../ui/README.md) —
+- [Rendering overview](../rendering/index.html), [Physics overview](../physics/index.html),
+  [Audio overview](../audio/index.html), and [UI overview](../ui/index.html) —
   feature guides.
