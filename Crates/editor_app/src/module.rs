@@ -1279,10 +1279,15 @@ fn help_dialog(id: &str, title: &str, lines: &[(&str, &str)]) -> UiDocumentNode 
 }
 
 fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
-    toolbar_symbol_button_sized(id, symbol, 17.0)
+    toolbar_symbol_button_sized(id, symbol, 17.0, None)
 }
 
-fn toolbar_symbol_button_sized(id: &str, symbol: &str, size: f32) -> UiDocumentNode {
+fn toolbar_symbol_button_sized(
+    id: &str,
+    symbol: &str,
+    size: f32,
+    line_height: Option<f32>,
+) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .layout(
             UiLayout::row()
@@ -1301,6 +1306,7 @@ fn toolbar_symbol_button_sized(id: &str, symbol: &str, size: f32) -> UiDocumentN
                 .text(symbol)
                 .style(UiStyle::default().padding_text(UiTextStyle {
                     size,
+                    line_height,
                     weight: 600,
                     center_glyphs: true,
                     ..Default::default()
@@ -1507,6 +1513,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     &format!("{ORIENTATION_BUTTON_PREFIX}world"),
                     "⊕",
                     13.0,
+                    Some(22.0),
                 ))
                 .child(toolbar_symbol_button(
                     &format!("{ORIENTATION_BUTTON_PREFIX}local"),
@@ -9000,6 +9007,16 @@ mod tests {
                 glyph.rect[3],
                 button.width,
                 button.height
+            );
+            assert!(
+                glyph.rect[0] >= -0.5
+                    && glyph.rect[1] >= -0.5
+                    && glyph.rect[0] + glyph.rect[2] <= label.width + 0.5
+                    && glyph.rect[1] + glyph.rect[3] <= label.height + 0.5,
+                "{id} glyph {:?} clips outside its label box {}x{}",
+                glyph.rect,
+                label.width,
+                label.height
             );
             glyph_centers.push((id, glyph_center_y));
         }
