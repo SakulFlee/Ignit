@@ -177,7 +177,9 @@ Game systems therefore see same-frame `UiEvent`s and capture masks.
 `WindowScaleFactor` is updated from winit. Root `UiView.size` is set from the
 physical window size divided by the factor, and `UiView.scale` drives the
 renderer's logical-to-physical transform. Text is shaped and rasterized at the
-scaled size by `ignit_ui_text`.
+scaled size by `ignit_ui_text`; glyph quads are snapped to physical pixels
+after the root transform and the atlas is sampled linearly, keeping fractional
+display scales and preview zooms crisp.
 
 ## Showcase
 

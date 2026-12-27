@@ -10,8 +10,8 @@ pub struct AtlasGlyph {
     /// Index of the [`GlyphPage`] holding the glyph's pixels.
     pub page: usize,
     /// Page-local texture coordinates `[u0, v0, u1, v1]`, normalized by the
-    /// page size and inset by half a texel to avoid sampling neighboring
-    /// glyphs.
+    /// page size and spanning the full glyph bitmap so linear sampling maps
+    /// texel centers onto pixel centers.
     pub uv: [f32; 4],
     /// Glyph placement `[left, top, width, height]` in pixels, carried from the
     /// swash image placement.
@@ -197,14 +197,13 @@ impl GlyphAtlas {
         page.dirty = true;
         page.last_used = self.frame;
 
-        let half_texel = 0.5 / page.size as f32;
         let glyph = AtlasGlyph {
             page: page_index,
             uv: [
-                x as f32 / page.size as f32 + half_texel,
-                y as f32 / page.size as f32 + half_texel,
-                (x + width) as f32 / page.size as f32 - half_texel,
-                (y + height) as f32 / page.size as f32 - half_texel,
+                x as f32 / page.size as f32,
+                y as f32 / page.size as f32,
+                (x + width) as f32 / page.size as f32,
+                (y + height) as f32 / page.size as f32,
             ],
             placement: [
                 image.placement.left,
