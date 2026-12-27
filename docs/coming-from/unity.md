@@ -43,33 +43,37 @@ system that updates every matching transform. Register `Scene2DModule` before
 
 ```rust
 # extern crate ignit;
-use ignit::app::Module;
-use ignit::cgmath::Vector2;
-use ignit::ecs::{Commands, ComponentAccess, Query, Read, System, World, Write};
-use ignit::ecs_bridge::{DeltaTime, Shape2D, Transform2D};
-use ignit::wgpu::{Device, Queue};
-
+# use ignit::app::Module;
+# use ignit::cgmath::Vector2;
+# use ignit::ecs::{Commands, ComponentAccess, Query, Read, System, World, Write};
+# use ignit::ecs_bridge::{DeltaTime, Shape2D, Transform2D};
+# use ignit::wgpu::{Device, Queue};
+// `Spin` is a component: plain data attached to an entity.
 #[derive(Debug)]
 struct Spin(f32);
 
-struct Game;
+# struct Game;
+# impl Module for Game {
+#     fn setup(
+#         &self,
+#         ecs: &mut World,
+#         _device: &Device,
+#         _queue: &Queue,
+#     ) -> Vec<Box<dyn System>> {
+// In setup, spawn an entity with a shape, transform, and spin value.
+ecs.spawn_bundle((
+    Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+    Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
+    Spin(90.0_f32.to_radians()),
+));
 
-impl Module for Game {
-    fn setup(
-        &self,
-        ecs: &mut World,
-        _device: &Device,
-        _queue: &Queue,
-    ) -> Vec<Box<dyn System>> {
-        ecs.spawn_bundle((
-            Transform2D::from_translation(Vector2::new(0.0, 0.0)),
-            Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
-            Spin(90.0_f32.to_radians()),
-        ));
-        vec![Box::new(SpinSystem::new())]
-    }
-}
+// Return the behaviour from setup.
+vec![Box::new(SpinSystem::new())]
+#     }
+# }
 
+// A system is not attached to one object. It declares the data it touches and
+// runs for every entity that matches its query.
 struct SpinSystem {
     access: ComponentAccess,
 }
@@ -97,7 +101,8 @@ impl System for SpinSystem {
         let delta = world
             .get_resource::<DeltaTime>()
             .map_or(0.0, |time| time.0 as f32);
-        let mut query: Query<(Write<Transform2D>, Read<Spin>)> = Query::new(world);
+        let mut query: Query<(Write<Transform2D>, Read<Spin>)> =
+            Query::new(world);
         for (transform, spin) in query.iter() {
             transform.rotation += spin.0 * delta;
         }
