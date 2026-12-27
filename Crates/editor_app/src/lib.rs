@@ -52,13 +52,15 @@
 //!   [`project_explorer::ProjectAssetIndex`] backed by
 //!   [`ignit_file_manager::AssetCatalog`], with a folder tree and wrapping
 //!   asset-card grid (texture previews included), search, classification,
-//!   Refresh, double-click/Open for scene and UI documents, drag-and-drop of
-//!   glTF models (to the viewport), textures (to material channels or previews),
-//!   and UI scenes onto a 3D/2D scene viewport to add resolved layers. Logical
-//!   paths stay separate from storage URLs, `Browse…` buttons
-//!   open the explorer as a picker while quick dropdowns remain available, and
-//!   the layout engine reserves window title chrome globally so docked and
-//!   floating panels never clip into headers.
+//!   Refresh, double-click/Open for scene and UI documents, click-to-play/stop
+//!   audio previews on the UI bus with a compact waveform strip on the active
+//!   card and detailed waveform/spectrogram visualization in the Audio panel,
+//!   drag-and-drop of glTF models (to the viewport), textures (to material
+//!   channels or previews), and UI scenes onto a 3D/2D scene viewport to add
+//!   resolved layers. Logical paths stay separate from storage URLs, `Browse…`
+//!   buttons open the explorer as a picker while quick dropdowns remain
+//!   available, and the layout engine reserves window title chrome globally so
+//!   docked and floating panels never clip into headers.
 //! - When `manage_debug_ui` is enabled and debug panels are present, their
 //!   windows are adopted into the editor's dock and shown/hidden with it.
 //! - `EditorAppSettings::toggle_key` turns the editor into a toggleable in-game
@@ -79,6 +81,7 @@
 //! # drop(app);
 //! ```
 
+pub mod audio_preview;
 pub mod module;
 pub mod project_explorer;
 

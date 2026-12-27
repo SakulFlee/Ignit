@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 use cgmath::Point2;
 use ignit_2d::{Camera2D, Scene2DShape};
 use ignit_app::{Module, RenderSettings, UiSystem};
+use ignit_audio::{AudioAnalysis, AudioClipHandle, AudioInspection};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
     ActiveCamera, ActiveCamera2D, Camera2DComponent, CursorGrabState, CursorIcon, EngineEvent,
-    EngineEvents, InputCapture, Shape2D, Transform2D,
+    EngineEvents, InputCapture, Shape2D, Transform2D, WindowScaleFactor,
 };
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
@@ -38,7 +39,7 @@ use ignit_ui::{
     UiDockLayout, UiDockNode, UiDockSide, UiDockState, UiDocument, UiDocumentNode,
     UiDropdownExtras, UiEdges, UiEmbeddedTexture, UiEmbeddedTextures, UiEvent, UiForest,
     UiFrameInput, UiHandle, UiId, UiImage, UiImageStyle, UiInputCapture, UiInputState, UiKey,
-    UiLayout, UiLengthPercentage, UiMenu, UiMenuBar, UiMenuItem, UiNotification,
+    UiLayout, UiLengthPercentage, UiMenu, UiMenuBar, UiMenuItem, UiModifiers, UiNotification,
     UiNotificationSeverity, UiNotifications, UiPaintOrder, UiPoint, UiRect, UiSize, UiStyle,
     UiText, UiTextStyle, UiThemes, UiView, UiViewportRect,
 };
@@ -47,6 +48,10 @@ use ignit_ui_editor::canvas::{self, CanvasDrag};
 use ignit_ui_editor::{chrome, color_picker};
 use winit::keyboard::KeyCode;
 
+use crate::audio_preview::{
+    AudioPreview, AudioPreviewState, audio_events_available, send_preview_play, send_preview_stop,
+    set_inspection_preview,
+};
 use crate::project_explorer::{
     AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
     TEXTURE_CHANNELS, copy_asset_path, create_asset_folder, delete_asset_path, move_asset_path,
@@ -379,7 +384,8 @@ pub struct EditorAppState {
     ui_pan: Option<UiPoint>,
     outliner_revision: u64,
     outliner_document: Option<DocumentId>,
-    outliner_selection: Option<String>,
+    outliner_selection: Selection,
+    outliner_anchor: Option<String>,
     outliner_map: Vec<String>,
     outliner_filter: String,
     outliner_screen_filter_signature: String,
@@ -435,6 +441,7 @@ pub struct EditorAppState {
     project_picker: Option<ExplorerPicker>,
     project_drag: Option<AssetDrag>,
     last_explorer_click: Option<(String, Instant)>,
+    audio_preview: AudioPreviewState,
     transform_tooltip: String,
 }
 
@@ -534,7 +541,8 @@ impl Default for EditorAppState {
             ui_pan: None,
             outliner_revision: u64::MAX,
             outliner_document: None,
-            outliner_selection: None,
+            outliner_selection: Selection::none(),
+            outliner_anchor: None,
             outliner_map: Vec::new(),
             outliner_filter: String::new(),
             outliner_screen_filter_signature: String::new(),
@@ -589,6 +597,7 @@ impl Default for EditorAppState {
             project_picker: None,
             project_drag: None,
             last_explorer_click: None,
+            audio_preview: AudioPreviewState::default(),
             transform_tooltip: String::new(),
         }
     }
@@ -917,7 +926,7 @@ impl UiSystem for EditorAppSystem {
                 }
             }
         }
-        handle_events(world, &mut state, &events);
+        handle_events_with_modifiers(world, &mut state, &events, input.modifiers);
         let prompt_active = prompt_open || state.unsaved_prompt.is_some();
         if !prompt_active {
             color_picker::update_pointer(
@@ -1538,6 +1547,15 @@ fn build_unsaved_dialog() -> UiDocumentNode {
 }
 
 fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
+    toolbar_symbol_button_sized(id, symbol, 17.0, None)
+}
+
+fn toolbar_symbol_button_sized(
+    id: &str,
+    symbol: &str,
+    size: f32,
+    line_height: Option<f32>,
+) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .layout(
             UiLayout::row()
@@ -1555,8 +1573,10 @@ fn toolbar_symbol_button(id: &str, symbol: &str) -> UiDocumentNode {
             UiDocumentNode::new(format!("{id}_label"))
                 .text(symbol)
                 .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 17.0,
+                    size,
+                    line_height,
                     weight: 600,
+                    center_glyphs: true,
                     ..Default::default()
                 })),
         )
@@ -1735,9 +1755,11 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                         .align_items(ignit_ui::UiAlign::Center)
                         .shrink(0.0),
                 )
-                .child(toolbar_symbol_button(
+                .child(toolbar_symbol_button_sized(
                     &format!("{ORIENTATION_BUTTON_PREFIX}world"),
                     "⊕",
+                    13.0,
+                    Some(22.0),
                 ))
                 .child(toolbar_symbol_button(
                     &format!("{ORIENTATION_BUTTON_PREFIX}local"),
@@ -3471,7 +3493,17 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
     }
 }
 
+#[cfg(test)]
 fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEvent]) {
+    handle_events_with_modifiers(world, state, events, UiModifiers::default());
+}
+
+fn handle_events_with_modifiers(
+    world: &mut World,
+    state: &mut EditorAppState,
+    events: &[UiEvent],
+    modifiers: UiModifiers,
+) {
     let unsaved_action = events.iter().find_map(|event| {
         let UiEvent::Click { id, .. } = event else {
             return None;
@@ -3607,24 +3639,63 @@ fn handle_events(world: &mut World, state: &mut EditorAppState, events: &[UiEven
         request_close_document(world, state, document);
     }
     if let Some(node) = selection {
+        let ctrl = modifiers.ctrl || modifiers.super_key;
+        let plain_click = modifiers.is_empty();
         let now = Instant::now();
-        let double_click = outliner_click.as_deref() == Some(node.as_str())
+        let double_click = plain_click
+            && outliner_click.as_deref() == Some(node.as_str())
             && state
                 .last_outliner_click
                 .as_ref()
                 .is_some_and(|(last, at)| {
                     last == &node && now.duration_since(*at) <= Duration::from_millis(350)
                 });
-        if let Some(last_click) = outliner_click {
+        if plain_click && let Some(last_click) = outliner_click {
             state.last_outliner_click = Some((last_click, now));
         }
         if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
             shell.commit_pending("Select");
-            shell.select_one(node.clone());
-            state.status = format!("Selected {node}");
-        }
-        if state.scene_view.isolated().is_some() {
-            state.scene_view.set_isolated(Some(node.clone()));
+            let current = shell.selection();
+            let next = if ctrl {
+                let mut next = current;
+                next.toggle(node.clone());
+                next
+            } else if modifiers.shift {
+                outliner_shift_selection(
+                    &current,
+                    &state.outliner_map,
+                    &node,
+                    state.outliner_anchor.as_deref(),
+                )
+            } else {
+                Selection::single(node.clone())
+            };
+            if modifiers.shift {
+                if state.outliner_anchor.is_none() {
+                    state.outliner_anchor = Some(node.clone());
+                }
+            } else {
+                state.outliner_anchor = Some(node.clone());
+            }
+            shell.select(next);
+            let count = shell.selection().len();
+            let primary = shell
+                .selection()
+                .primary()
+                .map(str::to_string)
+                .unwrap_or_else(|| node.clone());
+            state.status = if count > 1 {
+                format!("Selected {count} objects ({primary})")
+            } else if count == 1 {
+                format!("Selected {primary}")
+            } else {
+                "Cleared selection".to_string()
+            };
+            if state.scene_view.isolated().is_some() {
+                state
+                    .scene_view
+                    .set_isolated(shell.selection().primary().map(str::to_string));
+            }
         }
         state.preview_selected_material = 0;
         state.inspector_signature.clear();
@@ -3709,7 +3780,10 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.save_all" => save_all(world, state),
         "editor.reload" => reload_active(world, state),
         "editor.close" => close_active(world, state),
-        "editor.exit" => request_exit(world, state),
+        "editor.exit" => {
+            stop_audio_preview(world, state);
+            request_exit(world, state);
+        }
         "editor.undo" => undo(world, state),
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
@@ -4000,7 +4074,10 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         }
         OBJECT_SETTINGS_DESELECT_BUTTON => deselect_all(world, state),
         "editor_app_open_model_preview" => show_model_preview(world, state),
-        CLOSE_BUTTON => request_exit(world, state),
+        CLOSE_BUTTON => {
+            stop_audio_preview(world, state);
+            request_exit(world, state);
+        }
         OUTLINER_ADD_BUTTON => {
             if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
                 run_command(world, state, EditorCommand::AddItem);
@@ -4080,7 +4157,7 @@ fn clear_active_editor_overlays(world: &mut World, state: &mut EditorAppState) {
     state.last_viewport_click = None;
     state.last_outliner_click = None;
     state.outliner_document = None;
-    state.outliner_selection = None;
+    state.outliner_selection = Selection::none();
     state.inspector_signature.clear();
     state.viewport_tabs_signature.clear();
     hide_ui_selection_outline(world);
@@ -4183,7 +4260,7 @@ fn enter_active_view(world: &mut World, state: &mut EditorAppState) {
     state.ui_revision = u64::MAX;
     state.scene2d_revision = u64::MAX;
     state.outliner_document = None;
-    state.outliner_selection = None;
+    state.outliner_selection = Selection::none();
     state.inspector_signature.clear();
     state.viewport_tabs_signature.clear();
     state.preview_selected_material = 0;
@@ -5165,7 +5242,12 @@ fn apply_ui_views(world: &mut World, state: &EditorAppState) {
         .get_resource::<EditorShell>()
         .map(|shell| *shell.preview())
         .unwrap_or_default();
-    let mut view = canvas::preview_view(viewport, &preview);
+    let window_scale = world
+        .get_resource::<WindowScaleFactor>()
+        .map(|scale| scale.0 as f32)
+        .unwrap_or(1.0)
+        .max(0.01);
+    let mut view = canvas::preview_view(viewport, &preview, window_scale);
     view.visible = true;
     for root in &state.ui_roots {
         if let Some(store) = world.get_component_store_mut::<UiView>()
@@ -5270,27 +5352,38 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
                 state.preview_selected_material = 0;
                 state.status = match pick {
                     ViewportPick::Entity(id) => {
+                        state.outliner_anchor = Some(id.clone());
                         if state.scene_view.isolated().is_some() {
                             state.scene_view.set_isolated(Some(id.clone()));
                         }
+                        let plain_click = input.modifiers.is_empty();
                         let now = Instant::now();
-                        let double_click =
-                            state
+                        let double_click = plain_click
+                            && state
                                 .last_viewport_click
                                 .as_ref()
                                 .is_some_and(|(last, at)| {
                                     last == &id
                                         && now.duration_since(*at) <= Duration::from_millis(350)
                                 });
-                        state.last_viewport_click = Some((id.clone(), now));
+                        if plain_click {
+                            state.last_viewport_click = Some((id.clone(), now));
+                        }
+                        let count = world
+                            .get_resource::<EditorShell>()
+                            .map(|shell| shell.selection().len())
+                            .unwrap_or(1);
                         if double_click && state.scene_view.focus_selection(world) {
                             format!("Focused {id}")
+                        } else if count > 1 {
+                            format!("Selected {count} objects ({id})")
                         } else {
                             format!("Selected {id}")
                         }
                     }
                     ViewportPick::Empty => {
                         state.last_viewport_click = None;
+                        state.outliner_anchor = None;
                         "Cleared selection".to_string()
                     }
                 };
@@ -7620,6 +7713,38 @@ fn outliner_expanded_signature(expanded: &HashSet<String>) -> String {
     ids.join("|")
 }
 
+fn outliner_shift_selection(
+    current: &Selection,
+    visible_ids: &[String],
+    clicked: &str,
+    anchor: Option<&str>,
+) -> Selection {
+    if let Some(anchor) = anchor {
+        let mut unique = Vec::new();
+        for id in visible_ids {
+            if !unique.iter().any(|existing| existing == id) {
+                unique.push(id.clone());
+            }
+        }
+        if let (Some(start), Some(end)) = (
+            unique.iter().position(|id| id == anchor),
+            unique.iter().position(|id| id == clicked),
+        ) {
+            let (start, end) = if start <= end {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            let mut range = Selection::multiple(unique[start..=end].iter().cloned());
+            range.set_primary(Some(clicked.to_string()));
+            return range;
+        }
+    }
+    let mut next = current.clone();
+    next.set_primary(Some(clicked.to_string()));
+    next
+}
+
 fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
     let (active, revision, selection, base_rows, is_scene, single_selection) = {
         let Some(shell) = world.get_resource::<EditorShell>() else {
@@ -7632,7 +7757,7 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
                 .active_document()
                 .map(|document| document.state_revision())
                 .unwrap_or(0),
-            selection.primary().map(str::to_string),
+            selection.clone(),
             shell.outliner(),
             shell
                 .active_document()
@@ -7643,10 +7768,13 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
     let filter = state.outliner_filter.trim().to_lowercase();
     let document_changed = active != state.outliner_document;
     let selection_changed = selection != state.outliner_selection;
+    if document_changed {
+        state.outliner_anchor = None;
+    }
     if is_scene
         && selection_changed
         && single_selection
-        && let Some(primary) = selection.as_deref()
+        && let Some(primary) = selection.primary()
         && !state
             .scene_view
             .object_component_names(world, primary)
@@ -7746,7 +7874,7 @@ fn rebuild_outliner(world: &mut World, state: &mut EditorAppState) {
     };
     clear_children(world, list);
     for (index, row) in rows.iter().enumerate() {
-        let selected = !row.component && selection.as_deref() == Some(row.owner_id.as_str());
+        let selected = !row.component && selection.contains(row.owner_id.as_str());
         let node = if row.expandable {
             chrome::expandable_outliner_row(
                 format!("{OUTLINER_PREFIX}{index}"),
@@ -8083,10 +8211,18 @@ fn project_asset_card(
     selected: bool,
     show_path: bool,
     thumbnail_key: Option<&str>,
+    audio_playing: bool,
+    audio_analysis: Option<&AudioAnalysis>,
 ) -> UiDocumentNode {
     let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}");
     let mut style = UiStyle::default().class("panel").radius(5.0);
     style.background = selected.then(|| UiColor::token("surface_alt"));
+    if audio_playing {
+        style.border = Some(ignit_ui::UiBorder {
+            width: 1.0,
+            color: UiColor::token("accent"),
+        });
+    }
     let (badge, label, texture) = match item {
         ProjectExplorerItem::Folder { name, .. } => ("DIR", format!("{name}/"), None),
         ProjectExplorerItem::File(entry) => {
@@ -8098,6 +8234,10 @@ fn project_asset_card(
             (entry.kind.badge(), label, thumbnail_key.map(str::to_string))
         }
     };
+    let is_audio = matches!(
+        item,
+        ProjectExplorerItem::File(entry) if entry.kind == AssetKind::Audio
+    );
     let preview = if let Some(texture) = texture {
         UiDocumentNode::new(format!("{id}_preview"))
             .layout(UiLayout::default().size(76.0, 76.0).shrink(0.0))
@@ -8108,6 +8248,56 @@ fn project_asset_card(
                     .image(UiImageStyle::default()),
             )
             .image(UiImage::new(texture))
+    } else if is_audio {
+        let mut audio_preview = UiDocumentNode::new(format!("{id}_preview"))
+            .layout(
+                UiLayout::column()
+                    .size(76.0, 76.0)
+                    .gap(2.0)
+                    .justify(ignit_ui::UiJustify::Center)
+                    .align_items(ignit_ui::UiAlign::Center)
+                    .shrink(0.0),
+            )
+            .style(UiStyle::default().class("panel").radius(3.0))
+            .child(
+                UiDocumentNode::new(format!("{id}_audio_icon"))
+                    .text(if audio_playing { "■" } else { "▶" })
+                    .style(UiStyle::default().padding_text(UiTextStyle {
+                        size: 22.0,
+                        weight: 600,
+                        wrap: ignit_ui::UiTextWrap::NoWrap,
+                        color: UiColor::token("accent"),
+                        ..Default::default()
+                    })),
+            );
+        if let Some(analysis) = audio_analysis
+            && analysis.waveform.buckets() > 0
+        {
+            audio_preview = audio_preview.child(
+                UiDocumentNode::new(format!("{id}_waveform"))
+                    .layout(UiLayout::default().size(64.0, 14.0).shrink(0.0))
+                    .widget(ignit_ui::UiWidgetSpec::Waveform {
+                        minimums: analysis.waveform.minimums.clone(),
+                        maximums: analysis.waveform.maximums.clone(),
+                        range: analysis.waveform.peak().max(0.001),
+                    }),
+            );
+        }
+        audio_preview.child(
+            UiDocumentNode::new(format!("{id}_badge"))
+                .text(if audio_playing {
+                    "AUD · Stop"
+                } else {
+                    "AUD · Play"
+                })
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 10.0,
+                    weight: 600,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
     } else {
         UiDocumentNode::new(format!("{id}_preview"))
             .layout(
@@ -8182,14 +8372,31 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     let folders = index.folders();
     let grid = index.items_for_view(&state.project_folder, &state.project_filter);
     let filter_active = !state.project_filter.trim().is_empty();
+    if let Some(active) = state.audio_preview.active_path().map(str::to_string)
+        && !grid.iter().any(|item| {
+            matches!(
+                item,
+                ProjectExplorerItem::File(entry)
+                    if entry.kind == AssetKind::Audio && entry.path == active
+            )
+        })
+    {
+        stop_audio_preview(world, state);
+        state.status = format!("Stopped audio preview: {active} is no longer visible");
+    }
     let mut collapsed: Vec<&str> = state.project_collapsed.iter().map(String::as_str).collect();
     collapsed.sort_unstable();
+    let audio_inspection_revision = world
+        .get_resource::<AudioInspection>()
+        .map_or(0, |inspection| inspection.revision());
     let signature = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         index.signature(),
         state.project_folder,
         state.project_filter,
         state.project_selected.as_deref().unwrap_or(""),
+        state.audio_preview.active_path().unwrap_or(""),
+        audio_inspection_revision,
         collapsed.join(","),
         filter_active
     );
@@ -8239,15 +8446,26 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
                     }));
                 ignit_ui::spawn_subtree(world, &empty, grid_entity);
             } else {
+                let active_audio_analysis = state.audio_preview.active_path().and_then(|path| {
+                    let handle = AudioClipHandle::new(path);
+                    world
+                        .get_resource::<AudioInspection>()
+                        .and_then(|inspection| inspection.analysis(&handle))
+                });
                 for (card_index, item) in state.project_grid.iter().enumerate() {
                     let selected = state.project_selected.as_deref() == Some(item.path());
                     let texture = project_item_texture_key(state, item);
+                    let audio_playing = state.audio_preview.is_playing(item.path());
                     let card = project_asset_card(
                         card_index,
                         item,
                         selected,
                         filter_active,
                         texture.as_deref(),
+                        audio_playing,
+                        audio_playing
+                            .then_some(active_audio_analysis.as_deref())
+                            .flatten(),
                     );
                     ignit_ui::spawn_subtree(world, &card, grid_entity);
                 }
@@ -8257,7 +8475,7 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     rebuild_project_explorer_breadcrumbs(world, state);
     sync_project_explorer_picker(world, state);
     sync_project_explorer_mutation_controls(world, state);
-    let status = if let Some(error) = index.error() {
+    let mut status = if let Some(error) = index.error() {
         format!("Error: {error}")
     } else if filter_active {
         format!(
@@ -8268,6 +8486,9 @@ fn rebuild_project_explorer(world: &mut World, state: &mut EditorAppState) {
     } else {
         format!("{} asset(s)", index.entries().len())
     };
+    if let Some(active) = state.audio_preview.active_path() {
+        status.push_str(&format!(" · ▶ {active}"));
+    }
     set_label(world, PROJECT_EXPLORER_STATUS, &status);
 }
 
@@ -8536,6 +8757,39 @@ fn channel_display_name(channel: &str) -> &'static str {
     }
 }
 
+fn stop_audio_preview_entry(world: &mut World, preview: AudioPreview) {
+    send_preview_stop(world, preview.entity);
+    world.despawn_entity(&preview.entity);
+}
+
+fn stop_audio_preview(world: &mut World, state: &mut EditorAppState) -> bool {
+    if let Some(preview) = state.audio_preview.stop() {
+        stop_audio_preview_entry(world, preview);
+        set_inspection_preview(world, None);
+        true
+    } else {
+        false
+    }
+}
+
+fn toggle_audio_preview(world: &mut World, state: &mut EditorAppState, path: &str) {
+    if state.audio_preview.is_playing(path) {
+        stop_audio_preview(world, state);
+        state.status = format!("Stopped audio preview: {path}");
+        return;
+    }
+    stop_audio_preview(world, state);
+    if !audio_events_available(world) {
+        state.status = "Audio preview unavailable: audio module is not registered".to_string();
+        return;
+    }
+    let entity = world.spawn_entity();
+    let _ = state.audio_preview.start(path, entity);
+    set_inspection_preview(world, Some(path));
+    send_preview_play(world, path, entity);
+    state.status = format!("Playing {path} (click again to stop)");
+}
+
 fn navigate_project_folder(world: &mut World, state: &mut EditorAppState, folder: &str) {
     close_project_context_menu(world, state);
     state.project_folder = folder.trim_matches('/').to_string();
@@ -8616,6 +8870,10 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             return true;
         }
         let kind = kind.unwrap_or(AssetKind::Other);
+        if kind == AssetKind::Audio {
+            toggle_audio_preview(world, state, &path);
+            return true;
+        }
         state.status = format!("Selected {path} ({})", kind.label());
         if double_click {
             match kind {
@@ -9171,8 +9429,10 @@ fn deselect_all(world: &mut World, state: &mut EditorAppState) {
     }
     state.project_selected = None;
     state.project_picker = None;
+    stop_audio_preview(world, state);
     state.preview_selected_material = 0;
-    state.outliner_selection = None;
+    state.outliner_selection = Selection::none();
+    state.outliner_anchor = None;
     state.inspector_signature.clear();
     state.scene_view.set_isolated(None);
     state.status = "Deselected".to_string();
@@ -9485,9 +9745,10 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
         color_picker::close(world, &mut state.color_picker, COLOR_PICKER_PREFIX);
     }
     let signature = format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}",
         active.map(|id| id.0).unwrap_or(0),
         is_scene,
+        selection.ids().join(","),
         selection.primary().unwrap_or(""),
         properties
             .iter()
@@ -9506,6 +9767,18 @@ fn rebuild_inspector(world: &mut World, state: &mut EditorAppState) {
     set_node_visible(world, OUTLINER_IMPORT_BUTTON, is_scene3d);
     set_node_visible(world, "editor_app_open_model_preview", is_scene3d);
     set_node_visible(world, OBJECT_SETTINGS, state.show_object_settings);
+    if is_scene {
+        let title = if selection.len() > 1 {
+            format!(
+                "Object Settings · {} selected (editing {})",
+                selection.len(),
+                selection.primary().unwrap_or("primary")
+            )
+        } else {
+            "Object Settings".to_string()
+        };
+        set_label(world, OBJECT_SETTINGS_TITLE, &title);
+    }
     let list_id = if is_scene {
         OBJECT_SETTINGS_LIST
     } else {
@@ -10275,7 +10548,17 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
             install_docked_debug_state(world, true);
         }
     } else {
+        stop_audio_preview(world, state);
         state.scene_view.exit_free_flight(world);
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            shell.commit_pending("Hide editor");
+            shell.select(Selection::none());
+        }
+        state.outliner_selection = Selection::none();
+        state.outliner_anchor = None;
+        state.preview_selected_material = 0;
+        state.inspector_signature.clear();
+        state.scene_view.set_isolated(None);
         if let Some(camera) = state.saved_camera {
             world.insert_resource(ActiveCamera(camera));
             if let Some(aspect) = state.saved_camera_aspect {
@@ -10534,6 +10817,103 @@ mod tests {
         for symbol in ["⊕", "❖", "○"] {
             assert!(texts.iter().any(|text| text == symbol), "missing {symbol}");
         }
+    }
+
+    #[test]
+    fn toolbar_symbol_glyphs_share_vertical_center() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui_text::TextEngine::new();
+        ignit_ui::update(&mut world, &mut text);
+        let state = EditorAppState::default();
+        update_viewport_overlay(&mut world, &state, true);
+        ignit_ui::update(&mut world, &mut text);
+
+        let computed_rect = |world: &World, id: &str| {
+            let entity = ui_entity(world, id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .unwrap()
+                .rect
+        };
+        let mut glyph_centers = Vec::new();
+        for (id, symbol) in [
+            ("editor_app_tool_move", "↔"),
+            ("editor_app_tool_rotate", "↻"),
+            ("editor_app_tool_scale", "↗"),
+            ("editor_app_orientation_world", "⊕"),
+            ("editor_app_orientation_local", "❖"),
+            ("editor_app_orientation_view", "○"),
+        ] {
+            let label_id = format!("{id}_label");
+            let button = computed_rect(&world, id);
+            let label = computed_rect(&world, &label_id);
+            let button_center_y = button.y + button.height * 0.5;
+            let label_center_y = label.y + label.height * 0.5;
+            assert!(
+                (label_center_y - button_center_y).abs() <= 0.5,
+                "{id} label is not vertically centered in its button: {label:?} vs {button:?}"
+            );
+
+            let label_entity = ui_entity(&world, &label_id).unwrap();
+            let style = world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(label_entity.index).cloned())
+                .and_then(|style| style.text.clone())
+                .unwrap_or_else(|| panic!("missing text style for {label_id}"));
+            assert!(style.center_glyphs, "{label_id} should center glyph ink");
+            let shaped = text.shape(symbol, &style, label.width);
+            let glyph = shaped
+                .glyphs
+                .iter()
+                .find(|glyph| glyph.rect[2] > 0.0 && glyph.rect[3] > 0.0)
+                .unwrap_or_else(|| panic!("missing glyph for {label_id}"));
+            let glyph_center_y = label.y.round() + glyph.rect[1] + glyph.rect[3] * 0.5;
+            assert!(
+                (glyph_center_y - button_center_y).abs() <= 1.0,
+                "{id} glyph center {glyph_center_y} is not aligned with button center {button_center_y}"
+            );
+            assert!(
+                glyph.rect[2] <= button.width && glyph.rect[3] <= button.height,
+                "{id} glyph {}x{} clips outside its button {}x{}",
+                glyph.rect[2],
+                glyph.rect[3],
+                button.width,
+                button.height
+            );
+            assert!(
+                glyph.rect[0] >= -0.5
+                    && glyph.rect[1] >= -0.5
+                    && glyph.rect[0] + glyph.rect[2] <= label.width + 0.5
+                    && glyph.rect[1] + glyph.rect[3] <= label.height + 0.5,
+                "{id} glyph {:?} clips outside its label box {}x{}",
+                glyph.rect,
+                label.width,
+                label.height
+            );
+            glyph_centers.push((id, glyph_center_y));
+        }
+        let min = glyph_centers
+            .iter()
+            .map(|(_, center)| *center)
+            .fold(f32::INFINITY, f32::min);
+        let max = glyph_centers
+            .iter()
+            .map(|(_, center)| *center)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max - min <= 0.5,
+            "toolbar glyphs do not share a vertical center: {glyph_centers:?}"
+        );
     }
 
     #[test]
@@ -11278,7 +11658,7 @@ mod tests {
             .get_resource_mut::<EditorShell>()
             .unwrap()
             .select(Selection::none());
-        state.outliner_selection = None;
+        state.outliner_selection = Selection::none();
         let cube_index = state
             .outliner_map
             .iter()
@@ -11320,6 +11700,282 @@ mod tests {
                 .all(|owner| owner == "key")
         );
         assert!(state.outliner_map.len() > base_len);
+    }
+
+    #[test]
+    fn outliner_modifier_clicks_select_multiple_and_highlight_each_row() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut document = starter_scene();
+        let model_id = document.add_model_from_path("Models/Fox.glb").unwrap();
+        let scene = document.scene().clone();
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(document), None);
+        shell.select(Selection::none());
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        state.scene_view.sync(&mut world, &scene, 1);
+        rebuild_outliner(&mut world, &mut state);
+
+        let row_index = |state: &EditorAppState, id: &str| {
+            state
+                .outliner_map
+                .iter()
+                .position(|candidate| candidate == id)
+                .unwrap_or_else(|| panic!("missing outliner row {id}"))
+        };
+        let entity = world.spawn_entity();
+        let click = |index: usize| UiEvent::Click {
+            entity,
+            id: format!("{OUTLINER_PREFIX}{index}").into(),
+        };
+        let shift = UiModifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl = UiModifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let selection = |world: &World| {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            (
+                shell.selection().ids().to_vec(),
+                shell.selection().primary().map(str::to_string),
+            )
+        };
+        let row_background = |world: &World, index: usize| {
+            let entity = ui_entity(world, &format!("{OUTLINER_PREFIX}{index}")).expect("row");
+            world.get_component_store::<UiStyle>().and_then(|store| {
+                store
+                    .get_component(entity.index)
+                    .and_then(|style| style.background.clone())
+            })
+        };
+
+        let floor_row = row_index(&state, "floor");
+        handle_events_with_modifiers(
+            &mut world,
+            &mut state,
+            &[click(floor_row)],
+            UiModifiers::default(),
+        );
+        assert_eq!(
+            selection(&world),
+            (vec!["floor".to_string()], Some("floor".into()))
+        );
+        rebuild_outliner(&mut world, &mut state);
+
+        let cube_row = row_index(&state, "cube");
+        handle_events_with_modifiers(&mut world, &mut state, &[click(cube_row)], ctrl);
+        assert_eq!(
+            selection(&world),
+            (
+                vec!["floor".to_string(), "cube".to_string()],
+                Some("cube".into())
+            )
+        );
+        rebuild_outliner(&mut world, &mut state);
+        let floor_index = row_index(&state, "floor");
+        let cube_index = row_index(&state, "cube");
+        let key_index = row_index(&state, "key");
+        assert!(row_background(&world, floor_index).is_some());
+        assert!(row_background(&world, cube_index).is_some());
+        assert!(row_background(&world, key_index).is_none());
+
+        // Ctrl-click toggles floor off again.
+        let floor_row = row_index(&state, "floor");
+        handle_events_with_modifiers(&mut world, &mut state, &[click(floor_row)], ctrl);
+        assert_eq!(
+            selection(&world),
+            (vec!["cube".to_string()], Some("cube".into()))
+        );
+        rebuild_outliner(&mut world, &mut state);
+
+        // Plain click resets the anchor; Shift-click selects the range.
+        let floor_row = row_index(&state, "floor");
+        handle_events_with_modifiers(
+            &mut world,
+            &mut state,
+            &[click(floor_row)],
+            UiModifiers::default(),
+        );
+        rebuild_outliner(&mut world, &mut state);
+        let model_row = row_index(&state, &model_id);
+        handle_events_with_modifiers(&mut world, &mut state, &[click(model_row)], shift);
+        assert_eq!(
+            selection(&world),
+            (
+                vec!["floor".to_string(), "cube".to_string(), model_id.clone()],
+                Some(model_id.clone())
+            )
+        );
+
+        // Normal click replaces multi selection with the single item.
+        rebuild_outliner(&mut world, &mut state);
+        let cube_row = row_index(&state, "cube");
+        handle_events_with_modifiers(
+            &mut world,
+            &mut state,
+            &[click(cube_row)],
+            UiModifiers::default(),
+        );
+        assert_eq!(
+            selection(&world),
+            (vec!["cube".to_string()], Some("cube".into()))
+        );
+    }
+
+    #[test]
+    fn multi_selection_object_settings_edits_duplicate_and_delete() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(starter_scene()), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::multiple(["floor", "cube"]));
+        state.inspector_signature.clear();
+        rebuild_inspector(&mut world, &mut state);
+        let title = ui_entity(&world, OBJECT_SETTINGS_TITLE).and_then(|entity| {
+            world.get_component_store::<UiText>().and_then(|store| {
+                store
+                    .get_component(entity.index)
+                    .map(|text| text.value.clone())
+            })
+        });
+        assert_eq!(
+            title.as_deref(),
+            Some("Object Settings · 2 selected (editing cube)")
+        );
+
+        handle_menu_action(&mut world, &mut state, "editor.duplicate");
+        let (entity_count, selected_count) = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap();
+            (document.scene().entities.len(), shell.selection().len())
+        };
+        assert_eq!(entity_count, 4);
+        assert_eq!(selected_count, 2);
+
+        handle_toolbar(&mut world, &mut state, "editor_app_delete");
+        let (entity_count, selection_empty) = {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap();
+            (
+                document.scene().entities.len(),
+                shell.selection().is_empty(),
+            )
+        };
+        assert_eq!(entity_count, 2);
+        assert!(selection_empty);
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::multiple(["floor", "cube"]));
+        state.inspector_signature.clear();
+        rebuild_inspector(&mut world, &mut state);
+        let entity = world.spawn_entity();
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::Submit {
+                entity,
+                id: format!("{INSPECTOR_PREFIX}scene.position.x").into(),
+                value: "4.0".into(),
+            }],
+        );
+        {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap();
+            assert_eq!(document.scene().entities[0].transform.position[0], 4.0);
+            assert_eq!(document.scene().entities[1].transform.position[0], 4.0);
+        }
+        handle_toolbar(&mut world, &mut state, "editor_app_delete");
+        {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap();
+            assert!(document.scene().entities.is_empty());
+            assert!(shell.selection().is_empty());
+        }
+        state.inspector_signature.clear();
+        rebuild_inspector(&mut world, &mut state);
+        let visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| {
+                ui_entity(&world, OBJECT_SETTINGS)
+                    .and_then(|entity| store.get_component(entity.index).map(|style| style.visible))
+            })
+            .flatten();
+        assert_eq!(visible, Some(false));
+    }
+
+    #[test]
+    fn hiding_editor_clears_whole_multi_selection() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(starter_scene()), None);
+        shell.select(Selection::multiple(["floor", "cube"]));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        state.outliner_anchor = Some("cube".into());
+        state.inspector_signature = "cached".into();
+
+        set_editor_visible(&mut world, &mut state, false);
+
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        assert!(shell.selection().is_empty());
+        assert!(state.outliner_selection.is_empty());
+        assert_eq!(state.outliner_anchor, None);
+        assert!(state.inspector_signature.is_empty());
     }
 
     #[test]
@@ -14674,5 +15330,301 @@ mod tests {
         assert_eq!(saved.layers[0].path, "hud.ron");
         assert!(!saved.layers[0].visible);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn project_explorer_audio_cards_preview_replace_stop_and_clean_up() {
+        use ignit_audio::AudioEvent;
+        use ignit_ecs::Events;
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(Events::<AudioEvent>::new());
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Audio/chime.wav".to_string(),
+                "Audio/room.ogg".to_string(),
+            ])),
+            project_folder: "Audio".to_string(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let card_index = |state: &EditorAppState, path: &str| {
+            state
+                .project_grid
+                .iter()
+                .position(|item| item.path() == path)
+                .unwrap_or_else(|| panic!("missing grid item {path}"))
+        };
+        let card_label = |world: &World, index: usize| {
+            let id = format!("{PROJECT_EXPLORER_CARD_PREFIX}{index}_badge");
+            let entity = ui_entity(world, &id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiText>()
+                .and_then(|store| {
+                    store
+                        .get_component(entity.index)
+                        .map(|text| text.value.clone())
+                })
+                .unwrap_or_default()
+        };
+        let drain_events = |world: &mut World| -> Vec<AudioEvent> {
+            world
+                .get_resource_mut::<Events<AudioEvent>>()
+                .expect("audio events")
+                .drain()
+                .collect()
+        };
+
+        let room = card_index(&state, "Audio/room.ogg");
+        let chime = card_index(&state, "Audio/chime.wav");
+        assert_eq!(card_label(&world, room), "AUD · Play");
+
+        // Clicking an audio card selects it and starts a looping UI-bus preview.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{room}"),
+        );
+        assert_eq!(state.project_selected.as_deref(), Some("Audio/room.ogg"));
+        assert!(state.status.contains("Playing Audio/room.ogg"));
+        let active = state
+            .audio_preview
+            .active()
+            .cloned()
+            .expect("active preview");
+        assert_eq!(active.path, "Audio/room.ogg");
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            AudioEvent::Play(request) => {
+                assert_eq!(request.clip.path(), "Audio/room.ogg");
+                assert_eq!(request.entity, Some(active.entity));
+                assert_eq!(request.bus, ignit_audio::AudioBusId::Ui);
+                assert!(request.settings.looping);
+                assert!(!request.settings.spatial);
+            }
+            other => panic!("expected play event, got {other:?}"),
+        }
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(card_label(&world, room), "AUD · Stop");
+        assert_eq!(card_label(&world, chime), "AUD · Play");
+
+        // Clicking a different audio card replaces the preview cleanly.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{chime}"),
+        );
+        assert!(!state.audio_preview.is_playing("Audio/room.ogg"));
+        let next = state.audio_preview.active().cloned().expect("new preview");
+        assert_eq!(next.path, "Audio/chime.wav");
+        assert_ne!(next.entity, active.entity);
+        assert!(!world.entities().any(|entity| entity == active.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 2);
+        assert!(
+            matches!(&events[0], AudioEvent::Stop(entity) if *entity == active.entity),
+            "replacement stops the previous preview entity first: {events:?}"
+        );
+        assert!(
+            matches!(&events[1], AudioEvent::Play(request)
+                if request.entity == Some(next.entity)
+                    && request.clip.path() == "Audio/chime.wav"),
+            "replacement starts the new preview: {events:?}"
+        );
+
+        // Clicking the same card again stops the preview and releases its entity.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{chime}"),
+        );
+        assert!(state.audio_preview.active().is_none());
+        assert!(
+            state
+                .status
+                .contains("Stopped audio preview: Audio/chime.wav")
+        );
+        assert!(!world.entities().any(|entity| entity == next.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AudioEvent::Stop(entity) if *entity == next.entity));
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert_eq!(card_label(&world, chime), "AUD · Play");
+
+        // A preview stops when the card disappears from the current explorer view.
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{room}"),
+        );
+        drain_events(&mut world);
+        let vanished = state
+            .audio_preview
+            .active()
+            .cloned()
+            .expect("active preview");
+        state.project_filter = "no-such-asset".to_string();
+        rebuild_project_explorer(&mut world, &mut state);
+        assert!(state.audio_preview.active().is_none());
+        assert!(state.status.contains("no longer visible"));
+        assert!(!world.entities().any(|entity| entity == vanished.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AudioEvent::Stop(entity) if *entity == vanished.entity));
+
+        // Hiding the editor stops any active preview.
+        state.project_filter.clear();
+        rebuild_project_explorer(&mut world, &mut state);
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}{room}"),
+        );
+        drain_events(&mut world);
+        let hidden = state
+            .audio_preview
+            .active()
+            .cloned()
+            .expect("active preview");
+        set_editor_visible(&mut world, &mut state, false);
+        assert!(!state.visible);
+        assert!(state.audio_preview.active().is_none());
+        assert!(!world.entities().any(|entity| entity == hidden.entity));
+        let events = drain_events(&mut world);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AudioEvent::Stop(entity) if *entity == hidden.entity));
+    }
+
+    #[test]
+    fn audio_preview_without_audio_module_is_a_safe_no_op() {
+        let mut world = World::new();
+        let mut state = EditorAppState::default();
+        toggle_audio_preview(&mut world, &mut state, "Audio/room.ogg");
+        assert!(state.audio_preview.active().is_none());
+        assert!(state.status.contains("unavailable"));
+        assert!(
+            world
+                .get_resource::<ignit_ecs::Events<ignit_audio::AudioEvent>>()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn project_explorer_audio_card_shows_ready_waveform_and_cleans_inspection() {
+        use ignit_audio::{
+            AudioAnalysisConfig, AudioAnalysisState, AudioClipHandle, AudioEvent, AudioInspection,
+            analyze_samples,
+        };
+        use ignit_ecs::Events;
+
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        world.insert_resource(Events::<AudioEvent>::new());
+        world.insert_resource(AudioInspection::new());
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = 44.0;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::from_paths(vec![
+                "Audio/room.ogg".to_string(),
+            ])),
+            project_folder: "Audio".to_string(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        rebuild_project_explorer(&mut world, &mut state);
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}0"),
+        );
+        assert_eq!(
+            world
+                .get_resource::<AudioInspection>()
+                .unwrap()
+                .preview()
+                .map(AudioClipHandle::path),
+            Some("Audio/room.ogg")
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let waveform_id = format!("{PROJECT_EXPLORER_CARD_PREFIX}0_waveform");
+        assert!(
+            ui_entity(&world, &waveform_id).is_none(),
+            "the strip appears only after analysis is ready"
+        );
+
+        let analysis = analyze_samples(
+            &[0.25, -0.5, 0.0, 0.75],
+            8_000,
+            AudioAnalysisConfig::default(),
+        );
+        world
+            .get_resource_mut::<AudioInspection>()
+            .unwrap()
+            .set_clip_state(
+                AudioClipHandle::new("Audio/room.ogg"),
+                AudioAnalysisState::Ready(Arc::new(analysis)),
+            );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let waveform = ui_entity(&world, &waveform_id).expect("waveform strip");
+        let widget = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| store.get_component(waveform.index).cloned())
+            .expect("waveform widget");
+        match widget.spec {
+            ignit_ui::UiWidgetSpec::Waveform {
+                minimums,
+                maximums,
+                range,
+            } => {
+                assert_eq!(minimums, vec![0.25, -0.5, 0.0, 0.75]);
+                assert_eq!(maximums, vec![0.25, -0.5, 0.0, 0.75]);
+                assert!((range - 0.75).abs() < 1.0e-6);
+            }
+            other => panic!("expected waveform spec, got {other:?}"),
+        }
+
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{PROJECT_EXPLORER_CARD_PREFIX}0"),
+        );
+        assert!(
+            world
+                .get_resource::<AudioInspection>()
+                .unwrap()
+                .preview()
+                .is_none()
+        );
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        assert!(ui_entity(&world, &waveform_id).is_none());
     }
 }
