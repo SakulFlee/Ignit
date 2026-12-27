@@ -329,8 +329,8 @@ impl UiRenderer {
         });
         let atlas_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("ignit ui atlas sampler"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
 
@@ -1036,7 +1036,7 @@ impl UiRenderer {
                     }
                 }
                 for quad in quads {
-                    let rect = transform_rect(
+                    let rect = snap_glyph_rect(transform_rect(
                         UiRect::new(
                             rect.x + quad.rect[0],
                             rect.y + quad.rect[1],
@@ -1045,7 +1045,7 @@ impl UiRenderer {
                         ),
                         scale,
                         origin,
-                    );
+                    ));
                     push_quad(
                         vertices,
                         batches,
@@ -1500,6 +1500,20 @@ fn transform_rect(rect: UiRect, scale: f32, origin: UiPoint) -> UiRect {
     }
 }
 
+/// Aligns a physical-space glyph quad to the pixel grid.
+///
+/// Fractional display scales (such as 1.5x) and arbitrary zoom turn logical
+/// coordinates into half-pixel physical origins. Snapping the origin keeps
+/// the rasterized glyph bitmap aligned with the destination texels instead of
+/// shifting or dropping columns.
+fn snap_glyph_rect(rect: UiRect) -> UiRect {
+    UiRect {
+        x: rect.x.round(),
+        y: rect.y.round(),
+        ..rect
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn vertex_bounds(vertices: &[UiVertex]) -> Option<UiRect> {
     let first = vertices.first()?;
@@ -1696,5 +1710,17 @@ mod tests {
     fn root_transform_scales_and_offsets() {
         let transformed = transform_rect(rect(10.0, 20.0, 30.0, 40.0), 2.0, UiPoint::new(5.0, 7.0));
         assert_eq!(transformed, rect(25.0, 47.0, 60.0, 80.0));
+    }
+
+    #[test]
+    fn glyph_quads_snap_to_physical_pixels_at_fractional_scale() {
+        let transformed = transform_rect(rect(11.0, 13.0, 8.0, 12.0), 1.5, UiPoint::new(0.0, 0.0));
+        assert_eq!(transformed.x, 16.5);
+        assert_eq!(transformed.y, 19.5);
+        let snapped = snap_glyph_rect(transformed);
+        assert_eq!(snapped.x, 17.0);
+        assert_eq!(snapped.y, 20.0);
+        assert_eq!(snapped.width, transformed.width);
+        assert_eq!(snapped.height, transformed.height);
     }
 }
