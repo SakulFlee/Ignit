@@ -78,7 +78,6 @@ impl System for TextSystem {
 
             texts
                 .dense
-                .as_slice()
                 .iter()
                 .filter_map(|&entity_index| {
                     let index = texts.sparse.get(entity_index).copied().flatten()?;

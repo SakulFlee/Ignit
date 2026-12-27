@@ -1550,7 +1550,7 @@ fn windowed_timing_stats_f64<'a>(
         max = if count == 0 { sample } else { max.max(sample) };
         count += 1;
     }
-    (count > 0).then(|| (last, sum / count as f64, max))
+    (count > 0).then_some((last, sum / count as f64, max))
 }
 
 fn windowed_timing_stats_f32<'a>(
@@ -1573,7 +1573,7 @@ fn windowed_timing_stats_f32<'a>(
         max = if count == 0 { sample } else { max.max(sample) };
         count += 1;
     }
-    (count > 0).then(|| (last, sum / count as f64, max))
+    (count > 0).then_some((last, sum / count as f64, max))
 }
 
 fn timing_row_values(
