@@ -1487,6 +1487,7 @@ fn text_style(style: &UiResolvedTextStyle) -> UiTextStyle {
         weight: style.weight,
         wrap: style.wrap,
         ellipsis: style.ellipsis,
+        center_glyphs: style.center_glyphs,
     }
 }
 
