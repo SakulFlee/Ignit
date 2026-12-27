@@ -1,114 +1,121 @@
 # The ECS is the engine
 
-Ignit does not have a scene graph or a separate "engine object" hierarchy. The
-engine is built on its entity-component-system (ECS), and almost everything you
-interact with — a camera, a mesh, a light, a physics body, a UI node, a system
-that animates them — is ordinary ECS data or an ordinary ECS system.
+Ignit has no scene graph and no privileged “engine object” hierarchy. The
+engine is built on an entity-component-system (ECS): a camera, a mesh, a
+physics body, a UI node, and the system that moves them are all ordinary ECS
+data and ordinary ECS systems.
 
-Understanding this one idea makes the rest of the API much easier to predict.
+That one idea explains most of the API. When you want something to happen, ask
+two questions: **what data does it need**, and **which system updates that
+data**?
 
 ## The pieces
 
 | Piece | What it is in Ignit |
 |-------|---------------------|
-| **World** | Owns entities, component stores, resources, and the schedule that runs systems. Your module receives `&mut World` in `setup`. |
-| **Entity** | A generational handle. It has no type or behaviour of its own; it is just an identity that components attach to. |
-| **Component** | Plain data attached to an entity. Any `Debug + Send + Sync` type qualifies. `Position`, `ModelDescriptor`, `RigidBody3D`, and `UiNode` are all components. |
-| **Resource** | Singleton data owned by the world, such as `ActiveCamera`, `RenderSettings`, `InputSnapshot`, or a physics world. |
-| **System** | A function or struct that reads and writes components, resources, and events. Systems are grouped into schedules and run every frame. |
-| **Events** | Per-frame typed queues (`Events<T>`) for facts like a collision starting or an audio clip being requested. |
+| **World** | Owns entities, component stores, resources, and events. Your module receives `&mut World` during setup. |
+| **Entity** | A generational identity. It has no type or behaviour of its own; components attach to it. |
+| **Component** | Plain data attached to an entity. Any `Debug + Send + Sync` type qualifies, with no derive required. |
+| **Resource** | One value of a type owned by the world, such as game settings or a physics world. |
+| **System** | Code that reads and writes components, resources, and events during the game schedule. |
+| **Event** | A typed value in a per-frame queue, used for facts such as a collision or a button press. |
 
 ```mermaid
 flowchart LR
     World["World"] --> Entities["Entities<br/>generation-checked handles"]
     World --> Components["Component stores<br/>sparse sets by type"]
     World --> Resources["Resources<br/>one instance per type"]
-    World --> Schedule["Schedule<br/>ordered, conflict-batched systems"]
-    Schedule --> Systems["Systems<br/>read/write components + resources"]
-    Systems -->|"Commands: deferred spawn/attach/despawn"| World
+    World --> Events["Events<br/>per-frame queues"]
+    Schedule["Schedule"] --> Systems["Systems"]
+    Systems -->|"read / write"| World
+    Systems -->|"deferred spawn, attach, despawn"| Commands["Commands"]
+    Commands -->|"applied after the schedule"| World
 ```
 
-## Composition instead of inheritance
+## Data first
 
-There is no `Player` base class. A player is an entity with whatever components
-it needs: a `Position`, a `ModelInstances`, a `CharacterController3D`, an
-`AudioSource`, and so on. Removing a component removes a capability. A bundle
-is just a tuple of components attached in one call:
+Suppose a player has health and a regeneration rate. There is no `Player` base
+class to inherit from. There is an entity with plain component values:
 
 ```rust
-let entity = world.spawn_bundle((
-    Position(Point3::new(0.0, 1.0, 0.0)),
-    RigidBody3D::dynamic(),
-    Collider3D::new(ColliderShape3D::ball(0.5)),
+#[derive(Debug)]
+struct Health(u32);
+
+#[derive(Debug)]
+struct Regen(f32);
+
+#[derive(Debug)]
+struct Player;
+
+let player = world.spawn_bundle((
+    Health(100),
+    Regen(2.0),
+    Player,
 ));
 ```
 
-Components are added, replaced, or removed with `attach_component`,
-`attach_bundle`, and `remove_component`. Queries filter entities by what they
-have or lack, for example `Query<(Read<Position>, Write<Velocity>), With<Player>>`.
+`Player` is a zero-sized marker component. It turns “an entity that has health
+and regeneration” into “the entity we consider the player”. Systems can then
+select entities with or without particular components.
 
-## Why the engine itself lives here
+A bundle is just a tuple of components attached together. It is a convenience
+for composition, not an object definition: you can add, replace, or remove any
+component later.
+
+## Behaviour lives in systems
+
+A system does the work. A simple function system operates on component values:
+
+```rust
+fn regenerate(health: &mut Health, regen: &Regen) {
+    health.0 = health.0.saturating_add(regen.0 as u32);
+}
+```
+
+The ECS calls it for entities that have both components. For work that needs a
+specific entity, a stored resource, a query, or deferred changes, implement
+the [`System`](https://docs.rs/ignit/latest/ignit/ecs/trait.System.html) trait.
+Systems declare what they access; the schedule orders conflicting systems and
+can run independent ones in parallel.
+
+Normally you never run a schedule by hand. A [`Module`](schedules.md) returns
+its systems from `setup`, and the runtime merges every module's systems into
+the game schedule.
+
+## Engine features use the same world
 
 Camera, model, light, and environment data are components and resources too.
 The renderer does not reach into gameplay objects; it reads ECS state and
-realizes it. Physics, audio, animation, UI, and the editor are systems over the
-same world.
+realizes it. Physics, audio, animation, UI, and the editor work the same way.
 
-That has a few practical consequences:
+The practical consequences are:
 
-- **Engine features are modules that insert resources and return systems.** You
-  register `PhysicsModule3D` or `AudioModule` the same way you register your own
-  gameplay module.
-- **You can add your own components and systems.** The engine has no privileged
-  "gameplay layer"; your systems run in the same game schedule as engine
-  systems.
-- **Systems declare what they touch.** The ECS derives a `ComponentAccess` set
-  and batches systems that do not conflict, so independent systems can run in
-  parallel. Systems that mutate the same component type run in order.
-- **Structural changes are deferred.** Systems run with shared `&World` access;
-  spawning, attaching, and despawning go through `Commands` and flush after the
-  schedule. Resource changes and event sends act immediately as data, with
-  their own access rules.
-- **Everything is inspectable.** The debug UI's ECS panel and your own systems
-  see the same data; there is no hidden state beside the world.
+- **Engine features are modules.** Register `PhysicsModule3D` or
+  `AudioModule` the same way you register your own module.
+- **Gameplay has no separate layer.** Your components and systems sit in the
+  same world and schedule as engine systems.
+- **Data and engine state stay separate.** Descriptors describe what you want;
+  realization turns them into GPU resources. A physics body's pose is written
+  by physics; gameplay writes movement intent.
+- **Structural changes are deliberate.** Setup can change the world
+  immediately. Systems run with shared world access and queue spawns, attaches,
+  and despawns through `Commands`.
+- **Everything is inspectable.** The debug UI's ECS panel and your systems see
+  the same data.
 
-## A small system
+## Where to go next
 
-```rust
-use ignit::ecs::{Schedule, World};
-use ignit::ecs_bridge::Position;
+- [Entities, components, and resources](ecs/entities-components-resources.md)
+  explains the data model and how to shape components.
+- [Systems and queries](ecs/systems-and-queries.md) explains the two ways to
+  write systems, queries, and access declarations.
+- [Commands, events, and frame boundaries](ecs/commands-events.md) explains
+  what changes immediately, what waits until the schedule ends, and how systems
+  communicate.
+- [Patterns and pitfalls](ecs/patterns.md) covers common designs and the
+  engine-specific rules that are easy to miss.
+- The [Cookbook](../cookbook/README.md) has complete patterns for specific
+  goals, such as spawning an entity, querying components, or adding physics.
 
-#[derive(Debug, Clone, Copy)]
-struct Bob(f32);
-
-fn bob(position: &mut Position, bob: &Bob) {
-    position.0.y += bob.0.sin() * 0.01;
-}
-
-let mut world = World::new();
-let entity = world.spawn_bundle((Position(Point3::ZERO), Bob(0.0)));
-let mut schedule = Schedule::new();
-schedule.add_system(bob);
-schedule.run(&mut world);
-```
-
-This is the whole programming model. Most Ignit code is exactly this: data on
-entities, plus systems that update it.
-
-## Where the rest of the engine fits
-
-- **Descriptors** are just components and resources that describe what you
-  want; see [Descriptors and realization](descriptors.md).
-- **Modules** organize systems and state into reusable plugins; see
-  [Schedules and the frame](schedules.md) and
-  [Writing a module](../extending/writing-a-module.md).
-- **Replaceable backends** read and write these same ECS types at their
-  boundary; see [Core, modules, and replaceable backends](architecture.md).
-
-## API reference
-
-The `ignit_ecs` crate documents the types and traits in detail:
-[`World`](https://docs.rs/ignit/latest/ignit/ecs/struct.World.html),
-[`Commands`](https://docs.rs/ignit/latest/ignit/ecs/struct.Commands.html),
-[`Schedule`](https://docs.rs/ignit/latest/ignit/ecs/struct.Schedule.html), and
-[`Query`](https://docs.rs/ignit/latest/ignit/ecs/struct.Query.html).
+For the API types, see the [`ignit_ecs`](https://docs.rs/ignit/latest/ignit/ecs/index.html)
+reference.

@@ -115,7 +115,10 @@ closure is shorter. Use a custom `System` when it needs its own state or a
 hand-written access set.
 
 See [The ECS is the engine](../concepts/ecs.md) for components, queries,
-resources, events, and bundles.
+resources, events, and bundles. The [Cookbook](../cookbook/README.md) has the
+complete patterns for [writing a system](../cookbook/systems.md),
+[changing the world from one](../cookbook/commands.md), and
+[keeping entity handles](../cookbook/entity-handles.md).
 
 ## Feature modules as examples
 

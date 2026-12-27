@@ -20,6 +20,9 @@ Register physics before gameplay that writes intent for it. The backend runs
 one ordered pass per frame: register → prepare → step → publish events →
 writeback.
 
+For the complete setup and intent pattern, see
+[Add physics to an object](../cookbook/add-physics.md).
+
 Physics is also a worked example of the engine's modular design: game-facing
 types and a data contract live in `ignit_physics`, while the Rapier bridge lives
 in `ignit_physics_2d` / `ignit_physics_3d`. See

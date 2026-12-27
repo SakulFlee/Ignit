@@ -50,7 +50,10 @@ Clips decode on the rayon pool, are cached by path, and start when decoding
 finishes; a request queued while the clip is still pending is retried
 automatically. Entity-targeted voices can be paused, resumed, stopped, sought,
 faded, and have volume or playback rate adjusted with later `AudioEvent`
-variants.
+variants. The event queue is owned by `AudioModule`; gameplay sends requests
+and does not clear it. See
+[Send and consume events](../cookbook/events.md) for the general event
+ownership rules.
 
 ## Spatial sources
 

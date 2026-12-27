@@ -185,6 +185,8 @@ App::new()
 
 - [The ECS is the engine](../concepts/ecs.md) — the data model behind every
   engine feature.
+- [Cookbook](../cookbook/README.md) — goal-based patterns for spawning,
+  systems, queries, events, and physics.
 - [Descriptors and realization](../concepts/descriptors.md) — why descriptors
   are not rendered directly.
 - [Core, modules, and replaceable backends](../concepts/architecture.md) — how

@@ -14,10 +14,15 @@ when you want to know exactly how a subsystem works.
 Each part has a short overview and, where useful, deep-dive chapters:
 
 - **Getting started** takes you from an empty directory to a running template.
-- **Core concepts** explains the handful of ideas that make the rest of the
-  engine predictable: the ECS, descriptors and realization, modules and
-  replaceable backends, schedules, and the asset pipeline. Reading these five
-  pages is enough for most applications.
+- **Core concepts** explains the ideas that make the rest of the engine
+  predictable: the ECS and its chapter of pages, descriptors and realization,
+  modules and replaceable backends, schedules, and the asset pipeline.
+- **Coming from another engine** is a short orientation for Unity, Unreal,
+  Godot, and Bevy users. It maps familiar concepts to the pages that explain
+  them.
+- **Cookbook** is the lookup section: goal-based recipes with complete patterns
+  for spawning, components, systems, queries, commands, events, resources, and
+  physics.
 - **Feature guides** cover rendering, physics, audio, UI, the editor, and 2D.
   Each opens with a quick overview; the nested chapters go into detail.
 - **Extending Ignit** shows how to add your own modules, replace a subsystem
@@ -26,8 +31,10 @@ Each part has a short overview and, where useful, deep-dive chapters:
 - **Reference** holds the CLI, configuration, feature flags, and performance
   reporting.
 
-If you are skimming, read the overview pages and follow links only when you
-need them. Deep-dive chapters assume the concepts from the earlier part.
+If you are learning the model, read the concept pages in order. If you already
+know the goal, use the [Cookbook](cookbook/README.md) directly. If you are
+skimming, read the overview pages and follow links only when you need them.
+Deep-dive chapters assume the concepts from the earlier part.
 
 ## Other documentation
 

@@ -122,7 +122,10 @@ the game schedule.
 
 ## Further reading
 
-- [The ECS is the engine](ecs.md) for queries, components, and resources.
+- [The ECS is the engine](ecs.md) for the data model, systems, and queries.
+- [Write a system](../cookbook/systems.md) and
+  [Change the world from a system](../cookbook/commands.md) for concrete
+  registration and command patterns.
 - [Descriptors and realization](descriptors.md) for what happens during redraw
   preparation.
 - API reference:
