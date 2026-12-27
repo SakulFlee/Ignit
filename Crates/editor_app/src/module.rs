@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_ecs::{Entity, World};
-use ignit_ecs_bridge::{ActiveCamera, CursorGrabState, EngineEvent, EngineEvents};
+use ignit_ecs_bridge::{
+    ActiveCamera, CursorGrabState, EngineEvent, EngineEvents, WindowScaleFactor,
+};
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
     PropertyDescriptor, PropertyKind, Selection,
@@ -3968,7 +3970,12 @@ fn apply_ui_views(world: &mut World, state: &EditorAppState) {
         .get_resource::<EditorShell>()
         .map(|shell| *shell.preview())
         .unwrap_or_default();
-    let mut view = canvas::preview_view(viewport, &preview);
+    let window_scale = world
+        .get_resource::<WindowScaleFactor>()
+        .map(|scale| scale.0 as f32)
+        .unwrap_or(1.0)
+        .max(0.01);
+    let mut view = canvas::preview_view(viewport, &preview, window_scale);
     view.visible = true;
     for root in &state.ui_roots {
         if let Some(store) = world.get_component_store_mut::<UiView>()
