@@ -379,6 +379,13 @@ opens the shortcut help window.
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
 
+**Major-feature showcase rule:** every new big or important user-facing feature
+must be added to the all-in-one example in a **new dedicated room**, including a
+billboard for the room or feature. Do not fold a major feature into an existing
+room just to avoid layout work. If every existing room position is occupied,
+extend the gallery layout with another room instead. Update the room labels,
+collision/gallery tests, and the mirrored CLI template copy in the same change.
+
 The template app sources are canonical in `Examples/`. The publishable
 `ignit-cli` crate carries copies under `Crates/cli/src/template/app/`, and
 `.ci/test-templates.sh` checks that they stay in sync.
