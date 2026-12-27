@@ -35,31 +35,81 @@ func _process(delta):
     rotation_degrees += SPEED * delta
 ```
 
-In Ignit the entity has a visual and a `Spin` value; a system updates every
-matching transform. Register `Scene2DModule` before `Game`.
+In Ignit the same thing is built from three separate pieces. Register
+`Scene2DModule` before `Game` so the shape is drawn.
+
+### Component definition
+
+A component is plain data. It does not own behaviour.
+
+```rust
+# extern crate ignit;
+// `Spin` is a component: any `Debug + Send + Sync` value qualifies.
+#[derive(Debug)]
+struct Spin(f32);
+```
+
+### Entity definition
+
+The engine already provides `Transform2D` and `Shape2D`. An entity has no class;
+its definition is the component bundle it is spawned with.
 
 ```rust
 # extern crate ignit;
 # use ignit::cgmath::Vector2;
-# use ignit::ecs::{Commands, ComponentAccess, Query, Read, System, World, Write};
-# use ignit::ecs_bridge::{DeltaTime, Shape2D, Transform2D};
-// `Spin` is a component: plain data attached to an entity.
-#[derive(Debug)]
-struct Spin(f32);
-
-// A module's setup runs once. It adds entities and returns their systems.
-fn setup(ecs: &mut World) -> Vec<Box<dyn System>> {
+# use ignit::ecs::{Entity, World};
+# use ignit::ecs_bridge::{Shape2D, Transform2D};
+# #[derive(Debug)]
+# struct Spin(f32);
+// Spawn an entity with a 2D shape, transform, and spin value.
+fn spawn_spinner(ecs: &mut World) -> Entity {
     ecs.spawn_bundle((
         Transform2D::from_translation(Vector2::new(0.0, 0.0)),
         Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
         Spin(90.0_f32.to_radians()),
-    ));
+    ))
+}
+```
 
-    vec![Box::new(SpinSystem::new())]
+### Module definition
+
+The module creates the entity in `setup` and returns the system that updates
+matching entities every tick.
+
+```rust
+# extern crate ignit;
+# use ignit::app::Module;
+# use ignit::cgmath::Vector2;
+# use ignit::ecs::{
+#     Commands, ComponentAccess, Entity, Query, Read, System, World, Write,
+# };
+# use ignit::ecs_bridge::{DeltaTime, Shape2D, Transform2D};
+# use ignit::wgpu::{Device, Queue};
+# #[derive(Debug)]
+# struct Spin(f32);
+# fn spawn_spinner(ecs: &mut World) -> Entity {
+#     ecs.spawn_bundle((
+#         Transform2D::from_translation(Vector2::new(0.0, 0.0)),
+#         Shape2D::quad(Vector2::new(0.6, 0.6), [0.9, 0.4, 0.2, 1.0]),
+#         Spin(90.0_f32.to_radians()),
+#     ))
+# }
+struct Game;
+
+impl Module for Game {
+    fn setup(
+        &self,
+        ecs: &mut World,
+        _device: &Device,
+        _queue: &Queue,
+    ) -> Vec<Box<dyn System>> {
+        spawn_spinner(ecs);
+        vec![Box::new(SpinSystem::new())]
+    }
 }
 
 // A system is not attached to one object. It declares the data it touches and
-// runs for every matching entity every game tick.
+// runs for every matching entity.
 struct SpinSystem {
     access: ComponentAccess,
 }
