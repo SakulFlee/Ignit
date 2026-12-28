@@ -36,6 +36,7 @@
   - [Clouds](rendering/clouds.md)
   - [Compressed textures](rendering/compressed-textures.md)
   - [Debug views](rendering/debug-views.md)
+  - [Particles](rendering/particles.md)
   - [Reflections](rendering/reflections.md)
 
 # Physics
