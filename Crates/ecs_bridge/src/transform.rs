@@ -1180,6 +1180,114 @@ mod tests {
     }
 
     #[test]
+    fn multiple_attachments_can_share_one_slot() {
+        let mut world = World::new();
+        let target = world.spawn_bundle((
+            LocalTransform(translation(Vector3::new(2.0, 0.0, 0.0))),
+            Slots::new(),
+        ));
+        let mut slots = Slots::new();
+        slots.insert("seat", Slot::host(Transform::identity()));
+        world.attach_component(&target, slots).unwrap();
+
+        let first = world.spawn_entity();
+        let second = world.spawn_entity();
+        attach_to_slot(
+            &mut world,
+            &first,
+            &target,
+            "seat",
+            translation(Vector3::new(0.0, 1.0, 0.0)),
+            TransformInheritance::FULL,
+        )
+        .unwrap();
+        attach_to_slot(
+            &mut world,
+            &second,
+            &target,
+            "seat",
+            translation(Vector3::new(0.0, 2.0, 0.0)),
+            TransformInheritance::FULL,
+        )
+        .unwrap();
+
+        propagate_transforms(&mut world);
+        assert_point(
+            world_transform(&world, &first).position,
+            Vector3::new(2.0, 1.0, 0.0),
+        );
+        assert_point(
+            world_transform(&world, &second).position,
+            Vector3::new(2.0, 2.0, 0.0),
+        );
+    }
+
+    #[test]
+    fn joint_slot_follows_skeleton_pose() {
+        let mut world = World::new();
+        let joint = ignit_animation::JointDescriptor {
+            node_index: 0,
+            name: "hand.right".to_string(),
+            parent: None,
+            rest: translation(Vector3::new(1.0, 2.0, 0.0)),
+        };
+        let skeleton =
+            ignit_animation::Skeleton::from_descriptor(&ignit_animation::SkeletonDescriptor {
+                joints: vec![joint],
+                inverse_bind_matrices: vec![Matrix4::from_scale(1.0)],
+            });
+        let mut slots = Slots::new();
+        slots.insert(
+            "grip",
+            Slot::joint(translation(Vector3::new(0.0, 0.5, 0.0)), "hand.right"),
+        );
+        let host = world.spawn_bundle((
+            LocalTransform(translation(Vector3::new(10.0, 0.0, 0.0))),
+            SkeletonComponent(skeleton),
+            slots,
+        ));
+        let weapon = world.spawn_entity();
+        attach_to_slot(
+            &mut world,
+            &weapon,
+            &host,
+            "grip",
+            Transform::identity(),
+            TransformInheritance::FULL,
+        )
+        .unwrap();
+
+        propagate_transforms(&mut world);
+        assert_point(
+            world_transform(&world, &weapon).position,
+            Vector3::new(11.0, 2.5, 0.0),
+        );
+    }
+
+    #[test]
+    fn dead_attachment_targets_are_removed() {
+        let mut world = World::new();
+        let target = world.spawn_entity();
+        let follower = world.spawn_entity();
+        attach_to_slot(
+            &mut world,
+            &follower,
+            &target,
+            "slot",
+            Transform::identity(),
+            TransformInheritance::FULL,
+        )
+        .unwrap();
+        world.despawn_entity(&target);
+
+        propagate_transforms(&mut world);
+        let attachment = world
+            .get_component_store::<Attachment>()
+            .and_then(|store| store.get_component(follower.index).cloned());
+        assert!(attachment.is_none());
+    }
+
+    #[test]
     fn scale_inheritance_mask_can_exclude_scale() {
         let mut world = World::new();
         let target = world.spawn_bundle((
