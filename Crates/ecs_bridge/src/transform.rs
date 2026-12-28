@@ -372,12 +372,48 @@ fn position_rotation_transform(world: &World, entity: &Entity) -> Transform {
     Transform::new(position, rotation, Vector3::new(1.0, 1.0, 1.0))
 }
 
+fn model_instance_transform(world: &World, entity: &Entity) -> Option<Transform> {
+    let store = world.get_component_store::<ModelInstances>()?;
+    let instances = store.get_component(entity.index)?;
+    instances
+        .0
+        .keys()
+        .min()
+        .and_then(|key| instances.0.get(key))
+        .copied()
+}
+
+/// Returns the node's world transform for hierarchy operations, treating a
+/// root model whose placement lives only in `ModelInstances` as identity.
+fn node_global_transform(world: &World, entity: &Entity) -> GlobalTransform {
+    if let Some(global) = world
+        .get_component_store::<GlobalTransform>()
+        .and_then(|store| store.get_component(entity.index).copied())
+    {
+        return global;
+    }
+    if world
+        .get_component_store::<ModelInstances>()
+        .is_some_and(|store| store.get_component(entity.index).is_some())
+    {
+        return GlobalTransform::identity();
+    }
+    GlobalTransform::from_transform(position_rotation_transform(world, entity))
+}
+
 fn local_source(snapshot: &Snapshot, index: usize, root: bool) -> Transform {
     if let Some(local) = snapshot.locals.get(&index) {
         return *local;
     }
-    if root && let Some(world) = snapshot.world_fallbacks.get(&index) {
-        return *world;
+    if root {
+        // A model placed only through ModelInstances keeps its node transform
+        // at identity; the instance placement is composed at resolution.
+        if snapshot.model_instances.contains_key(&index) {
+            return Transform::identity();
+        }
+        if let Some(world) = snapshot.world_fallbacks.get(&index) {
+            return *world;
+        }
     }
     Transform::identity()
 }
@@ -422,6 +458,7 @@ struct Snapshot {
     attachments: HashMap<usize, Attachment>,
     slots: HashMap<usize, Slots>,
     skeleton_joints: HashMap<usize, HashMap<String, Matrix4<f32>>>,
+    model_instances: HashMap<usize, Transform>,
     previous_globals: HashMap<usize, GlobalTransform>,
     children_entities: HashSet<usize>,
     stale_attachments: Vec<Entity>,
@@ -440,6 +477,7 @@ fn collect_snapshot(world: &World) -> Snapshot {
         attachments: HashMap::new(),
         slots: HashMap::new(),
         skeleton_joints: HashMap::new(),
+        model_instances: HashMap::new(),
         previous_globals: HashMap::new(),
         children_entities: HashSet::new(),
         stale_attachments: Vec::new(),
@@ -515,6 +553,20 @@ fn collect_snapshot(world: &World) -> Snapshot {
                     .map(|joint| (joint.name.clone(), joint.world))
                     .collect();
                 snapshot.skeleton_joints.insert(index, joints);
+            }
+        }
+    }
+
+    if let Some(store) = world.get_component_store::<ModelInstances>() {
+        for &index in snapshot.alive.keys() {
+            if let Some(instances) = store.get_component(index)
+                && let Some(transform) = instances
+                    .0
+                    .keys()
+                    .min()
+                    .and_then(|key| instances.0.get(key))
+            {
+                snapshot.model_instances.insert(index, *transform);
             }
         }
     }
@@ -595,11 +647,16 @@ impl<'a> Resolver<'a> {
 
     fn slot_world_from(
         &self,
-        host_world: GlobalTransform,
+        host_node_world: GlobalTransform,
         host_index: usize,
         slot_name: &str,
     ) -> Option<GlobalTransform> {
         let slot = self.snapshot.slots.get(&host_index)?.get(slot_name)?;
+        let host_world = if let Some(instance) = self.snapshot.model_instances.get(&host_index) {
+            host_node_world.mul_transform(instance)
+        } else {
+            host_node_world
+        };
         let base = match &slot.anchor {
             SlotAnchor::Host => host_world,
             SlotAnchor::Joint(joint_name) => {
@@ -654,13 +711,6 @@ pub fn propagate_transforms(world: &mut World) -> bool {
     // hierarchy component, so slots are resolved against a stable frame.
     for attachment in snapshot.attachments.values() {
         participating.insert(attachment.target.index);
-    }
-    if let Some(slots_store) = world.get_component_store::<Slots>() {
-        for index in snapshot.alive.keys().copied() {
-            if slots_store.get_component(index).is_some() {
-                participating.insert(index);
-            }
-        }
     }
 
     let mut resolver = Resolver::new(&snapshot);
@@ -747,12 +797,11 @@ pub fn slot_world_transform(
     let slots = slots.get_component(host.index)?;
     let slot = slots.get(slot_name)?;
 
-    let host_world = if let Some(store) = world.get_component_store::<GlobalTransform>()
-        && let Some(global) = store.get_component(host.index)
-    {
-        *global
+    let host_node_world = node_global_transform(world, host);
+    let host_world = if let Some(instance) = model_instance_transform(world, host) {
+        host_node_world.mul_transform(&instance)
     } else {
-        GlobalTransform::from_transform(world_transform(world, host))
+        host_node_world
     };
 
     let base = match &slot.anchor {
@@ -824,8 +873,8 @@ pub fn set_parent_keep_world(
         return Err(ignit_ecs::ECSError::HierarchyCycle);
     }
 
-    let child_world = world_global_transform(world, child);
-    let parent_world = world_global_transform(world, parent);
+    let child_world = node_global_transform(world, child);
+    let parent_world = node_global_transform(world, parent);
     let Some(inverse_parent) = parent_world.inverse() else {
         return Err(ignit_ecs::ECSError::HierarchyCycle);
     };
@@ -845,11 +894,11 @@ pub fn clear_parent_keep_world(world: &mut World, child: &Entity) -> Option<Enti
     if !world.is_valid(child) {
         return None;
     }
-    let world_pose = world_global_transform(world, child);
+    let world_pose = node_global_transform(world, child);
     let previous = detach_from_parent(world, child);
     if let Some(parent) = previous
         && world.is_valid(&parent)
-        && let Some(inverse_parent) = world_global_transform(world, &parent).inverse()
+        && let Some(inverse_parent) = node_global_transform(world, &parent).inverse()
     {
         let local = Transform::from_matrix(inverse_parent.matrix() * world_pose.matrix());
         let _ = world.attach_component(child, LocalTransform(local));
@@ -910,7 +959,7 @@ pub fn detach_attachment_keep_world(world: &mut World, follower: &Entity) -> boo
         return false;
     }
 
-    let world_pose = world_global_transform(world, follower);
+    let world_pose = node_global_transform(world, follower);
     let _ = world.detach_component::<Attachment>(follower);
 
     let local = world
@@ -918,7 +967,7 @@ pub fn detach_attachment_keep_world(world: &mut World, follower: &Entity) -> boo
         .and_then(|store| store.get_component(follower.index).copied())
         .filter(|parent| world.is_valid(&parent.0))
         .and_then(|parent| {
-            world_global_transform(world, &parent.0)
+            node_global_transform(world, &parent.0)
                 .inverse()
                 .map(|inverse| Transform::from_matrix(inverse.matrix() * world_pose.matrix()))
         })
