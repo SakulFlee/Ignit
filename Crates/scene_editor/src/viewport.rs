@@ -3347,6 +3347,7 @@ fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<Str
     raycast_targets_in(Some(world), &bounds, origin, direction)
 }
 
+#[cfg(test)]
 fn raycast_targets(
     bounds: &SceneModelPickBounds,
     origin: Point3<f32>,
