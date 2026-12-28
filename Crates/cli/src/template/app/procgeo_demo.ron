@@ -98,6 +98,12 @@ SceneBuilder(
         // second row so the mirroring pass does not duplicate them.
         Entity(label: Some("Physics Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (30.0, 5.0, 25.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Physics Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        // ── Groups & Slots room (second row, x: 35 to 45) ──
+        // Another directly authored room beyond Physics. It demonstrates ECS
+        // parent/child groups and named-slot attachments; its left wall is the
+        // shared Physics Right panel.
+        Entity(label: Some("Groups Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (40.0, 5.0, 25.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Groups Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (45.0, 5.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
     ],
     materials: {
         "wall":       Color(albedo: (0.7, 0.7, 0.72, 1.0), metallic: 0.0, roughness: 0.95),

@@ -3,9 +3,10 @@
 //! A walkable procedural gallery demonstrating glTF and procedural assets, PBR
 //! lighting, shadows, IBL, billboards and SDF text, the ECS-native UI and
 //! notifications, physics 3D with a walkable character and physics room,
-//! spatial audio, volumetrics, anti-aliasing, screen-space/planar reflections,
-//! and the unified editor overlay. Run with `cargo run -p template_all_in_one`
-//! from the repository root or `cargo run` from this directory.
+//! parent/child transform groups and named-slot attachments, spatial audio,
+//! volumetrics, anti-aliasing, screen-space/planar reflections, and the
+//! unified editor overlay. Run with `cargo run -p template_all_in_one` from the
+//! repository root or `cargo run` from this directory.
 use std::ffi::OsString;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -29,9 +30,9 @@ use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
     ActiveCamera, CameraDescriptor, CloudSettings, CursorGrabConfig, CursorGrabState, DeltaTime,
     EnvironmentDescriptorResource, ImportQueueResource, InputCapture, InputSnapshot,
-    LightDescriptor, LightDirty, ModelDescriptor, ModelDirty, ModelInstances,
-    PlanarReflectionPlane, PlanarReflectionSettings, Position, Rotation, SkyClock,
-    VolumetricQuality, VolumetricSettings,
+    LightDescriptor, LightDirty, LocalTransform, ModelDescriptor, ModelDirty, ModelInstances,
+    PlanarReflectionPlane, PlanarReflectionSettings, Position, Rotation, SkyClock, Slot, Slots,
+    TransformInheritance, VolumetricQuality, VolumetricSettings, attach_to_slot,
 };
 use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -230,10 +231,13 @@ mod tests {
         assert!(!is_room_shell("R6 Pane Red"));
         assert!(!is_room_shell("Stair 01"));
         assert!(!is_room_shell("Pedestal"));
-        // The physics room is authored directly in the second row, so the
-        // mirroring pass must leave it alone.
+        // The physics and groups rooms are authored directly in the second
+        // row, so the mirroring pass must leave them alone.
         assert!(!is_room_shell("Physics Floor"));
         assert!(!is_room_shell("Physics Back"));
+        assert!(!is_room_shell("Groups Back"));
+        assert!(is_architecture_label("Groups Back"));
+        assert!(is_architecture_label("Groups Right"));
         // R11 closes the first-row end of the hallway. It is already in the
         // first row, so mirroring it would duplicate the physics room.
         assert!(is_room_shell("R11 Back"));
@@ -347,6 +351,87 @@ mod tests {
         assert!(room_labels().iter().any(|(text, position, _)| {
             *text == "Physics" && position.x == 30.0 && position.z == 14.75
         }));
+    }
+
+    #[test]
+    fn groups_room_is_labelled() {
+        assert!(room_labels().iter().any(|(text, position, _)| {
+            *text == "Groups & Slots" && position.x == 40.0 && position.z == 14.75
+        }));
+    }
+
+    #[test]
+    fn bundled_scene_includes_the_groups_room_shells() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+
+        for label in ["Groups Back", "Groups Right"] {
+            let entity = scene
+                .entities
+                .iter()
+                .find(|entity| entity.label.as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("scene is missing {label}"));
+            assert!(
+                is_architecture_label(label),
+                "{label} must spawn colliders for the walkable room"
+            );
+            assert!(!mirrors_into_second_row(
+                label,
+                entity.transform.position[0]
+            ));
+        }
+    }
+
+    #[test]
+    fn groups_showcase_propagates_hierarchy_and_slot_attachments() {
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+        let mut world = World::new();
+        let showcase = spawn_groups_showcase(&mut world, &scene);
+        ignit::ecs_bridge::propagate_transforms(&mut world);
+
+        let position = |world: &World, entity: Entity| {
+            world
+                .get_component_store::<Position>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .expect("propagated world position")
+                .0
+        };
+        let carrier_before = position(&world, showcase.carrier);
+        let follower_before = position(&world, showcase.followers[0]);
+        let orbit_child_before = position(&world, showcase.orbit_children[0]);
+
+        world
+            .attach_component(
+                &showcase.carrier,
+                LocalTransform(hierarchy_transform(
+                    Vector3::new(carrier_before.x + 3.0, carrier_before.y, carrier_before.z),
+                    identity_rotation(),
+                )),
+            )
+            .unwrap();
+        world
+            .attach_component(
+                &showcase.orbit,
+                LocalTransform(hierarchy_transform(
+                    Vector3::new(37.8, 2.6, 20.5),
+                    Quaternion::from_axis_angle(
+                        Vector3::unit_y(),
+                        Rad(std::f32::consts::FRAC_PI_2),
+                    ),
+                )),
+            )
+            .unwrap();
+        ignit::ecs_bridge::propagate_transforms(&mut world);
+
+        let follower_after = position(&world, showcase.followers[0]);
+        assert!((follower_after.x - (follower_before.x + 3.0)).abs() < 1e-3);
+        assert!((follower_after.y - follower_before.y).abs() < 1e-3);
+        let orbit_child_after = position(&world, showcase.orbit_children[0]);
+        assert!(
+            (orbit_child_after - orbit_child_before).magnitude() > 0.5,
+            "orbit child did not rotate with its parent group"
+        );
     }
 
     #[test]
@@ -1027,7 +1112,7 @@ fn room_shell_kind(label: &str) -> &'static str {
 }
 
 /// Floating room labels, as authored positions and orientations.
-fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 13] {
+fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 14] {
     [
         (
             "Metallic Materials",
@@ -1082,6 +1167,11 @@ fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 13] {
         (
             "Physics",
             Point3::new(30.0, 6.4, 14.75),
+            BillboardMode::YAxis,
+        ),
+        (
+            "Groups & Slots",
+            Point3::new(40.0, 6.4, 14.75),
             BillboardMode::YAxis,
         ),
         ("Audio", Point3::new(30.0, 6.4, 5.25), BillboardMode::YAxis),
@@ -1175,7 +1265,10 @@ fn dds_showcase_billboard() -> Billboard {
 // ── Static level colliders and player ────────────────────────────────
 
 fn is_architecture_label(label: &str) -> bool {
-    is_room_shell(label) || label.starts_with("Hall End ") || label.starts_with("Physics ")
+    is_room_shell(label)
+        || label.starts_with("Hall End ")
+        || label.starts_with("Physics ")
+        || label.starts_with("Groups ")
 }
 
 /// Spawns colliders for the gallery floor and every authored/mirrored wall.
@@ -1593,6 +1686,223 @@ fn spawn_scene_model(
         instances,
         ModelDirty(true),
     ));
+}
+
+// ── Groups & Slots room (second-row room beyond Physics) ───────────
+
+/// Entities driven by [`GroupsShowcaseDriver`] in the Groups & Slots room.
+struct GroupsShowcase {
+    orbit: Entity,
+    carrier: Entity,
+    followers: [Entity; 2],
+    orbit_children: [Entity; 2],
+}
+
+fn hierarchy_transform(position: Vector3<f32>, rotation: Quaternion<f32>) -> Transform {
+    Transform::new(position, rotation, Vector3::new(1.0, 1.0, 1.0))
+}
+
+fn identity_rotation() -> Quaternion<f32> {
+    Quaternion::new(1.0, 0.0, 0.0, 0.0)
+}
+
+/// Spawns one model whose placement lives in a [`LocalTransform`] node. An
+/// identity instance keeps the model composable with parent and attachment
+/// transforms during realization.
+fn spawn_hierarchy_model(
+    ecs: &mut World,
+    label: &str,
+    mesh: ignit::resources::MeshDescriptor,
+    material: Arc<ignit::resources::MaterialShaderDescriptor>,
+    local: Option<Transform>,
+) -> Entity {
+    let mut instances = ModelInstances::new();
+    instances.add_instance(Transform::identity());
+    let entity = ecs.spawn_bundle((
+        ModelDescriptor {
+            label: label.to_string(),
+            mesh: Arc::new(mesh),
+            materials: vec![material],
+        },
+        instances,
+        ModelDirty(true),
+    ));
+    if let Some(local) = local {
+        ecs.attach_component(&entity, LocalTransform(local))
+            .expect("fresh hierarchy entity is valid");
+    }
+    entity
+}
+
+/// Spawns the animated Groups & Slots exhibit.
+///
+/// The left cluster rotates as a parent/child transform group; the right
+/// cluster is a moving carrier with two named slots and two attached followers.
+fn spawn_groups_showcase(ecs: &mut World, scene: &SceneBuilder) -> GroupsShowcase {
+    let material = |name: &str| {
+        scene
+            .materials
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| panic!("scene is missing the {name} material"))
+            .into_material_shader()
+    };
+
+    let orbit = ecs.spawn_bundle((
+        LocalTransform(hierarchy_transform(
+            Vector3::new(37.8, 2.6, 20.5),
+            identity_rotation(),
+        )),
+        Slots::new(),
+    ));
+    let golden = spawn_hierarchy_model(
+        ecs,
+        "Groups Orbit Gold",
+        box_(Vector3::new(0.8, 0.8, 0.8)),
+        material("gold"),
+        Some(hierarchy_transform(
+            Vector3::new(1.5, 0.0, 0.0),
+            identity_rotation(),
+        )),
+    );
+    let pink = spawn_hierarchy_model(
+        ecs,
+        "Groups Orbit Pink",
+        uv_sphere(0.42, 20, 10),
+        material("r3_pink"),
+        Some(hierarchy_transform(
+            Vector3::new(-1.0, 0.65, 0.4),
+            identity_rotation(),
+        )),
+    );
+    ignit::ecs::hierarchy::add_child(ecs, &orbit, &golden)
+        .expect("orbit group accepts its gold child");
+    ignit::ecs::hierarchy::add_child(ecs, &orbit, &pink)
+        .expect("orbit group accepts its pink child");
+
+    let mut slots = Slots::new();
+    slots.insert(
+        "left",
+        Slot::host(hierarchy_transform(
+            Vector3::new(-0.85, 0.0, 0.0),
+            identity_rotation(),
+        )),
+    );
+    slots.insert(
+        "right",
+        Slot::host(hierarchy_transform(
+            Vector3::new(0.85, 0.25, 0.0),
+            identity_rotation(),
+        )),
+    );
+    let carrier = spawn_hierarchy_model(
+        ecs,
+        "Groups Carrier",
+        box_(Vector3::new(0.85, 0.85, 0.85)),
+        material("r3_cyan"),
+        Some(hierarchy_transform(
+            Vector3::new(42.0, 2.2, 20.5),
+            identity_rotation(),
+        )),
+    );
+    ecs.attach_component(&carrier, slots)
+        .expect("carrier is valid");
+
+    let follower_left = spawn_hierarchy_model(
+        ecs,
+        "Groups Held Red",
+        uv_sphere(0.38, 20, 10),
+        material("r3_red"),
+        None,
+    );
+    attach_to_slot(
+        ecs,
+        &follower_left,
+        &carrier,
+        "left",
+        Transform::identity(),
+        TransformInheritance::FULL,
+    )
+    .expect("left slot attachment");
+    let follower_right = spawn_hierarchy_model(
+        ecs,
+        "Groups Held Green",
+        box_(Vector3::new(0.45, 0.45, 0.45)),
+        material("r3_green"),
+        None,
+    );
+    attach_to_slot(
+        ecs,
+        &follower_right,
+        &carrier,
+        "right",
+        Transform::identity(),
+        TransformInheritance::FULL,
+    )
+    .expect("right slot attachment");
+
+    GroupsShowcase {
+        orbit,
+        carrier,
+        followers: [follower_left, follower_right],
+        orbit_children: [golden, pink],
+    }
+}
+
+/// Animates the Groups & Slots exhibit: the orbit group rotates its children
+/// through `Parent`, while the carrier sweeps its slots and the two attached
+/// followers follow without their own transform updates.
+struct GroupsShowcaseDriver {
+    showcase: GroupsShowcase,
+    elapsed: f32,
+    access: ComponentAccess,
+}
+
+impl GroupsShowcaseDriver {
+    fn new(showcase: GroupsShowcase) -> Self {
+        Self {
+            showcase,
+            elapsed: 0.0,
+            access: ComponentAccess::new().writes::<LocalTransform>(),
+        }
+    }
+}
+
+impl System for GroupsShowcaseDriver {
+    fn name(&self) -> &str {
+        "groups_showcase_driver"
+    }
+
+    fn access(&self) -> &ComponentAccess {
+        &self.access
+    }
+
+    fn run(&mut self, world: &World, commands: &mut Commands) {
+        let dt = world
+            .get_resource::<DeltaTime>()
+            .map_or(0.016, |delta| delta.0 as f32);
+        self.elapsed += dt;
+        let t = self.elapsed;
+
+        let orbit = hierarchy_transform(
+            Vector3::new(37.8, 2.6 + (t * 1.3).sin() * 0.2, 20.5),
+            Quaternion::from_axis_angle(Vector3::unit_y(), Rad(t * 0.8)),
+        );
+        commands.attach_component(&self.showcase.orbit, LocalTransform(orbit));
+
+        let angle = t * 0.65;
+        let center = Vector3::new(41.5, 2.2, 20.5);
+        let position = Vector3::new(
+            center.x + angle.sin() * 0.9,
+            center.y + (angle * 1.4).sin() * 0.35,
+            center.z + angle.cos() * 0.9,
+        );
+        let rotation = Quaternion::from_axis_angle(Vector3::unit_y(), Rad(-angle));
+        commands.attach_component(
+            &self.showcase.carrier,
+            LocalTransform(hierarchy_transform(position, rotation)),
+        );
+    }
 }
 
 // ── Physics gallery (new second-row room) ──────────────────────────
@@ -2609,6 +2919,7 @@ impl Module for ProcgeoSceneModule {
         // sync with the simulated poses.
         let player = spawn_player(ecs, &scene);
         let physics_gallery = spawn_physics_gallery(ecs, &scene, player);
+        let groups_showcase = spawn_groups_showcase(ecs, &scene);
 
         // Floating SDF labels for both room rows.
         //
@@ -2801,6 +3112,17 @@ impl Module for ProcgeoSceneModule {
             },
         ));
 
+        // ── Groups & Slots room — shadow-casting key light ──────────
+        ecs.spawn_bundle((
+            LightDescriptor::new_point(Vector3::new(0.82, 0.88, 1.0), 50.0),
+            Position(Point3::new(40.0, 5.5, 20.0)),
+            LightDirty(true),
+            ShadowCaster {
+                bias: 0.0002,
+                ..Default::default()
+            },
+        ));
+
         // ── R7 — shadow-casting spot across the AA staircase ────────
         let r7_pos = Point3::new(-10.0, 8.0, 16.0);
         let r7_target = Point3::new(-10.0, 0.5, 22.0);
@@ -2931,6 +3253,7 @@ impl Module for ProcgeoSceneModule {
             )),
             Box::new(moving_spot),
             Box::new(PhysicsGalleryDriver::new(physics_gallery)),
+            Box::new(GroupsShowcaseDriver::new(groups_showcase)),
             Box::new(AudioDemo::new(audio_emitter, audio_ping, audio_light)),
         ];
         if !scene_ui_layers.is_empty() {
