@@ -11,6 +11,7 @@ plugins.
 | `ignit_scene_document` | Unified 3D/2D/UI scene envelope, ordered layer references and resolver, 2D scene model editor document |
 | `ignit_2d::document` | Serializable 2D scene, shape, camera, transform, and physics declarations matching `ShapeGeometry` |
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
+| `ignit-launcher` | Standalone project launcher binary (`cargo install ignit-launcher` or a release asset) |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 
 The scene editor uses the docked 3D viewport from `UiViewportRect`. The active
@@ -66,8 +67,9 @@ layout-file slot.
 
 ## Project launcher
 
-`ignit_editor_app::EditorLauncherModule` is the desktop entry screen of
-`Examples/editor`. Its layout, labels, form fields, dialogs, and buttons are
+`ignit_editor_app::EditorLauncherModule` is the project launcher UI shown by
+the standalone `ignit-launcher` binary and the `Examples/editor` app. Its
+layout, labels, form fields, dialogs, and buttons are
 authored in `Crates/editor_app/src/launcher_ui.ron` and spawned through the
 normal retained UI document path; the Rust module only binds stable UI IDs to
 filesystem and process work. The default view is the project list with pin and
@@ -81,8 +83,11 @@ the selected project folder in the list. Projects are stored in
 unpinned entries and then by most recent use.
 
 Project folders must contain `Ignit.toml` and `Cargo.toml`. The launcher
-resolves the `ignit` CLI from `IGNIT_CLI`, then the newest executable among
-sibling binaries and `PATH` entries. Opening a project
+resolves the `ignit` CLI from `IGNIT_CLI`, a version-matched cached local
+install (`<cache>/Ignit/bin`), then the newest executable among sibling
+binaries and `PATH` entries. If none exists it downloads the matching
+`ignit-cli-<version>-<target>` GitLab release asset into that cache and verifies
+its `SHA256SUMS` entry when present. Opening a project
 spawns `ignit run` in the project root with `IGNIT_EDITOR=1` in the
 environment and redirects its output to a cache log file. The launcher shows a
 modal build log (a read-only, selectable/copyable multiline text box that follows

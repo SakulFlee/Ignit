@@ -4,7 +4,7 @@
 #
 # Usage: .ci/release/stage-desktop.sh <rust-target> <version>
 #
-# Produces dist/<rust-target>/ with the CLI, every example binary, the
+# Produces dist/<rust-target>/ with the CLI, launcher, every example binary, the
 # all-in-one assets, and the license files. archive.sh turns this into the
 # downloadable archives.
 set -euo pipefail
@@ -58,6 +58,18 @@ if [ ! -f "$cli" ]; then
 fi
 
 cp "$cli" "$out/ignit-cli"
+
+launcher="$root/target/$target/release/ignit-launcher"
+if [ -f "$launcher.exe" ]; then
+    launcher="$launcher.exe"
+fi
+
+if [ ! -f "$launcher" ]; then
+    echo "Missing launcher binary: $launcher" >&2
+    exit 1
+fi
+
+cp "$launcher" "$out/ignit-launcher"
 cp "$root/LICENSE" "$out/LICENSE"
 cp "$root/Crates/text/assets/Inter-OFL.txt" "$out/Inter-OFL.txt"
 

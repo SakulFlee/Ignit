@@ -500,12 +500,38 @@ fn cargo_package_name(source: &str) -> Option<String> {
     None
 }
 
-fn resolve_ignit_cli() -> PathBuf {
-    if let Ok(path) = std::env::var("IGNIT_CLI") {
-        let path = PathBuf::from(path);
-        if !path.as_os_str().is_empty() {
-            return path;
-        }
+fn env_cli_override() -> Option<PathBuf> {
+    std::env::var("IGNIT_CLI")
+        .ok()
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+fn cli_executable_name(version: &str) -> String {
+    if cfg!(windows) {
+        format!("ignit-{version}.exe")
+    } else {
+        format!("ignit-{version}")
+    }
+}
+
+fn cached_cli_path_for(version: &str, cache_root: &Path) -> PathBuf {
+    cache_root
+        .join("Ignit")
+        .join("bin")
+        .join(cli_executable_name(version))
+}
+
+fn cached_cli_path() -> PathBuf {
+    let cache_root = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
+    cached_cli_path_for(env!("CARGO_PKG_VERSION"), &cache_root)
+}
+
+fn find_existing_cli() -> Option<PathBuf> {
+    let cached = cached_cli_path();
+    if cached.is_file() {
+        return Some(cached);
     }
     let mut candidates = Vec::new();
     if let Ok(executable) = std::env::current_exe()
@@ -528,7 +554,23 @@ fn resolve_ignit_cli() -> PathBuf {
             }
         }
     }
-    choose_newest_cli(candidates).unwrap_or_else(|| PathBuf::from("ignit"))
+    choose_newest_cli(candidates)
+}
+
+fn ensure_ignit_cli() -> Result<PathBuf, String> {
+    if let Some(path) = env_cli_override() {
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "IGNIT_CLI points to a missing executable: {}",
+            path.display()
+        ));
+    }
+    if let Some(path) = find_existing_cli() {
+        return Ok(path);
+    }
+    install_ignit_cli()
 }
 
 fn choose_newest_cli(candidates: Vec<PathBuf>) -> Option<PathBuf> {
@@ -537,6 +579,157 @@ fn choose_newest_cli(candidates: Vec<PathBuf>) -> Option<PathBuf> {
             .and_then(|metadata| metadata.modified())
             .ok()
     })
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const RELEASE_TARGET: Option<&str> = Some("x86_64-unknown-linux-gnu");
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const RELEASE_TARGET: Option<&str> = Some("aarch64-unknown-linux-gnu");
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const RELEASE_TARGET: Option<&str> = Some("x86_64-pc-windows-gnu");
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+const RELEASE_TARGET: Option<&str> = Some("aarch64-pc-windows-msvc");
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const RELEASE_TARGET: Option<&str> = Some("aarch64-apple-darwin");
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "aarch64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+const RELEASE_TARGET: Option<&str> = None;
+
+fn cli_release_asset(version: &str, target: &str) -> String {
+    format!("ignit-cli-{version}-{target}")
+}
+
+fn fetch_release_links(version: &str) -> Result<Vec<(String, String)>, String> {
+    let url = format!("https://gitlab.com/api/v4/projects/ignit-gfx%2FIgnit/releases/v{version}");
+    let mut response = ureq::get(&url)
+        .call()
+        .map_err(|error| format!("Could not fetch release metadata from {url}: {error}"))?;
+    let mut source = String::new();
+    response
+        .body_mut()
+        .as_reader()
+        .read_to_string(&mut source)
+        .map_err(|error| format!("Could not read release metadata: {error}"))?;
+    let json: serde_json::Value = serde_json::from_str(&source)
+        .map_err(|error| format!("Could not parse release metadata: {error}"))?;
+    let links = json
+        .get("assets")
+        .and_then(|assets| assets.get("links"))
+        .and_then(|links| links.as_array())
+        .ok_or_else(|| "Release metadata has no asset links".to_string())?;
+    Ok(links
+        .iter()
+        .filter_map(|link| {
+            let name = link.get("name")?.as_str()?.to_string();
+            let url = link
+                .get("direct_asset_url")
+                .or_else(|| link.get("url"))
+                .and_then(|url| url.as_str())?
+                .to_string();
+            Some((name, url))
+        })
+        .collect())
+}
+
+fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    let mut response = ureq::get(url)
+        .call()
+        .map_err(|error| format!("Could not download {url}: {error}"))?;
+    let mut bytes = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read {url}: {error}"))?;
+    Ok(bytes)
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn install_ignit_cli() -> Result<PathBuf, String> {
+    let version = env!("CARGO_PKG_VERSION");
+    let target = RELEASE_TARGET.ok_or_else(|| {
+        format!(
+            "The ignit CLI {version} was not found and this platform has no prebuilt release asset. \
+             Install it with `cargo install ignit-cli --version {version}` or set IGNIT_CLI."
+        )
+    })?;
+    let asset = cli_release_asset(version, target);
+    let links = fetch_release_links(version).map_err(|error| {
+        format!(
+            "{error}. Install the CLI with `cargo install ignit-cli --version {version}` \
+             or set IGNIT_CLI."
+        )
+    })?;
+    let asset_url = links
+        .iter()
+        .find(|(name, _)| name == &asset || name.ends_with(&asset))
+        .map(|(_, url)| url.clone())
+        .ok_or_else(|| {
+            format!(
+                "Release v{version} has no {asset} asset. Install the CLI with \
+                 `cargo install ignit-cli --version {version}` or set IGNIT_CLI."
+            )
+        })?;
+    let bytes = download_bytes(&asset_url)?;
+    if let Some((_, checksum_url)) = links
+        .iter()
+        .find(|(name, _)| name == "SHA256SUMS" || name.ends_with("SHA256SUMS"))
+    {
+        let checksum_text = String::from_utf8(download_bytes(checksum_url)?)
+            .map_err(|error| format!("Invalid checksum file: {error}"))?;
+        let expected = checksum_text
+            .lines()
+            .find_map(|line| {
+                let mut parts = line.split_whitespace();
+                let hash = parts.next()?;
+                let name = parts.next().unwrap_or_default().trim_start_matches('*');
+                (name == asset || name.ends_with(&asset)).then(|| hash.to_ascii_lowercase())
+            })
+            .ok_or_else(|| format!("SHA256SUMS has no entry for {asset}"))?;
+        let actual = hex_digest(&bytes);
+        if actual != expected {
+            return Err(format!(
+                "Checksum mismatch for {asset}: expected {expected}, got {actual}"
+            ));
+        }
+    }
+    let destination = cached_cli_path();
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    }
+    let temporary =
+        destination.with_extension(format!("{}tmp", if cfg!(windows) { "exe." } else { "" }));
+    fs::write(&temporary, &bytes)
+        .map_err(|error| format!("Could not write {}: {error}", temporary.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("Could not make CLI executable: {error}"))?;
+    }
+    fs::rename(&temporary, &destination).map_err(|error| {
+        format!(
+            "Could not install CLI at {}: {error}",
+            destination.display()
+        )
+    })?;
+    Ok(destination)
 }
 
 fn open_project_command(cli: &Path, root: &Path) -> Command {
@@ -919,7 +1112,13 @@ impl EditorLauncherSystem {
                 return;
             }
         };
-        let cli = resolve_ignit_cli();
+        let cli = match ensure_ignit_cli() {
+            Ok(cli) => cli,
+            Err(error) => {
+                self.state.status = error;
+                return;
+            }
+        };
         let mut command = open_project_command(&cli, &info.root);
         command
             .stdout(Stdio::from(stdout))
@@ -1091,7 +1290,13 @@ impl EditorLauncherSystem {
             .copied()
             .unwrap_or(PROJECT_TEMPLATES[0]);
         let current_dir = std::env::current_dir().unwrap_or_else(|_| parent.clone());
-        let cli = resolve_ignit_cli();
+        let cli = match ensure_ignit_cli() {
+            Ok(cli) => cli,
+            Err(error) => {
+                self.state.status = error;
+                return;
+            }
+        };
         let engine_path = local_engine_checkout();
         let mut command = init_project_command(
             &cli,
@@ -1559,6 +1764,19 @@ mod tests {
             .find(|(key, _)| key.to_string_lossy() == EDITOR_MODE_ENV)
             .and_then(|(_, value)| value);
         assert_eq!(editor, Some(std::ffi::OsStr::new("1")));
+    }
+
+    #[test]
+    fn cached_cli_path_is_versioned() {
+        let root = PathBuf::from("/tmp/ignit-cache");
+        let path = cached_cli_path_for("1.2.3", &root);
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("ignit-1.2.3"));
+        assert!(path.starts_with(root.join("Ignit").join("bin")));
+        assert_eq!(
+            cli_release_asset("1.2.3", "x86_64-unknown-linux-gnu"),
+            "ignit-cli-1.2.3-x86_64-unknown-linux-gnu"
+        );
     }
 
     #[test]
