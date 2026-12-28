@@ -20,7 +20,7 @@ use ignit_ecs::hierarchy::{
     add_child, ancestors, clean_hierarchy, descendants, detach_from_parent, would_create_cycle,
 };
 use ignit_ecs::{Entity, Parent, World};
-use ignit_math::Transform;
+pub use ignit_math::Transform;
 
 use crate::{
     CameraDescriptor, CameraDirty, ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation,
