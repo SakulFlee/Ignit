@@ -991,9 +991,6 @@ impl UiRenderer {
                 caret,
                 selection,
             } => {
-                if clip.is_some_and(|clip| clip.intersect(*rect).is_none()) {
-                    return;
-                }
                 let mut rect = UiRect {
                     x: rect.x.round(),
                     y: rect.y.round(),
@@ -1006,6 +1003,9 @@ impl UiRenderer {
                     text_alignment_offset(rect, shaped.width, shaped.height, style);
                 rect.x += offset_x.round();
                 rect.y += offset_y.round();
+                if !text_intersects_clip(rect, shaped.width, shaped.height, *clip) {
+                    return;
+                }
                 if collect_text_outlines {
                     text_outlines.push(transform_rect(
                         UiRect::new(rect.x, rect.y, shaped.width, shaped.height),
@@ -1516,6 +1516,23 @@ fn text_alignment_offset(
     (x, y)
 }
 
+fn text_intersects_clip(
+    rect: UiRect,
+    text_width: f32,
+    text_height: f32,
+    clip: Option<UiRect>,
+) -> bool {
+    clip.is_none_or(|clip| {
+        clip.intersect(UiRect::new(
+            rect.x,
+            rect.y,
+            text_width.max(1.0),
+            text_height.max(1.0),
+        ))
+        .is_some()
+    })
+}
+
 fn transform_rect(rect: UiRect, scale: f32, origin: UiPoint) -> UiRect {
     UiRect {
         x: origin.x + rect.x * scale,
@@ -1692,6 +1709,28 @@ mod tests {
         style.align = ignit_ui::UiTextAlign::Start;
         style.vertical_align = ignit_ui::UiTextAlign::Start;
         assert_eq!(text_alignment_offset(rect, 40.0, 20.0, &style), (0.0, 0.0));
+    }
+
+    #[test]
+    fn scrolled_text_uses_shaped_height_for_clip_culling() {
+        let viewport = rect(0.0, 100.0, 300.0, 200.0);
+        // Content rect origin shifted far above the viewport by scroll_y, but
+        // the shaped text block still extends into the visible clip region.
+        let origin = rect(0.0, -1000.0, 300.0, 200.0);
+        assert!(text_intersects_clip(origin, 300.0, 1500.0, Some(viewport)));
+        assert!(!text_intersects_clip(origin, 300.0, 500.0, Some(viewport)));
+        assert!(text_intersects_clip(
+            rect(0.0, 120.0, 300.0, 200.0),
+            100.0,
+            50.0,
+            Some(viewport)
+        ));
+        assert!(!text_intersects_clip(
+            rect(0.0, 0.0, 300.0, 50.0),
+            100.0,
+            50.0,
+            Some(viewport)
+        ));
     }
 
     #[test]
