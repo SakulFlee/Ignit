@@ -1,0 +1,61 @@
+(
+    version: 1,
+    kind: Ui,
+    content: Ui((
+        version: 1,
+        roots: [
+            (
+                id: "example_hud",
+                view: Some((
+                    size: (width: 460.0, height: 150.0),
+                    offset: (x: 40.0, y: 40.0),
+                    scale: 1.0,
+                    order: 10,
+                    visible: true,
+                    modal: false,
+                )),
+                layout: (
+                    display: Flex,
+                    direction: Column,
+                    width: Length(460.0),
+                    height: Length(150.0),
+                    padding: (
+                        left: Length(18.0),
+                        right: Length(18.0),
+                        top: Length(16.0),
+                        bottom: Length(16.0),
+                    ),
+                    gap: (width: Length(8.0), height: Length(8.0)),
+                ),
+                style: (
+                    background: Some(Token("surface")),
+                    radius: (top_left: 10.0, top_right: 10.0, bottom_right: 10.0, bottom_left: 10.0),
+                    classes: ["panel"],
+                ),
+                children: [
+                    (
+                        id: "example_hud_title",
+                        layout: (display: Flex, direction: Column),
+                        text: Some((value: "Bundled RON Example")),
+                        style: (text: Some((
+                            size: 20.0,
+                            line_height: None,
+                            color: Token("text"),
+                            family: None,
+                            weight: 600,
+                            wrap: Word,
+                            ellipsis: false,
+                        ))),
+                    ),
+                    (
+                        id: "example_hud_body",
+                        layout: (display: Flex, direction: Column),
+                        text: Some((value: "This 3D scene and its HUD are a unified RON scene document. Edit either document in the outliner, inspector, or viewport.")),
+                        style: (classes: ["muted"]),
+                    ),
+                ],
+            ),
+        ],
+    )),
+    layers: [],
+)

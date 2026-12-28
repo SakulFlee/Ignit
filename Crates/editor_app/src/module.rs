@@ -297,6 +297,9 @@ pub struct EditorAppSettings {
     pub manage_debug_ui: bool,
 }
 
+/// Environment variable that requests editor mode on startup.
+pub const EDITOR_MODE_ENV: &str = "IGNIT_EDITOR";
+
 /// Whether the current process was launched with editor mode requested.
 ///
 /// Projects opened through the editor launcher run with `IGNIT_EDITOR=1`
@@ -304,7 +307,7 @@ pub struct EditorAppSettings {
 /// when its [`EditorAppSettings::start_visible`] is `false`. The `F1` toggle
 /// keeps working normally after startup.
 pub fn editor_mode_requested() -> bool {
-    editor_mode_flag(std::env::var(crate::EDITOR_MODE_ENV).ok().as_deref())
+    editor_mode_flag(std::env::var(EDITOR_MODE_ENV).ok().as_deref())
 }
 
 fn editor_mode_flag(value: Option<&str>) -> bool {

@@ -59,7 +59,32 @@ the debug UI. The templates add it after `DebugUiModule` and start it hidden on
 `F1`; `F2`–`F7` and `F10` toggle the optional debug panel windows (Performance,
 Console, Rendering, Animation, ECS, Pipeline, and Audio). Hiding the editor
 restores the game's active camera, its authored aspect, the cursor grab state,
-the adaptive render scale, and the full-window render viewport.
+the adaptive render scale, and the full-window render viewport. Setting
+`IGNIT_EDITOR=1` (for example through `ignit run --editor`) starts the editor
+visible even when its settings start it hidden, and selects the standalone
+layout-file slot.
+
+## Project launcher
+
+`ignit_editor_app::EditorLauncherModule` is the desktop entry screen of
+`Examples/editor`. Its layout, labels, form fields, and buttons are authored in
+`Crates/editor_app/src/launcher_ui.ron` and spawned through the normal retained
+UI document path; the Rust module only binds stable UI IDs to filesystem and
+process work. It lists recent projects from
+`<config dir>/Ignit/editor_projects.ron`, validates `Ignit.toml` and
+`Cargo.toml`, and opens a selected project by spawning `ignit run --editor` in
+the project root. The **New Project** form calls `ignit init --yes` in the
+background with the chosen name, parent directory, template, and Git option,
+then opens the new project.
+
+The **Open Example** action materializes the embedded unified scene
+(`launcher_example_scene.ron`, which layers `launcher_example_ui.ron`) into the
+user data directory and re-launches the editor executable with
+`IGNIT_EDITOR_OPEN` pointing at the scene. Setting `IGNIT_EDITOR=1` on a project
+app starts `EditorAppModule` visible even when its settings normally start the
+editor hidden (`start_visible: false`); `F1` continues to toggle it afterwards.
+Opened projects are still ordinary project apps: the launcher does not load
+their UI or scene documents into its own process.
 
 The default workspace docks the Scene window on the left, the 3D viewport in
 the centre, and the full-width **Project Explorer** along the bottom;

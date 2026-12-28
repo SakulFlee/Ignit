@@ -10,7 +10,9 @@ repository.workspace = true
 
 [dependencies]
 cgmath = { workspace = true }
+dirs = { workspace = true }
 log = { workspace = true }
+serde = { workspace = true }
 winit = { workspace = true }
 wgpu = { workspace = true }
 
@@ -26,9 +28,11 @@ ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
 ignit_scene_document = { path = "../scene_document", version = "1.9.0" }
 ignit_scene_editor = { path = "../scene_editor", version = "1.9.0" }
+ignit_serialization = { path = "../serialization", version = "1.9.0" }
 ignit_shader_pbr = { path = "../shader_pbr", version = "1.9.0" }
 ignit_ui = { path = "../ui", version = "1.9.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.9.0" }
+ignit_world_environment = { path = "../world_environment", version = "1.9.0" }
 
 [dev-dependencies]
 ignit_ui_text = { path = "../ui_text", version = "1.9.0" }
