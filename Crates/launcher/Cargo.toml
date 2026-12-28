@@ -11,6 +11,7 @@ repository.workspace = true
 [[bin]]
 name = "ignit-launcher"
 path = "src/main.rs"
+doc = false
 
 [lib]
 name = "ignit_launcher"
