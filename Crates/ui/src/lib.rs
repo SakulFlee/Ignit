@@ -145,7 +145,7 @@ pub use style::{
     UiBorder, UiColor, UiCorners, UiCursorIcon, UiEmbeddedTexture, UiEmbeddedTextures, UiImage,
     UiImageStyle, UiResolvedBorder, UiResolvedImage, UiResolvedShadow, UiResolvedStyle,
     UiResolvedTextStyle, UiRgba, UiShadow, UiState, UiStateStyles, UiStyle, UiStyleClass,
-    UiStylePatch, UiText, UiTextStyle, UiTextWrap, UiTheme, UiThemes,
+    UiStylePatch, UiText, UiTextAlign, UiTextStyle, UiTextWrap, UiTheme, UiThemes,
 };
 pub use widgets::{
     FLOATING_WINDOW_TITLE_HEIGHT, MIN_FLOATING_WINDOW_HEIGHT, MIN_FLOATING_WINDOW_WIDTH,

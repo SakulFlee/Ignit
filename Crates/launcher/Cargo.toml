@@ -1,0 +1,28 @@
+[package]
+name = "ignit-launcher"
+description = "Standalone Ignit project launcher for creating and opening projects"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ignit-launcher"
+path = "src/main.rs"
+doc = false
+
+[lib]
+name = "ignit_launcher"
+path = "src/lib.rs"
+
+[dependencies]
+ignit = { path = "../ignit", version = "1.9.0", default-features = false, features = [
+  "audio",
+  "auto_request_redraw",
+  "gamepad_input",
+] }
+
+[lints]
+workspace = true

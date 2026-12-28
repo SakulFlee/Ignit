@@ -194,6 +194,9 @@ enum Commands {
         /// Skip streaming logcat after launching (attached by default)
         #[arg(long)]
         no_logcat: bool,
+        /// Launch the desktop app with the editor overlay visible
+        #[arg(long)]
+        editor: bool,
         #[command(flatten)]
         features: CargoFeatures,
     },
@@ -280,13 +283,14 @@ fn main() -> Result<()> {
             skip_assets,
             skip_build,
             no_logcat,
+            editor,
             features,
         } => {
             if !skip_assets {
                 assets::ensure_converted()?;
             }
             match platform.unwrap_or(Platform::Desktop) {
-                Platform::Desktop => desktop::run(release, &features),
+                Platform::Desktop => desktop::run(release, &features, editor),
                 Platform::Android => android::run::run(
                     package.as_deref(),
                     device.as_deref(),
@@ -383,5 +387,14 @@ mod tests {
             panic!("expected run");
         };
         assert!(features.all_features);
+    }
+
+    #[test]
+    fn run_accepts_editor_flag() {
+        let cli = Cli::try_parse_from(["ignit", "run", "--editor"]).expect("editor flag parse");
+        let Commands::Run { editor, .. } = cli.command else {
+            panic!("expected run");
+        };
+        assert!(editor);
     }
 }

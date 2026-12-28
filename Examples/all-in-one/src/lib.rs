@@ -39,6 +39,11 @@ use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use ignit::logging;
 use ignit::logging::{error, info};
+use ignit::particles::{
+    ColorGradient, ColorStop, Curve, CurvePoint, EmitterShape, FloatRange, ParticleBillboardMode,
+    ParticleBlendMode, ParticleBurst, ParticleCollider, ParticleDimension, ParticleEffect,
+    ParticleEmission, ParticleEmitter, ParticleMaterial, ParticleModule,
+};
 use ignit::physics::{CollisionPhase, PhysicsPose3D, QueryFilter};
 use ignit::physics_3d::{
     CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, CollisionEvent3D,
@@ -50,8 +55,8 @@ use ignit::procgeo::shapes::{box_, capsule, uv_sphere};
 use ignit::renderer::{AntiAliasing, Camera2DUniform, Renderer2D};
 use ignit::resources::WorldEnvironmentDescriptor;
 use ignit::resources::{
-    AlphaMode, GeneratedSkyParameters, MaterialShaderDescriptor, SamplingType, ShadowCaster,
-    TextureDescriptor, Transform, VertexStageLayout,
+    AlphaMode, FilterMode, GeneratedSkyParameters, MaterialShaderDescriptor, SamplingType,
+    ShadowCaster, TextureDescriptor, TextureSize, Transform, VertexStageLayout,
 };
 use ignit::text::{DefaultFont, TextConfig};
 use ignit::twod::Vertex2D;
@@ -271,10 +276,10 @@ mod tests {
         assert_eq!(floors.len(), 1, "expected exactly one floor plane");
         let floor = floors[0];
         assert_eq!(floor.label.as_deref(), Some("Gallery Floor"));
-        assert_eq!(floor.transform.position, [10.0, 0.0, 10.0]);
+        assert_eq!(floor.transform.position, [15.0, 0.0, 10.0]);
         match &floor.shape {
             ignit::procgeo::scene::SceneShape::Plane { size, subdivisions } => {
-                assert_eq!(*size, [70.0, 30.0]);
+                assert_eq!(*size, [80.0, 30.0]);
                 assert_eq!(*subdivisions, 2);
             }
             other => panic!("gallery floor is not a plane: {other:?}"),
@@ -357,7 +362,7 @@ mod tests {
     #[test]
     fn groups_room_is_labelled() {
         assert!(room_labels().iter().any(|(text, position, _)| {
-            *text == "Groups & Slots" && position.x == 40.0 && position.z == 14.75
+            *text == "Groups & Slots" && position.x == 50.0 && position.z == 14.75
         }));
     }
 
@@ -386,6 +391,18 @@ mod tests {
                 entity.transform.position[0]
             ));
         }
+        let back = scene
+            .entities
+            .iter()
+            .find(|entity| entity.label.as_deref() == Some("Groups Back"))
+            .unwrap();
+        let right = scene
+            .entities
+            .iter()
+            .find(|entity| entity.label.as_deref() == Some("Groups Right"))
+            .unwrap();
+        assert_eq!(back.transform.position, [50.0, 5.0, 25.0]);
+        assert_eq!(right.transform.position, [55.0, 5.0, 20.0]);
     }
 
     #[test]
@@ -421,7 +438,7 @@ mod tests {
             .attach_component(
                 &showcase.orbit,
                 LocalTransform(hierarchy_transform(
-                    Vector3::new(37.8, 2.6, 20.5),
+                    Vector3::new(47.8, 2.6, 20.5),
                     Quaternion::from_axis_angle(
                         Vector3::unit_y(),
                         Rad(std::f32::consts::FRAC_PI_2),
@@ -455,6 +472,81 @@ mod tests {
                 "scene is missing {label}"
             );
         }
+    }
+
+    #[test]
+    fn particle_room_is_labelled_and_closed() {
+        assert!(room_labels().iter().any(|(text, position, mode)| {
+            *text == "Particles"
+                && position.x == 40.0
+                && position.z == 14.75
+                && *mode == BillboardMode::YAxis
+        }));
+        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
+            .expect("bundled all-in-one scene must parse");
+        for label in [
+            "Particles Back",
+            "Particles Right",
+            "Particle Torch Stand",
+            "Particle Torch Bowl",
+        ] {
+            assert!(
+                scene
+                    .entities
+                    .iter()
+                    .any(|entity| entity.label.as_deref() == Some(label)),
+                "scene is missing {label}"
+            );
+        }
+        assert!(is_architecture_label("Particles Back"));
+        assert!(is_architecture_label("Particles Right"));
+    }
+
+    #[test]
+    fn particle_gallery_spawns_multiple_systems() {
+        let effects = particle_exhibit_effects();
+        assert_eq!(effects.len(), 5);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| effect.material.blend_mode == ParticleBlendMode::Additive)
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| effect.material.blend_mode == ParticleBlendMode::Alpha)
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| !effect.emission.bursts.is_empty())
+        );
+        let snow = effects
+            .iter()
+            .find(|effect| effect.label == "Particle Gallery Snow")
+            .expect("snow exhibit");
+        assert_eq!(snow.material.blend_mode, ParticleBlendMode::Alpha);
+        assert!(matches!(snow.shape, EmitterShape::Box { .. }));
+        let fire = effects
+            .iter()
+            .find(|effect| effect.label == "Particle Gallery Torch Fire")
+            .expect("torch fire exhibit");
+        assert_eq!(fire.material.blend_mode, ParticleBlendMode::Additive);
+        assert!(effects.iter().all(|effect| {
+            effect.capacity > 0 && effect.dimension == ParticleDimension::Scene3D
+        }));
+
+        let mut world = World::new();
+        let entities = spawn_particle_exhibit(&mut world);
+        assert_eq!(entities.len(), 5);
+        assert_eq!(
+            world
+                .get_component_store::<ParticleEmitter>()
+                .expect("emitter store")
+                .dense
+                .len(),
+            5
+        );
     }
 
     #[test]
@@ -1008,7 +1100,7 @@ mod tests {
         }
 
         let mut physics = PhysicsSystem3D::new();
-        for _ in 0..600 {
+        for _ in 0..720 {
             let mut commands = Commands::new();
             physics.run(&world, &mut commands);
             commands.flush(&mut world).expect("physics flush");
@@ -1025,7 +1117,7 @@ mod tests {
             position.y
         );
         assert!(
-            position.x > 44.0 && position.x < 44.95,
+            position.x > 54.0 && position.x < 54.95,
             "player was not stopped by the hall end wall: x={}",
             position.x
         );
@@ -1119,7 +1211,7 @@ fn room_shell_kind(label: &str) -> &'static str {
 }
 
 /// Floating room labels, as authored positions and orientations.
-fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 14] {
+fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 15] {
     [
         (
             "Metallic Materials",
@@ -1177,8 +1269,13 @@ fn room_labels() -> [(&'static str, Point3<f32>, BillboardMode); 14] {
             BillboardMode::YAxis,
         ),
         (
-            "Groups & Slots",
+            "Particles",
             Point3::new(40.0, 6.4, 14.75),
+            BillboardMode::YAxis,
+        ),
+        (
+            "Groups & Slots",
+            Point3::new(50.0, 6.4, 14.75),
             BillboardMode::YAxis,
         ),
         ("Audio", Point3::new(30.0, 6.4, 5.25), BillboardMode::YAxis),
@@ -1269,12 +1366,427 @@ fn dds_showcase_billboard() -> Billboard {
     .with_mode(BillboardMode::YAxis)
 }
 
+// ── Particle gallery (second row, x: 35 to 45) ───────────────────────
+
+/// Wraps raw RGBA pixel data in a linearly filtered particle texture descriptor.
+fn particle_texture_descriptor(pixels: Vec<u8>, size: u32) -> TextureDescriptor {
+    TextureDescriptor::Data {
+        pixels,
+        size: TextureSize {
+            width: size,
+            height: size,
+            ..Default::default()
+        },
+        usages: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        format: ignit::wgpu::TextureFormat::Rgba8UnormSrgb,
+        texture_dimension: ignit::wgpu::TextureDimension::D2,
+        texture_view_dimension: ignit::wgpu::TextureViewDimension::D2,
+        filter_mode: FilterMode::linear(),
+    }
+}
+
+/// Generates a soft radial sprite for the particle gallery without an asset file.
+fn particle_sprite_texture() -> TextureDescriptor {
+    const SIZE: u32 = 64;
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    let center = (SIZE as f32 - 1.0) * 0.5;
+    let radius = SIZE as f32 * 0.5;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32 - center) / radius;
+            let dy = (y as f32 - center) / radius;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let alpha = (1.0 - distance).clamp(0.0, 1.0);
+            let alpha = alpha * alpha * (3.0 - 2.0 * alpha);
+            let alpha = (alpha * 255.0).round() as u8;
+            pixels.extend_from_slice(&[255, 255, 255, alpha]);
+        }
+    }
+
+    particle_texture_descriptor(pixels, SIZE)
+}
+
+fn segment_distance(point: (f32, f32), start: (f32, f32), end: (f32, f32)) -> f32 {
+    let vx = end.0 - start.0;
+    let vy = end.1 - start.1;
+    let length_sq = vx * vx + vy * vy;
+    let t = if length_sq <= 1.0e-8 {
+        0.0
+    } else {
+        (((point.0 - start.0) * vx + (point.1 - start.1) * vy) / length_sq).clamp(0.0, 1.0)
+    };
+    let dx = point.0 - (start.0 + vx * t);
+    let dy = point.1 - (start.1 + vy * t);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Generates a crisp six-armed snowflake sprite with side branches.
+fn snowflake_texture() -> TextureDescriptor {
+    const SIZE: u32 = 96;
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    let half = SIZE as f32 * 0.5;
+    let line_width = 0.047;
+    let antialias = 1.5 / half;
+
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let px = (x as f32 + 0.5 - half) / half;
+            let py = (y as f32 + 0.5 - half) / half;
+            let mut distance = ((px * px + py * py).sqrt() - 0.11).max(0.0);
+
+            for arm in 0..6 {
+                let angle = arm as f32 * std::f32::consts::FRAC_PI_3;
+                let (sin, cos) = angle.sin_cos();
+                let rx = px * cos + py * sin;
+                let ry = -px * sin + py * cos;
+                let point = (rx, ry);
+                distance = distance.min(segment_distance(point, (0.0, 0.0), (0.84, 0.0)));
+                for (radius, length) in [(0.34, 0.23), (0.53, 0.18), (0.70, 0.12)] {
+                    let bx = radius + length * 0.5;
+                    let by = length * 0.866_025_4;
+                    distance = distance.min(segment_distance(point, (radius, 0.0), (bx, by)));
+                    distance = distance.min(segment_distance(point, (radius, 0.0), (bx, -by)));
+                }
+            }
+
+            let edge = line_width + antialias;
+            let inner = (line_width - antialias).max(0.0);
+            let alpha = ((edge - distance) / (edge - inner).max(1.0e-5)).clamp(0.0, 1.0);
+            let alpha = alpha * alpha * (3.0 - 2.0 * alpha);
+            let alpha = (alpha * 255.0).round() as u8;
+            pixels.extend_from_slice(&[255, 255, 255, alpha]);
+        }
+    }
+
+    particle_texture_descriptor(pixels, SIZE)
+}
+
+/// Generates a tapered flame silhouette, with the tip at texture V = 1.
+fn flame_texture() -> TextureDescriptor {
+    const SIZE: u32 = 64;
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        // The particle vertex shader maps world-up to V = 1, which samples the
+        // bottom row of the uploaded texture. Row 0 is the wide base and the
+        // last row is the flame tip.
+        let v = y as f32 / (SIZE as f32 - 1.0);
+        let body = (v * 4.0 + 0.65).clamp(0.0, 1.0);
+        let width = 0.64 * (1.0 - v).max(0.0).powf(0.58) * body;
+        for x in 0..SIZE {
+            let nx = (x as f32 + 0.5 - SIZE as f32 * 0.5) / (SIZE as f32 * 0.5);
+            let radial = if width <= 1.0e-4 {
+                2.0
+            } else {
+                nx.abs() / width
+            };
+            let alpha = (1.0 - radial).clamp(0.0, 1.0).powf(0.55);
+            let alpha = (alpha * 255.0).round() as u8;
+            pixels.extend_from_slice(&[255, 255, 255, alpha]);
+        }
+    }
+
+    particle_texture_descriptor(pixels, SIZE)
+}
+
+/// Builds the five particle exhibits in the new second-row gallery room.
+fn particle_exhibit_effects() -> [ParticleEffect; 5] {
+    let sprite = particle_sprite_texture();
+
+    let embers = ParticleEffect {
+        label: "Particle Gallery Embers".into(),
+        capacity: 1536,
+        material: ParticleMaterial {
+            texture: sprite.clone(),
+            blend_mode: ParticleBlendMode::Additive,
+            ..Default::default()
+        },
+        dimension: ParticleDimension::Scene3D,
+        shape: EmitterShape::Sphere { radius: 0.35 },
+        emission: ParticleEmission {
+            rate: 110.0,
+            ..Default::default()
+        },
+        lifetime: FloatRange::new(1.4, 2.8),
+        speed: FloatRange::new(1.4, 3.1),
+        size: FloatRange::new(0.07, 0.16),
+        velocity_direction: Vector3::new(0.0, 1.0, 0.0),
+        velocity_spread: 0.55,
+        size_over_lifetime: Curve::linear(1.0, 0.35),
+        color_over_lifetime: ColorGradient::new(vec![
+            ColorStop {
+                time: 0.0,
+                color: [1.0, 0.92, 0.62, 1.0],
+            },
+            ColorStop {
+                time: 0.35,
+                color: [1.0, 0.45, 0.12, 0.9],
+            },
+            ColorStop {
+                time: 1.0,
+                color: [0.45, 0.06, 0.02, 0.0],
+            },
+        ]),
+        acceleration: Vector3::new(0.0, -2.8, 0.0),
+        drag: 0.12,
+        turbulence: 0.65,
+        turbulence_frequency: 1.6,
+        colliders: vec![ParticleCollider::Plane {
+            point: Vector3::new(40.0, 0.0, 20.0),
+            normal: Vector3::new(0.0, 1.0, 0.0),
+            restitution: 0.4,
+            friction: 0.2,
+        }],
+        billboard: ParticleBillboardMode::CameraFacing,
+        seed: 0xA10_0001,
+        ..Default::default()
+    };
+
+    let mist = ParticleEffect {
+        label: "Particle Gallery Mist".into(),
+        capacity: 512,
+        material: ParticleMaterial {
+            texture: sprite.clone(),
+            blend_mode: ParticleBlendMode::Alpha,
+            ..Default::default()
+        },
+        dimension: ParticleDimension::Scene3D,
+        shape: EmitterShape::Sphere { radius: 0.8 },
+        emission: ParticleEmission {
+            rate: 26.0,
+            ..Default::default()
+        },
+        lifetime: FloatRange::new(3.2, 5.2),
+        speed: FloatRange::new(0.15, 0.45),
+        size: FloatRange::new(0.35, 0.65),
+        velocity_direction: Vector3::new(0.15, 1.0, 0.05),
+        velocity_spread: 0.9,
+        size_over_lifetime: Curve::new(vec![
+            CurvePoint {
+                time: 0.0,
+                value: 0.5,
+            },
+            CurvePoint {
+                time: 0.35,
+                value: 1.0,
+            },
+            CurvePoint {
+                time: 1.0,
+                value: 1.45,
+            },
+        ]),
+        color_over_lifetime: ColorGradient::new(vec![
+            ColorStop {
+                time: 0.0,
+                color: [0.72, 0.84, 1.0, 0.0],
+            },
+            ColorStop {
+                time: 0.18,
+                color: [0.72, 0.84, 1.0, 0.75],
+            },
+            ColorStop {
+                time: 1.0,
+                color: [0.5, 0.6, 0.8, 0.0],
+            },
+        ]),
+        acceleration: Vector3::new(0.0, 0.16, 0.0),
+        wind: Vector3::new(0.14, 0.0, 0.06),
+        drag: 0.22,
+        turbulence: 0.35,
+        turbulence_frequency: 0.8,
+        billboard: ParticleBillboardMode::YAxis,
+        seed: 0xA10_0002,
+        ..Default::default()
+    };
+
+    let plasma = ParticleEffect {
+        label: "Particle Gallery Plasma".into(),
+        capacity: 768,
+        material: ParticleMaterial {
+            texture: sprite,
+            blend_mode: ParticleBlendMode::Additive,
+            ..Default::default()
+        },
+        dimension: ParticleDimension::Scene3D,
+        shape: EmitterShape::Sphere { radius: 0.4 },
+        emission: ParticleEmission {
+            rate: 16.0,
+            bursts: vec![
+                ParticleBurst {
+                    time: 0.0,
+                    count: 80,
+                },
+                ParticleBurst {
+                    time: 2.0,
+                    count: 80,
+                },
+            ],
+            duration: Some(4.0),
+            looping: true,
+            start_delay: 0.0,
+        },
+        lifetime: FloatRange::new(0.8, 1.6),
+        speed: FloatRange::new(0.9, 2.2),
+        size: FloatRange::new(0.05, 0.12),
+        velocity_direction: Vector3::new(0.0, 1.0, 0.0),
+        velocity_spread: 2.8,
+        size_over_lifetime: Curve::linear(1.0, 0.4),
+        color_over_lifetime: ColorGradient::linear([0.65, 0.95, 1.0, 1.0], [0.12, 0.24, 0.85, 0.0]),
+        acceleration: Vector3::new(0.0, 0.25, 0.0),
+        drag: 0.5,
+        turbulence: 0.4,
+        billboard: ParticleBillboardMode::Stretched,
+        stretch_scale: 0.22,
+        seed: 0xA10_0003,
+        ..Default::default()
+    };
+
+    let snow = ParticleEffect {
+        label: "Particle Gallery Snow".into(),
+        capacity: 1200,
+        material: ParticleMaterial {
+            texture: snowflake_texture(),
+            blend_mode: ParticleBlendMode::Alpha,
+            tint: [0.86, 0.94, 1.0, 0.96],
+            lit: false,
+        },
+        dimension: ParticleDimension::Scene3D,
+        shape: EmitterShape::Box {
+            half_extents: Vector3::new(4.0, 0.3, 4.0),
+        },
+        emission: ParticleEmission {
+            rate: 75.0,
+            ..Default::default()
+        },
+        lifetime: FloatRange::new(7.2, 9.0),
+        speed: FloatRange::new(0.45, 0.9),
+        size: FloatRange::new(0.16, 0.28),
+        rotation: FloatRange::new(0.0, std::f32::consts::TAU),
+        angular_velocity: FloatRange::new(-0.35, 0.35),
+        velocity_direction: Vector3::new(0.0, -1.0, 0.0),
+        velocity_spread: 0.35,
+        color_over_lifetime: ColorGradient::new(vec![
+            ColorStop {
+                time: 0.0,
+                color: [0.88, 0.95, 1.0, 0.0],
+            },
+            ColorStop {
+                time: 0.08,
+                color: [0.88, 0.95, 1.0, 1.0],
+            },
+            ColorStop {
+                time: 0.86,
+                color: [0.88, 0.95, 1.0, 1.0],
+            },
+            ColorStop {
+                time: 1.0,
+                color: [0.88, 0.95, 1.0, 0.0],
+            },
+        ]),
+        acceleration: Vector3::new(0.0, -0.16, 0.0),
+        wind: Vector3::new(0.06, 0.0, 0.03),
+        drag: 0.05,
+        turbulence: 0.12,
+        turbulence_frequency: 0.55,
+        colliders: vec![ParticleCollider::Plane {
+            point: Vector3::new(40.0, 0.0, 20.0),
+            normal: Vector3::new(0.0, 1.0, 0.0),
+            restitution: 0.0,
+            friction: 0.9,
+        }],
+        billboard: ParticleBillboardMode::CameraFacing,
+        seed: 0xA10_0004,
+        ..Default::default()
+    };
+
+    let torch_fire = ParticleEffect {
+        label: "Particle Gallery Torch Fire".into(),
+        capacity: 512,
+        material: ParticleMaterial {
+            texture: flame_texture(),
+            blend_mode: ParticleBlendMode::Additive,
+            ..Default::default()
+        },
+        dimension: ParticleDimension::Scene3D,
+        shape: EmitterShape::Sphere { radius: 0.12 },
+        emission: ParticleEmission {
+            rate: 80.0,
+            ..Default::default()
+        },
+        lifetime: FloatRange::new(0.55, 1.0),
+        speed: FloatRange::new(0.6, 1.4),
+        size: FloatRange::new(0.28, 0.55),
+        velocity_direction: Vector3::new(0.0, 1.0, 0.0),
+        velocity_spread: 0.28,
+        size_over_lifetime: Curve::linear(1.0, 0.3),
+        color_over_lifetime: ColorGradient::new(vec![
+            ColorStop {
+                time: 0.0,
+                color: [1.0, 0.86, 0.42, 1.0],
+            },
+            ColorStop {
+                time: 0.45,
+                color: [1.0, 0.38, 0.08, 0.85],
+            },
+            ColorStop {
+                time: 1.0,
+                color: [0.35, 0.05, 0.02, 0.0],
+            },
+        ]),
+        acceleration: Vector3::new(0.0, 0.85, 0.0),
+        drag: 0.4,
+        turbulence: 0.35,
+        turbulence_frequency: 3.0,
+        billboard: ParticleBillboardMode::CameraFacing,
+        seed: 0xA10_0005,
+        ..Default::default()
+    };
+
+    [embers, mist, plasma, snow, torch_fire]
+}
+
+/// Spawns the particle gallery emitters and their accent lights.
+fn spawn_particle_exhibit(ecs: &mut World) -> Vec<Entity> {
+    let positions = [
+        Point3::new(40.0, 0.75, 20.0),
+        Point3::new(38.2, 1.2, 22.0),
+        Point3::new(42.0, 2.2, 21.2),
+        Point3::new(40.0, 8.7, 20.0),
+        Point3::new(37.4, 1.62, 22.4),
+    ];
+    let mut entities = Vec::with_capacity(5);
+    for (effect, position) in particle_exhibit_effects().into_iter().zip(positions) {
+        entities.push(ecs.spawn_bundle((
+            Position(position),
+            Rotation::identity(),
+            ParticleEmitter::new(Arc::new(effect)),
+        )));
+    }
+
+    ecs.spawn_bundle((
+        LightDescriptor::new_point(Vector3::new(1.0, 0.62, 0.28), 30.0),
+        Position(Point3::new(40.0, 3.0, 20.0)),
+        LightDirty(true),
+    ));
+    ecs.spawn_bundle((
+        LightDescriptor::new_point(Vector3::new(0.28, 0.58, 1.0), 18.0),
+        Position(Point3::new(42.0, 2.6, 21.2)),
+        LightDirty(true),
+    ));
+    ecs.spawn_bundle((
+        LightDescriptor::new_point(Vector3::new(1.0, 0.52, 0.18), 22.0),
+        Position(Point3::new(37.4, 2.15, 22.4)),
+        LightDirty(true),
+    ));
+    entities
+}
+
 // ── Static level colliders and player ────────────────────────────────
 
 fn is_architecture_label(label: &str) -> bool {
     is_room_shell(label)
         || label.starts_with("Hall End ")
         || label.starts_with("Physics ")
+        || label.starts_with("Particles ")
         || label.starts_with("Groups ")
 }
 
@@ -1892,13 +2404,13 @@ impl System for GroupsShowcaseDriver {
         let t = self.elapsed;
 
         let orbit = hierarchy_transform(
-            Vector3::new(37.8, 2.6 + (t * 1.3).sin() * 0.2, 20.5),
+            Vector3::new(47.8, 2.6 + (t * 1.3).sin() * 0.2, 20.5),
             Quaternion::from_axis_angle(Vector3::unit_y(), Rad(t * 0.8)),
         );
         commands.attach_component(&self.showcase.orbit, LocalTransform(orbit));
 
         let angle = t * 0.65;
-        let center = Vector3::new(41.5, 2.2, 20.5);
+        let center = Vector3::new(51.5, 2.2, 20.5);
         let position = Vector3::new(
             center.x + angle.sin() * 0.9,
             center.y + (angle * 1.4).sin() * 0.35,
@@ -2293,6 +2805,7 @@ pub fn entrypoint(
         // Raycasts listener-to-emitter line of sight for audio occlusion.
         .add_module(PhysicsAudioOcclusion::new())
         .add_module(ProcgeoSceneModule)
+        .add_module(ParticleModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
         // TransformDebug draws hierarchy links, named slots, and attachments;
@@ -2919,6 +3432,10 @@ impl Module for ProcgeoSceneModule {
         let physics_gallery = spawn_physics_gallery(ecs, &scene, player);
         let groups_showcase = configure_groups_showcase(ecs, &scene_nodes);
 
+        // The particle gallery extends the second row beyond the physics room
+        // with embers, blended mist, and burst-driven stretched plasma.
+        let _particle_exhibit = spawn_particle_exhibit(ecs);
+
         // Floating SDF labels for both room rows.
         //
         // Building the shared atlas is CPU-heavy enough to trip Android's ANR
@@ -3113,7 +3630,7 @@ impl Module for ProcgeoSceneModule {
         // ── Groups & Slots room — shadow-casting key light ──────────
         ecs.spawn_bundle((
             LightDescriptor::new_point(Vector3::new(0.82, 0.88, 1.0), 50.0),
-            Position(Point3::new(40.0, 5.5, 20.0)),
+            Position(Point3::new(50.0, 5.5, 20.0)),
             LightDirty(true),
             ShadowCaster {
                 bias: 0.0002,

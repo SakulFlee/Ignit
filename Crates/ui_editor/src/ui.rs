@@ -166,6 +166,7 @@ pub fn text_field(
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         })
         .focusable()
         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -209,6 +210,7 @@ pub fn number_field(
             drag_min: min,
             drag_max: max,
             drag_integer: false,
+            read_only: false,
         })
         .focusable()
         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -251,6 +253,7 @@ pub fn integer_field(
             drag_min: min,
             drag_max: max,
             drag_integer: true,
+            read_only: false,
         })
         .focusable()
         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {

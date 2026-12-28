@@ -346,6 +346,7 @@ impl UiEditorDocument {
                 drag_min: None,
                 drag_max: None,
                 drag_integer: false,
+                read_only: false,
             }),
             "progress" | "ProgressBar" => Some(UiWidgetSpec::ProgressBar { value: 0.5 }),
             "dropdown" | "Dropdown" => Some(UiWidgetSpec::Dropdown {

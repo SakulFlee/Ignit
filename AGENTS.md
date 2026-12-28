@@ -68,7 +68,7 @@ It renders PBR scenes (glTF import, image-based lighting, shadows) with **WGPU**
 - **Canonical repository:** [GitLab](https://gitlab.com/ignit-gfx/Ignit). Open merge requests there.
 - **Mirrors:** [GitHub](https://github.com/SakulFlee/Ignit) is the legacy mirror. The former [Forgejo](https://forgejo.sakul-flee.de/SakulFlee/Ignit) mirror is discontinued. Do not open pull requests on the mirrors; port any existing proposal to a GitLab merge request first.
 - **Remotes:** `origin` is GitLab (`git@gitlab.com:ignit-gfx/Ignit.git`); the `forgejo` remote is retained for read-only history. SSH is the supported push path.
-- **Scope:** 53 engine crates in `Crates/` plus 5 example apps in `Examples/` — 58 workspace packages, roughly 131k lines of Rust and 5.2k lines of WGSL.
+- **Scope:** 54 engine crates in `Crates/` plus 5 example apps in `Examples/` — 59 workspace packages, roughly 133k lines of Rust and 5.2k lines of WGSL.
 - **Release state:** `v1.8.0` is the newest tag; the workspace version is `1.9.0` for the pending v1.9 release. `docs/editor/` and `docs/ui/` describe the v1.8 editor work, and the mdbook user guide tracks `main`.
 - **Branching:** `main` is protected (Maintainers push/merge). Every change goes through a merge request.
 - New projects and platform builds go through the `ignit` CLI (`Crates/cli`); it is a primary user-facing part of the project.
@@ -110,7 +110,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 
 | Path | Purpose |
 |------|---------|
-| `Crates/ignit` | Facade crate. Re-exports `twod`, `animation`, `app`, `audio`, `billboard`, `camera`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `editor`, `editor_app`, `file_manager`, `importer`, `physics`, feature-gated `physics_2d`/`physics_3d`, `procgeo`, `renderer`, `resources`, `scene_editor`, `shader_compute`, `shader_preprocessor`, `text`, `touch_ui`, `ui`, `ui_editor`, `ui_render`, `ui_text`, plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
+| `Crates/ignit` | Facade crate. Re-exports `twod`, `animation`, `app`, `audio`, `billboard`, `camera`, `debug_render`, `debug_ui`, `ecs`, `ecs_bridge`, `editor`, `editor_app`, `file_manager`, `importer`, `particles`, `physics`, feature-gated `physics_2d`/`physics_3d`, `procgeo`, `renderer`, `resources`, `scene_editor`, `shader_compute`, `shader_preprocessor`, `text`, `touch_ui`, `ui`, `ui_editor`, `ui_render`, `ui_text`, plus `macros::main`, `cgmath`, `wgpu`, and `winit`. |
 | `Crates/app` | `App` builder, `Module` trait, `ModuleRuntime`, core/game schedules, realization systems, render layers and overlays. |
 | `Crates/audio` | Audio foundation (`AudioBusId`, `AudioSettings`, `AudioClipHandle`, `AudioEvent`, listener/emitter components, diagnostics) plus the Kira/cpal backend, clip decoding, and spatial tracks behind the `kira` feature. |
 | `Crates/ecs` (`ignit_ecs`) | ECS: world, entities, components, queries, systems, schedules, events. |
@@ -129,6 +129,7 @@ Workspace members are `Examples/*` and `Crates/*` (see `Cargo.toml`).
 | `Crates/procgeo` | Procedural shapes and serialized scenes, including optional per-entity physics declarations. |
 | `Crates/ibl_brdf`, `Crates/world_environment` | BRDF LUT and HDR/IBL environment handling. |
 | `Crates/billboard` | Camera-facing textured billboards realized as normal models. |
+| `Crates/particles` | CPU-simulated, GPU-ready particle emitters, effect descriptors, parallel simulation, and 3D/2D rendering through `ignit_renderer`. |
 | `Crates/resources` | Compatibility re-export shim only; real types live in the fine-grained crates. |
 | `Crates/shader_preprocessor` | Named WGSL `ShaderNode` registry and `ShaderBuilder`. |
 | `Crates/shader_core` | `ShaderDescriptor`, variables, bind-group and pipeline plumbing. |
@@ -481,7 +482,7 @@ The Linux merge-request jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-bu
 
 Release tags (`v*`) run the GitLab release pipeline (`.gitlab/release.yml`) and the GitHub mirror workflow (`.github/workflows/release-github.yml`). Release builds do not run lint or tests; those stay in the merge-request pipelines. A release publishes:
 
-- raw `ignit-cli-<version>-<target>` binaries
+- raw `ignit-cli-<version>-<target>` and `ignit-launcher-<version>-<target>` binaries
 - one `ignit-examples-<version>-<target>.tar.gz` (Unix) or `.zip` (Windows) per desktop target containing every example; only `template_all_in_one` carries its runtime assets
 - universal `ignit-template-<name>-<version>-universal.apk` files for the Android templates
 - `SHA256SUMS`

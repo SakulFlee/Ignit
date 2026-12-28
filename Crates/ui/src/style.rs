@@ -117,6 +117,22 @@ pub enum UiTextWrap {
     Glyph,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Horizontal or vertical alignment for a node's own text content.
+pub enum UiTextAlign {
+    /// Derive alignment from the node's flex layout. For leaves, a column
+    /// layout maps `align_items` horizontally and `justify_content`
+    /// vertically; a row layout maps them the other way around.
+    #[default]
+    Auto,
+    /// Align to the start edge.
+    Start,
+    /// Center within the content box.
+    Center,
+    /// Align to the end edge.
+    End,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// Typography description for a node or theme token.
 pub struct UiTextStyle {
@@ -139,6 +155,15 @@ pub struct UiTextStyle {
     /// otherwise sit at different heights relative to the baseline.
     #[serde(default)]
     pub center_glyphs: bool,
+    /// Horizontal alignment within the node's content box. `Auto` inherits
+    /// from the node's flex layout.
+    #[serde(default)]
+    pub align: UiTextAlign,
+    /// Vertical alignment within the node's content box. `Auto` inherits from
+    /// the node's flex layout (with single-line text inputs defaulting to
+    /// centered like their native widget behavior).
+    #[serde(default)]
+    pub vertical_align: UiTextAlign,
 }
 
 impl Default for UiTextStyle {
@@ -152,6 +177,8 @@ impl Default for UiTextStyle {
             wrap: UiTextWrap::Word,
             ellipsis: false,
             center_glyphs: false,
+            align: UiTextAlign::Auto,
+            vertical_align: UiTextAlign::Auto,
         }
     }
 }
@@ -457,6 +484,12 @@ pub struct UiResolvedTextStyle {
     /// line box.
     #[serde(default)]
     pub center_glyphs: bool,
+    /// Horizontal alignment within the node's content box.
+    #[serde(default)]
+    pub align: UiTextAlign,
+    /// Vertical alignment within the node's content box.
+    #[serde(default)]
+    pub vertical_align: UiTextAlign,
 }
 
 impl From<&UiTextStyle> for UiResolvedTextStyle {
@@ -470,6 +503,8 @@ impl From<&UiTextStyle> for UiResolvedTextStyle {
             wrap: value.wrap,
             ellipsis: value.ellipsis,
             center_glyphs: value.center_glyphs,
+            align: value.align,
+            vertical_align: value.vertical_align,
         }
     }
 }
@@ -587,6 +622,7 @@ impl UiTheme {
         colors.insert("text_muted".into(), [0.60, 0.64, 0.74, 1.0]);
         colors.insert("accent".into(), [0.26, 0.62, 0.92, 1.0]);
         colors.insert("accent_hover".into(), [0.34, 0.70, 0.98, 1.0]);
+        colors.insert("on_accent".into(), [0.04, 0.05, 0.07, 1.0]);
         colors.insert("info".into(), [0.26, 0.62, 0.92, 1.0]);
         colors.insert("success".into(), [0.30, 0.70, 0.50, 1.0]);
         colors.insert("warning".into(), [0.92, 0.70, 0.22, 1.0]);
@@ -661,6 +697,73 @@ impl UiTheme {
                         color: UiColor::token("text_muted"),
                         ..Default::default()
                     }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        classes.insert(
+            "button".into(),
+            UiStyleClass {
+                style: UiStylePatch {
+                    background: Some(UiColor::token("surface_alt")),
+                    border: Some(UiBorder {
+                        width: 1.0,
+                        color: UiColor::token("border"),
+                    }),
+                    radius: Some(UiCorners::all(6.0)),
+                    cursor: Some(UiCursorIcon::Pointer),
+                    ..Default::default()
+                },
+                states: UiStateStyles {
+                    hovered: Some(UiStylePatch {
+                        background: Some(UiColor::token("surface")),
+                        ..Default::default()
+                    }),
+                    pressed: Some(UiStylePatch {
+                        background: Some(UiColor::token("accent")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            },
+        );
+        classes.insert(
+            "button_primary".into(),
+            UiStyleClass {
+                style: UiStylePatch {
+                    background: Some(UiColor::token("accent")),
+                    border: Some(UiBorder {
+                        width: 1.0,
+                        color: UiColor::token("accent"),
+                    }),
+                    radius: Some(UiCorners::all(6.0)),
+                    cursor: Some(UiCursorIcon::Pointer),
+                    ..Default::default()
+                },
+                states: UiStateStyles {
+                    hovered: Some(UiStylePatch {
+                        background: Some(UiColor::token("accent_hover")),
+                        ..Default::default()
+                    }),
+                    pressed: Some(UiStylePatch {
+                        background: Some(UiColor::token("accent_hover")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            },
+        );
+        classes.insert(
+            "input".into(),
+            UiStyleClass {
+                style: UiStylePatch {
+                    background: Some(UiColor::token("surface_alt")),
+                    border: Some(UiBorder {
+                        width: 1.0,
+                        color: UiColor::token("border"),
+                    }),
+                    radius: Some(UiCorners::all(6.0)),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -752,6 +855,9 @@ impl UiTheme {
         theme.paint_revision += 1;
         theme.colors.insert("bg".into(), [0.94, 0.95, 0.98, 1.0]);
         theme.colors.insert("surface".into(), [1.0, 1.0, 1.0, 1.0]);
+        theme
+            .colors
+            .insert("on_accent".into(), [0.04, 0.05, 0.07, 1.0]);
         theme
             .colors
             .insert("surface_alt".into(), [0.88, 0.90, 0.95, 1.0]);
