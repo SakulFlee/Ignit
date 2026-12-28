@@ -546,7 +546,7 @@ checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -721,7 +721,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -1512,7 +1512,7 @@ checksum = "ea5190182e6915eb873ddbc16e23b711b6eb1f9c00a0d0a3a91b5f6228475225"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -2420,7 +2420,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -3079,7 +3079,7 @@ dependencies = [
  "quote",
  "rustc_version",
  "simd_cesu8",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -3651,7 +3651,7 @@ checksum = "e4e98dc3b890f6c23a0f9d3d491a2823d0dea0fa656302a13dd225fa924112a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -4294,7 +4294,7 @@ checksum = "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -5095,7 +5095,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -5511,9 +5511,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.11"
+version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a94fe7f87ab77057b1672484e386eb8645b0b9b59db4ee8caca9ee41997aef2"
+checksum = "b72eeaa69e2cd64084ba427a92c2838858189ee7942021345e2e5cedf20f3ae5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5648,7 +5648,7 @@ checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
 ]
 
 [[package]]
@@ -6065,7 +6065,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.11",
+ "syn 3.0.12",
  "wasm-bindgen-shared",
 ]
 
