@@ -2,7 +2,7 @@
 //!
 //! Ordinary scene entities can either keep using [`Position`] and [`Rotation`]
 //! directly, or opt into a hierarchy by attaching [`LocalTransform`] and joining
-//! the ECS [`Parent`](ignit_ecs::Parent)/[`Children`](ignit_ecs::Children)
+//! the ECS [`Parent`]/[`Children`](ignit_ecs::Children)
 //! tree. Entities in the hierarchy receive a computed [`GlobalTransform`], and
 //! their [`Position`]/[`Rotation`] components are updated as a world-space cache
 //! for systems that read them directly.
