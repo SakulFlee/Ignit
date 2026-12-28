@@ -398,8 +398,8 @@ mod tests {
                 .0
         };
         let carrier_before = position(&world, showcase.carrier);
-        let follower_before = position(&world, showcase.followers[0]);
-        let orbit_child_before = position(&world, showcase.orbit_children[0]);
+        let follower_before = position(&world, showcase._followers[0]);
+        let orbit_child_before = position(&world, showcase._orbit_children[0]);
 
         world
             .attach_component(
@@ -424,10 +424,10 @@ mod tests {
             .unwrap();
         ignit::ecs_bridge::propagate_transforms(&mut world);
 
-        let follower_after = position(&world, showcase.followers[0]);
+        let follower_after = position(&world, showcase._followers[0]);
         assert!((follower_after.x - (follower_before.x + 3.0)).abs() < 1e-3);
         assert!((follower_after.y - follower_before.y).abs() < 1e-3);
-        let orbit_child_after = position(&world, showcase.orbit_children[0]);
+        let orbit_child_after = position(&world, showcase._orbit_children[0]);
         assert!(
             (orbit_child_after - orbit_child_before).magnitude() > 0.5,
             "orbit child did not rotate with its parent group"
@@ -1694,8 +1694,8 @@ fn spawn_scene_model(
 struct GroupsShowcase {
     orbit: Entity,
     carrier: Entity,
-    followers: [Entity; 2],
-    orbit_children: [Entity; 2],
+    _followers: [Entity; 2],
+    _orbit_children: [Entity; 2],
 }
 
 fn hierarchy_transform(position: Vector3<f32>, rotation: Quaternion<f32>) -> Transform {
@@ -1844,8 +1844,8 @@ fn spawn_groups_showcase(ecs: &mut World, scene: &SceneBuilder) -> GroupsShowcas
     GroupsShowcase {
         orbit,
         carrier,
-        followers: [follower_left, follower_right],
-        orbit_children: [golden, pink],
+        _followers: [follower_left, follower_right],
+        _orbit_children: [golden, pink],
     }
 }
 
