@@ -1600,12 +1600,12 @@ fn particle_exhibit_effects() -> [ParticleEffect; 5] {
         dimension: ParticleDimension::Scene3D,
         shape: EmitterShape::Sphere { radius: 0.12 },
         emission: ParticleEmission {
-            rate: 68.0,
+            rate: 80.0,
             ..Default::default()
         },
-        lifetime: FloatRange::new(0.45, 0.9),
-        speed: FloatRange::new(0.55, 1.25),
-        size: FloatRange::new(0.22, 0.42),
+        lifetime: FloatRange::new(0.55, 1.0),
+        speed: FloatRange::new(0.6, 1.4),
+        size: FloatRange::new(0.28, 0.55),
         velocity_direction: Vector3::new(0.0, 1.0, 0.0),
         velocity_spread: 0.28,
         size_over_lifetime: Curve::linear(1.0, 0.3),
