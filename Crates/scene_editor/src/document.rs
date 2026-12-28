@@ -778,7 +778,7 @@ fn push_hierarchy_node(
     if !visited.insert(id.to_string()) {
         return;
     }
-    let (label, text) = if let Some(group) = scene
+    let text = if let Some(group) = scene
         .groups
         .iter()
         .find(|group| group.id.as_deref() == Some(id))
@@ -788,7 +788,7 @@ fn push_hierarchy_node(
             .as_deref()
             .filter(|label| !label.is_empty())
             .unwrap_or(id);
-        (label, format!("[group] {id} · {label}"))
+        format!("[group] {id} · {label}")
     } else if let Some(entity) = scene
         .entities
         .iter()
@@ -799,7 +799,7 @@ fn push_hierarchy_node(
             .as_deref()
             .filter(|label| !label.is_empty())
             .unwrap_or(id);
-        (label, format!("{id} · {label}"))
+        format!("{id} · {label}")
     } else if let Some(model) = scene
         .models
         .iter()
@@ -810,11 +810,10 @@ fn push_hierarchy_node(
             .as_deref()
             .filter(|label| !label.is_empty())
             .unwrap_or(id);
-        (label, format!("[model] {id} · {label}"))
+        format!("[model] {id} · {label}")
     } else {
         return;
     };
-    let _ = label;
     items.push(OutlinerItem::new(id, text, depth));
     let children: Vec<String> = scene
         .children_of(id)
