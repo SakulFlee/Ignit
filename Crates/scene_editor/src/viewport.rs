@@ -411,6 +411,7 @@ struct DragTarget {
 struct PreviewModel {
     id: Option<String>,
     descriptor: ignit_procgeo::scene::EntityDescriptor,
+    world_transform: TransformDef,
     material: Option<ignit_procgeo::scene::SceneMaterial>,
     entity: Entity,
     instance: ulid::Ulid,
@@ -841,7 +842,9 @@ impl SceneViewport {
             {
                 continue;
             }
-            let transform = MathTransform::from(entity.transform.clone());
+            let world_transform =
+                scene.compose_parent_world(entity.id.as_deref(), &entity.transform);
+            let transform = MathTransform::from(world_transform.clone());
             let material_spec = scene.materials.get(&entity.material).cloned();
             if let Some(index) = previous.iter().position(|model| {
                 model.id == entity.id
@@ -856,6 +859,7 @@ impl SceneViewport {
                 let mut model = previous.remove(index);
                 update_preview_instance(world, model.entity, model.instance, transform);
                 model.descriptor = entity.clone();
+                model.world_transform = world_transform;
                 next.push(model);
                 continue;
             }
@@ -884,6 +888,7 @@ impl SceneViewport {
                 next.push(PreviewModel {
                     id: entity.id.clone(),
                     descriptor: entity.clone(),
+                    world_transform: world_transform.clone(),
                     material: material_spec,
                     entity: old.entity,
                     instance: old.instance,
@@ -919,6 +924,7 @@ impl SceneViewport {
                 next.push(PreviewModel {
                     id: entity.id.clone(),
                     descriptor: entity.clone(),
+                    world_transform: world_transform.clone(),
                     material: material_spec,
                     entity: world_entity,
                     instance,
@@ -948,6 +954,7 @@ impl SceneViewport {
             next.push(PreviewModel {
                 id: entity.id.clone(),
                 descriptor: entity.clone(),
+                world_transform,
                 material: material_spec,
                 entity: world_entity,
                 instance,
@@ -1072,7 +1079,8 @@ impl SceneViewport {
             {
                 continue;
             }
-            let placement = MathTransform::from(model.effective_transform());
+            let placement_def = scene.model_world_transform(model);
+            let placement = MathTransform::from(placement_def.clone());
             if let Some(position) = previous.iter().position(|entry| {
                 entry.id == id
                     && entry.path == model.path
@@ -1082,7 +1090,7 @@ impl SceneViewport {
                 for part in &entry.parts {
                     apply_asset_transform(world, part, &placement);
                 }
-                entry.transform = model.effective_transform();
+                entry.transform = placement_def;
                 next.push(entry);
                 continue;
             }
@@ -1224,7 +1232,7 @@ impl SceneViewport {
             next.push(PreviewAssetModel {
                 id,
                 path: model.path.clone(),
-                transform: model.effective_transform(),
+                transform: placement_def,
                 material_overrides: model.material_overrides.clone(),
                 parts,
             });
@@ -1264,7 +1272,7 @@ impl SceneViewport {
                     mesh: Arc::clone(&descriptor.mesh),
                     local_min: min,
                     local_max: max,
-                    transforms: vec![MathTransform::from(model.descriptor.transform.clone())],
+                    transforms: vec![MathTransform::from(model.world_transform.clone())],
                 }],
             });
         }
