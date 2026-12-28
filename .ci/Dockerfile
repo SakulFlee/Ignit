@@ -1,4 +1,4 @@
-FROM docker.io/library/rust:1.100.1-slim-bookworm
+FROM docker.io/library/rust:1.101.0-slim-bookworm
 
 # Lean image for merge-request lint and tests. Cross-compilation libraries and
 # the JDK live in .ci/Dockerfile.release so the frequent jobs pull less.

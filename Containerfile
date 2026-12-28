@@ -13,7 +13,7 @@
 #   docker run --rm -it -v "$PWD:/workspace" ignit-cli build
 
 # Keep the Rust image tags in sync with rust-toolchain.toml.
-FROM docker.io/library/rust:1.100-bookworm AS builder
+FROM docker.io/library/rust:1.101-bookworm AS builder
 
 WORKDIR /src
 
@@ -23,7 +23,7 @@ COPY Examples ./Examples
 
 RUN cargo install --path Crates/cli --locked --root /opt/ignit
 
-FROM docker.io/library/rust:1.100-slim-bookworm
+FROM docker.io/library/rust:1.101-slim-bookworm
 
 # Keep the full Rust toolchain in the runtime image: `ignit build` invokes
 # Cargo in the target project. The remaining packages are the Linux build and
