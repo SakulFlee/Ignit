@@ -162,6 +162,22 @@ should stay at the root unless you drive it through physics constraints or
 kinematic targets; hierarchy motion writes the world pose, it does not create a
 physics joint.
 
+## Visualize hierarchy and attachments
+
+Add `ignit::debug_render::TransformDebug::new()` alongside
+`DebugModule::new()`. When the debug overlay renders, the module publishes
+world-space lines to `TransformDebugLineSegments`:
+
+- parent/child links and node axes,
+- named slot links and slot axes,
+- attachment links from each slot to its follower.
+
+The categories are off until enabled. Open Quick Settings (physical backquote or
+controller `L1+R1`) and use the **Transforms** section to toggle the master
+overlay, **Parent / child links**, **Named slots**, and **Attachments**. The
+same toggles appear in the Rendering panel, and `TransformDebugSettings` is the
+live ECS resource if a game wants to switch them from code.
+
 ## Limits and cleanup
 
 - Attachments and parent links reject cycles through both scene parents and

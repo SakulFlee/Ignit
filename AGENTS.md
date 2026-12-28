@@ -246,6 +246,10 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
 - `AudioDebug` (settings in the searchable Quick Settings menu, physical backquote or controller `L1+R1`; F10 is the Audio panel) draws listener axes, emitter
   spheres, attenuation rings, zone wireframes, and distance lines through
   `AudioDebugLineSegments`.
+- `ignit_debug_render::TransformDebug` draws parent/child link lines, node axes,
+  named-slot markers, and attachment links through
+  `TransformDebugLineSegments`. Its categories live in the **Transforms** group
+  in Quick Settings and the Rendering panel; install it alongside `DebugModule`.
 - Doppler is opt-in per source (`PlaybackSettings::doppler`) and updates the
   live `playback_rate` from listener/source radial velocity.
 - `PhysicsAudioOcclusion` (register after `PhysicsModule3D`) raycasts
@@ -292,7 +296,7 @@ glTF skins and animations are imported into `ignit_animation` clip and skeleton 
 - `ignit_scene_editor` implements `EditorDocument` for `ignit_procgeo::SceneBuilder`. It edits transforms, shapes, materials, first-class lights, camera, and environment fields; picking uses the active camera and the scene editor uses the docked 3D viewport (or the floating viewport's offscreen target).
 - `ignit_editor_app` composes both document types into one process and one `EditorShell`. Its centre view follows the active document kind, and undo/redo stays scoped per document. `EditorAppSettings::toggle_key` makes it a toggleable in-game overlay; `manage_debug_ui` docks the regular debug panels into the editor as optional windows.
 - `ignit_ui::menu` provides the resource-driven `UiMenuBar`/`UiMenu`/`UiMenuItem` model, generated menu buttons and nested popups, outside-click/Escape dismissal, hover submenus, and action emission. The editor top bar uses it for File/Edit/Scene/View/Help.
-- Quick Settings is a reusable searchable modal owned by `ignit_ui::quick_menu` (registry, `QuickSetting` trait, values, fuzzy filtering) and rendered by `ignit_ui_render`. It opens with the physical Backquote key or controller `L1+R1`, supports mouse/keyboard/controller navigation, and captures all gameplay input while open. `DebugUiModule` registers every debug overlay setting, grouped into Debug render overlay, Physics 3D, Physics 2D, Audio, and UI debug; the Rendering panel mirrors the same subsections. Plain `F1` and `F2`–`F7`/`F10` panel keys remain; modifier+F overlay shortcut families and the freeze shortcut are removed.
+- Quick Settings is a reusable searchable modal owned by `ignit_ui::quick_menu` (registry, `QuickSetting` trait, values, fuzzy filtering) and rendered by `ignit_ui_render`. It opens with the physical Backquote key or controller `L1+R1`, supports mouse/keyboard/controller navigation, and captures all gameplay input while open. `DebugUiModule` registers every debug overlay setting, grouped into Debug render overlay, Physics 3D, Physics 2D, Transforms, Audio, and UI debug; the Rendering panel mirrors the same subsections. Plain `F1` and `F2`–`F7`/`F10` panel keys remain; modifier+F overlay shortcut families and the freeze shortcut are removed.
 - `ignit_debug_ui` provides the Performance, ECS, Console, Rendering, Animation, Audio, and Pipeline panels. Rendering exposes AA mode, SMAA quality, active-camera projection, live volumetrics controls, the cloud deck controls, sky-clock controls, screen-space reflection controls, and the debug-overlay toggles including skeleton bones. Pipeline shows a live atlas of every render stage, including the reflection and planar buffers, with GPU timings, channel blending, exposure, and bloom-mip/volume-slice/shadow-layer selection; see `docs/rendering/debug-views.md`. Animation selects and crossfades clips, scrubs playback, and picks a joint for skin-weight visualization. The Audio panel lists sources, mixer state, and zones.
 - `ignit_touch_ui` renders a virtual joystick overlay.
 
@@ -593,6 +597,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/audio/src/module.rs` | `AudioModule` resource wiring and system registration. |
 | `Crates/audio/src/system.rs` | Listener/emitter reconciliation and diagnostics. |
 | `Crates/audio/src/debug.rs` | Listener/emitter/zone overlay through `AudioDebugLineSegments`; categories live in Quick Settings and the Rendering panel. |
+| `Crates/debug_render/src/transform_debug.rs` | Transform hierarchy, slot, and attachment debug lines through `TransformDebugLineSegments`; categories live in Quick Settings and the Rendering panel. |
 | `docs/README.md`, `docs/SUMMARY.md` | Book index with contents table and mdbook table of contents. |
 | `docs/concepts/ecs.md`, `docs/concepts/ecs/` | ECS concept chapter: mental model, data model, systems and queries, commands/events, patterns. |
 | `docs/cookbook/` | Goal-based task recipes with complete examples, variants, and limits. |
