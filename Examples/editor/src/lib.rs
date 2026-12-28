@@ -1,10 +1,10 @@
 //! Unified Ignit editor and project launcher application.
 //!
 //! Launched normally, this app shows the RON-authored project launcher screen.
-//! Opening a bundled example or launching a project in editor mode starts the
-//! unified editor with the requested scene document
-//! (`IGNIT_EDITOR_OPEN=Assets/...`). Run with `cargo run -p ignit_editor_demo`
-//! from the repository root or `cargo run` from this directory.
+//! Launching a project in editor mode or opening a document directly starts
+//! the unified editor with that scene document (`IGNIT_EDITOR_OPEN=Assets/...`).
+//! Run with `cargo run -p ignit_editor_demo` from the repository root or
+//! `cargo run` from this directory.
 use std::sync::{Arc, Mutex};
 
 use ignit::app::{App, AppSettings};

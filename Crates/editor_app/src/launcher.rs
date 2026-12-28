@@ -1,21 +1,20 @@
 //! Desktop project launcher screen authored in a RON UI document.
 //!
-//! The launcher is an Ignit app: its layout, labels, form fields, and buttons
-//! live in [`LAUNCHER_UI_RON`], spawned through the retained UI document path.
-//! This module only binds the stable UI node IDs to launcher state:
+//! The launcher is an Ignit app: its layout, labels, form fields, dialogs, and
+//! buttons live in [`LAUNCHER_UI_RON`], spawned through the retained UI
+//! document path. This module only binds the stable UI node IDs to launcher
+//! state:
 //!
-//! - recent-project persistence in a per-user RON file,
+//! - recent-project persistence in a per-user RON file (including pinning),
+//! - search over the project list,
 //! - folder validation and launching a project in editor mode
 //!   (`ignit run --editor`),
-//! - creating a new project by spawning `ignit init --yes`,
-//! - opening the bundled unified RON example scene directly in the editor.
+//! - adding an existing project from a custom location,
+//! - creating a new project by spawning `ignit init --yes` in the background.
 //!
 //! Opened projects run in their own process with the project root as working
 //! directory so asset loading, layout persistence, and relative paths match a
-//! normal `ignit run`. The bundled example is materialized from embedded RON
-//! files and opened by re-launching the current executable with
-//! [`EDITOR_OPEN_ENV`], which the standalone editor demo handles by starting
-//! [`crate::EditorAppModule`] with that document.
+//! normal `ignit run`.
 
 use std::fs;
 use std::io::Read;
@@ -32,16 +31,16 @@ use ignit_ecs_bridge::{
 };
 use ignit_serialization::DocumentFormat;
 use ignit_ui::{
-    UiDocument, UiEvent, UiForest, UiHandle, UiId, UiTheme, UiThemes, UiWidget, UiWidgetSpec,
+    UiDirty, UiDocument, UiEvent, UiForest, UiFrameInput, UiHandle, UiId, UiKey, UiStyle, UiText,
+    UiTheme, UiThemes, UiWidget, UiWidgetSpec,
 };
 use ignit_world_environment::WorldEnvironmentDescriptor;
 use serde::{Deserialize, Serialize};
 
 /// Environment variable that opens a document directly in editor mode.
 ///
-/// The bundled launcher example uses this when re-launching the editor
-/// executable with the materialized example directory as its working
-/// directory.
+/// The standalone editor example uses this to open a scene document supplied
+/// from the command line or another launcher.
 pub const EDITOR_OPEN_ENV: &str = "IGNIT_EDITOR_OPEN";
 
 pub use crate::module::EDITOR_MODE_ENV;
@@ -49,72 +48,32 @@ pub use crate::module::EDITOR_MODE_ENV;
 /// Embedded launcher screen authored as a versioned RON UI document.
 pub const LAUNCHER_UI_RON: &str = include_str!("launcher_ui.ron");
 
-/// Embedded unified RON scene used by the bundled editor example.
-pub const BUNDLED_EXAMPLE_SCENE_RON: &str = include_str!("launcher_example_scene.ron");
-
-/// Embedded UI layer referenced by the bundled example scene.
-pub const BUNDLED_EXAMPLE_UI_RON: &str = include_str!("launcher_example_ui.ron");
-
 const UI_DOCUMENT_NAME: &str = "editor_launcher";
-const RECENT_ROW_COUNT: usize = 6;
-const RECENT_LIMIT: usize = 12;
+const RECENT_ROW_COUNT: usize = 8;
+const RECENT_LIMIT: usize = 8;
 const PROJECT_TEMPLATES: [&str; 3] = ["minimal-3d", "all-in-one", "minimal-2d"];
 
-const OPEN_PATH_FIELD: &str = "launcher_open_path";
-const OPEN_BUTTON: &str = "launcher_open_button";
-const OPEN_EXAMPLE_BUTTON: &str = "launcher_open_example";
+const TITLE_LABEL: &str = "launcher_title";
+const SEARCH_FIELD: &str = "launcher_search";
+const ADD_PROJECT_BUTTON: &str = "launcher_add_button";
+const NEW_PROJECT_BUTTON: &str = "launcher_new_button";
+const NEW_DIALOG: &str = "launcher_new_dialog";
 const NEW_NAME_FIELD: &str = "launcher_new_name";
-const NEW_PARENT_FIELD: &str = "launcher_new_parent";
+const NEW_LOCATION_FIELD: &str = "launcher_new_location";
+const NEW_PATH_PREVIEW: &str = "launcher_new_path_preview";
 const NEW_TEMPLATE_DROPDOWN: &str = "launcher_new_template";
-const NEW_GIT_BUTTON: &str = "launcher_new_git";
+const NEW_GIT_CHECKBOX: &str = "launcher_new_git_checkbox";
 const NEW_CREATE_BUTTON: &str = "launcher_new_create";
+const NEW_CANCEL_BUTTON: &str = "launcher_new_cancel";
+const ADD_DIALOG: &str = "launcher_add_dialog";
+const ADD_PATH_FIELD: &str = "launcher_add_path";
+const ADD_CONFIRM_BUTTON: &str = "launcher_add_confirm";
+const ADD_CANCEL_BUTTON: &str = "launcher_add_cancel";
 const RECENT_EMPTY_LABEL: &str = "launcher_recent_empty";
 const STATUS_LABEL: &str = "launcher_status";
-const NEW_GIT_LABEL: &str = "launcher_new_git";
-
-/// One text file materialized for a bundled launcher example.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LauncherExampleFile {
-    /// Path relative to the example root, for example `Assets/Scenes/example.ron`.
-    pub path: String,
-    /// File contents.
-    pub source: String,
-}
-
-/// Bundled example project served by the launcher.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LauncherExample {
-    /// Display name shown by the launcher.
-    pub title: String,
-    /// Entry scene path relative to the materialized example root.
-    pub entry: String,
-    /// Files written into the example root before opening it.
-    pub files: Vec<LauncherExampleFile>,
-}
-
-impl LauncherExample {
-    /// Returns the engine-authored example bundle (a unified 3D scene with a
-    /// layered RON UI document).
-    pub fn bundled() -> Self {
-        Self {
-            title: "Bundled Example".to_string(),
-            entry: "Assets/Scenes/launcher_example.ron".to_string(),
-            files: vec![
-                LauncherExampleFile {
-                    path: "Assets/Scenes/launcher_example.ron".to_string(),
-                    source: BUNDLED_EXAMPLE_SCENE_RON.to_string(),
-                },
-                LauncherExampleFile {
-                    path: "Assets/Scenes/launcher_example_ui.ron".to_string(),
-                    source: BUNDLED_EXAMPLE_UI_RON.to_string(),
-                },
-            ],
-        }
-    }
-}
 
 /// Configuration for [`EditorLauncherModule`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EditorLauncherSettings {
     /// Overrides the recent-projects RON store path.
     ///
@@ -122,18 +81,6 @@ pub struct EditorLauncherSettings {
     pub recent_store_path: Option<PathBuf>,
     /// Overrides the RON launcher UI document source.
     pub ui_source: Option<String>,
-    /// Bundled example served by the launcher; `None` hides the example action.
-    pub example: Option<LauncherExample>,
-}
-
-impl Default for EditorLauncherSettings {
-    fn default() -> Self {
-        Self {
-            recent_store_path: None,
-            ui_source: None,
-            example: Some(LauncherExample::bundled()),
-        }
-    }
 }
 
 /// Module hosting the desktop project launcher.
@@ -192,7 +139,6 @@ impl Module for EditorLauncherModule {
 
     fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
         vec![Box::new(EditorLauncherSystem {
-            settings: self.settings.clone(),
             state: LauncherState::new(&self.settings),
         })]
     }
@@ -248,6 +194,8 @@ struct RecentProject {
     name: String,
     #[serde(default)]
     last_opened: u64,
+    #[serde(default)]
+    pinned: bool,
 }
 
 impl RecentProjectsFile {
@@ -274,6 +222,12 @@ struct ProjectInfo {
     name: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherDialog {
+    NewProject,
+    AddProject,
+}
+
 #[derive(Clone, Debug)]
 enum PendingKind {
     CreateProject { root: PathBuf, name: String },
@@ -288,9 +242,12 @@ struct PendingTask {
 struct LauncherState {
     recent_store_path: PathBuf,
     recent: Vec<RecentProject>,
-    has_example: bool,
+    search: String,
     template_index: usize,
     init_git: bool,
+    new_name: String,
+    new_location: String,
+    open_dialog: Option<LauncherDialog>,
     status: String,
     pending: Option<PendingTask>,
     signature: String,
@@ -305,9 +262,12 @@ impl LauncherState {
                 .clone()
                 .unwrap_or_else(default_recent_store_path),
             recent: Vec::new(),
-            has_example: settings.example.is_some(),
+            search: String::new(),
             template_index: 0,
             init_git: true,
+            new_name: String::new(),
+            new_location: default_projects_dir().display().to_string(),
+            open_dialog: None,
             status: "Ready".to_string(),
             pending: None,
             signature: String::new(),
@@ -321,6 +281,7 @@ impl LauncherState {
         }
         self.loaded = true;
         self.recent = RecentProjectsFile::load(&self.recent_store_path)?.projects;
+        self.sort_recent();
         Ok(())
     }
 
@@ -333,8 +294,23 @@ impl LauncherState {
         }
     }
 
+    fn sort_recent(&mut self) {
+        self.recent.sort_by(|left, right| {
+            right
+                .pinned
+                .cmp(&left.pinned)
+                .then_with(|| right.last_opened.cmp(&left.last_opened))
+        });
+    }
+
     fn add_recent(&mut self, info: &ProjectInfo) {
         let path = info.root.display().to_string();
+        let pinned = self
+            .recent
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.pinned)
+            .unwrap_or(false);
         self.recent.retain(|entry| entry.path != path);
         self.recent.insert(
             0,
@@ -342,9 +318,11 @@ impl LauncherState {
                 path,
                 name: info.name.clone(),
                 last_opened: unix_seconds(),
+                pinned,
             },
         );
         self.recent.truncate(RECENT_LIMIT);
+        self.sort_recent();
         self.save_recent();
     }
 
@@ -352,6 +330,48 @@ impl LauncherState {
         if index < self.recent.len() {
             self.recent.remove(index);
             self.save_recent();
+        }
+    }
+
+    fn toggle_pin(&mut self, index: usize) {
+        if let Some(entry) = self.recent.get_mut(index) {
+            entry.pinned = !entry.pinned;
+            let name = entry.name.clone();
+            let pinned = entry.pinned;
+            self.sort_recent();
+            self.save_recent();
+            self.status = if pinned {
+                format!("Pinned {name}")
+            } else {
+                format!("Unpinned {name}")
+            };
+        }
+    }
+
+    fn filtered_indices(&self) -> Vec<usize> {
+        let query = self.search.trim().to_lowercase();
+        self.recent
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                query.is_empty()
+                    || entry.name.to_lowercase().contains(&query)
+                    || entry.path.to_lowercase().contains(&query)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn path_preview(&self) -> String {
+        let name = self.new_name.trim();
+        let location = self.new_location.trim();
+        match (name.is_empty(), location.is_empty()) {
+            (true, _) => "Project path: —".to_string(),
+            (false, true) => format!("Project path: <location>/{name}"),
+            (false, false) => match resolve_user_path(location) {
+                Ok(parent) => format!("Project path: {}", parent.join(name).display()),
+                Err(_) => format!("Project path: {location}/{name}"),
+            },
         }
     }
 }
@@ -362,6 +382,13 @@ fn default_recent_store_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Ignit")
         .join("editor_projects.ron")
+}
+
+fn default_projects_dir() -> PathBuf {
+    dirs::home_dir()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Ignit")
 }
 
 fn unix_seconds() -> u64 {
@@ -529,41 +556,6 @@ fn spawn_open_project(root: &Path) -> Result<Child, String> {
     })
 }
 
-fn materialize_example(example: &LauncherExample) -> Result<PathBuf, String> {
-    let root = dirs::data_dir()
-        .or_else(dirs::config_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Ignit")
-        .join("EditorExample");
-    materialize_example_into(example, &root)?;
-    Ok(root)
-}
-
-fn materialize_example_into(example: &LauncherExample, root: &Path) -> Result<(), String> {
-    for file in &example.files {
-        let path = root.join(&file.path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
-        }
-        fs::write(&path, &file.source)
-            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn spawn_open_example(example: &LauncherExample) -> Result<Child, String> {
-    let root = materialize_example(example)?;
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("Could not locate the editor executable: {error}"))?;
-    Command::new(executable)
-        .current_dir(&root)
-        .env(EDITOR_MODE_ENV, "1")
-        .env(EDITOR_OPEN_ENV, &example.entry)
-        .spawn()
-        .map_err(|error| format!("Could not open the bundled example: {error}"))
-}
-
 fn request_close(world: &mut World) {
     if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
         events.push(EngineEvent::RequestClose);
@@ -571,7 +563,6 @@ fn request_close(world: &mut World) {
 }
 
 struct EditorLauncherSystem {
-    settings: EditorLauncherSettings,
     state: LauncherState,
 }
 
@@ -585,6 +576,14 @@ impl UiSystem for EditorLauncherSystem {
             self.state.status = error;
         }
         self.poll_pending(world);
+
+        let escape = world
+            .get_resource::<UiFrameInput>()
+            .map(|input| input.0.key_pressed(UiKey::Escape))
+            .unwrap_or(false);
+        if escape && self.state.open_dialog.is_some() {
+            close_dialogs(world, &mut self.state);
+        }
 
         let events: Vec<UiEvent> = world
             .get_resource::<ignit_ecs::Events<UiEvent>>()
@@ -659,53 +658,58 @@ impl EditorLauncherSystem {
     fn handle_event(&mut self, world: &mut World, event: UiEvent) {
         match event {
             UiEvent::Click { id, .. } => self.handle_click(world, id.as_str()),
-            UiEvent::ValueChanged { id, value, .. } if id.as_str() == NEW_TEMPLATE_DROPDOWN => {
-                if let Ok(index) = value.parse::<usize>()
-                    && index < PROJECT_TEMPLATES.len()
-                {
-                    self.state.template_index = index;
+            UiEvent::ValueChanged { id, value, .. } => match id.as_str() {
+                SEARCH_FIELD => self.state.search = value,
+                NEW_NAME_FIELD => self.state.new_name = value,
+                NEW_LOCATION_FIELD => self.state.new_location = value,
+                NEW_TEMPLATE_DROPDOWN => {
+                    if let Ok(index) = value.parse::<usize>()
+                        && index < PROJECT_TEMPLATES.len()
+                    {
+                        self.state.template_index = index;
+                    }
                 }
-            }
+                NEW_GIT_CHECKBOX => {
+                    self.state.init_git = value == "true";
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
 
     fn handle_click(&mut self, world: &mut World, id: &str) {
-        if id == OPEN_BUTTON {
-            let path_text = text_field_value(world, OPEN_PATH_FIELD);
-            match resolve_user_path(&path_text).and_then(|path| validate_project_root(&path)) {
-                Ok(info) => {
-                    self.state.add_recent(&info);
-                    self.open_project(world, &info);
-                }
-                Err(error) => self.state.status = error,
-            }
+        if id == NEW_PROJECT_BUTTON {
+            self.open_new_dialog(world);
             return;
         }
-        if id == OPEN_EXAMPLE_BUTTON {
-            let Some(example) = self.settings.example.clone() else {
-                self.state.status = "No bundled example is configured".to_string();
-                return;
-            };
-            match spawn_open_example(&example) {
-                Ok(_) => {
-                    self.state.status = format!("Opening {}...", example.title);
-                    request_close(world);
-                }
-                Err(error) => self.state.status = error,
-            }
+        if id == ADD_PROJECT_BUTTON {
+            self.open_add_dialog(world);
             return;
         }
-        if id == NEW_GIT_BUTTON {
-            self.state.init_git = !self.state.init_git;
+        if id == NEW_CANCEL_BUTTON || id == ADD_CANCEL_BUTTON {
+            close_dialogs(world, &mut self.state);
             return;
         }
         if id == NEW_CREATE_BUTTON {
             self.create_project(world);
             return;
         }
-        if let Some(index) = recent_index(id, "launcher_recent_open_") {
-            let Some(entry) = self.state.recent.get(index).cloned() else {
+        if id == ADD_CONFIRM_BUTTON {
+            self.add_project_from_path(world);
+            return;
+        }
+        if let Some(view_index) = recent_index(id, "launcher_recent_star_") {
+            if let Some(actual) = self.state.filtered_indices().get(view_index).copied() {
+                self.state.toggle_pin(actual);
+            }
+            return;
+        }
+        if let Some(view_index) = recent_index(id, "launcher_recent_open_") {
+            let Some(actual) = self.state.filtered_indices().get(view_index).copied() else {
+                return;
+            };
+            let Some(entry) = self.state.recent.get(actual).cloned() else {
                 return;
             };
             match validate_project_root(Path::new(&entry.path)) {
@@ -717,8 +721,37 @@ impl EditorLauncherSystem {
             }
             return;
         }
-        if let Some(index) = recent_index(id, "launcher_recent_remove_") {
-            self.state.remove_recent(index);
+        if let Some(view_index) = recent_index(id, "launcher_recent_remove_")
+            && let Some(actual) = self.state.filtered_indices().get(view_index).copied()
+        {
+            self.state.remove_recent(actual);
+        }
+    }
+
+    fn open_new_dialog(&mut self, world: &mut World) {
+        self.state.open_dialog = Some(LauncherDialog::NewProject);
+        self.state.template_index = 0;
+        self.state.init_git = true;
+        self.state.new_name.clear();
+        self.state.new_location = default_projects_dir().display().to_string();
+        set_text_field_value(world, NEW_NAME_FIELD, "");
+        set_text_field_value(world, NEW_LOCATION_FIELD, &self.state.new_location);
+        set_dropdown_selected(world, NEW_TEMPLATE_DROPDOWN, 0);
+        set_checkbox_checked(world, NEW_GIT_CHECKBOX, true);
+        set_modal_visible(world, ADD_DIALOG, false);
+        set_modal_visible(world, NEW_DIALOG, true);
+        if let Some(handle) = UiHandle::find(world, &UiId::from(NEW_NAME_FIELD)) {
+            handle.focus(world);
+        }
+    }
+
+    fn open_add_dialog(&mut self, world: &mut World) {
+        self.state.open_dialog = Some(LauncherDialog::AddProject);
+        set_text_field_value(world, ADD_PATH_FIELD, "");
+        set_modal_visible(world, NEW_DIALOG, false);
+        set_modal_visible(world, ADD_DIALOG, true);
+        if let Some(handle) = UiHandle::find(world, &UiId::from(ADD_PATH_FIELD)) {
+            handle.focus(world);
         }
     }
 
@@ -727,6 +760,18 @@ impl EditorLauncherSystem {
             Ok(_) => {
                 self.state.status = format!("Opening {} in editor mode...", info.name);
                 request_close(world);
+            }
+            Err(error) => self.state.status = error,
+        }
+    }
+
+    fn add_project_from_path(&mut self, world: &mut World) {
+        let path_text = text_field_value(world, ADD_PATH_FIELD);
+        match resolve_user_path(&path_text).and_then(|path| validate_project_root(&path)) {
+            Ok(info) => {
+                self.state.add_recent(&info);
+                self.state.status = format!("Added {} to projects", info.name);
+                close_dialogs(world, &mut self.state);
             }
             Err(error) => self.state.status = error,
         }
@@ -746,12 +791,16 @@ impl EditorLauncherSystem {
             self.state.status = "Project name must not contain path separators".to_string();
             return;
         }
-        let parent_text = text_field_value(world, NEW_PARENT_FIELD);
-        let parent = match resolve_user_path(&parent_text) {
-            Ok(parent) => parent,
-            Err(error) => {
-                self.state.status = error;
-                return;
+        let location_text = text_field_value(world, NEW_LOCATION_FIELD);
+        let parent = if location_text.trim().is_empty() {
+            default_projects_dir()
+        } else {
+            match resolve_user_path(&location_text) {
+                Ok(parent) => parent,
+                Err(error) => {
+                    self.state.status = error;
+                    return;
+                }
             }
         };
         let root = parent.join(&name);
@@ -781,6 +830,7 @@ impl EditorLauncherSystem {
                     kind: PendingKind::CreateProject { root, name },
                     label: "ignit init".to_string(),
                 });
+                close_dialogs(world, &mut self.state);
             }
             Err(error) => {
                 self.state.status = format!("Could not run {}: {error}", cli.display());
@@ -789,8 +839,130 @@ impl EditorLauncherSystem {
     }
 }
 
+fn close_dialogs(world: &mut World, state: &mut LauncherState) {
+    state.open_dialog = None;
+    set_modal_visible(world, NEW_DIALOG, false);
+    set_modal_visible(world, ADD_DIALOG, false);
+}
+
 fn recent_index(id: &str, prefix: &str) -> Option<usize> {
     id.strip_prefix(prefix)?.parse().ok()
+}
+
+fn set_modal_visible(world: &mut World, id: &str, open: bool) -> bool {
+    let Some(handle) = UiHandle::find(world, &UiId::from(id)) else {
+        return false;
+    };
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(handle.entity.index)
+        && let UiWidgetSpec::Modal { open: current } = &mut widget.spec
+    {
+        *current = open;
+    }
+    if let Some(store) = world.get_component_store_mut::<UiStyle>()
+        && let Some(style) = store.get_mut_store().get_component_mut(handle.entity.index)
+    {
+        style.visible = Some(open);
+    }
+    mark_ui_dirty(
+        world,
+        handle.entity,
+        UiDirty::LAYOUT | UiDirty::PAINT | UiDirty::FOCUS,
+    );
+    true
+}
+
+fn set_text_field_value(world: &mut World, id: &str, value: &str) {
+    let Some(handle) = UiHandle::find(world, &UiId::from(id)) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>() {
+        let store = store.get_mut_store();
+        if let Some(widget) = store.get_component_mut(handle.entity.index)
+            && let UiWidgetSpec::TextBox { value: current, .. } = &mut widget.spec
+            && current != value
+        {
+            *current = value.to_string();
+            widget.cursor = value.len();
+            widget.anchor = value.len();
+            widget.scroll_x = 0.0;
+            widget.scroll_y = 0.0;
+            changed = true;
+        }
+    }
+    let text_changed = world
+        .get_component_store::<UiText>()
+        .and_then(|store| {
+            store
+                .get_component(handle.entity.index)
+                .map(|text| text.value.clone())
+        })
+        .is_none_or(|current| current != value);
+    if text_changed {
+        let _ = world.attach_component(&handle.entity, UiText::new(value));
+        changed = true;
+    }
+    if changed {
+        mark_ui_dirty(
+            world,
+            handle.entity,
+            UiDirty::TEXT | UiDirty::LAYOUT | UiDirty::PAINT,
+        );
+    }
+}
+
+fn set_checkbox_checked(world: &mut World, id: &str, checked: bool) {
+    let Some(handle) = UiHandle::find(world, &UiId::from(id)) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(handle.entity.index)
+        && let UiWidgetSpec::Checkbox {
+            checked: current, ..
+        } = &mut widget.spec
+    {
+        *current = checked;
+        changed = true;
+    }
+    if changed {
+        mark_ui_dirty(world, handle.entity, UiDirty::PAINT);
+    }
+}
+
+fn set_dropdown_selected(world: &mut World, id: &str, selected: usize) {
+    let Some(handle) = UiHandle::find(world, &UiId::from(id)) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(handle.entity.index)
+        && let UiWidgetSpec::Dropdown {
+            selected: current,
+            open,
+            ..
+        } = &mut widget.spec
+    {
+        *current = selected;
+        *open = false;
+        changed = true;
+    }
+    if changed {
+        mark_ui_dirty(world, handle.entity, UiDirty::LAYOUT | UiDirty::PAINT);
+    }
+}
+
+fn mark_ui_dirty(world: &mut World, entity: ignit_ecs::Entity, bits: UiDirty) {
+    if let Some(store) = world.get_component_store_mut::<UiDirty>() {
+        let store = store.get_mut_store();
+        let next = store
+            .get_component(entity.index)
+            .copied()
+            .unwrap_or_default()
+            | bits;
+        store.attach(entity.index, next);
+    }
 }
 
 fn text_field_value(world: &World, id: &str) -> String {
@@ -827,46 +999,63 @@ fn sync_launcher_ui(world: &mut World, state: &mut LauncherState) {
         return;
     }
     let mut signature = format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         state.status,
+        state.search,
         state.template_index,
         state.init_git,
-        state.recent.len()
+        state
+            .open_dialog
+            .map(|dialog| match dialog {
+                LauncherDialog::NewProject => "new",
+                LauncherDialog::AddProject => "add",
+            })
+            .unwrap_or(""),
+        state.path_preview(),
     );
     for entry in &state.recent {
         signature.push('|');
         signature.push_str(&entry.path);
+        signature.push_str(if entry.pinned { ":p" } else { ":u" });
     }
     if signature == state.signature {
         return;
     }
     state.signature = signature;
 
+    set_label(world, TITLE_LABEL, "Ignit Editor");
     set_label(world, STATUS_LABEL, state.status.clone());
-    set_label(
-        world,
-        NEW_GIT_LABEL,
-        if state.init_git {
-            "Initialize Git: Yes"
-        } else {
-            "Initialize Git: No"
-        },
-    );
-    set_visible(world, OPEN_EXAMPLE_BUTTON, state.has_example);
-    set_visible(world, RECENT_EMPTY_LABEL, state.recent.is_empty());
+    set_label(world, NEW_PATH_PREVIEW, state.path_preview());
 
-    for index in 0..RECENT_ROW_COUNT {
-        let row_id = format!("launcher_recent_row_{index}");
-        let visible = index < state.recent.len();
+    let filtered = state.filtered_indices();
+    set_visible(world, RECENT_EMPTY_LABEL, filtered.is_empty());
+    if state.recent.is_empty() {
+        set_label(
+            world,
+            RECENT_EMPTY_LABEL,
+            "No projects yet. Add an existing project or create a new one.",
+        );
+    } else if filtered.is_empty() {
+        set_label(world, RECENT_EMPTY_LABEL, "No projects match your search.");
+    }
+
+    for row in 0..RECENT_ROW_COUNT {
+        let row_id = format!("launcher_recent_row_{row}");
+        let visible = row < filtered.len();
         set_visible(world, &row_id, visible);
-        if let Some(entry) = state.recent.get(index) {
+        if let Some(entry) = filtered.get(row).and_then(|index| state.recent.get(*index)) {
             let missing = validate_project_root(Path::new(&entry.path)).is_err();
             let label = if missing {
                 format!("{} — {} (missing)", entry.name, entry.path)
             } else {
                 format!("{} — {}", entry.name, entry.path)
             };
-            set_label(world, &format!("launcher_recent_label_{index}"), label);
+            set_label(world, &format!("launcher_recent_label_{row}"), label);
+            set_label(
+                world,
+                &format!("launcher_recent_star_{row}"),
+                if entry.pinned { "★" } else { "☆" },
+            );
         }
     }
 }
@@ -909,14 +1098,23 @@ mod tests {
             .expect("launcher UI spawns");
         for id in [
             "launcher_screen",
-            OPEN_PATH_FIELD,
-            OPEN_BUTTON,
-            OPEN_EXAMPLE_BUTTON,
+            TITLE_LABEL,
+            SEARCH_FIELD,
+            ADD_PROJECT_BUTTON,
+            NEW_PROJECT_BUTTON,
+            NEW_DIALOG,
             NEW_NAME_FIELD,
-            NEW_PARENT_FIELD,
+            NEW_LOCATION_FIELD,
+            NEW_PATH_PREVIEW,
             NEW_TEMPLATE_DROPDOWN,
-            NEW_GIT_BUTTON,
+            NEW_GIT_CHECKBOX,
             NEW_CREATE_BUTTON,
+            NEW_CANCEL_BUTTON,
+            ADD_DIALOG,
+            ADD_PATH_FIELD,
+            ADD_CONFIRM_BUTTON,
+            ADD_CANCEL_BUTTON,
+            RECENT_EMPTY_LABEL,
             STATUS_LABEL,
         ] {
             assert!(
@@ -927,33 +1125,11 @@ mod tests {
     }
 
     #[test]
-    fn bundled_example_files_parse_as_unified_documents() {
-        let example = LauncherExample::bundled();
-        assert_eq!(example.files.len(), 2);
-        let scene = ignit_scene_document::SceneDocument::from_source(
-            BUNDLED_EXAMPLE_SCENE_RON,
-            DocumentFormat::Ron,
-        )
-        .expect("example scene parses");
-        assert_eq!(scene.kind(), ignit_scene_document::SceneKind::Scene3D);
-        assert_eq!(scene.layers.len(), 1);
-        assert_eq!(scene.layers[0].path, "Scenes/launcher_example_ui.ron");
-        let ui = ignit_scene_document::SceneDocument::from_source(
-            BUNDLED_EXAMPLE_UI_RON,
-            DocumentFormat::Ron,
-        )
-        .expect("example UI layer parses");
-        assert_eq!(ui.kind(), ignit_scene_document::SceneKind::Ui);
-        assert!(ui.as_ui().is_some());
-    }
-
-    #[test]
     fn recent_projects_round_trip_and_deduplicate() {
         let directory = temp_dir("recent");
         let store = directory.join("editor_projects.ron");
         let settings = EditorLauncherSettings {
             recent_store_path: Some(store.clone()),
-            example: None,
             ..Default::default()
         };
         let mut state = LauncherState::new(&settings);
@@ -973,8 +1149,7 @@ mod tests {
         assert_eq!(state.recent[0].name, "alpha");
         assert_eq!(state.recent[1].name, "beta");
 
-        let loaded = LauncherState::new(&settings);
-        let mut loaded = loaded;
+        let mut loaded = LauncherState::new(&settings);
         loaded.ensure_loaded().unwrap();
         assert_eq!(loaded.recent.len(), 2);
         assert_eq!(loaded.recent[0].path, info_a.root.display().to_string());
@@ -983,6 +1158,73 @@ mod tests {
         assert_eq!(loaded.recent.len(), 1);
         assert_eq!(loaded.recent[0].name, "beta");
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn pinned_projects_sort_first_and_persist() {
+        let directory = temp_dir("pin");
+        let store = directory.join("editor_projects.ron");
+        let settings = EditorLauncherSettings {
+            recent_store_path: Some(store.clone()),
+            ..Default::default()
+        };
+        let mut state = LauncherState::new(&settings);
+        state.ensure_loaded().unwrap();
+        let project_a = directory.join("a");
+        let project_b = directory.join("b");
+        make_project(&project_a, "alpha");
+        make_project(&project_b, "beta");
+        let info_a = validate_project_root(&project_a).unwrap();
+        let info_b = validate_project_root(&project_b).unwrap();
+        state.add_recent(&info_a);
+        state.add_recent(&info_b);
+        assert_eq!(state.recent[0].name, "beta");
+        let alpha_index = state
+            .recent
+            .iter()
+            .position(|entry| entry.name == "alpha")
+            .unwrap();
+        state.toggle_pin(alpha_index);
+        assert_eq!(state.recent[0].name, "alpha");
+        assert!(state.recent[0].pinned);
+        let mut reloaded = LauncherState::new(&settings);
+        reloaded.ensure_loaded().unwrap();
+        assert_eq!(reloaded.recent[0].name, "alpha");
+        assert!(reloaded.recent[0].pinned);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn search_filters_by_name_and_path() {
+        let directory = temp_dir("search");
+        let settings = EditorLauncherSettings {
+            recent_store_path: Some(directory.join("recent.ron")),
+            ..Default::default()
+        };
+        let mut state = LauncherState::new(&settings);
+        state.ensure_loaded().unwrap();
+        let project_a = directory.join("alpha");
+        let project_b = directory.join("beta");
+        make_project(&project_a, "alpha-game");
+        make_project(&project_b, "beta-tool");
+        state.add_recent(&validate_project_root(&project_a).unwrap());
+        state.add_recent(&validate_project_root(&project_b).unwrap());
+        state.search = "alpha".to_string();
+        assert_eq!(state.filtered_indices(), vec![1]);
+        state.search = "tool".to_string();
+        assert_eq!(state.filtered_indices(), vec![0]);
+        state.search = "missing".to_string();
+        assert!(state.filtered_indices().is_empty());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn default_projects_dir_is_under_home_ignit() {
+        let directory = default_projects_dir();
+        assert_eq!(
+            directory.file_name().and_then(|name| name.to_str()),
+            Some("Ignit")
+        );
     }
 
     #[test]
@@ -1058,14 +1300,52 @@ mod tests {
     }
 
     #[test]
-    fn materialized_example_writes_all_files() {
-        let example = LauncherExample::bundled();
-        let directory = temp_dir("example");
-        materialize_example_into(&example, &directory).unwrap();
-        for file in &example.files {
-            let path = directory.join(&file.path);
-            assert_eq!(fs::read_to_string(&path).unwrap(), file.source);
-        }
-        let _ = fs::remove_dir_all(directory);
+    fn modal_visibility_switches_widget_state_and_style() {
+        let document = UiDocument::from_source(LAUNCHER_UI_RON, DocumentFormat::Ron).unwrap();
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        ignit_ui::spawn_document(&mut world, &document, Some(UI_DOCUMENT_NAME)).unwrap();
+        assert!(set_modal_visible(&mut world, NEW_DIALOG, true));
+        let handle = UiHandle::find(&world, &UiId::from(NEW_DIALOG)).unwrap();
+        let open = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(handle.entity.index)
+                    .map(|widget| matches!(widget.spec, UiWidgetSpec::Modal { open: true }))
+            })
+            .unwrap_or(false);
+        assert!(open);
+        set_modal_visible(&mut world, NEW_DIALOG, false);
+        let closed = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(handle.entity.index)
+                    .map(|widget| matches!(widget.spec, UiWidgetSpec::Modal { open: false }))
+            })
+            .unwrap_or(false);
+        assert!(closed);
+    }
+
+    #[test]
+    fn text_and_checkbox_helpers_update_widgets() {
+        let document = UiDocument::from_source(LAUNCHER_UI_RON, DocumentFormat::Ron).unwrap();
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        ignit_ui::spawn_document(&mut world, &document, Some(UI_DOCUMENT_NAME)).unwrap();
+        set_text_field_value(&mut world, NEW_NAME_FIELD, "Demo");
+        assert_eq!(text_field_value(&world, NEW_NAME_FIELD), "Demo");
+        set_checkbox_checked(&mut world, NEW_GIT_CHECKBOX, false);
+        let handle = UiHandle::find(&world, &UiId::from(NEW_GIT_CHECKBOX)).unwrap();
+        let checked = world
+            .get_component_store::<UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(handle.entity.index)
+                    .map(|widget| matches!(widget.spec, UiWidgetSpec::Checkbox { checked: false }))
+            })
+            .unwrap_or(false);
+        assert!(checked);
     }
 }
