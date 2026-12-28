@@ -506,17 +506,36 @@ fn resolve_ignit_cli() -> PathBuf {
             return path;
         }
     }
+    let mut candidates = Vec::new();
     if let Ok(executable) = std::env::current_exe()
         && let Some(directory) = executable.parent()
     {
         for name in ["ignit", "ignit.exe"] {
             let candidate = directory.join(name);
             if candidate.is_file() {
-                return candidate;
+                candidates.push(candidate);
             }
         }
     }
-    PathBuf::from("ignit")
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            for name in ["ignit", "ignit.exe"] {
+                let candidate = directory.join(name);
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                }
+            }
+        }
+    }
+    choose_newest_cli(candidates).unwrap_or_else(|| PathBuf::from("ignit"))
+}
+
+fn choose_newest_cli(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().max_by_key(|candidate| {
+        fs::metadata(candidate)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    })
 }
 
 fn open_project_command(cli: &Path, root: &Path) -> Command {
@@ -1503,6 +1522,23 @@ mod tests {
             .find(|(key, _)| key.to_string_lossy() == EDITOR_MODE_ENV)
             .and_then(|(_, value)| value);
         assert_eq!(editor, Some(std::ffi::OsStr::new("1")));
+    }
+
+    #[test]
+    fn newest_cli_candidate_wins() {
+        let directory = temp_dir("cli");
+        let stale = directory.join("ignit");
+        let fresh = directory.join("ignit-fresh");
+        fs::write(&stale, "stale").unwrap();
+        fs::write(&fresh, "fresh").unwrap();
+        // Give the fresh candidate a clearly later modification time.
+        let later = SystemTime::now() + Duration::from_secs(5);
+        let file = fs::OpenOptions::new().write(true).open(&fresh).unwrap();
+        file.set_modified(later).unwrap();
+        let selected = choose_newest_cli(vec![stale.clone(), fresh.clone()]).unwrap();
+        assert_eq!(selected, fresh);
+        assert_eq!(choose_newest_cli(vec![stale.clone()]), Some(stale));
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
