@@ -297,6 +297,25 @@ pub struct EditorAppSettings {
     pub manage_debug_ui: bool,
 }
 
+/// Whether the current process was launched with editor mode requested.
+///
+/// Projects opened through the editor launcher run with `IGNIT_EDITOR=1`
+/// (or `ignit run --editor`), which starts [`EditorAppModule`] visible even
+/// when its [`EditorAppSettings::start_visible`] is `false`. The `F1` toggle
+/// keeps working normally after startup.
+pub fn editor_mode_requested() -> bool {
+    editor_mode_flag(std::env::var(crate::EDITOR_MODE_ENV).ok().as_deref())
+}
+
+fn editor_mode_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.trim();
+        !value.is_empty()
+            && !value.eq_ignore_ascii_case("0")
+            && !value.eq_ignore_ascii_case("false")
+    })
+}
+
 impl Default for EditorAppSettings {
     fn default() -> Self {
         Self {
@@ -632,6 +651,7 @@ impl Module for EditorAppModule {
     ) -> Vec<Box<dyn ignit_ecs::System>> {
         ignit_ui::init(ecs);
         install_themes(ecs);
+        let start_visible = self.settings.start_visible || editor_mode_requested();
         let managed_2d = ecs.get_resource::<ignit_2d::Scene2DBatch>().is_none();
         if managed_2d {
             ecs.insert_resource(ignit_2d::Scene2DBatch::default());
@@ -671,7 +691,7 @@ impl Module for EditorAppModule {
 
         let debug_docked = self.settings.manage_debug_ui && debug_panels_present(ecs);
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
-            dock.enabled = self.settings.start_visible;
+            dock.enabled = start_visible;
             dock.floating_viewport = true;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
@@ -679,7 +699,7 @@ impl Module for EditorAppModule {
                 .settings
                 .layout_path
                 .as_deref()
-                .map(|path| mode_layout_path(path, self.settings.start_visible));
+                .map(|path| mode_layout_path(path, start_visible));
             dock.persist_path = layout_path.clone();
             if let Some(path) = &layout_path {
                 dock.restore(path);
@@ -740,14 +760,14 @@ impl Module for EditorAppModule {
 
         if debug_docked {
             adopt_debug_panels(ecs);
-            install_docked_debug_state(ecs, self.settings.start_visible);
+            install_docked_debug_state(ecs, start_visible);
             sync_docked_panel_flags(ecs);
         }
         close_orphaned_windows(ecs, debug_docked);
 
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
         let saved_camera_aspect = saved_camera.and_then(|camera| camera_aspect(ecs, camera));
-        if !self.settings.start_visible {
+        if !start_visible {
             set_node_visible(ecs, ROOT, false);
             set_node_visible(ecs, MOBILE_ROOT, true);
             ecs.insert_resource(UiViewportRect::default());
@@ -756,13 +776,13 @@ impl Module for EditorAppModule {
         let _ = initial_active;
         ecs.insert_resource(EditorAppState {
             status: startup_status,
-            visible: self.settings.start_visible,
+            visible: start_visible,
             debug_docked,
             saved_camera,
             saved_camera_aspect,
             ..Default::default()
         });
-        if self.settings.start_visible {
+        if start_visible {
             let mut state = ecs
                 .get_resource::<EditorAppState>()
                 .map(|state| (*state).clone())
@@ -15707,5 +15727,21 @@ mod tests {
         rebuild_project_explorer(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
         assert!(ui_entity(&world, &waveform_id).is_none());
+    }
+}
+
+#[cfg(test)]
+mod editor_mode_tests {
+    use super::editor_mode_flag;
+
+    #[test]
+    fn editor_mode_env_is_truthy_unless_disabled() {
+        assert!(editor_mode_flag(Some("1")));
+        assert!(editor_mode_flag(Some("true")));
+        assert!(editor_mode_flag(Some("yes")));
+        assert!(!editor_mode_flag(None));
+        assert!(!editor_mode_flag(Some("0")));
+        assert!(!editor_mode_flag(Some("false")));
+        assert!(!editor_mode_flag(Some("  ")));
     }
 }
