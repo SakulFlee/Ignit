@@ -14,8 +14,9 @@ cargo run
   existing project, and **+ New Project** opening a modal dialog with a parent
   folder (default `~/Ignit`, with a folder picker), template choice, and an
   Initialize Git checkbox.
-- Opening a project launches `ignit run --editor` from that project root,
-  which starts its editor overlay visible. The launcher closes after spawning.
+- Opening a project runs `ignit run` from that project root with
+  `IGNIT_EDITOR=1`, streaming build logs in a launcher modal. The launcher
+  closes when the app starts; build failures leave the log open in the launcher.
 - To open a document directly, set `IGNIT_EDITOR_OPEN=Assets/Scenes/<scene>.ron`
   and run the editor executable from that project root.
 - Document tabs inside the centre viewport switch between open scene, 2D, and UI

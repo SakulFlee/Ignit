@@ -20,7 +20,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cgmath::{Point3, Rad};
 use ignit_app::{Module, UiSystem};
@@ -66,6 +66,11 @@ const NEW_GIT_CHECKBOX: &str = "launcher_new_git_checkbox";
 const NEW_CREATE_BUTTON: &str = "launcher_new_create";
 const NEW_CANCEL_BUTTON: &str = "launcher_new_cancel";
 const NEW_LOCATION_BROWSE_BUTTON: &str = "launcher_new_location_browse";
+const LOG_DIALOG: &str = "launcher_log_dialog";
+const LOG_TITLE: &str = "launcher_log_title";
+const LOG_STATUS: &str = "launcher_log_status";
+const LOG_TEXT: &str = "launcher_log_text";
+const LOG_CLOSE_BUTTON: &str = "launcher_log_close";
 const RECENT_EMPTY_LABEL: &str = "launcher_recent_empty";
 const STATUS_LABEL: &str = "launcher_status";
 
@@ -230,6 +235,15 @@ struct PendingTask {
     label: String,
 }
 
+struct LaunchSession {
+    child: Child,
+    log_path: PathBuf,
+    project_name: String,
+    content_len: usize,
+    last_poll: Instant,
+    finished: Option<std::process::ExitStatus>,
+}
+
 struct LauncherState {
     recent_store_path: PathBuf,
     recent: Vec<RecentProject>,
@@ -239,8 +253,10 @@ struct LauncherState {
     new_name: String,
     new_location: String,
     new_dialog_open: bool,
+    log_dialog_open: bool,
     status: String,
     pending: Option<PendingTask>,
+    launch: Option<LaunchSession>,
     signature: String,
     loaded: bool,
 }
@@ -259,8 +275,10 @@ impl LauncherState {
             new_name: String::new(),
             new_location: default_projects_dir().display().to_string(),
             new_dialog_open: false,
+            log_dialog_open: false,
             status: "Ready".to_string(),
             pending: None,
+            launch: None,
             signature: String::new(),
             loaded: false,
         }
@@ -523,6 +541,38 @@ fn pick_folder(_start: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+const MAX_LOG_BYTES: usize = 16_000;
+
+fn launch_log_path() -> PathBuf {
+    let root = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Ignit")
+        .join("launcher-logs");
+    root.join(format!(
+        "launch-{}-{}.log",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ))
+}
+
+fn log_indicates_launch(log: &str) -> bool {
+    log.lines().any(|line| line.contains("Running `"))
+}
+
+fn tail_log(log: &str) -> String {
+    if log.len() <= MAX_LOG_BYTES {
+        return log.to_string();
+    }
+    let mut start = log.len() - MAX_LOG_BYTES;
+    while start < log.len() && !log.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("… (earlier log hidden)\n{}", &log[start..])
+}
+
 fn init_project_command(
     cli: &Path,
     name: &str,
@@ -549,17 +599,6 @@ fn init_project_command(
     command
 }
 
-fn spawn_open_project(root: &Path) -> Result<Child, String> {
-    let cli = resolve_ignit_cli();
-    open_project_command(&cli, root).spawn().map_err(|error| {
-        format!(
-            "Could not run {} in {}: {error}",
-            cli.display(),
-            root.display()
-        )
-    })
-}
-
 fn request_close(world: &mut World) {
     if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
         events.push(EngineEvent::RequestClose);
@@ -580,13 +619,24 @@ impl UiSystem for EditorLauncherSystem {
             self.state.status = error;
         }
         self.poll_pending(world);
+        self.poll_launch(world);
 
         let escape = world
             .get_resource::<UiFrameInput>()
             .map(|input| input.0.key_pressed(UiKey::Escape))
             .unwrap_or(false);
-        if escape && self.state.new_dialog_open {
-            close_new_dialog(world, &mut self.state);
+        if escape {
+            if self.state.log_dialog_open
+                && self
+                    .state
+                    .launch
+                    .as_ref()
+                    .is_some_and(|session| session.finished.is_some())
+            {
+                close_log_dialog(world, &mut self.state);
+            } else if self.state.new_dialog_open {
+                close_new_dialog(world, &mut self.state);
+            }
         }
 
         let events: Vec<UiEvent> = world
@@ -645,12 +695,8 @@ impl EditorLauncherSystem {
             PendingKind::CreateProject { root, name } => match validate_project_root(&root) {
                 Ok(info) => {
                     self.state.add_recent(&info);
-                    self.state.status = format!("Created {name}; opening in editor mode...");
-                    if let Err(error) = spawn_open_project(&info.root) {
-                        self.state.status = error;
-                    } else {
-                        request_close(world);
-                    }
+                    self.state.status = format!("Created {name}; building...");
+                    self.start_launch(world, &info);
                 }
                 Err(error) => {
                     self.state.status = format!("Created {name}, but {error}");
@@ -701,6 +747,17 @@ impl EditorLauncherSystem {
         }
         if id == NEW_CREATE_BUTTON {
             self.create_project(world);
+            return;
+        }
+        if id == LOG_CLOSE_BUTTON {
+            if self
+                .state
+                .launch
+                .as_ref()
+                .is_some_and(|session| session.finished.is_some())
+            {
+                close_log_dialog(world, &mut self.state);
+            }
             return;
         }
         if let Some(view_index) = recent_index(id, "launcher_recent_star_") {
@@ -775,12 +832,140 @@ impl EditorLauncherSystem {
     }
 
     fn open_project(&mut self, world: &mut World, info: &ProjectInfo) {
-        match spawn_open_project(&info.root) {
-            Ok(_) => {
-                self.state.status = format!("Opening {} in editor mode...", info.name);
-                request_close(world);
+        self.start_launch(world, info);
+    }
+
+    fn start_launch(&mut self, world: &mut World, info: &ProjectInfo) {
+        if self
+            .state
+            .launch
+            .as_ref()
+            .is_some_and(|session| session.finished.is_none())
+        {
+            self.state.status = "A project is already building...".to_string();
+            return;
+        }
+        close_new_dialog(world, &mut self.state);
+        let log_path = launch_log_path();
+        if let Some(parent) = log_path.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            self.state.status = format!("Could not create log directory: {error}");
+            return;
+        }
+        let stdout = match fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&log_path)
+        {
+            Ok(file) => file,
+            Err(error) => {
+                self.state.status = format!("Could not create launch log: {error}");
+                return;
             }
-            Err(error) => self.state.status = error,
+        };
+        let stderr = match fs::OpenOptions::new().append(true).open(&log_path) {
+            Ok(file) => file,
+            Err(error) => {
+                self.state.status = format!("Could not open launch log: {error}");
+                return;
+            }
+        };
+        let cli = resolve_ignit_cli();
+        let mut command = open_project_command(&cli, &info.root);
+        command
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        match command.spawn() {
+            Ok(child) => {
+                self.state.launch = Some(LaunchSession {
+                    child,
+                    log_path,
+                    project_name: info.name.clone(),
+                    content_len: 0,
+                    last_poll: Instant::now() - Duration::from_secs(1),
+                    finished: None,
+                });
+                self.state.log_dialog_open = true;
+                self.state.status = format!("Building {}...", info.name);
+                set_label(world, LOG_TITLE, format!("Building {}", info.name));
+                set_label(
+                    world,
+                    LOG_STATUS,
+                    "Running ignit run in the background — build logs stream below.",
+                );
+                set_label(world, LOG_TEXT, "");
+                set_visible(world, LOG_CLOSE_BUTTON, false);
+                set_modal_visible(world, LOG_DIALOG, true);
+            }
+            Err(error) => {
+                self.state.status = format!("Could not run {}: {error}", cli.display());
+            }
+        }
+    }
+
+    fn poll_launch(&mut self, world: &mut World) {
+        let mut launched = false;
+        let mut finished = None;
+        let mut new_content = None;
+        if let Some(session) = &mut self.state.launch {
+            if session.finished.is_some() {
+                return;
+            }
+            if session.last_poll.elapsed() < Duration::from_millis(100) {
+                return;
+            }
+            session.last_poll = Instant::now();
+            let content = fs::read(&session.log_path)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            if content.len() != session.content_len {
+                session.content_len = content.len();
+                new_content = Some(content.clone());
+            }
+            if log_indicates_launch(&content) {
+                launched = true;
+            } else if let Ok(Some(status)) = session.child.try_wait() {
+                let final_content = fs::read(&session.log_path)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or(content);
+                if log_indicates_launch(&final_content) {
+                    launched = true;
+                } else {
+                    new_content = Some(final_content);
+                    finished = Some(status);
+                }
+            }
+        }
+        if let Some(content) = new_content {
+            set_label(world, LOG_TEXT, tail_log(&content));
+        }
+        if launched {
+            set_modal_visible(world, LOG_DIALOG, false);
+            self.state.log_dialog_open = false;
+            self.state.launch = None;
+            request_close(world);
+            return;
+        }
+        if let Some(status) = finished {
+            let name = self
+                .state
+                .launch
+                .as_ref()
+                .map(|session| session.project_name.clone())
+                .unwrap_or_else(|| "project".to_string());
+            if let Some(session) = &mut self.state.launch {
+                session.finished = Some(status);
+            }
+            self.state.status = format!("Build failed for {name}");
+            set_label(world, LOG_TITLE, format!("Build failed — {name}"));
+            set_label(
+                world,
+                LOG_STATUS,
+                format!("ignit run exited with {status}. Fix the errors above and try again."),
+            );
+            set_visible(world, LOG_CLOSE_BUTTON, true);
         }
     }
 
@@ -849,6 +1034,12 @@ impl EditorLauncherSystem {
 fn close_new_dialog(world: &mut World, state: &mut LauncherState) {
     state.new_dialog_open = false;
     set_modal_visible(world, NEW_DIALOG, false);
+}
+
+fn close_log_dialog(world: &mut World, state: &mut LauncherState) {
+    state.log_dialog_open = false;
+    state.launch = None;
+    set_modal_visible(world, LOG_DIALOG, false);
 }
 
 fn recent_index(id: &str, prefix: &str) -> Option<usize> {
@@ -1111,6 +1302,11 @@ mod tests {
             NEW_CREATE_BUTTON,
             NEW_CANCEL_BUTTON,
             NEW_LOCATION_BROWSE_BUTTON,
+            LOG_DIALOG,
+            LOG_TITLE,
+            LOG_STATUS,
+            LOG_TEXT,
+            LOG_CLOSE_BUTTON,
             RECENT_EMPTY_LABEL,
             STATUS_LABEL,
         ] {
@@ -1278,6 +1474,18 @@ mod tests {
             ]
         );
         assert_eq!(command.get_current_dir(), Some(cwd.as_path()));
+    }
+
+    #[test]
+    fn launch_log_detection_and_tail_helpers() {
+        assert!(log_indicates_launch(
+            "   Compiling demo v0.1.0\n   Finished dev\n    Running `target/debug/demo_desktop`\n"
+        ));
+        assert!(!log_indicates_launch("error[E0560]: missing field\n"));
+        let long = "x".repeat(MAX_LOG_BYTES + 20);
+        let tail = tail_log(&long);
+        assert!(tail.starts_with("… (earlier log hidden)\n"));
+        assert!(tail.ends_with("xxxxxxxxxxxxxxxxxxxx"));
     }
 
     #[test]
