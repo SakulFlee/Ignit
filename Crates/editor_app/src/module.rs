@@ -1395,6 +1395,7 @@ fn editor_menus() -> Vec<UiMenu> {
             title: "Scene".to_string(),
             items: vec![
                 UiMenuItem::action("Add Entity", "editor.add"),
+                UiMenuItem::action("Add Group", "editor.add_group"),
                 UiMenuItem::action("Add Shape…", "scene.add_shape"),
                 UiMenuItem::action("Import Model…", "scene.import_model"),
                 UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
@@ -3787,6 +3788,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.undo" => undo(world, state),
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
+        "editor.add_group" => add_scene_group(world, state),
         "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor.focus" => {
@@ -4597,6 +4599,41 @@ fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCom
         Ok(()) => format!("{command:?}"),
         Err(error) => error,
     };
+}
+
+fn add_scene_group(world: &mut World, state: &mut EditorAppState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    let scene = document
+                        .as_any_mut()
+                        .downcast_mut::<SceneEditorDocument>()
+                        .ok_or_else(|| "active document is not a 3D scene".to_string())?;
+                    scene.add_group(ignit_procgeo::scene::SceneGroup {
+                        id: None,
+                        label: Some("Group".to_string()),
+                        transform: ignit_procgeo::scene::TransformDef::default(),
+                    });
+                    Ok(())
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending("Add group");
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(()) => "Add group".to_string(),
+        Err(error) => error,
+    };
+    state.inspector_signature.clear();
 }
 
 fn toggle_debug_panels(world: &mut World, state: &mut EditorAppState) {
