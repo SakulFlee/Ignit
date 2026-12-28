@@ -2119,6 +2119,7 @@ fn search_box_with_clear(field_id: &str, clear_id: &str, placeholder: &str) -> U
                     drag_min: None,
                     drag_max: None,
                     drag_integer: false,
+                    read_only: false,
                 })
                 .focusable()
                 .style(UiStyle::default().padding_text(UiTextStyle {
@@ -2176,6 +2177,7 @@ fn project_rename_field() -> UiDocumentNode {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         })
         .focusable()
         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {

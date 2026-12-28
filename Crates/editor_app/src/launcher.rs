@@ -31,8 +31,8 @@ use ignit_ecs_bridge::{
 };
 use ignit_serialization::DocumentFormat;
 use ignit_ui::{
-    UiDirty, UiDocument, UiEvent, UiForest, UiFrameInput, UiHandle, UiId, UiKey, UiStyle, UiText,
-    UiTheme, UiThemes, UiWidget, UiWidgetSpec,
+    UiColor, UiDirty, UiDocument, UiEvent, UiForest, UiFrameInput, UiHandle, UiId, UiKey, UiStyle,
+    UiText, UiTheme, UiThemes, UiWidget, UiWidgetSpec,
 };
 use ignit_world_environment::WorldEnvironmentDescriptor;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,7 @@ const NEW_LOCATION_BROWSE_BUTTON: &str = "launcher_new_location_browse";
 const LOG_DIALOG: &str = "launcher_log_dialog";
 const LOG_TITLE: &str = "launcher_log_title";
 const LOG_STATUS: &str = "launcher_log_status";
+const LOG_PROGRESS: &str = "launcher_log_progress";
 const LOG_TEXT: &str = "launcher_log_text";
 const LOG_CLOSE_BUTTON: &str = "launcher_log_close";
 const RECENT_EMPTY_LABEL: &str = "launcher_recent_empty";
@@ -562,6 +563,26 @@ fn log_indicates_launch(log: &str) -> bool {
     log.lines().any(|line| line.contains("Running `"))
 }
 
+fn build_progress(log: &str) -> f32 {
+    if log_indicates_launch(log) {
+        return 1.0;
+    }
+    if log.lines().any(|line| line.contains("Finished")) {
+        return 0.96;
+    }
+    let compiling = log
+        .lines()
+        .filter(|line| line.contains("Compiling") || line.contains("Checking"))
+        .count() as f32;
+    if compiling > 0.0 {
+        (0.05 + 0.85 * (1.0 - (-0.18 * compiling).exp())).min(0.9)
+    } else if log.trim().is_empty() {
+        0.02
+    } else {
+        0.08
+    }
+}
+
 fn tail_log(log: &str) -> String {
     if log.len() <= MAX_LOG_BYTES {
         return log.to_string();
@@ -895,9 +916,16 @@ impl EditorLauncherSystem {
                     LOG_STATUS,
                     "Running ignit run in the background — build logs stream below.",
                 );
-                set_label(world, LOG_TEXT, "");
+                set_text_field_value(world, LOG_TEXT, "");
+                set_progress(world, LOG_PROGRESS, 0.0);
+                set_text_color(world, LOG_TITLE, "text");
+                set_text_color(world, LOG_STATUS, "text_muted");
+                set_text_color(world, LOG_TEXT, "text");
                 set_visible(world, LOG_CLOSE_BUTTON, false);
                 set_modal_visible(world, LOG_DIALOG, true);
+                if let Some(handle) = UiHandle::find(world, &UiId::from(LOG_TEXT)) {
+                    handle.focus(world);
+                }
             }
             Err(error) => {
                 self.state.status = format!("Could not run {}: {error}", cli.display());
@@ -939,7 +967,8 @@ impl EditorLauncherSystem {
             }
         }
         if let Some(content) = new_content {
-            set_label(world, LOG_TEXT, tail_log(&content));
+            set_text_field_value(world, LOG_TEXT, &tail_log(&content));
+            set_progress(world, LOG_PROGRESS, build_progress(&content));
         }
         if launched {
             set_modal_visible(world, LOG_DIALOG, false);
@@ -965,6 +994,9 @@ impl EditorLauncherSystem {
                 LOG_STATUS,
                 format!("ignit run exited with {status}. Fix the errors above and try again."),
             );
+            set_progress(world, LOG_PROGRESS, 0.0);
+            set_text_color(world, LOG_TITLE, "danger");
+            set_text_color(world, LOG_STATUS, "danger");
             set_visible(world, LOG_CLOSE_BUTTON, true);
         }
     }
@@ -1191,6 +1223,34 @@ fn set_visible(world: &mut World, id: &str, visible: bool) {
     }
 }
 
+fn set_text_color(world: &mut World, id: &str, token: &str) {
+    let Some(handle) = UiHandle::find(world, &UiId::from(id)) else {
+        return;
+    };
+    handle.update_style(world, |style| {
+        let mut text = style.text.clone().unwrap_or_default();
+        text.color = UiColor::token(token);
+        style.text = Some(text);
+    });
+}
+
+fn set_progress(world: &mut World, id: &str, value: f32) {
+    let Some(handle) = UiHandle::find(world, &UiId::from(id)) else {
+        return;
+    };
+    let mut changed = false;
+    if let Some(store) = world.get_component_store_mut::<UiWidget>()
+        && let Some(widget) = store.get_mut_store().get_component_mut(handle.entity.index)
+        && let UiWidgetSpec::ProgressBar { value: current } = &mut widget.spec
+    {
+        *current = value.clamp(0.0, 1.0);
+        changed = true;
+    }
+    if changed {
+        mark_ui_dirty(world, handle.entity, UiDirty::PAINT);
+    }
+}
+
 fn sync_launcher_ui(world: &mut World, state: &mut LauncherState) {
     if world.get_resource::<UiForest>().is_none() {
         return;
@@ -1305,6 +1365,7 @@ mod tests {
             LOG_DIALOG,
             LOG_TITLE,
             LOG_STATUS,
+            LOG_PROGRESS,
             LOG_TEXT,
             LOG_CLOSE_BUTTON,
             RECENT_EMPTY_LABEL,
@@ -1482,6 +1543,11 @@ mod tests {
             "   Compiling demo v0.1.0\n   Finished dev\n    Running `target/debug/demo_desktop`\n"
         ));
         assert!(!log_indicates_launch("error[E0560]: missing field\n"));
+        let early = build_progress("");
+        let compiling = build_progress("   Compiling a v0.1.0\n   Compiling b v0.1.0\n");
+        let finished = build_progress("    Finished `dev` profile\n");
+        let running = build_progress("    Running `target/debug/demo`\n");
+        assert!(early < compiling && compiling < finished && finished < running);
         let long = "x".repeat(MAX_LOG_BYTES + 20);
         let tail = tail_log(&long);
         assert!(tail.starts_with("… (earlier log hidden)\n"));

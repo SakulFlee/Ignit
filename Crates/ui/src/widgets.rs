@@ -204,6 +204,10 @@ pub enum UiWidgetSpec {
         /// Round wheel/drag changes to integer values.
         #[serde(default)]
         drag_integer: bool,
+        /// Display-only field. Selection, caret navigation, and copy remain
+        /// available while edits are ignored.
+        #[serde(default)]
+        read_only: bool,
     },
     /// Determinate progress bar.
     ProgressBar {
@@ -523,6 +527,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 drag_min,
                 drag_max,
                 drag_integer,
+                read_only: false,
                 ..
             } if ((input.primary_pressed || input.wheel != UiPoint::ZERO)
                 && pointer_target == Some(entity))
@@ -606,6 +611,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 value,
                 multiline,
                 numeric,
+                read_only,
                 ..
             } if focused == Some(entity) => {
                 let mut edited = value.clone();
@@ -677,7 +683,9 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                 for key in &input.keys_pressed {
                     match key {
                         crate::input::UiKey::Character(character)
-                            if !input.modifiers.ctrl && !input.modifiers.super_key =>
+                            if !*read_only
+                                && !input.modifiers.ctrl
+                                && !input.modifiers.super_key =>
                         {
                             delete_selection(&mut edited, &mut cursor, &mut anchor);
                             edited.insert(cursor, *character);
@@ -686,7 +694,9 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                             changed = true;
                         }
                         crate::input::UiKey::Space
-                            if !input.modifiers.ctrl && !input.modifiers.super_key =>
+                            if !*read_only
+                                && !input.modifiers.ctrl
+                                && !input.modifiers.super_key =>
                         {
                             delete_selection(&mut edited, &mut cursor, &mut anchor);
                             edited.insert(cursor, ' ');
@@ -694,7 +704,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                             anchor = cursor;
                             changed = true;
                         }
-                        crate::input::UiKey::Backspace => {
+                        crate::input::UiKey::Backspace if !*read_only => {
                             if selection_range(cursor, anchor).is_some() {
                                 delete_selection(&mut edited, &mut cursor, &mut anchor);
                             } else if cursor > 0 {
@@ -705,7 +715,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                             }
                             changed = true;
                         }
-                        crate::input::UiKey::Delete => {
+                        crate::input::UiKey::Delete if !*read_only => {
                             if selection_range(cursor, anchor).is_some() {
                                 delete_selection(&mut edited, &mut cursor, &mut anchor);
                             } else if cursor < edited.len() {
@@ -714,7 +724,7 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                             }
                             changed = true;
                         }
-                        crate::input::UiKey::Enter if *multiline => {
+                        crate::input::UiKey::Enter if *multiline && !*read_only => {
                             delete_selection(&mut edited, &mut cursor, &mut anchor);
                             edited.insert(cursor, '\n');
                             cursor += 1;
@@ -888,13 +898,16 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                                 {
                                     clipboard.set_text(edited[start..end].to_string());
                                 }
-                                delete_selection(&mut edited, &mut cursor, &mut anchor);
-                                changed = true;
+                                if !*read_only {
+                                    delete_selection(&mut edited, &mut cursor, &mut anchor);
+                                    changed = true;
+                                }
                             }
                         }
                         crate::input::UiKey::Character(character)
                             if (input.modifiers.ctrl || input.modifiers.super_key)
-                                && character.eq_ignore_ascii_case(&'v') =>
+                                && character.eq_ignore_ascii_case(&'v')
+                                && !*read_only =>
                         {
                             let pasted = world
                                 .get_resource::<UiClipboardResource>()
@@ -913,7 +926,11 @@ pub fn update_widgets(world: &mut World, input: &UiInputState, measure: &mut dyn
                         _ => {}
                     }
                 }
-                if !input.text.is_empty() && !input.modifiers.ctrl && !input.modifiers.super_key {
+                if !*read_only
+                    && !input.text.is_empty()
+                    && !input.modifiers.ctrl
+                    && !input.modifiers.super_key
+                {
                     delete_selection(&mut edited, &mut cursor, &mut anchor);
                     edited.insert_str(cursor, &input.text);
                     cursor += input.text.len();

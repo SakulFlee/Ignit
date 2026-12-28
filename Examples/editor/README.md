@@ -15,8 +15,9 @@ cargo run
   folder (default `~/Ignit`, with a folder picker), template choice, and an
   Initialize Git checkbox.
 - Opening a project runs `ignit run` from that project root with
-  `IGNIT_EDITOR=1`, streaming build logs in a launcher modal. The launcher
-  closes when the app starts; build failures leave the log open in the launcher.
+  `IGNIT_EDITOR=1`, streaming build logs in a launcher modal with a progress
+  bar. The log auto-scrolls, can be selected and copied, and the launcher closes
+  when the app starts; build failures leave the colored log open in the launcher.
 - To open a document directly, set `IGNIT_EDITOR_OPEN=Assets/Scenes/<scene>.ron`
   and run the editor executable from that project root.
 - Document tabs inside the centre viewport switch between open scene, 2D, and UI
