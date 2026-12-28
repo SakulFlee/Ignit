@@ -9,9 +9,11 @@
 //! - [`shape::Shape`] is the small trait implemented by generator types that
 //!   want to expose a mesh plus a display name.
 //! - [`scene`] defines the serializable scene document: [`scene::SceneBuilder`]
-//!   groups procedural entities, materials, glTF models, lights, audio sources
-//!   and zones, a camera, and environment settings. Each entity can opt into
-//!   physics with [`scene::ScenePhysics`] and [`scene::SceneCollider`].
+//!   groups procedural entities, materials, glTF models, transform groups,
+//!   lights, audio sources and zones, a camera, and environment settings.
+//!   Groups, entities, and models can form a parent hierarchy with
+//!   [`scene::SceneBuilder::set_parent`]. Each entity can opt into physics with
+//!   [`scene::ScenePhysics`] and [`scene::SceneCollider`].
 //!
 //! Use this crate when building demo scenes, editor documents, or runtime
 //! level descriptions without hand-authoring mesh buffers. The scene document

@@ -1,7 +1,7 @@
 //! Quick-settings registrations for the debug overlays.
 
 use ignit_audio::AudioDebugSettings;
-use ignit_debug_render::{BoundsMode, DebugToggleState};
+use ignit_debug_render::{BoundsMode, DebugToggleState, TransformDebugSettings};
 use ignit_ecs::World;
 use ignit_physics::{PhysicsDebugSettings2D, PhysicsDebugSettings3D};
 use ignit_ui::{
@@ -491,6 +491,89 @@ pub(crate) fn register(world: &mut World) {
                 }
             }
         ),
+        // Transforms.
+        toggle!(
+            "transforms.enabled",
+            "Transforms",
+            "Transform debug overlay",
+            &[
+                "transform",
+                "hierarchy",
+                "parent",
+                "child",
+                "slots",
+                "attachments",
+                "overlay",
+                "enable",
+                "master"
+            ],
+            |world| world
+                .get_resource::<TransformDebugSettings>()
+                .map(|settings| settings.enabled),
+            |world, on| {
+                if let Some(mut settings) = world.get_resource_mut::<TransformDebugSettings>() {
+                    settings.enabled = on;
+                }
+            }
+        ),
+        toggle!(
+            "transforms.hierarchy",
+            "Transforms",
+            "Parent / child links",
+            &["transform", "hierarchy", "parent", "child", "links", "axes"],
+            |world| world
+                .get_resource::<TransformDebugSettings>()
+                .map(|settings| settings.hierarchy),
+            |world, on| {
+                if let Some(mut settings) = world.get_resource_mut::<TransformDebugSettings>() {
+                    settings.hierarchy = on;
+                    if on {
+                        settings.enabled = true;
+                    }
+                }
+            }
+        ),
+        toggle!(
+            "transforms.slots",
+            "Transforms",
+            "Named slots",
+            &["transform", "slot", "slots", "socket", "anchor", "joint"],
+            |world| world
+                .get_resource::<TransformDebugSettings>()
+                .map(|settings| settings.slots),
+            |world, on| {
+                if let Some(mut settings) = world.get_resource_mut::<TransformDebugSettings>() {
+                    settings.slots = on;
+                    if on {
+                        settings.enabled = true;
+                    }
+                }
+            }
+        ),
+        toggle!(
+            "transforms.attachments",
+            "Transforms",
+            "Attachments",
+            &[
+                "transform",
+                "attachment",
+                "attachments",
+                "follow",
+                "link",
+                "held"
+            ],
+            |world| world
+                .get_resource::<TransformDebugSettings>()
+                .map(|settings| settings.attachments),
+            |world, on| {
+                if let Some(mut settings) = world.get_resource_mut::<TransformDebugSettings>() {
+                    settings.attachments = on;
+                    if on {
+                        settings.enabled = true;
+                    }
+                }
+            }
+        ),
         // Audio.
         toggle!(
             "audio.enabled",
@@ -682,6 +765,7 @@ mod tests {
             settings: DebugRenderSettings::default(),
         });
         world.insert_resource(AudioDebugSettings::default());
+        world.insert_resource(TransformDebugSettings::default());
         world.insert_resource(PhysicsDebugSettings2D::default());
         world.insert_resource(PhysicsDebugSettings3D::default());
         world.insert_resource(UiDebugSettings::default());
@@ -728,13 +812,14 @@ mod tests {
                 "Debug render overlay",
                 "Physics 3D",
                 "Physics 2D",
+                "Transforms",
                 "Audio",
                 "UI debug",
             ]
         );
         let all = filtered_indices(&registry, &world, "");
         assert_eq!(all.len(), registry.settings().len());
-        assert_eq!(all.len(), 30);
+        assert_eq!(all.len(), 34);
     }
 
     #[test]
@@ -751,6 +836,9 @@ mod tests {
         assert!(ids("Model wireframes").contains(&"debug_render.wireframe"));
         assert!(ids("audio zones").contains(&"audio.zones"));
         assert!(ids("physics contacts").contains(&"physics3d.contacts"));
+        assert!(ids("transform slots").contains(&"transforms.slots"));
+        assert!(ids("transform hierarchy").contains(&"transforms.hierarchy"));
+        assert!(ids("attachments").contains(&"transforms.attachments"));
         assert!(ids("completely missing").is_empty());
     }
 
@@ -843,6 +931,21 @@ mod tests {
         );
         apply(&mut world, "ui_debug.batches", QuickSettingChange::Activate);
         assert!(world.get_resource::<UiDebugSettings>().unwrap().batches);
+
+        apply(&mut world, "transforms.slots", QuickSettingChange::Activate);
+        assert!(
+            !world
+                .get_resource::<TransformDebugSettings>()
+                .unwrap()
+                .slots
+        );
+        apply(&mut world, "transforms.slots", QuickSettingChange::Activate);
+        let transforms = world.get_resource::<TransformDebugSettings>().unwrap();
+        assert!(transforms.slots);
+        assert!(
+            transforms.enabled,
+            "re-enabling a transform category enables the master overlay"
+        );
     }
 
     #[test]

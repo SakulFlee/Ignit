@@ -10,10 +10,11 @@ use ignit_ecs::World;
 use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, CameraDirty, CameraRealization, CameraStore, CloudSettings,
     DeviceResource, EnvironmentDescriptorLast, EnvironmentDescriptorResource,
-    EnvironmentGpuResource, LightBufferResource, LightDescriptor, LightDirty, LightSlotIndex,
-    LightSlotTracker, MAX_LIGHTS, MaterialCacheResource, MeshCacheResource, ModelDescriptor,
-    ModelDirty, ModelInstances, ModelRealization, PipelineCacheResource, Position, PrevPosition,
-    QueueResource, Rotation, SceneColorFormatResource, ShadowDirtyFlag, SkinComponent, SkyClock,
+    EnvironmentGpuResource, GlobalTransform, LightBufferResource, LightDescriptor, LightDirty,
+    LightSlotIndex, LightSlotTracker, MAX_LIGHTS, MaterialCacheResource, MeshCacheResource,
+    ModelDescriptor, ModelDirty, ModelInstances, ModelRealization, PipelineCacheResource, Position,
+    PrevPosition, QueueResource, Rotation, SceneColorFormatResource, ShadowDirtyFlag,
+    SkinComponent, SkyClock,
 };
 use ignit_model::Model;
 use ignit_world_environment::WorldEnvironmentDescriptor;
@@ -43,6 +44,7 @@ type ModelRealizeEntry = (
     usize,
     ModelDescriptor,
     ModelInstances,
+    Option<GlobalTransform>,
     Option<Arc<ignit_animation::SkinData>>,
     bool,
 );
@@ -259,6 +261,7 @@ pub fn realize_models(ecs: &mut World) {
             None => return,
         };
         let skins = ecs.get_component_store::<SkinComponent>();
+        let globals = ecs.get_component_store::<GlobalTransform>();
 
         let mut result = Vec::new();
         for &eid in descs.dense.as_slice() {
@@ -295,10 +298,15 @@ pub fn realize_models(ecs: &mut World) {
                 continue;
             }
 
+            let global = globals.as_ref().and_then(|store| {
+                let index = store.sparse.get(eid).copied().flatten()?;
+                store.components.get(index).copied()
+            });
             result.push((
                 eid,
                 descs.components[desc_idx].clone(),
                 instances.components[inst_idx].clone(),
+                global,
                 skins.as_ref().and_then(|store| {
                     let index = store.sparse.get(eid).copied().flatten()?;
                     store
@@ -313,13 +321,22 @@ pub fn realize_models(ecs: &mut World) {
     };
 
     // Realize each model
-    for (eid, desc, instances, skin, needs_new) in entities_to_realize {
+    for (eid, desc, instances, global, skin, needs_new) in entities_to_realize {
+        // Hierarchy node transforms compose onto every instance placement.
+        let mut transforms = instances.0.clone();
+        if let Some(global) = global {
+            let node_matrix = global.matrix();
+            for transform in transforms.values_mut() {
+                *transform =
+                    ignit_ecs_bridge::Transform::from_matrix(node_matrix * transform.to_matrix());
+            }
+        }
         // Build a ModelDescriptor from ECS components
         let model_desc = ignit_model::ModelDescriptor {
             label: desc.label.clone(),
             mesh: desc.mesh.clone(),
             materials: desc.materials.clone(),
-            transforms: instances.0.clone(),
+            transforms,
             skin,
             skeleton: None,
         };

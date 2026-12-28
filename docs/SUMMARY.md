@@ -94,6 +94,7 @@
   - [Write a system](cookbook/systems.md)
   - [Query components](cookbook/query-components.md)
   - [Send and consume events](cookbook/events.md)
+  - [Group, parent, and attach objects](cookbook/transform-hierarchy.md)
   - [Add physics to an object](cookbook/add-physics.md)
 
 # Reference

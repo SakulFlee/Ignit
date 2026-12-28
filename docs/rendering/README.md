@@ -26,6 +26,8 @@ entities, so identical models cost one upload.
 3D models move through `ModelInstances`, not `Position` alone. Add an instance
 for each transform, pick one as the selected instance (the lowest ULID by
 default, or `ModelInstanceSelector3D`), and mark `ModelDirty` when it changes.
+An entity in a transform hierarchy or attachment composes its computed
+`GlobalTransform` with every instance placement before realization.
 
 ## Cameras and live settings
 

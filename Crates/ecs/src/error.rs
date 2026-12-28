@@ -14,6 +14,9 @@ pub enum ECSError {
     ComponentNotAttached(Entity),
     /// A type-erased component value did not match the type held by the store.
     ComponentTypeMismatch(TypeId),
+    /// A parent/child or attachment link would make an entity an ancestor of
+    /// itself.
+    HierarchyCycle,
 }
 
 impl Display for ECSError {
@@ -41,6 +44,9 @@ impl Display for ECSError {
                     f,
                     "The provided value is not of the stored Component type ({type_id:?})!"
                 )
+            }
+            ECSError::HierarchyCycle => {
+                write!(f, "The parent/child relationship would create a cycle!")
             }
         }
     }
@@ -84,6 +90,10 @@ mod tests {
         assert_eq!(
             ECSError::ComponentTypeMismatch(type_id).to_string(),
             format!("The provided value is not of the stored Component type ({type_id:?})!")
+        );
+        assert_eq!(
+            ECSError::HierarchyCycle.to_string(),
+            "The parent/child relationship would create a cycle!"
         );
     }
 }

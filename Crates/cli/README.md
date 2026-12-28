@@ -34,6 +34,7 @@ gallery and physics room, and the unified editor overlay.
 ## Features
 
 - **ECS-first core.** Entities, components, resources, systems, and schedules drive gameplay and the engine itself. Descriptors declare intent; realization turns them into GPU resources only when needed.
+- **Transform hierarchy and slots.** Parent/child groups propagate transforms, while named entity and skeleton-joint slots let held props, riders, and future IK targets follow a frame at runtime without changing the scene tree.
 - **PBR rendering with `wgpu` and WGSL.** Image-based lighting, cascaded and point shadows, screen-space and planar reflections, volumetric lighting, analytic and raymarched clouds, bloom, glare, FXAA, SMAA, and TAA.
 - **Modular and replaceable.** Optional physics, audio, UI, editor, importer, and debug crates plug into the ECS through data contracts. Features are opt-in through Cargo feature flags.
 - **2D and 3D physics.** Opt-in Rapier backends with ECS components, intent-driven poses, characters, queries, collision events, and debug overlays.
