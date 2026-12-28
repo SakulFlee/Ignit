@@ -7,7 +7,7 @@ mod format;
 #[allow(unused_imports)]
 pub use format::*;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cgmath::{Quaternion, Vector3};
@@ -338,6 +338,18 @@ impl From<TransformDef> for Transform {
     }
 }
 
+fn compose_transform_defs(parent: &TransformDef, child: &TransformDef) -> TransformDef {
+    if parent.is_identity() {
+        return child.clone();
+    }
+    if child.is_identity() {
+        return parent.clone();
+    }
+    let parent: Transform = parent.clone().into();
+    let child: Transform = child.clone().into();
+    Transform::from_matrix(parent.to_matrix() * child.to_matrix()).into()
+}
+
 impl From<Transform> for TransformDef {
     fn from(t: Transform) -> Self {
         Self {
@@ -603,12 +615,43 @@ impl SceneShape {
     }
 }
 
+/// One named transform group (an empty node) in a scene document.
+///
+/// Groups can own child groups, entities, or models through
+/// [`SceneBuilder::set_parent`]. A group's transform is applied to every
+/// descendant's placement.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename = "Group")]
+pub struct SceneGroup {
+    /// Stable editor identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Optional display name shown in editor outliners.
+    pub label: Option<String>,
+    /// Local transform relative to the group's parent, or world when unparented.
+    pub transform: TransformDef,
+}
+
+/// Parent relationship between two scene nodes.
+///
+/// `child` and `parent` are stable scene IDs. Storing relationships separately
+/// keeps older documents with no hierarchy byte-identical and avoids adding
+/// parent fields to every node type.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SceneParent {
+    /// ID of the child group, entity, or model.
+    pub child: String,
+    /// ID of the parent group, entity, or model.
+    pub parent: String,
+}
+
 /// Serializable procedural scene document.
 ///
 /// A scene groups generated [`EntityDescriptor`] meshes, a name-keyed material
 /// table, external glTF [`SceneModel`] placements, first-class [`SceneLight`]s,
-/// authorable [`SceneAudioSource`] and [`SceneAudioZone`] entries, an optional
-/// [`SceneCamera`], and optional [`SceneEnvironment`] settings.
+/// authorable [`SceneAudioSource`] and [`SceneAudioZone`] entries, optional
+/// [`SceneGroup`] nodes, parent relationships, an optional [`SceneCamera`], and
+/// optional [`SceneEnvironment`] settings.
 /// Documents can be built in code, round-tripped through
 /// `ignit_serialization::DocumentFormat`, or loaded from the asset root.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -620,6 +663,12 @@ pub struct SceneBuilder {
     /// External glTF assets placed in the scene.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<SceneModel>,
+    /// Transform groups (empty nodes) that can parent other scene nodes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SceneGroup>,
+    /// Parent relationships between groups, entities, and models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<SceneParent>,
     /// First-class lights stored alongside the geometry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<SceneLight>,
@@ -638,19 +687,200 @@ pub struct SceneBuilder {
 }
 
 impl SceneBuilder {
-    /// Creates an empty scene with no entities, materials, models, lights,
-    /// audio, camera, or environment.
+    /// Creates an empty scene with no entities, materials, models, groups,
+    /// parents, lights, audio, camera, or environment.
     pub fn new() -> Self {
         Self {
             entities: Vec::new(),
             materials: HashMap::new(),
             models: Vec::new(),
+            groups: Vec::new(),
+            parents: Vec::new(),
             lights: Vec::new(),
             audio_sources: Vec::new(),
             audio_zones: Vec::new(),
             camera: None,
             environment: None,
         }
+    }
+
+    /// Appends a transform group to the scene.
+    pub fn add_group(&mut self, group: SceneGroup) -> &mut Self {
+        self.groups.push(group);
+        self
+    }
+
+    /// Returns whether a group, entity, or model with `id` exists.
+    pub fn node_exists(&self, id: &str) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.id.as_deref() == Some(id))
+            || self
+                .entities
+                .iter()
+                .any(|entity| entity.id.as_deref() == Some(id))
+            || self
+                .models
+                .iter()
+                .any(|model| model.id.as_deref() == Some(id))
+    }
+
+    /// Returns the parent ID of a scene node, if it has one.
+    pub fn parent_of(&self, child: &str) -> Option<&str> {
+        self.parents
+            .iter()
+            .find(|parent| parent.child == child)
+            .map(|parent| parent.parent.as_str())
+    }
+
+    /// Returns the IDs of the direct children of `parent`.
+    pub fn children_of(&self, parent: &str) -> Vec<&str> {
+        self.parents
+            .iter()
+            .filter(|relationship| relationship.parent == parent)
+            .map(|relationship| relationship.child.as_str())
+            .collect()
+    }
+
+    /// Sets or clears the parent of `child`.
+    ///
+    /// Returns an error when either node is unknown, when `child` and `parent`
+    /// are equal, or when the relationship would create a cycle.
+    pub fn set_parent(
+        &mut self,
+        child: impl Into<String>,
+        parent: Option<impl Into<String>>,
+    ) -> Result<(), String> {
+        let child = child.into();
+        if !self.node_exists(&child) {
+            return Err(format!("scene node '{child}' does not exist"));
+        }
+        self.parents
+            .retain(|relationship| relationship.child != child);
+        let Some(parent) = parent else {
+            return Ok(());
+        };
+        let parent = parent.into();
+        if !self.node_exists(&parent) {
+            return Err(format!("scene parent '{parent}' does not exist"));
+        }
+        if child == parent {
+            return Err(format!("scene node '{child}' cannot parent itself"));
+        }
+        let mut current = Some(parent.clone());
+        while let Some(id) = current {
+            if id == child {
+                return Err(format!(
+                    "parenting '{child}' under '{parent}' would create a cycle"
+                ));
+            }
+            current = self.parent_of(&id).map(str::to_string);
+        }
+        self.parents.push(SceneParent { child, parent });
+        Ok(())
+    }
+
+    /// Returns the stored local transform of a group, entity, or model.
+    pub fn local_transform(&self, id: &str) -> Option<TransformDef> {
+        if let Some(group) = self
+            .groups
+            .iter()
+            .find(|group| group.id.as_deref() == Some(id))
+        {
+            return Some(group.transform.clone());
+        }
+        if let Some(entity) = self
+            .entities
+            .iter()
+            .find(|entity| entity.id.as_deref() == Some(id))
+        {
+            return Some(entity.transform.clone());
+        }
+        self.models
+            .iter()
+            .find(|model| model.id.as_deref() == Some(id))
+            .map(|model| model.effective_transform())
+    }
+
+    /// Composes a local transform with the world transform of its parent chain.
+    ///
+    /// Cycles or missing parents stop at the last resolvable node so editor
+    /// previews remain stable while diagnostics report the invalid hierarchy.
+    pub fn compose_parent_world(&self, id: Option<&str>, local: &TransformDef) -> TransformDef {
+        let Some(id) = id else {
+            return local.clone();
+        };
+        let mut chain = Vec::new();
+        let mut visited = HashSet::new();
+        let mut current = self.parent_of(id).map(str::to_string);
+        while let Some(node) = current {
+            if !visited.insert(node.clone()) {
+                break;
+            }
+            if let Some(transform) = self.local_transform(&node) {
+                chain.push(transform);
+            }
+            current = self.parent_of(&node).map(str::to_string);
+        }
+        let mut world = local.clone();
+        for parent in chain.iter().rev() {
+            world = compose_transform_defs(parent, &world);
+        }
+        world
+    }
+
+    /// Returns the resolved world transform of a group, entity, or model.
+    pub fn world_transform(&self, id: &str) -> Option<TransformDef> {
+        let local = self.local_transform(id)?;
+        Some(self.compose_parent_world(Some(id), &local))
+    }
+
+    /// Returns a model's effective placement composed with its parent chain.
+    pub fn model_world_transform(&self, model: &SceneModel) -> TransformDef {
+        let local = model.effective_transform();
+        self.compose_parent_world(model.id.as_deref(), &local)
+    }
+
+    /// Validates parent references and cycles.
+    ///
+    /// Unknown child/parent IDs, duplicate relationships, missing IDs, and
+    /// cycles are reported as errors.
+    pub fn validate_hierarchy(&self) -> Result<(), String> {
+        for group in &self.groups {
+            if group.id.as_deref().is_none_or(str::is_empty) {
+                return Err("scene group is missing an ID".to_string());
+            }
+        }
+        let mut seen = HashSet::new();
+        for relationship in &self.parents {
+            if !self.node_exists(&relationship.child) {
+                return Err(format!(
+                    "scene parent references unknown child '{}'",
+                    relationship.child
+                ));
+            }
+            if !self.node_exists(&relationship.parent) {
+                return Err(format!(
+                    "scene parent references unknown parent '{}'",
+                    relationship.parent
+                ));
+            }
+            if !seen.insert(relationship.child.as_str()) {
+                return Err(format!(
+                    "scene node '{}' has more than one parent",
+                    relationship.child
+                ));
+            }
+            let mut visited = HashSet::new();
+            let mut current = Some(relationship.child.as_str());
+            while let Some(id) = current {
+                if !visited.insert(id) {
+                    return Err(format!("scene hierarchy has a cycle at '{id}'"));
+                }
+                current = self.parent_of(id);
+            }
+        }
+        Ok(())
     }
 
     /// Appends an external glTF model placement to the scene.
@@ -1433,5 +1663,48 @@ SceneBuilder(
                 shape
             );
         }
+    }
+
+    #[test]
+    fn groups_parent_children_and_resolve_world_transforms() {
+        let mut scene = SceneBuilder::new();
+        scene.add_group(SceneGroup {
+            id: Some("group".into()),
+            label: Some("Group".into()),
+            transform: TransformDef {
+                position: [10.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        });
+        scene.add_entity(EntityDescriptor {
+            physics: None,
+            id: Some("child".into()),
+            label: Some("Child".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "m".into(),
+            transform: TransformDef {
+                position: [1.0, 2.0, 0.0],
+                ..Default::default()
+            },
+            material_override: None,
+        });
+        scene.set_parent("child", Some("group")).unwrap();
+        scene.set_parent("group", Some("child")).unwrap_err();
+        assert_eq!(scene.children_of("group"), vec!["child"]);
+        assert_eq!(
+            scene.world_transform("child").unwrap().position,
+            [11.0, 2.0, 0.0]
+        );
+        scene.validate_hierarchy().unwrap();
+
+        let encoded = scene.to_ron().unwrap();
+        let decoded = SceneBuilder::from_ron(&encoded).unwrap();
+        assert_eq!(decoded.parents, scene.parents);
+        assert_eq!(
+            decoded.world_transform("child").unwrap().position,
+            [11.0, 2.0, 0.0]
+        );
     }
 }
