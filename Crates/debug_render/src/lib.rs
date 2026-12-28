@@ -5,9 +5,9 @@
 //! `[x, y, z, r, g, b]` line segments in a [`RenderLayer::Debug`] overlay.
 //! [`DebugModule`] installs the ECS toggle system and registers the overlay,
 //! exposing per-category switches on [`DebugRenderSettings`]. Other modules can
-//! publish lines through [`DebugLineSegments`] or [`AudioDebugLineSegments`]
-//! without depending on this crate's renderer; those lines draw independently
-//! of this module's master switch.
+//! publish lines through [`DebugLineSegments`], [`AudioDebugLineSegments`], or
+//! [`TransformDebugLineSegments`] without depending on this crate's renderer;
+//! those lines draw independently of this module's master switch.
 //!
 //! ```
 //! use ignit_debug_render::{BoundsMode, DebugRenderSettings};
@@ -38,6 +38,9 @@ use wgpu::{
     VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+
+pub mod transform_debug;
+pub use transform_debug::*;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -763,11 +766,15 @@ impl LayerRenderer for DebugRenderOverlay {
         // nothing until the user also found the separate debug overlay key.
         let external = ctx.ecs.get_resource::<DebugLineSegments>();
         let audio = ctx.ecs.get_resource::<AudioDebugLineSegments>();
+        let transforms = ctx.ecs.get_resource::<TransformDebugLineSegments>();
         let mut external_lines = Vec::new();
         if let Some(lines) = external.as_ref() {
             external_lines.extend_from_slice(&lines.0);
         }
         if let Some(lines) = audio.as_ref() {
+            external_lines.extend_from_slice(&lines.0);
+        }
+        if let Some(lines) = transforms.as_ref() {
             external_lines.extend_from_slice(&lines.0);
         }
 
