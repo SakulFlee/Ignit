@@ -10,9 +10,10 @@ cargo run
 ```
 
 - The editor starts on the RON-authored project launcher: a project list with
-  pinning and search, **Add Project** for an existing folder path, and
-  **+ New Project** opening a modal dialog with a default location under
-  `~/Ignit`, template choice, and an Initialize Git checkbox.
+  pinning and search, **Add Project** opening the native folder picker for an
+  existing project, and **+ New Project** opening a modal dialog with a parent
+  folder (default `~/Ignit`, with a folder picker), template choice, and an
+  Initialize Git checkbox.
 - Opening a project launches `ignit run --editor` from that project root,
   which starts its editor overlay visible. The launcher closes after spawning.
 - To open a document directly, set `IGNIT_EDITOR_OPEN=Assets/Scenes/<scene>.ron`

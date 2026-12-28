@@ -73,10 +73,12 @@ normal retained UI document path; the Rust module only binds stable UI IDs to
 filesystem and process work. The default view is the project list with pin and
 remove actions, a search field, and a top-right **+ New Project** button. The
 **New Project** dialog is a `UiWidgetSpec::Modal` overlay with name, parent
-folder (defaulting to `~/Ignit`), template dropdown, and an Initialize Git
-checkbox; **Add Project** opens a smaller modal for registering a project from
-a custom path. Projects are stored in `<config dir>/Ignit/editor_projects.ron`
-with pinned entries sorted above unpinned entries and then by most recent use.
+folder (defaulting to `~/Ignit`, with a native folder picker and a preview of
+the resulting project folder), template dropdown, and an Initialize Git
+checkbox. **Add Project** opens the native folder picker directly and registers
+the selected project folder in the list. Projects are stored in
+`<config dir>/Ignit/editor_projects.ron` with pinned entries sorted above
+unpinned entries and then by most recent use.
 
 Project folders must contain `Ignit.toml` and `Cargo.toml`. Opening a project
 spawns `ignit run --editor` in the project root; creating one runs

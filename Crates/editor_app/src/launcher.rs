@@ -65,10 +65,7 @@ const NEW_TEMPLATE_DROPDOWN: &str = "launcher_new_template";
 const NEW_GIT_CHECKBOX: &str = "launcher_new_git_checkbox";
 const NEW_CREATE_BUTTON: &str = "launcher_new_create";
 const NEW_CANCEL_BUTTON: &str = "launcher_new_cancel";
-const ADD_DIALOG: &str = "launcher_add_dialog";
-const ADD_PATH_FIELD: &str = "launcher_add_path";
-const ADD_CONFIRM_BUTTON: &str = "launcher_add_confirm";
-const ADD_CANCEL_BUTTON: &str = "launcher_add_cancel";
+const NEW_LOCATION_BROWSE_BUTTON: &str = "launcher_new_location_browse";
 const RECENT_EMPTY_LABEL: &str = "launcher_recent_empty";
 const STATUS_LABEL: &str = "launcher_status";
 
@@ -222,12 +219,6 @@ struct ProjectInfo {
     name: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LauncherDialog {
-    NewProject,
-    AddProject,
-}
-
 #[derive(Clone, Debug)]
 enum PendingKind {
     CreateProject { root: PathBuf, name: String },
@@ -247,7 +238,7 @@ struct LauncherState {
     init_git: bool,
     new_name: String,
     new_location: String,
-    open_dialog: Option<LauncherDialog>,
+    new_dialog_open: bool,
     status: String,
     pending: Option<PendingTask>,
     signature: String,
@@ -267,7 +258,7 @@ impl LauncherState {
             init_git: true,
             new_name: String::new(),
             new_location: default_projects_dir().display().to_string(),
-            open_dialog: None,
+            new_dialog_open: false,
             status: "Ready".to_string(),
             pending: None,
             signature: String::new(),
@@ -366,11 +357,11 @@ impl LauncherState {
         let name = self.new_name.trim();
         let location = self.new_location.trim();
         match (name.is_empty(), location.is_empty()) {
-            (true, _) => "Project path: —".to_string(),
-            (false, true) => format!("Project path: <location>/{name}"),
+            (true, _) => "Project folder: —".to_string(),
+            (false, true) => format!("Project folder: <parent>/{name}"),
             (false, false) => match resolve_user_path(location) {
-                Ok(parent) => format!("Project path: {}", parent.join(name).display()),
-                Err(_) => format!("Project path: {location}/{name}"),
+                Ok(parent) => format!("Project folder: {}", parent.join(name).display()),
+                Err(_) => format!("Project folder: {location}/{name}"),
             },
         }
     }
@@ -513,10 +504,23 @@ fn open_project_command(cli: &Path, root: &Path) -> Command {
     let mut command = Command::new(cli);
     command
         .arg("run")
-        .arg("--editor")
         .current_dir(root)
         .env(EDITOR_MODE_ENV, "1");
     command
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn pick_folder(start: Option<&Path>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new();
+    if let Some(start) = start.filter(|directory| directory.is_dir()) {
+        dialog = dialog.set_directory(start);
+    }
+    dialog.pick_folder()
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn pick_folder(_start: Option<&Path>) -> Option<PathBuf> {
+    None
 }
 
 fn init_project_command(
@@ -581,8 +585,8 @@ impl UiSystem for EditorLauncherSystem {
             .get_resource::<UiFrameInput>()
             .map(|input| input.0.key_pressed(UiKey::Escape))
             .unwrap_or(false);
-        if escape && self.state.open_dialog.is_some() {
-            close_dialogs(world, &mut self.state);
+        if escape && self.state.new_dialog_open {
+            close_new_dialog(world, &mut self.state);
         }
 
         let events: Vec<UiEvent> = world
@@ -684,19 +688,19 @@ impl EditorLauncherSystem {
             return;
         }
         if id == ADD_PROJECT_BUTTON {
-            self.open_add_dialog(world);
+            self.add_project_from_picker();
             return;
         }
-        if id == NEW_CANCEL_BUTTON || id == ADD_CANCEL_BUTTON {
-            close_dialogs(world, &mut self.state);
+        if id == NEW_CANCEL_BUTTON {
+            close_new_dialog(world, &mut self.state);
+            return;
+        }
+        if id == NEW_LOCATION_BROWSE_BUTTON {
+            self.browse_new_location(world);
             return;
         }
         if id == NEW_CREATE_BUTTON {
             self.create_project(world);
-            return;
-        }
-        if id == ADD_CONFIRM_BUTTON {
-            self.add_project_from_path(world);
             return;
         }
         if let Some(view_index) = recent_index(id, "launcher_recent_star_") {
@@ -729,7 +733,7 @@ impl EditorLauncherSystem {
     }
 
     fn open_new_dialog(&mut self, world: &mut World) {
-        self.state.open_dialog = Some(LauncherDialog::NewProject);
+        self.state.new_dialog_open = true;
         self.state.template_index = 0;
         self.state.init_git = true;
         self.state.new_name.clear();
@@ -738,20 +742,35 @@ impl EditorLauncherSystem {
         set_text_field_value(world, NEW_LOCATION_FIELD, &self.state.new_location);
         set_dropdown_selected(world, NEW_TEMPLATE_DROPDOWN, 0);
         set_checkbox_checked(world, NEW_GIT_CHECKBOX, true);
-        set_modal_visible(world, ADD_DIALOG, false);
         set_modal_visible(world, NEW_DIALOG, true);
         if let Some(handle) = UiHandle::find(world, &UiId::from(NEW_NAME_FIELD)) {
             handle.focus(world);
         }
     }
 
-    fn open_add_dialog(&mut self, world: &mut World) {
-        self.state.open_dialog = Some(LauncherDialog::AddProject);
-        set_text_field_value(world, ADD_PATH_FIELD, "");
-        set_modal_visible(world, NEW_DIALOG, false);
-        set_modal_visible(world, ADD_DIALOG, true);
-        if let Some(handle) = UiHandle::find(world, &UiId::from(ADD_PATH_FIELD)) {
-            handle.focus(world);
+    fn browse_new_location(&mut self, world: &mut World) {
+        let start = resolve_user_path(&text_field_value(world, NEW_LOCATION_FIELD))
+            .ok()
+            .filter(|directory| directory.is_dir());
+        let Some(selected) = pick_folder(start.as_deref()) else {
+            return;
+        };
+        let display = selected.display().to_string();
+        self.state.new_location = display.clone();
+        set_text_field_value(world, NEW_LOCATION_FIELD, &display);
+    }
+
+    fn add_project_from_picker(&mut self) {
+        let start = dirs::home_dir();
+        let Some(selected) = pick_folder(start.as_deref()) else {
+            return;
+        };
+        match validate_project_root(&selected) {
+            Ok(info) => {
+                self.state.add_recent(&info);
+                self.state.status = format!("Added {} to projects", info.name);
+            }
+            Err(error) => self.state.status = error,
         }
     }
 
@@ -760,18 +779,6 @@ impl EditorLauncherSystem {
             Ok(_) => {
                 self.state.status = format!("Opening {} in editor mode...", info.name);
                 request_close(world);
-            }
-            Err(error) => self.state.status = error,
-        }
-    }
-
-    fn add_project_from_path(&mut self, world: &mut World) {
-        let path_text = text_field_value(world, ADD_PATH_FIELD);
-        match resolve_user_path(&path_text).and_then(|path| validate_project_root(&path)) {
-            Ok(info) => {
-                self.state.add_recent(&info);
-                self.state.status = format!("Added {} to projects", info.name);
-                close_dialogs(world, &mut self.state);
             }
             Err(error) => self.state.status = error,
         }
@@ -830,7 +837,7 @@ impl EditorLauncherSystem {
                     kind: PendingKind::CreateProject { root, name },
                     label: "ignit init".to_string(),
                 });
-                close_dialogs(world, &mut self.state);
+                close_new_dialog(world, &mut self.state);
             }
             Err(error) => {
                 self.state.status = format!("Could not run {}: {error}", cli.display());
@@ -839,10 +846,9 @@ impl EditorLauncherSystem {
     }
 }
 
-fn close_dialogs(world: &mut World, state: &mut LauncherState) {
-    state.open_dialog = None;
+fn close_new_dialog(world: &mut World, state: &mut LauncherState) {
+    state.new_dialog_open = false;
     set_modal_visible(world, NEW_DIALOG, false);
-    set_modal_visible(world, ADD_DIALOG, false);
 }
 
 fn recent_index(id: &str, prefix: &str) -> Option<usize> {
@@ -1004,13 +1010,7 @@ fn sync_launcher_ui(world: &mut World, state: &mut LauncherState) {
         state.search,
         state.template_index,
         state.init_git,
-        state
-            .open_dialog
-            .map(|dialog| match dialog {
-                LauncherDialog::NewProject => "new",
-                LauncherDialog::AddProject => "add",
-            })
-            .unwrap_or(""),
+        if state.new_dialog_open { "new" } else { "" },
         state.path_preview(),
     );
     for entry in &state.recent {
@@ -1110,10 +1110,7 @@ mod tests {
             NEW_GIT_CHECKBOX,
             NEW_CREATE_BUTTON,
             NEW_CANCEL_BUTTON,
-            ADD_DIALOG,
-            ADD_PATH_FIELD,
-            ADD_CONFIRM_BUTTON,
-            ADD_CANCEL_BUTTON,
+            NEW_LOCATION_BROWSE_BUTTON,
             RECENT_EMPTY_LABEL,
             STATUS_LABEL,
         ] {
@@ -1242,7 +1239,7 @@ mod tests {
         let root = PathBuf::from("/tmp/example-project");
         let command = open_project_command(Path::new("ignit"), &root);
         let args: Vec<_> = command.get_args().collect();
-        assert_eq!(args, ["run", "--editor"]);
+        assert_eq!(args, ["run"]);
         assert_eq!(command.get_current_dir(), Some(root.as_path()));
         let editor = command
             .get_envs()

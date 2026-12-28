@@ -34,6 +34,9 @@ ignit_ui = { path = "../ui", version = "1.9.0" }
 ignit_ui_editor = { path = "../ui_editor", version = "1.9.0" }
 ignit_world_environment = { path = "../world_environment", version = "1.9.0" }
 
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rfd = { workspace = true }
+
 [dev-dependencies]
 ignit_ui_text = { path = "../ui_text", version = "1.9.0" }
 

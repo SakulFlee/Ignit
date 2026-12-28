@@ -622,6 +622,7 @@ impl UiTheme {
         colors.insert("text_muted".into(), [0.60, 0.64, 0.74, 1.0]);
         colors.insert("accent".into(), [0.26, 0.62, 0.92, 1.0]);
         colors.insert("accent_hover".into(), [0.34, 0.70, 0.98, 1.0]);
+        colors.insert("on_accent".into(), [0.04, 0.05, 0.07, 1.0]);
         colors.insert("info".into(), [0.26, 0.62, 0.92, 1.0]);
         colors.insert("success".into(), [0.30, 0.70, 0.50, 1.0]);
         colors.insert("warning".into(), [0.92, 0.70, 0.22, 1.0]);
@@ -854,6 +855,9 @@ impl UiTheme {
         theme.paint_revision += 1;
         theme.colors.insert("bg".into(), [0.94, 0.95, 0.98, 1.0]);
         theme.colors.insert("surface".into(), [1.0, 1.0, 1.0, 1.0]);
+        theme
+            .colors
+            .insert("on_accent".into(), [0.04, 0.05, 0.07, 1.0]);
         theme
             .colors
             .insert("surface_alt".into(), [0.88, 0.90, 0.95, 1.0]);
