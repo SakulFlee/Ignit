@@ -7,6 +7,7 @@
 //! volumetrics, anti-aliasing, screen-space/planar reflections, and the
 //! unified editor overlay. Run with `cargo run -p template_all_in_one` from the
 //! repository root or `cargo run` from this directory.
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -364,6 +365,11 @@ mod tests {
     fn bundled_scene_includes_the_groups_room_shells() {
         let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
             .expect("bundled all-in-one scene must parse");
+        assert_eq!(scene.groups.len(), 2);
+        assert_eq!(scene.children_of("groups_orbit").len(), 2);
+        assert_eq!(scene.children_of("groups_carrier").len(), 3);
+        assert!(scene.world_transform("groups_orbit_gold").is_some());
+        scene.validate_hierarchy().unwrap();
 
         for label in ["Groups Back", "Groups Right"] {
             let entity = scene
@@ -387,7 +393,8 @@ mod tests {
         let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
             .expect("bundled all-in-one scene must parse");
         let mut world = World::new();
-        let showcase = spawn_groups_showcase(&mut world, &scene);
+        let nodes = spawn_scene_document(&mut world, &scene);
+        let showcase = configure_groups_showcase(&mut world, &nodes);
         ignit::ecs_bridge::propagate_transforms(&mut world);
 
         let position = |world: &World, entity: Entity| {
@@ -1674,7 +1681,7 @@ fn spawn_scene_model(
     mesh: ignit::resources::MeshDescriptor,
     material: Arc<ignit::resources::MaterialShaderDescriptor>,
     transform: Transform,
-) {
+) -> Entity {
     let mut instances = ModelInstances::new();
     instances.add_instance(transform);
     ecs.spawn_bundle((
@@ -1685,7 +1692,63 @@ fn spawn_scene_model(
         },
         instances,
         ModelDirty(true),
-    ));
+    ))
+}
+
+/// Spawns the scene's groups and entities, mirroring authored parent links
+/// into the ECS transform hierarchy.
+///
+/// Grouped entities use a local [`LocalTransform`] node so parent motion
+/// propagates; ungrouped entities keep the direct instance placement path.
+/// Returns the spawned entity handles keyed by document ID.
+fn spawn_scene_document(ecs: &mut World, scene: &SceneBuilder) -> HashMap<String, Entity> {
+    let mut nodes = HashMap::new();
+
+    for group in &scene.groups {
+        let Some(id) = group.id.as_deref() else {
+            continue;
+        };
+        let transform = Transform::from(group.transform.clone());
+        let entity = ecs.spawn_bundle((LocalTransform(transform), Slots::new()));
+        nodes.insert(id.to_string(), entity);
+    }
+
+    let built = scene.build();
+    for (descriptor, (mesh, material, transform)) in scene.entities.iter().zip(built) {
+        let label = descriptor.label.as_deref().unwrap_or("procgeo");
+        let parented = descriptor
+            .id
+            .as_deref()
+            .is_some_and(|id| scene.parent_of(id).is_some());
+        let entity = if parented {
+            spawn_hierarchy_model(ecs, label, mesh.clone(), material.clone(), Some(transform))
+        } else {
+            spawn_scene_model(ecs, label, mesh.clone(), material.clone(), transform)
+        };
+        if let Some(id) = &descriptor.id {
+            nodes.insert(id.clone(), entity);
+        }
+
+        if !parented && mirrors_into_second_row(label, transform.position.x) {
+            let mut mirrored = transform;
+            mirrored.position.z = 2.0 * HALLWAY_MIRROR_Z - mirrored.position.z;
+            let room = second_row_room_name(transform.position.x);
+            let kind = room_shell_kind(label);
+            spawn_scene_model(ecs, &format!("{room} {kind}"), mesh, material, mirrored);
+        }
+    }
+
+    for relationship in &scene.parents {
+        let (Some(parent), Some(child)) = (
+            nodes.get(&relationship.parent).copied(),
+            nodes.get(&relationship.child).copied(),
+        ) else {
+            continue;
+        };
+        let _ = ignit::ecs::hierarchy::add_child(ecs, &parent, &child);
+    }
+
+    nodes
 }
 
 // ── Groups & Slots room (second-row room beyond Physics) ───────────
@@ -1734,51 +1797,25 @@ fn spawn_hierarchy_model(
     entity
 }
 
-/// Spawns the animated Groups & Slots exhibit.
+/// Configures the authored Groups & Slots scene nodes for runtime animation.
 ///
-/// The left cluster rotates as a parent/child transform group; the right
-/// cluster is a moving carrier with two named slots and two attached followers.
-fn spawn_groups_showcase(ecs: &mut World, scene: &SceneBuilder) -> GroupsShowcase {
-    let material = |name: &str| {
-        scene
-            .materials
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| panic!("scene is missing the {name} material"))
-            .into_material_shader()
+/// The left cluster keeps its scene parent links so the orbit group rotates
+/// its children through `Parent`. The right cluster is a moving carrier whose
+/// two held objects are converted from scene children into named-slot
+/// attachments so their transforms follow without per-frame updates.
+fn configure_groups_showcase(ecs: &mut World, nodes: &HashMap<String, Entity>) -> GroupsShowcase {
+    let node = |id: &str| {
+        nodes
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| panic!("scene is missing groups showcase node '{id}'"))
     };
-
-    let orbit = ecs.spawn_bundle((
-        LocalTransform(hierarchy_transform(
-            Vector3::new(37.8, 2.6, 20.5),
-            identity_rotation(),
-        )),
-        Slots::new(),
-    ));
-    let golden = spawn_hierarchy_model(
-        ecs,
-        "Groups Orbit Gold",
-        box_(Vector3::new(0.8, 0.8, 0.8)),
-        material("gold"),
-        Some(hierarchy_transform(
-            Vector3::new(1.5, 0.0, 0.0),
-            identity_rotation(),
-        )),
-    );
-    let pink = spawn_hierarchy_model(
-        ecs,
-        "Groups Orbit Pink",
-        uv_sphere(0.42, 20, 10),
-        material("r3_pink"),
-        Some(hierarchy_transform(
-            Vector3::new(-1.0, 0.65, 0.4),
-            identity_rotation(),
-        )),
-    );
-    ignit::ecs::hierarchy::add_child(ecs, &orbit, &golden)
-        .expect("orbit group accepts its gold child");
-    ignit::ecs::hierarchy::add_child(ecs, &orbit, &pink)
-        .expect("orbit group accepts its pink child");
+    let orbit = node("groups_orbit");
+    let golden = node("groups_orbit_gold");
+    let pink = node("groups_orbit_pink");
+    let carrier = node("groups_carrier");
+    let follower_left = node("groups_held_red");
+    let follower_right = node("groups_held_green");
 
     let mut slots = Slots::new();
     slots.insert(
@@ -1795,51 +1832,21 @@ fn spawn_groups_showcase(ecs: &mut World, scene: &SceneBuilder) -> GroupsShowcas
             identity_rotation(),
         )),
     );
-    let carrier = spawn_hierarchy_model(
-        ecs,
-        "Groups Carrier",
-        box_(Vector3::new(0.85, 0.85, 0.85)),
-        material("r3_cyan"),
-        Some(hierarchy_transform(
-            Vector3::new(42.0, 2.2, 20.5),
-            identity_rotation(),
-        )),
-    );
     ecs.attach_component(&carrier, slots)
         .expect("carrier is valid");
 
-    let follower_left = spawn_hierarchy_model(
-        ecs,
-        "Groups Held Red",
-        uv_sphere(0.38, 20, 10),
-        material("r3_red"),
-        None,
-    );
-    attach_to_slot(
-        ecs,
-        &follower_left,
-        &carrier,
-        "left",
-        Transform::identity(),
-        TransformInheritance::FULL,
-    )
-    .expect("left slot attachment");
-    let follower_right = spawn_hierarchy_model(
-        ecs,
-        "Groups Held Green",
-        box_(Vector3::new(0.45, 0.45, 0.45)),
-        material("r3_green"),
-        None,
-    );
-    attach_to_slot(
-        ecs,
-        &follower_right,
-        &carrier,
-        "right",
-        Transform::identity(),
-        TransformInheritance::FULL,
-    )
-    .expect("right slot attachment");
+    for (follower, slot) in [(&follower_left, "left"), (&follower_right, "right")] {
+        ignit::ecs::hierarchy::detach_from_parent(ecs, follower);
+        attach_to_slot(
+            ecs,
+            follower,
+            &carrier,
+            slot,
+            Transform::identity(),
+            TransformInheritance::FULL,
+        )
+        .expect("slot attachment");
+    }
 
     GroupsShowcase {
         orbit,
@@ -2288,6 +2295,9 @@ pub fn entrypoint(
         .add_module(ProcgeoSceneModule)
         .add_module(BillboardModule)
         .add_module(DebugModule::new())
+        // TransformDebug draws hierarchy links, named slots, and attachments;
+        // toggle its categories in Quick Settings.
+        .add_module(ignit::debug_render::TransformDebug::new())
         // PhysicsDebug3D draws collider, axis, contact, and sensor overlays for
         // the physics room; toggle them in Quick Settings.
         .add_module(PhysicsDebug3D::new())
@@ -2859,19 +2869,7 @@ impl Module for ProcgeoSceneModule {
         // Build and spawn the authored first row (R1-R5) and the second-row
         // exhibits. Only R1-R5 shells are mirrored into R6-R10; R11 and the
         // physics gallery are authored in place, so they are not duplicated.
-        let built = scene.build();
-        for (descriptor, (mesh, material, transform)) in scene.entities.iter().zip(built) {
-            let label = descriptor.label.as_deref().unwrap_or("procgeo");
-            spawn_scene_model(ecs, label, mesh.clone(), material.clone(), transform);
-
-            if mirrors_into_second_row(label, transform.position.x) {
-                let mut mirrored = transform;
-                mirrored.position.z = 2.0 * HALLWAY_MIRROR_Z - mirrored.position.z;
-                let room = second_row_room_name(transform.position.x);
-                let kind = room_shell_kind(label);
-                spawn_scene_model(ecs, &format!("{room} {kind}"), mesh, material, mirrored);
-            }
-        }
+        let scene_nodes = spawn_scene_document(ecs, &scene);
 
         spawn_scene_colliders(ecs, &scene);
 
@@ -2919,7 +2917,7 @@ impl Module for ProcgeoSceneModule {
         // sync with the simulated poses.
         let player = spawn_player(ecs, &scene);
         let physics_gallery = spawn_physics_gallery(ecs, &scene, player);
-        let groups_showcase = spawn_groups_showcase(ecs, &scene);
+        let groups_showcase = configure_groups_showcase(ecs, &scene_nodes);
 
         // Floating SDF labels for both room rows.
         //
