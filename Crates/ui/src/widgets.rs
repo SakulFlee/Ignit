@@ -2641,6 +2641,8 @@ fn edit_text_style(world: &World, entity: Entity) -> UiTextStyle {
             wrap: style.wrap,
             ellipsis: style.ellipsis,
             center_glyphs: style.center_glyphs,
+            align: style.align,
+            vertical_align: style.vertical_align,
         })
         .unwrap_or_default()
 }
@@ -2660,6 +2662,8 @@ fn default_text(theme: Option<&UiThemes>) -> UiResolvedTextStyle {
         wrap: UiTextWrap::Word,
         ellipsis: false,
         center_glyphs: false,
+        align: crate::style::UiTextAlign::Start,
+        vertical_align: crate::style::UiTextAlign::Start,
     }
 }
 
