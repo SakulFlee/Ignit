@@ -19,6 +19,13 @@
 //! preview zoom/pan, outliner expansion, and selection) are scoped per
 //! document.
 //!
+//! [`EditorLauncherModule`] is the standalone desktop start screen. Its UI is
+//! an authored RON document spawned through `ignit_ui::spawn_document`; it
+//! lists pinned/searchable recent projects, opens a project in editor mode,
+//! adds existing projects from custom paths, and creates projects through
+//! `ignit init`. Setting `IGNIT_EDITOR=1` starts [`EditorAppModule`] visible
+//! even when its settings start hidden.
+//!
 //! # Shell structure
 //!
 //! - Document tabs live inside the centre viewport and act as the document
@@ -82,7 +89,13 @@
 //! ```
 
 pub mod audio_preview;
+pub mod launcher;
 pub mod module;
 pub mod project_explorer;
 
-pub use module::{EditorAppModule, EditorAppSettings, EditorAppState, EditorDocumentMode};
+pub use launcher::{
+    EDITOR_MODE_ENV, EDITOR_OPEN_ENV, EditorLauncherModule, EditorLauncherSettings, LAUNCHER_UI_RON,
+};
+pub use module::{
+    EditorAppModule, EditorAppSettings, EditorAppState, EditorDocumentMode, editor_mode_requested,
+};

@@ -843,6 +843,8 @@ fn text_style(world: &World, entity: Entity, themes: Option<&UiThemes>) -> UiTex
             wrap: style.wrap,
             ellipsis: style.ellipsis,
             center_glyphs: style.center_glyphs,
+            align: style.align,
+            vertical_align: style.vertical_align,
         };
     }
     if let Some(style) = world.get_component_store::<UiStyle>().and_then(|store| {

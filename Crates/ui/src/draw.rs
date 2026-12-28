@@ -4,8 +4,9 @@ use ignit_ecs::{Entity, World};
 
 use crate::focus::UiFocusState;
 use crate::geometry::{UiPoint, UiRect};
+use crate::layout::{UiAlign, UiFlexDirection, UiJustify, UiLayout};
 use crate::node::{UiComputed, UiNode};
-use crate::style::{UiImage, UiResolvedStyle, UiResolvedTextStyle, UiText};
+use crate::style::{UiImage, UiResolvedStyle, UiResolvedTextStyle, UiText, UiTextAlign};
 use crate::widgets::{UiWidget, UiWidgetSpec};
 
 #[derive(Clone, Debug)]
@@ -239,37 +240,42 @@ pub fn build_draw_list(world: &World, list: &mut UiDrawList) {
             if let Some(widget) = widgets
                 .as_ref()
                 .and_then(|store| store.get_component(entity.index))
+                && matches!(widget.spec, UiWidgetSpec::TextBox { .. })
             {
-                match &widget.spec {
-                    UiWidgetSpec::TextBox { multiline, .. } => {
-                        if focused == Some(entity) {
-                            caret = Some(widget.cursor);
-                            if widget.cursor != widget.anchor {
-                                selection = Some((
-                                    widget.cursor.min(widget.anchor),
-                                    widget.cursor.max(widget.anchor),
-                                ));
-                            }
-                        }
-                        text_rect.x -= widget.scroll_x.round();
-                        text_rect.y -= widget.scroll_y.round();
-                        if !*multiline {
-                            let line_height = style.line_height.unwrap_or(style.size * 1.25);
-                            text_rect.y += ((text_rect.height - line_height) * 0.5).max(0.0);
-                        }
+                if focused == Some(entity) {
+                    caret = Some(widget.cursor);
+                    if widget.cursor != widget.anchor {
+                        selection = Some((
+                            widget.cursor.min(widget.anchor),
+                            widget.cursor.max(widget.anchor),
+                        ));
                     }
-                    UiWidgetSpec::Button { .. } | UiWidgetSpec::Collapsible { .. } => {
-                        let line_height = style.line_height.unwrap_or(style.size * 1.25);
-                        text_rect.y += ((text_rect.height - line_height) * 0.5).max(0.0);
-                    }
-                    _ => {}
                 }
+                text_rect.x -= widget.scroll_x.round();
+                text_rect.y -= widget.scroll_y.round();
+            }
+            let mut aligned_style = style.clone();
+            let layout = world
+                .get_component_store::<UiLayout>()
+                .and_then(|store| store.get_component(entity.index).cloned())
+                .unwrap_or_default();
+            let (inherited_horizontal, inherited_vertical) = inherited_text_align(&layout);
+            if aligned_style.align == UiTextAlign::Auto {
+                aligned_style.align = inherited_horizontal;
+            }
+            if aligned_style.vertical_align == UiTextAlign::Auto {
+                aligned_style.vertical_align = widget_default_vertical_align(
+                    widgets
+                        .as_ref()
+                        .and_then(|store| store.get_component(entity.index)),
+                )
+                .unwrap_or(inherited_vertical);
             }
             list.commands.push(UiDrawCommand::Text {
                 entity,
                 rect: text_rect,
                 text: text.value.clone(),
-                style: style.clone(),
+                style: aligned_style,
                 clip: text_clip,
                 caret,
                 selection,
@@ -319,6 +325,51 @@ fn corners(corners: crate::style::UiCorners) -> [f32; 4] {
     ]
 }
 
+fn inherited_text_align(layout: &UiLayout) -> (UiTextAlign, UiTextAlign) {
+    match layout.direction {
+        UiFlexDirection::Row | UiFlexDirection::RowReverse => (
+            justify_text_align(layout.justify_content),
+            align_text_align(layout.align_items),
+        ),
+        UiFlexDirection::Column | UiFlexDirection::ColumnReverse => (
+            align_text_align(layout.align_items),
+            justify_text_align(layout.justify_content),
+        ),
+    }
+}
+
+fn align_text_align(align: UiAlign) -> UiTextAlign {
+    match align {
+        UiAlign::Start | UiAlign::FlexStart | UiAlign::Stretch | UiAlign::Baseline => {
+            UiTextAlign::Start
+        }
+        UiAlign::Center => UiTextAlign::Center,
+        UiAlign::End | UiAlign::FlexEnd => UiTextAlign::End,
+    }
+}
+
+fn justify_text_align(justify: UiJustify) -> UiTextAlign {
+    match justify {
+        UiJustify::Start
+        | UiJustify::SpaceBetween
+        | UiJustify::SpaceAround
+        | UiJustify::SpaceEvenly => UiTextAlign::Start,
+        UiJustify::Center => UiTextAlign::Center,
+        UiJustify::End => UiTextAlign::End,
+    }
+}
+
+fn widget_default_vertical_align(widget: Option<&UiWidget>) -> Option<UiTextAlign> {
+    match &widget?.spec {
+        UiWidgetSpec::TextBox {
+            multiline: false, ..
+        }
+        | UiWidgetSpec::Button { .. }
+        | UiWidgetSpec::Collapsible { .. } => Some(UiTextAlign::Center),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 /// Statistics from the most recent UI update.
 pub struct UiStats {
@@ -332,4 +383,77 @@ pub struct UiStats {
     pub layout_ms: f32,
     /// Time spent resolving styles, in milliseconds.
     pub style_ms: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{UiDocument, UiDocumentNode};
+    use crate::style::{UiStyle, UiTextStyle};
+
+    #[test]
+    fn column_layout_derives_horizontal_and_vertical_text_alignment() {
+        let mut layout = UiLayout::column();
+        layout.align_items = UiAlign::Center;
+        layout.justify_content = UiJustify::End;
+        assert_eq!(
+            inherited_text_align(&layout),
+            (UiTextAlign::Center, UiTextAlign::End)
+        );
+    }
+
+    #[test]
+    fn row_layout_maps_justify_to_horizontal_and_align_to_vertical() {
+        let mut layout = UiLayout::row();
+        layout.justify_content = UiJustify::Center;
+        layout.align_items = UiAlign::FlexEnd;
+        assert_eq!(
+            inherited_text_align(&layout),
+            (UiTextAlign::Center, UiTextAlign::End)
+        );
+    }
+
+    #[test]
+    fn centered_button_text_resolves_without_manual_offsets() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let document = UiDocument {
+            version: crate::UI_DOCUMENT_VERSION,
+            roots: vec![
+                UiDocumentNode::new("screen")
+                    .layout(UiLayout {
+                        width: crate::UiDimension::Length(200.0),
+                        height: crate::UiDimension::Length(100.0),
+                        ..Default::default()
+                    })
+                    .child(
+                        UiDocumentNode::new("button")
+                            .layout(UiLayout {
+                                width: crate::UiDimension::Length(120.0),
+                                height: crate::UiDimension::Length(32.0),
+                                justify_content: UiJustify::Center,
+                                align_items: UiAlign::Center,
+                                ..Default::default()
+                            })
+                            .text("Open")
+                            .style(UiStyle::default().padding_text(UiTextStyle::default())),
+                    ),
+            ],
+        };
+        crate::spawn_document(&mut world, &document, None).unwrap();
+        let mut measure = crate::UiFallbackTextMeasure;
+        crate::update(&mut world, &mut measure);
+        let mut list = UiDrawList::default();
+        build_draw_list(&world, &mut list);
+        let text = list
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                UiDrawCommand::Text { style, .. } => Some(style),
+                _ => None,
+            })
+            .expect("text draw command");
+        assert_eq!(text.align, UiTextAlign::Center);
+        assert_eq!(text.vertical_align, UiTextAlign::Center);
+    }
 }

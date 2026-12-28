@@ -478,7 +478,7 @@ The Linux merge-request jobs run from `registry.gitlab.com/ignit-gfx/ignit/ci-bu
 
 Release tags (`v*`) run the GitLab release pipeline (`.gitlab/release.yml`) and the GitHub mirror workflow (`.github/workflows/release-github.yml`). Release builds do not run lint or tests; those stay in the merge-request pipelines. A release publishes:
 
-- raw `ignit-cli-<version>-<target>` binaries
+- raw `ignit-cli-<version>-<target>` and `ignit-launcher-<version>-<target>` binaries
 - one `ignit-examples-<version>-<target>.tar.gz` (Unix) or `.zip` (Windows) per desktop target containing every example; only `template_all_in_one` carries its runtime assets
 - universal `ignit-template-<name>-<version>-universal.apk` files for the Android templates
 - `SHA256SUMS`

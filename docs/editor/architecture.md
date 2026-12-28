@@ -11,6 +11,7 @@ plugins.
 | `ignit_scene_document` | Unified 3D/2D/UI scene envelope, ordered layer references and resolver, 2D scene model editor document |
 | `ignit_2d::document` | Serializable 2D scene, shape, camera, transform, and physics declarations matching `ShapeGeometry` |
 | `ignit_editor_app` / `Examples/editor` | Unified desktop editor: one shell, shared panels, document tabs, and a centre viewport that follows the active document type |
+| `ignit-launcher` | Standalone project launcher binary (`cargo install ignit-launcher` or a release asset) |
 | `ignit_ui` docking | `UiDockLayout`, tabs, splitter drag, drag-to-dock, persisted layouts, `UiViewportRect` |
 
 The scene editor uses the docked 3D viewport from `UiViewportRect`. The active
@@ -59,7 +60,48 @@ the debug UI. The templates add it after `DebugUiModule` and start it hidden on
 `F1`; `F2`–`F7` and `F10` toggle the optional debug panel windows (Performance,
 Console, Rendering, Animation, ECS, Pipeline, and Audio). Hiding the editor
 restores the game's active camera, its authored aspect, the cursor grab state,
-the adaptive render scale, and the full-window render viewport.
+the adaptive render scale, and the full-window render viewport. Setting
+`IGNIT_EDITOR=1` (for example through `ignit run --editor`) starts the editor
+visible even when its settings start it hidden, and selects the standalone
+layout-file slot.
+
+## Project launcher
+
+`ignit_editor_app::EditorLauncherModule` is the project launcher UI shown by
+the standalone `ignit-launcher` binary and the `Examples/editor` app. Its
+layout, labels, form fields, dialogs, and buttons are
+authored in `Crates/editor_app/src/launcher_ui.ron` and spawned through the
+normal retained UI document path; the Rust module only binds stable UI IDs to
+filesystem and process work. The default view is the project list with pin and
+remove actions, a search field, and a top-right **+ New Project** button. The
+**New Project** dialog is a `UiWidgetSpec::Modal` overlay with name, parent
+folder (defaulting to `~/Ignit`, with a native folder picker and a preview of
+the resulting project folder), template dropdown, and an Initialize Git
+checkbox. **Add Project** opens the native folder picker directly and registers
+the selected project folder in the list. Projects are stored in
+`<config dir>/Ignit/editor_projects.ron` with pinned entries sorted above
+unpinned entries and then by most recent use.
+
+Project folders must contain `Ignit.toml` and `Cargo.toml`. The launcher
+resolves the `ignit` CLI from `IGNIT_CLI`, a version-matched cached local
+install (`<cache>/Ignit/bin`), then the newest executable among sibling
+binaries and `PATH` entries. If none exists it downloads the matching
+`ignit-cli-<version>-<target>` GitLab release asset into that cache and verifies
+its `SHA256SUMS` entry when present. Opening a project
+spawns `ignit run` in the project root with `IGNIT_EDITOR=1` in the
+environment and redirects its output to a cache log file. The launcher shows a
+modal build log (a read-only, selectable/copyable multiline text box that follows
+the tail automatically, with a progress bar and failure colouring) while cargo
+runs, waits briefly after the app binary starts and closes the launcher if it
+stays running, and keeps the log modal open with the failure status when the
+build or startup exits unsuccessfully. Creating a project runs `ignit init --yes`
+in the background, points development builds at the engine checkout that built
+the launcher, and then opens it through the same build/launch flow. `IGNIT_EDITOR=1`
+(or `ignit run --editor`) starts `EditorAppModule` visible even when its
+settings normally start the editor hidden (`start_visible: false`); `F1`
+continues to toggle it afterwards. Opened projects are still ordinary project
+apps: the launcher does not load their UI or scene documents into its own
+process.
 
 The default workspace docks the Scene window on the left, the 3D viewport in
 the centre, and the full-width **Project Explorer** along the bottom;

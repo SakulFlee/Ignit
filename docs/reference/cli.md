@@ -53,7 +53,9 @@ Both accept:
 
 - `-d, --device <DEVICE>` — device serial, AVD name, or iOS simulator UDID,
 - `--skip-build` — install the existing APK without rebuilding,
-- `--no-logcat` — do not stream logcat after launch.
+- `--no-logcat` — do not stream logcat after launch,
+- `--editor` — launch the desktop app with its editor overlay visible
+  (sets `IGNIT_EDITOR=1` for the app process).
 
 ## `ignit convert`
 
@@ -83,3 +85,7 @@ the Xcode project, overwriting the current one).
 - `IGNIT_BLENDER_AUTO_INSTALL=1` — allow non-interactive Blender download into
   the cache.
 - `BLENDER` — Blender executable path, overridden by `--blender`.
+- `IGNIT_EDITOR=1` — start an app that embeds `EditorAppModule` with its editor
+  overlay visible (same effect as `ignit run --editor`).
+- `IGNIT_EDITOR_OPEN` — path to a scene document opened directly by the
+  standalone editor example.

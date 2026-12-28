@@ -34,11 +34,14 @@ pub fn build(release: bool, features: &CargoFeatures) -> Result<()> {
 }
 
 /// Runs the desktop binary of the current project.
-pub fn run(release: bool, features: &CargoFeatures) -> Result<()> {
+pub fn run(release: bool, features: &CargoFeatures, editor: bool) -> Result<()> {
     let project_root = crate::config::find_project_root()?;
 
     println!("Running Desktop app...");
     println!("  Mode: {}", if release { "release" } else { "debug" });
+    if editor {
+        println!("  Editor: visible");
+    }
     if !features.is_empty() {
         println!("  Cargo: {}", features.summary());
     }
@@ -49,11 +52,12 @@ pub fn run(release: bool, features: &CargoFeatures) -> Result<()> {
     }
     features.apply(&mut args);
 
-    let status = Command::new("cargo")
-        .args(&args)
-        .current_dir(&project_root)
-        .status()
-        .context("Failed to run cargo run")?;
+    let mut command = Command::new("cargo");
+    command.args(&args).current_dir(&project_root);
+    if editor {
+        command.env("IGNIT_EDITOR", "1");
+    }
+    let status = command.status().context("Failed to run cargo run")?;
 
     if !status.success() {
         anyhow::bail!("cargo run failed");

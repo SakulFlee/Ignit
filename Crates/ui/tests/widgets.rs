@@ -298,6 +298,7 @@ fn text_box_edits_when_focused() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -355,6 +356,7 @@ fn only_text_fields_capture_game_text_input() {
                     drag_min: None,
                     drag_max: None,
                     drag_integer: false,
+                    read_only: false,
                 })
                 .focusable(),
         );
@@ -412,6 +414,7 @@ fn numeric_text_box_rejects_non_numeric_input() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -451,6 +454,7 @@ fn numeric_field_wheel_steps_and_clamps_value() {
             drag_min: Some(0.0),
             drag_max: Some(1.0),
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -490,6 +494,7 @@ fn shift_accelerates_numeric_field_wheel() {
             drag_min: Some(-100.0),
             drag_max: Some(100.0),
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -534,6 +539,7 @@ fn numeric_field_drag_acts_like_an_invisible_slider() {
             drag_min: Some(-10.0),
             drag_max: Some(10.0),
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -588,6 +594,7 @@ fn shift_accelerates_numeric_field_drag() {
             drag_min: Some(-100.0),
             drag_max: Some(100.0),
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -644,6 +651,7 @@ fn numeric_integer_field_rounds_wheel_and_drag_steps() {
             drag_min: Some(0.0),
             drag_max: Some(10.0),
             drag_integer: true,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -761,6 +769,7 @@ fn text_box_backspace_deletes_a_character() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -797,6 +806,7 @@ fn multiline_text_box_inserts_newlines_without_submitting() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -842,6 +852,7 @@ fn multiline_text_box_moves_between_lines() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -891,6 +902,7 @@ fn multiline_text_box_pages_up_and_down() {
                     drag_min: None,
                     drag_max: None,
                     drag_integer: false,
+                    read_only: false,
                 })
                 .focusable(),
         );
@@ -966,6 +978,7 @@ fn multiline_text_box_scrolls_vertically() {
                     drag_min: None,
                     drag_max: None,
                     drag_integer: false,
+                    read_only: false,
                 })
                 .focusable(),
         );
@@ -1006,6 +1019,7 @@ fn text_box_arrows_home_end_and_word_selection() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -1091,6 +1105,7 @@ fn text_box_drag_beyond_the_edge_scrolls() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = ignit_ui::UiFallbackTextMeasure;
@@ -1165,6 +1180,7 @@ fn text_box_mouse_selection_copy_and_paste() {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         },
     );
     let mut text = TenPixelMeasure;
@@ -3203,4 +3219,65 @@ fn heatmap_widget_merges_horizontal_runs_of_the_same_shade() {
     assert_eq!(cells[1].0.width, computed.content.width);
     assert_ne!(cells[0].1, cells[1].1);
     assert!(cells[0].0.y < cells[1].0.y);
+}
+
+#[test]
+fn read_only_text_box_allows_select_all_and_copy_but_not_edits() {
+    let mut world = World::new();
+    init(&mut world);
+    let entity = build(
+        &mut world,
+        "log",
+        UiWidgetSpec::TextBox {
+            value: "first line\nsecond line".into(),
+            placeholder: String::new(),
+            multiline: true,
+            numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
+            read_only: true,
+        },
+    );
+    let mut text = ignit_ui::UiFallbackTextMeasure;
+    update(&mut world, &mut text);
+    ignit_ui::focus_entity(&mut world, entity);
+    world.insert_resource(UiInputState {
+        text: "edited".into(),
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let value = world
+        .get_component_store::<UiText>()
+        .unwrap()
+        .get_component(entity.index)
+        .unwrap()
+        .value
+        .clone();
+    assert_eq!(value, "first line\nsecond line");
+
+    world.insert_resource(UiInputState {
+        keys_pressed: vec![ignit_ui::UiKey::Character('a')],
+        modifiers: ignit_ui::UiModifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    world.insert_resource(UiInputState {
+        keys_pressed: vec![ignit_ui::UiKey::Character('c')],
+        modifiers: ignit_ui::UiModifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    update(&mut world, &mut text);
+    let clipboard = world.get_resource::<UiClipboardResource>().unwrap();
+    assert_eq!(
+        clipboard.get_text().as_deref(),
+        Some("first line\nsecond line")
+    );
 }

@@ -1,15 +1,26 @@
 # Ignit Editor
 
 Unified desktop editor for Ignit UI (`.ui.ron`) and procedural scene (`.ron`)
-documents. Both document types live in one process, one `EditorShell`, and one
-docked layout.
+documents, plus the project launcher. The editor document types live in one
+process, one `EditorShell`, and one docked layout.
 
 ```bash
 cd Examples/editor
 cargo run
 ```
 
-- Document tabs inside the centre viewport switch between open scene and UI
+- The editor starts on the RON-authored project launcher: a project list with
+  pinning and search, **Add Project** opening the native folder picker for an
+  existing project, and **+ New Project** opening a modal dialog with a parent
+  folder (default `~/Ignit`, with a folder picker), template choice, and an
+  Initialize Git checkbox.
+- Opening a project runs `ignit run` from that project root with
+  `IGNIT_EDITOR=1`, streaming build logs in a launcher modal with a progress
+  bar. The log auto-scrolls, can be selected and copied, and the launcher closes
+  when the app starts; build failures leave the colored log open in the launcher.
+- To open a document directly, set `IGNIT_EDITOR_OPEN=Assets/Scenes/<scene>.ron`
+  and run the editor executable from that project root.
+- Document tabs inside the centre viewport switch between open scene, 2D, and UI
   documents; each tab shows a dirty marker and closes from its own `×` button.
   Double-clicking a scene or UI document in Project Explorer opens it in a new
   tab (or activates the existing tab for the same path).
