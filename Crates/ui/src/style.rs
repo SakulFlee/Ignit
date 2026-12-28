@@ -725,7 +725,6 @@ impl UiTheme {
                     }),
                     ..Default::default()
                 },
-                ..Default::default()
             },
         );
         classes.insert(
@@ -752,7 +751,6 @@ impl UiTheme {
                     }),
                     ..Default::default()
                 },
-                ..Default::default()
             },
         );
         classes.insert(

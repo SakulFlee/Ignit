@@ -240,23 +240,19 @@ pub fn build_draw_list(world: &World, list: &mut UiDrawList) {
             if let Some(widget) = widgets
                 .as_ref()
                 .and_then(|store| store.get_component(entity.index))
+                && matches!(widget.spec, UiWidgetSpec::TextBox { .. })
             {
-                match &widget.spec {
-                    UiWidgetSpec::TextBox { .. } => {
-                        if focused == Some(entity) {
-                            caret = Some(widget.cursor);
-                            if widget.cursor != widget.anchor {
-                                selection = Some((
-                                    widget.cursor.min(widget.anchor),
-                                    widget.cursor.max(widget.anchor),
-                                ));
-                            }
-                        }
-                        text_rect.x -= widget.scroll_x.round();
-                        text_rect.y -= widget.scroll_y.round();
+                if focused == Some(entity) {
+                    caret = Some(widget.cursor);
+                    if widget.cursor != widget.anchor {
+                        selection = Some((
+                            widget.cursor.min(widget.anchor),
+                            widget.cursor.max(widget.anchor),
+                        ));
                     }
-                    _ => {}
                 }
+                text_rect.x -= widget.scroll_x.round();
+                text_rect.y -= widget.scroll_y.round();
             }
             let mut aligned_style = style.clone();
             let layout = world
@@ -374,6 +370,21 @@ fn widget_default_vertical_align(widget: Option<&UiWidget>) -> Option<UiTextAlig
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+/// Statistics from the most recent UI update.
+pub struct UiStats {
+    /// Number of laid-out UI nodes.
+    pub nodes: usize,
+    /// Number of UI roots.
+    pub roots: usize,
+    /// Number of emitted draw commands.
+    pub draw_commands: usize,
+    /// Time spent in layout, in milliseconds.
+    pub layout_ms: f32,
+    /// Time spent resolving styles, in milliseconds.
+    pub style_ms: f32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,19 +456,4 @@ mod tests {
         assert_eq!(text.align, UiTextAlign::Center);
         assert_eq!(text.vertical_align, UiTextAlign::Center);
     }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-/// Statistics from the most recent UI update.
-pub struct UiStats {
-    /// Number of laid-out UI nodes.
-    pub nodes: usize,
-    /// Number of UI roots.
-    pub roots: usize,
-    /// Number of emitted draw commands.
-    pub draw_commands: usize,
-    /// Time spent in layout, in milliseconds.
-    pub layout_ms: f32,
-    /// Time spent resolving styles, in milliseconds.
-    pub style_ms: f32,
 }
