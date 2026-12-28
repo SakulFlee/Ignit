@@ -87,9 +87,11 @@ spawns `ignit run` in the project root with `IGNIT_EDITOR=1` in the
 environment and redirects its output to a cache log file. The launcher shows a
 modal build log (a read-only, selectable/copyable multiline text box that follows
 the tail automatically, with a progress bar and failure colouring) while cargo
-runs, closes once the log reports the app binary starting, and keeps the log
-modal open with the failure status when the build exits unsuccessfully. Creating a project runs `ignit init --yes` in the
-background and then opens it through the same build/launch flow. `IGNIT_EDITOR=1`
+runs, waits briefly after the app binary starts and closes the launcher if it
+stays running, and keeps the log modal open with the failure status when the
+build or startup exits unsuccessfully. Creating a project runs `ignit init --yes`
+in the background, points development builds at the engine checkout that built
+the launcher, and then opens it through the same build/launch flow. `IGNIT_EDITOR=1`
 (or `ignit run --editor`) starts `EditorAppModule` visible even when its
 settings normally start the editor hidden (`start_visible: false`); `F1`
 continues to toggle it afterwards. Opened projects are still ordinary project

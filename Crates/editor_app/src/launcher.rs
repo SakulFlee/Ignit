@@ -242,6 +242,7 @@ struct LaunchSession {
     project_name: String,
     content_len: usize,
     last_poll: Instant,
+    started_at: Option<Instant>,
     finished: Option<std::process::ExitStatus>,
 }
 
@@ -619,6 +620,7 @@ fn init_project_command(
     parent: &Path,
     template: &str,
     init_git: bool,
+    engine_path: Option<&Path>,
     current_dir: &Path,
 ) -> Command {
     let mut command = Command::new(cli);
@@ -636,7 +638,22 @@ fn init_project_command(
     if !init_git {
         command.arg("--no-git");
     }
+    if let Some(engine_path) = engine_path {
+        command.arg("--engine-path").arg(engine_path);
+    }
     command
+}
+
+/// Returns the engine checkout that built this launcher, when it still exists.
+///
+/// Development builds of the standalone editor create projects against the
+/// same engine checkout instead of whatever repository the CLI defaults to, so
+/// the generated app has the matching editor-mode startup support.
+fn local_engine_checkout() -> Option<PathBuf> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent()?.parent()?;
+    (root.join("Crates/ignit/Cargo.toml").is_file() && root.join("Crates/cli/Cargo.toml").is_file())
+        .then(|| root.to_path_buf())
 }
 
 fn request_close(world: &mut World) {
@@ -665,18 +682,8 @@ impl UiSystem for EditorLauncherSystem {
             .get_resource::<UiFrameInput>()
             .map(|input| input.0.key_pressed(UiKey::Escape))
             .unwrap_or(false);
-        if escape {
-            if self.state.log_dialog_open
-                && self
-                    .state
-                    .launch
-                    .as_ref()
-                    .is_some_and(|session| session.finished.is_some())
-            {
-                close_log_dialog(world, &mut self.state);
-            } else if self.state.new_dialog_open {
-                close_new_dialog(world, &mut self.state);
-            }
+        if escape && self.state.new_dialog_open {
+            close_new_dialog(world, &mut self.state);
         }
 
         let events: Vec<UiEvent> = world
@@ -925,6 +932,7 @@ impl EditorLauncherSystem {
                     project_name: info.name.clone(),
                     content_len: 0,
                     last_poll: Instant::now() - Duration::from_secs(1),
+                    started_at: None,
                     finished: None,
                 });
                 self.state.log_dialog_open = true;
@@ -956,6 +964,7 @@ impl EditorLauncherSystem {
         let mut launched = false;
         let mut finished = None;
         let mut new_content = None;
+        let mut just_started = false;
         if let Some(session) = &mut self.state.launch {
             if session.finished.is_some() {
                 return;
@@ -971,23 +980,44 @@ impl EditorLauncherSystem {
                 session.content_len = content.len();
                 new_content = Some(content.clone());
             }
-            if log_indicates_launch(&content) {
-                launched = true;
-            } else if let Ok(Some(status)) = session.child.try_wait() {
+            let exit = session.child.try_wait().ok().flatten();
+            if session.started_at.is_none() && log_indicates_launch(&content) {
+                session.started_at = Some(Instant::now());
+                just_started = true;
+            }
+            if let Some(started_at) = session.started_at {
+                if let Some(status) = exit {
+                    let final_content = fs::read(&session.log_path)
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or(content);
+                    new_content = Some(final_content);
+                    if status.success() {
+                        launched = true;
+                    } else {
+                        finished = Some(status);
+                    }
+                } else if started_at.elapsed() >= Duration::from_millis(900) {
+                    launched = true;
+                }
+            } else if let Some(status) = exit {
                 let final_content = fs::read(&session.log_path)
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or(content);
-                if log_indicates_launch(&final_content) {
-                    launched = true;
-                } else {
-                    new_content = Some(final_content);
-                    finished = Some(status);
-                }
+                new_content = Some(final_content);
+                finished = Some(status);
             }
         }
         if let Some(content) = new_content {
             set_text_field_value(world, LOG_TEXT, &tail_log(&content));
             set_progress(world, LOG_PROGRESS, build_progress(&content));
+        }
+        if just_started {
+            set_label(
+                world,
+                LOG_STATUS,
+                "Application started — closing launcher...",
+            );
+            set_text_color(world, LOG_TITLE, "success");
         }
         if launched {
             set_modal_visible(world, LOG_DIALOG, false);
@@ -997,21 +1027,26 @@ impl EditorLauncherSystem {
             return;
         }
         if let Some(status) = finished {
-            let name = self
+            let (name, after_launch) = self
                 .state
                 .launch
                 .as_ref()
-                .map(|session| session.project_name.clone())
-                .unwrap_or_else(|| "project".to_string());
+                .map(|session| (session.project_name.clone(), session.started_at.is_some()))
+                .unwrap_or_else(|| ("project".to_string(), false));
             if let Some(session) = &mut self.state.launch {
                 session.finished = Some(status);
             }
-            self.state.status = format!("Build failed for {name}");
-            set_label(world, LOG_TITLE, format!("Build failed — {name}"));
+            let label = if after_launch {
+                "Launch failed"
+            } else {
+                "Build failed"
+            };
+            self.state.status = format!("{label} for {name}");
+            set_label(world, LOG_TITLE, format!("{label} — {name}"));
             set_label(
                 world,
                 LOG_STATUS,
-                format!("ignit run exited with {status}. Fix the errors above and try again."),
+                format!("ignit run exited with {status}. Review the output above."),
             );
             set_progress(world, LOG_PROGRESS, 0.0);
             set_text_color(world, LOG_TITLE, "danger");
@@ -1057,12 +1092,14 @@ impl EditorLauncherSystem {
             .unwrap_or(PROJECT_TEMPLATES[0]);
         let current_dir = std::env::current_dir().unwrap_or_else(|_| parent.clone());
         let cli = resolve_ignit_cli();
+        let engine_path = local_engine_checkout();
         let mut command = init_project_command(
             &cli,
             &name,
             &parent,
             template,
             self.state.init_git,
+            engine_path.as_deref(),
             &current_dir,
         );
         match command.spawn() {
@@ -1551,6 +1588,7 @@ mod tests {
             &parent,
             "minimal-3d",
             false,
+            Some(Path::new("/tmp/engine")),
             &cwd,
         );
         let args: Vec<_> = command
@@ -1567,7 +1605,9 @@ mod tests {
                 "/tmp/projects",
                 "--template",
                 "minimal-3d",
-                "--no-git"
+                "--no-git",
+                "--engine-path",
+                "/tmp/engine"
             ]
         );
         assert_eq!(command.get_current_dir(), Some(cwd.as_path()));
@@ -1604,6 +1644,48 @@ mod tests {
             recent_index("launcher_status", "launcher_recent_remove_"),
             None
         );
+    }
+
+    #[test]
+    fn log_modal_stays_visible_while_log_updates() {
+        let document = UiDocument::from_source(LAUNCHER_UI_RON, DocumentFormat::Ron).unwrap();
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        ignit_ui::spawn_document(&mut world, &document, Some(UI_DOCUMENT_NAME)).unwrap();
+        let mut measure = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut measure);
+        set_modal_visible(&mut world, LOG_DIALOG, true);
+        let handle = UiHandle::find(&world, &UiId::from(LOG_DIALOG)).unwrap();
+        for index in 0..4 {
+            set_text_field_value(
+                &mut world,
+                LOG_TEXT,
+                &format!("line {index}\nerror E0560: missing field\n").repeat(index + 1),
+            );
+            set_progress(&mut world, LOG_PROGRESS, 0.25 * index as f32);
+            ignit_ui::update(&mut world, &mut measure);
+            let style_visible = world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| {
+                    store
+                        .get_component(handle.entity.index)
+                        .and_then(|style| style.visible)
+                })
+                .unwrap_or(false);
+            let computed_visible = world
+                .get_component_store::<ignit_ui::UiComputed>()
+                .and_then(|store| {
+                    store
+                        .get_component(handle.entity.index)
+                        .map(|computed| computed.visible)
+                })
+                .unwrap_or(false);
+            assert!(style_visible, "log dialog style hidden on frame {index}");
+            assert!(
+                computed_visible,
+                "log dialog computed hidden on frame {index}"
+            );
+        }
     }
 
     #[test]
