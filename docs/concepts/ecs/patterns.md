@@ -148,11 +148,15 @@ clears it.
 Events do not persist for you. User-owned queues need a reader and a clear (or
 a single `drain` consumer); engine-owned queues are managed by their systems.
 
-## Hierarchy is not automatic inheritance
+## Hierarchy propagates transforms, not ownership
 
-`Parent` and `Children` express relationships for your own queries and
-cleanup. They do not propagate transforms, render state, or physics bodies.
-Build those rules explicitly in a system when a game needs them.
+`Parent` and `Children` express structural nesting, and the transform pass
+propagates `LocalTransform` into `GlobalTransform` when entities join the
+hierarchy. It does not recursively despawn children, clone components, or make
+physics bodies follow a moving frame. Use `Slots` and `Attachment` for runtime
+followers such as a held object or a rider, and keep physics-owned bodies at
+the root unless you deliberately drive them through physics constraints or
+kinematic targets. `Parent` and attachment helpers reject cycles.
 
 ## Read the access boundary
 

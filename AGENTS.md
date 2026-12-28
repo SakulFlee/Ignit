@@ -541,7 +541,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 - **Rapier stays in the backends.** Do not expose Rapier types through gameplay or the facade. Use engine components, `PhysicsPose2D/3D`, `QueryFilter`, and entity-returning queries.
 - **World-2D is +Y up.** Screen-space UI is +Y down; use `world_to_screen`/`screen_to_world` rather than flipping axes by hand. 2D physics positions are metres, not pixels.
 - **Physics owns dynamic poses.** Do not write a dynamic body's `Transform2D`/`Position` as gameplay intent; use `TeleportRequest2D/3D`. Requests are consumed on the next physics pass.
-- **3D models move through `ModelInstances`.** `Position`/`Rotation` alone do not move a rendered model. Physics writes the selected instance and sets `ModelDirty` only on change.
+- **3D models move through `ModelInstances`.** `Position`/`Rotation` alone do not move a root rendered model. Physics writes the selected instance and sets `ModelDirty` only on change. Transform-hierarchy nodes use `LocalTransform` and compose their computed `GlobalTransform` with every instance placement; `Slots` and `Attachment` handle runtime followers, and `propagate_transforms` runs before realization.
 - **Fixed sensors need all collision types.** 2D and 3D colliders enable every Rapier collision type so a fixed trigger sees a kinematic character. Do not narrow this without re-testing sensors.
 - **`Assets/Sources` is authoring-only.** It is excluded from Android and iOS bundles; finished glTF belongs in `Assets/Models`.
 - **The shadow depth shader is embedded.** It lives in `Crates/shadow/src/shadow_depth.wgsl`.
@@ -602,6 +602,7 @@ Treat the current WASM status as unverified: `Crates/ecs/src/system/runner.rs` u
 | `Crates/ecs/src/system/schedule.rs` | Scheduling, conflict batching, intervals. |
 | `Crates/ecs/src/query/query.rs` | Query API. |
 | `Crates/ecs_bridge/src/components.rs` | Engine ECS components. |
+| `Crates/ecs_bridge/src/transform.rs` | Local/global transform hierarchy, slots, attachments, and propagation helpers. |
 | `Crates/ecs_bridge/src/resources.rs` | Engine ECS resources. |
 | `Crates/shader_preprocessor/src/registry.rs` | WGSL node registry. |
 | `Crates/shader_core/src/lib.rs` | `ShaderDescriptor` and pipeline plumbing. |

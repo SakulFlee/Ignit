@@ -144,8 +144,9 @@ and update all matches together.
 - Despawning an entity does not remove handles that refer to it; validate
   before use.
 - `Parent` and `Children` are data. Despawning a parent does not recursively
-  despawn its children or clean their `Parent` components. Do that explicitly
-  if the relationship implies ownership.
+  despawn its children. The transform pass cleans stale parent links and
+  attachments whose target entity disappeared, but ownership cleanup remains
+  yours.
 
 ## Related
 
