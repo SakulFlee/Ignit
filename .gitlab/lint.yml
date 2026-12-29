@@ -112,6 +112,7 @@ lint:templates:
   extends:
     - .linux-medium
     - .cache-zstd
+    - .cargo-test-profile
   timeout: 45m
   interruptible: true
   rules:
