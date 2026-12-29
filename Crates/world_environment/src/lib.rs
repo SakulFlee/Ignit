@@ -46,6 +46,7 @@ use log::{debug, info, warn};
 use std::error::Error;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
+use std::num::NonZero;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use wgpu::MipmapFilterMode;
@@ -932,6 +933,16 @@ impl WorldEnvironment {
                     },
                     count: None,
                 },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let generate_source = format!(
@@ -948,6 +959,33 @@ impl WorldEnvironment {
             "main",
             device,
         );
+        // Split the star map into bounded tiles so each dispatch stays far
+        // below driver watchdog limits while keeping the exact same shader
+        // math. The per-tile origin uses a dynamic uniform offset.
+        const STAR_MAP_TILE_SIZE: u32 = 128;
+        let tiles_x = width.div_ceil(STAR_MAP_TILE_SIZE);
+        let tiles_y = height.div_ceil(STAR_MAP_TILE_SIZE);
+        let tile_count = tiles_x * tiles_y;
+        let tile_stride = device.limits().min_uniform_buffer_offset_alignment.max(16);
+        let tile_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sky Star Map Tile Offsets"),
+            size: u64::from(tile_stride) * u64::from(tile_count),
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut tile_data = vec![0u8; (tile_stride * tile_count) as usize];
+        for tile_y in 0..tiles_y {
+            for tile_x in 0..tiles_x {
+                let index = tile_y * tiles_x + tile_x;
+                let offset = (index * tile_stride) as usize;
+                tile_data[offset..offset + 4]
+                    .copy_from_slice(&(tile_x * STAR_MAP_TILE_SIZE).to_le_bytes());
+                tile_data[offset + 4..offset + 8]
+                    .copy_from_slice(&(tile_y * STAR_MAP_TILE_SIZE).to_le_bytes());
+            }
+        }
+        queue.write_buffer(&tile_buffer, 0, &tile_data);
+
         let generate_bind_group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("Sky Star Map Generate Bind Group"),
             layout: &generate_layout,
@@ -960,19 +998,30 @@ impl WorldEnvironment {
                     binding: 1,
                     resource: BindingResource::TextureView(&map_mip0_view),
                 },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &tile_buffer,
+                        offset: 0,
+                        size: NonZero::new(16),
+                    }),
+                },
             ],
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        {
+        for tile_index in 0..tile_count {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("Dynamic Sky Star Map Generate"),
                 ..Default::default()
             });
             pass.set_pipeline(&generate_pipeline);
-            pass.set_bind_group(0, &generate_bind_group, &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            pass.set_bind_group(0, &generate_bind_group, &[tile_index * tile_stride]);
+            pass.dispatch_workgroups(
+                STAR_MAP_TILE_SIZE.div_ceil(8),
+                STAR_MAP_TILE_SIZE.div_ceil(8),
+                1,
+            );
         }
-        queue.submit([encoder.finish()]);
 
         let mip_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("Sky Star Map Mip Layout"),
@@ -1036,18 +1085,15 @@ impl WorldEnvironment {
             });
             let mip_width = (width >> mip_level).max(1);
             let mip_height = (height >> mip_level).max(1);
-            let mut encoder = device.create_command_encoder(&Default::default());
-            {
-                let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                    label: Some("Dynamic Sky Star Map Mip"),
-                    ..Default::default()
-                });
-                pass.set_pipeline(&mip_pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
-                pass.dispatch_workgroups(mip_width.div_ceil(8), mip_height.div_ceil(8), 1);
-            }
-            queue.submit([encoder.finish()]);
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Dynamic Sky Star Map Mip"),
+                ..Default::default()
+            });
+            pass.set_pipeline(&mip_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(mip_width.div_ceil(8), mip_height.div_ceil(8), 1);
         }
+        queue.submit([encoder.finish()]);
 
         if let Err(error) = star_map_cache::store(&cache_path, &map, device, queue) {
             warn!("[Sky] Failed to write star map cache (non-fatal): {error:?}");
