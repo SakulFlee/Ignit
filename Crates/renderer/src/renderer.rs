@@ -3352,6 +3352,9 @@ impl Renderer {
                         timestamps.write_until(context.encoder, 1);
                     }
                     ScenePass::PrepareWorld => {
+                        if let Some(environment) = scene.environment.as_deref() {
+                            environment.record_pending_dynamic_sky_update(context.encoder);
+                        }
                         world_bind_group = Some(self.world_bind_group(scene, device, queue));
                     }
                     ScenePass::PlanarReflection => {
