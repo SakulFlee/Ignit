@@ -10,7 +10,10 @@ MDBOOK_VERSION="${MDBOOK_VERSION:-0.5.4}"
 MDBOOK_MERMAID_VERSION="${MDBOOK_MERMAID_VERSION:-0.17.1}"
 
 case "$(uname -m)" in
-    x86_64) ARCH="x86_64-unknown-linux-gnu" ;;
+    # Static musl builds run on both the lean RSS/library CI images regardless
+    # of their glibc version. The GNU mdBook binary fails to start on older
+    # bookworm-based runners with "required file not found".
+    x86_64) ARCH="x86_64-unknown-linux-musl" ;;
     aarch64|arm64) ARCH="aarch64-unknown-linux-musl" ;;
     *)
         echo "No prebuilt mdbook for $(uname -m); install mdbook and mdbook-mermaid on PATH" >&2
