@@ -68,6 +68,7 @@ pub use error::*;
 
 mod cache_file;
 pub use cache_file::*;
+mod star_map_cache;
 
 mod skybox_type;
 pub use skybox_type::*;
@@ -395,15 +396,23 @@ impl WorldEnvironment {
         // file/data environments keep the texture-sampled skybox.
         let generated = matches!(descriptor, WorldEnvironmentDescriptor::Generated { .. });
 
-        let cache_file = Self::find_cache_file(descriptor);
-        debug!("Cache file: {:?}", cache_file);
+        // Dynamic generated skies update in place and do not use the static
+        // IBL disk cache, so avoid hashing the descriptor for it at all.
+        let cache_file = if dynamic {
+            None
+        } else {
+            let path = Self::find_cache_file(descriptor);
+            debug!("Cache file: {:?}", path);
+            Some(path)
+        };
 
         // Try loading cache file
         let (pbr_ibl_diffuse, pbr_ibl_specular, write_to_cache) = if dynamic {
             let (x, y) = Self::make_from_descriptor(descriptor, device, queue)?;
             (x, y, false)
         } else {
-            match CacheFile::from_path(&cache_file) {
+            let cache_file = cache_file.as_deref().expect("non-dynamic cache path");
+            match CacheFile::from_path(cache_file) {
                 Ok(cache_file) => {
                     let (pbr_ibl_diffuse, pbr_ibl_specular) =
                         cache_file.make_textures(descriptor, device, queue);
@@ -495,7 +504,10 @@ impl WorldEnvironment {
             ));
         }
 
-        if write_to_cache && let Err(e) = s.write_to_cache(&cache_file, device, queue) {
+        if write_to_cache
+            && let Some(cache_file) = cache_file.as_deref()
+            && let Err(e) = s.write_to_cache(cache_file, device, queue)
+        {
             warn!("[IBL] Failed to write IBL cache (non-fatal): {e:?}");
         }
 
@@ -878,41 +890,14 @@ impl WorldEnvironment {
     ) -> Result<Texture, Box<dyn Error>> {
         let (width, height) = Self::star_map_size(cube_face_size);
         let mip_count = 6u32.min(width.ilog2() + 1).min(height.ilog2() + 1);
-
-        let map_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Dynamic Sky Star Map"),
-            size: Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: mip_count,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::STORAGE_BINDING
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC
-                | TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let map_view = map_texture.create_view(&TextureViewDescriptor {
-            label: Some("Dynamic Sky Star Map view"),
-            dimension: Some(TextureViewDimension::D2),
-            ..Default::default()
-        });
-        let sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("Dynamic Sky Star Map sampler"),
-            address_mode_u: AddressMode::Repeat,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
-            mag_filter: WFilterMode::Linear,
-            min_filter: WFilterMode::Linear,
-            mipmap_filter: MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let map = Texture::from_existing(map_texture, map_view, sampler, TextureViewDimension::D2);
+        let cache_path = star_map_cache::cache_path(width, height, mip_count, params.star_density);
+        if let Some(map) =
+            star_map_cache::load(&cache_path, width, height, mip_count, device, queue)
+        {
+            debug!("Using cached dynamic sky star map: {cache_path}");
+            return Ok(map);
+        }
+        let map = star_map_cache::create_texture(width, height, mip_count, device);
 
         let map_mip0_view = map.texture().create_view(&TextureViewDescriptor {
             label: Some("Dynamic Sky Star Map mip0"),
@@ -1062,6 +1047,10 @@ impl WorldEnvironment {
                 pass.dispatch_workgroups(mip_width.div_ceil(8), mip_height.div_ceil(8), 1);
             }
             queue.submit([encoder.finish()]);
+        }
+
+        if let Err(error) = star_map_cache::store(&cache_path, &map, device, queue) {
+            warn!("[Sky] Failed to write star map cache (non-fatal): {error:?}");
         }
 
         Ok(map)
