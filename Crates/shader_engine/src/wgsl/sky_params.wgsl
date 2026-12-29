@@ -18,14 +18,11 @@ struct SkyParams {
     twilight: vec3<f32>,
     sun_color: vec3<f32>,
     moon_color: vec3<f32>,
-    // Analytic cloud deck. Keep in sync with `CloudLayerParameters` and
-    // `WorldEnvironment::make_sky_parameters_data`.
-    cloud_a: vec4<f32>, // coverage, softness, density, scale
-    cloud_b: vec4<f32>, // altitude, offset x, offset y, detail
-    cloud_lit: vec3<f32>, // sun-lit colour
-    cloud_sun: f32,    // direct sun strength
-    cloud_shadow: vec3<f32>, // shaded colour
-    _pad3: f32,
-    // Accumulated cloud drift (noise cells), then padding.
-    cloud_motion: vec4<f32>,
+    _pad4: f32,
+    // Rows 11-15: reserved padding (kept for the 256-byte layout).
+    _pad5: vec4<f32>,
+    _pad6: vec4<f32>,
+    _pad7: vec4<f32>,
+    _pad8: vec4<f32>,
+    _pad9: vec4<f32>,
 }

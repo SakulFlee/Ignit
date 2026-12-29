@@ -267,7 +267,7 @@ pub enum DebugMessage {
     SetVolumetricTemporalHistory(bool),
     /// Select the froxel grid quality tier.
     SetVolumetricQuality(VolumetricQuality),
-    /// Select the analytic cloud deck mode.
+    /// Select the cloud rendering mode.
     SetCloudMode(CloudMode),
     /// Set the cloud deck coverage.
     SetCloudCoverage(f32),

@@ -112,12 +112,9 @@ impl Hash for SkyPalette {
 
 /// Look of a cloud layer in a generated sky.
 ///
-/// In the analytic tier the same parameters drive the skybox, the specular IBL
-/// cube and the analytic diffuse pass, so reflections and ambient light stay
-/// consistent with the sky. `coverage == 0.0` disables the deck. The same
-/// fields also drive the renderer's raymarched volumetric cloud pass when the
-/// runtime selects `CloudMode::Volume`; that tier additionally uses
-/// [`Self::thickness`].
+/// These parameters drive the renderer's raymarched volumetric cloud pass.
+/// `coverage == 0.0` disables the deck. All fields, including
+/// [`Self::thickness`], are used by the volumetric pass.
 #[derive(Debug, Clone, Copy)]
 pub struct CloudLayerParameters {
     /// Fraction of the sky covered by the deck, `0.0` (clear) to `1.0`.
@@ -131,10 +128,8 @@ pub struct CloudLayerParameters {
     pub scale: f32,
     /// World-space Y of the cloud base in metres.
     pub altitude: f32,
-    /// Vertical thickness of the volumetric layer in metres.
-    ///
-    /// The analytic deck ignores this field; the raymarched cloud pass uses it
-    /// as the distance from [`Self::altitude`] to the top of the cloud slab.
+    /// Vertical thickness of the volumetric layer in metres, from
+    /// [`Self::altitude`] to the top of the cloud slab.
     pub thickness: f32,
     /// Static pattern offset in noise space, for art direction.
     pub offset: [f32; 2],
@@ -292,8 +287,6 @@ pub struct GeneratedSkyParameters {
     pub exposure: f32,
     /// Colour palette of the sky. Defaults match the built-in constants.
     pub palette: SkyPalette,
-    /// Analytic cloud deck. Defaults to a disabled deck (clear sky).
-    pub clouds: CloudLayerParameters,
 }
 
 impl Default for GeneratedSkyParameters {
@@ -310,7 +303,6 @@ impl Default for GeneratedSkyParameters {
             ground_albedo: [0.3, 0.3, 0.3],
             exposure: 1.0,
             palette: SkyPalette::default(),
-            clouds: CloudLayerParameters::default(),
         }
     }
 }
@@ -382,7 +374,6 @@ impl PartialEq for GeneratedSkyParameters {
             && f3_eq(&self.ground_albedo, &other.ground_albedo)
             && self.exposure.to_bits() == other.exposure.to_bits()
             && self.palette == other.palette
-            && self.clouds == other.clouds
     }
 }
 
@@ -407,7 +398,6 @@ impl Hash for GeneratedSkyParameters {
         hash_f3(state, &self.ground_albedo);
         self.exposure.to_bits().hash(state);
         self.palette.hash(state);
-        self.clouds.hash(state);
     }
 }
 
@@ -822,31 +812,10 @@ mod tests {
             w(&mut b, c[2]);
             w(&mut b, 0.0);
         }
-        // Row 11: cloud coverage, softness, density, scale
-        w(&mut b, p.clouds.coverage);
-        w(&mut b, p.clouds.softness);
-        w(&mut b, p.clouds.density);
-        w(&mut b, p.clouds.scale);
-        // Row 12: cloud altitude, offset x/y, detail
-        w(&mut b, p.clouds.altitude);
-        w(&mut b, p.clouds.offset[0]);
-        w(&mut b, p.clouds.offset[1]);
-        w(&mut b, p.clouds.detail);
-        // Row 13: cloud lit colour (vec3) + direct sun strength
-        w(&mut b, p.clouds.lit_color[0]);
-        w(&mut b, p.clouds.lit_color[1]);
-        w(&mut b, p.clouds.lit_color[2]);
-        w(&mut b, p.clouds.sun_strength);
-        // Row 14: cloud shadow colour (vec3) + _pad
-        w(&mut b, p.clouds.shadow_color[0]);
-        w(&mut b, p.clouds.shadow_color[1]);
-        w(&mut b, p.clouds.shadow_color[2]);
-        w(&mut b, 0.0);
-        // Row 15: accumulated cloud drift x/y, morph phase, pad
-        w(&mut b, 0.0);
-        w(&mut b, 0.0);
-        w(&mut b, 0.0);
-        w(&mut b, 0.0);
+        // Rows 11-15 are reserved padding for the 256-byte uniform layout.
+        for _ in 0..20 {
+            w(&mut b, 0.0);
+        }
 
         assert_eq!(
             b.len(),
@@ -858,9 +827,9 @@ mod tests {
     #[test]
     fn cloud_parameters_default_is_a_disabled_deck() {
         assert_eq!(
-            GeneratedSkyParameters::default().clouds.coverage,
+            CloudLayerParameters::default().coverage,
             0.0,
-            "the default generated sky must stay cloudless"
+            "the default cloud layer must stay disabled"
         );
         assert!(CloudLayerParameters::scattered().coverage > 0.0);
         assert!(CloudLayerParameters::default().thickness > 0.0);
@@ -888,28 +857,6 @@ mod tests {
         let wind = east.wind_velocity();
         assert!((wind[0] - 0.0072).abs() < 1.0e-7, "{wind:?}");
         assert!(wind[1].abs() < 1.0e-7, "{wind:?}");
-    }
-
-    #[test]
-    fn cloud_parameters_affect_generated_descriptor_hash() {
-        let a = WorldEnvironmentDescriptor::Generated {
-            cube_face_size: 2048,
-            sampling_type: SamplingType::ImportanceSampling,
-            custom_specular_mip_level_count: None,
-            parameters: Some(GeneratedSkyParameters::default()),
-            dynamic: false,
-        };
-        let b = WorldEnvironmentDescriptor::Generated {
-            cube_face_size: 2048,
-            sampling_type: SamplingType::ImportanceSampling,
-            custom_specular_mip_level_count: None,
-            parameters: Some(GeneratedSkyParameters {
-                clouds: CloudLayerParameters::scattered(),
-                ..GeneratedSkyParameters::default()
-            }),
-            dynamic: false,
-        };
-        assert_ne!(a, b);
     }
 
     #[test]

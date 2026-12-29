@@ -1227,32 +1227,11 @@ impl WorldEnvironment {
     /// moving sun/moon are evaluated analytically in the PBR shaders, so no
     /// full-size cube or mip level is rewritten while the sky clock runs.
     ///
-    /// The cloud deck is kept still. Use
-    /// [`Self::update_sky_parameters_with_cloud_drift`] to scroll it.
-    ///
     /// Only valid for environments created from
     /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
     pub fn update_sky_parameters(
         &self,
         params: &GeneratedSkyParameters,
-        device: &Device,
-        queue: &Queue,
-    ) {
-        self.update_sky_parameters_with_cloud_drift(params, [0.0; 2], device, queue);
-    }
-
-    /// In-place update of a generated dynamic sky with a scrolling cloud deck.
-    ///
-    /// `cloud_drift` is the accumulated noise-space drift in world XZ. The
-    /// caller integrates it from the layer's wind velocity, so changing the
-    /// wind speed does not jump the deck. Zero drift freezes it.
-    ///
-    /// Only valid for environments created from
-    /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
-    pub fn update_sky_parameters_with_cloud_drift(
-        &self,
-        params: &GeneratedSkyParameters,
-        cloud_drift: [f32; 2],
         device: &Device,
         queue: &Queue,
     ) {
@@ -1266,7 +1245,7 @@ impl WorldEnvironment {
         queue.write_buffer(
             &state.params_buffer,
             0,
-            &Self::make_sky_parameters_data_with_cloud_drift(params, 1.0, cloud_drift),
+            &Self::make_sky_parameters_data_with_mode(params, 1.0),
         );
 
         let workgroup_size = 8u32;
@@ -1287,6 +1266,23 @@ impl WorldEnvironment {
         }
 
         queue.submit([encoder.finish()]);
+    }
+
+    /// In-place update of a generated dynamic sky.
+    ///
+    /// The cloud deck is volumetric and reads the sky clock drift directly, so
+    /// the legacy `cloud_drift` argument no longer affects the sky.
+    ///
+    /// Only valid for environments created from
+    /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
+    pub fn update_sky_parameters_with_cloud_drift(
+        &self,
+        params: &GeneratedSkyParameters,
+        _cloud_drift: [f32; 2],
+        device: &Device,
+        queue: &Queue,
+    ) {
+        self.update_sky_parameters(params, device, queue);
     }
 
     /// Whether this environment can be updated in-place from `descriptor` —
@@ -1700,9 +1696,7 @@ impl WorldEnvironment {
     /// WGSL `SkyParams` uniform used by the generated-sky shaders.
     ///
     /// `environment_mode` is `1` for dynamic generated skies, whose specular
-    /// cube holds only the static star field. The cloud clock is baked at
-    /// still; use [`Self::make_sky_parameters_data_with_cloud_drift`] for a
-    /// moving deck.
+    /// cube holds only the static star field.
     pub(crate) fn make_sky_parameters_data_with_mode(
         params: &GeneratedSkyParameters,
         environment_mode: f32,
@@ -1710,7 +1704,7 @@ impl WorldEnvironment {
         Self::make_sky_parameters_data_with_cloud_drift(params, environment_mode, [0.0; 2])
     }
 
-    /// Serializes [`GeneratedSkyParameters`] with a scrolling cloud deck.
+    /// Serializes [`GeneratedSkyParameters`] into the fixed 256-byte sky uniform.
     pub(crate) fn make_sky_parameters_data_with_cloud_drift(
         params: &GeneratedSkyParameters,
         environment_mode: f32,
@@ -1757,31 +1751,11 @@ impl WorldEnvironment {
             wf(&mut data, c[2]);
             wf(&mut data, 0.0);
         }
-        // Row 11: cloud coverage, softness, density, scale
-        wf(&mut data, params.clouds.coverage);
-        wf(&mut data, params.clouds.softness);
-        wf(&mut data, params.clouds.density);
-        wf(&mut data, params.clouds.scale);
-        // Row 12: cloud altitude, offset x/y, detail
-        wf(&mut data, params.clouds.altitude);
-        wf(&mut data, params.clouds.offset[0]);
-        wf(&mut data, params.clouds.offset[1]);
-        wf(&mut data, params.clouds.detail);
-        // Row 13: cloud lit colour + direct sun strength
-        wf(&mut data, params.clouds.lit_color[0]);
-        wf(&mut data, params.clouds.lit_color[1]);
-        wf(&mut data, params.clouds.lit_color[2]);
-        wf(&mut data, params.clouds.sun_strength);
-        // Row 14: cloud shadow colour + pad
-        wf(&mut data, params.clouds.shadow_color[0]);
-        wf(&mut data, params.clouds.shadow_color[1]);
-        wf(&mut data, params.clouds.shadow_color[2]);
-        wf(&mut data, 0.0);
-        // Row 15: cloud drift x/y (noise cells) + padding
-        wf(&mut data, cloud_drift[0]);
-        wf(&mut data, cloud_drift[1]);
-        wf(&mut data, 0.0);
-        wf(&mut data, 0.0);
+        // Rows 11-15 are reserved padding for the 256-byte uniform layout.
+        for _ in 0..20 {
+            wf(&mut data, 0.0);
+        }
+        let _ = cloud_drift;
 
         data
     }
