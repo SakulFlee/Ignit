@@ -50,10 +50,10 @@ Inactive tabs keep their document and history but tear down their previews
 until activated again. Closing a dirty tab (or exiting with dirty documents)
 opens a modal Save/Discard/Cancel prompt; cancelling or pressing `Esc` leaves
 the document untouched, and failed saves keep the prompt open. Global menus
-and Save/Close/Exit controls live in the Project Explorer header instead of a
-global top bar, so mode-specific chrome stays scoped to the active tab. UI
-documents keep the docked inspector, while scene documents edit the selected
-object in a persistent bottom-left viewport **Object Settings** panel.
+and Save/Close/Exit controls live in the editor top bar, while
+mode-specific chrome stays scoped to the active tab. UI documents keep the
+docked inspector, while scene documents edit the selected object in a
+persistent bottom-left viewport **Object Settings** panel.
 
 ## What it does
 
@@ -118,7 +118,7 @@ object in a persistent bottom-left viewport **Object Settings** panel.
   viewport. On Android and iOS a touch button toggles it where no function key
   exists.
 - **Menus and shortcuts** — File, Edit, Scene, View, and Help menus in the
-  Project Explorer header; viewport float/close/reopen; camera orbit and
+  editor top bar; viewport float/close/reopen; camera orbit and
   free-flight controls; mode-specific 3D viewport toolbars/Object Settings and
   UI canvas/Inspector chrome.
 

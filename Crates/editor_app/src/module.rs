@@ -70,6 +70,9 @@ const UNSAVED_SAVE: &str = "editor_app_unsaved_save";
 const UNSAVED_DISCARD: &str = "editor_app_unsaved_discard";
 const UNSAVED_CANCEL: &str = "editor_app_unsaved_cancel";
 const OUTLINER_ACTIONS: &str = "editor_app_outliner_actions";
+const TOPBAR: &str = "editor_app_topbar";
+const TOPBAR_HEIGHT: f32 = 44.0;
+const TOPBAR_PAINT_ORDER: i32 = 900_000;
 const CLOSE_BUTTON: &str = "editor_app_close";
 const GLOBAL_SAVE_BUTTON: &str = "editor_app_global_save";
 const GLOBAL_CLOSE_BUTTON: &str = "editor_app_global_close";
@@ -698,6 +701,7 @@ impl Module for EditorAppModule {
             dock.floating_viewport = true;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
+            dock.top_inset = TOPBAR_HEIGHT;
             let layout_path = self
                 .settings
                 .layout_path
@@ -712,7 +716,6 @@ impl Module for EditorAppModule {
                 let layout = dock.layout.clone();
                 dock.set_layout(layout);
             }
-            ensure_project_explorer_dock(&mut dock);
         }
 
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
@@ -750,6 +753,9 @@ impl Module for EditorAppModule {
         }
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(VIEWPORT_TABS)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(VIEWPORT_TABS_PAINT_ORDER));
+        }
+        if let Some(handle) = UiHandle::find(ecs, &UiId::from(TOPBAR)) {
+            let _ = ecs.attach_component(&handle.entity, UiPaintOrder(TOPBAR_PAINT_ORDER));
         }
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(PREVIEW_CHANNEL_ZOOM)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(PREVIEW_ZOOM_PAINT_ORDER));
@@ -950,12 +956,6 @@ impl UiSystem for EditorAppSystem {
                 }
             }
         }
-        if let Some(mut dock) = world.get_resource_mut::<UiDockState>()
-            && dock.enabled
-        {
-            ensure_project_explorer_dock(&mut dock);
-        }
-
         handle_events_with_modifiers(world, &mut state, &events, input.modifiers);
         let prompt_active = prompt_open || state.unsaved_prompt.is_some();
         if !prompt_active {
@@ -1383,21 +1383,6 @@ fn mode_layout_path(base: &str, standalone: bool) -> String {
         Some((stem, extension)) => format!("{stem}.{suffix}.{extension}"),
         None => format!("{base}.{suffix}"),
     }
-}
-
-/// Ensures the Project Explorer remains docked because its header hosts the
-/// editor menu bar. Older saved layouts could omit it and hide all menus.
-fn ensure_project_explorer_dock(dock: &mut UiDockState) -> bool {
-    let id = UiId::from(PROJECT_EXPLORER);
-    if dock.layout.contains(&id) {
-        return false;
-    }
-    let mut layout = dock.layout.clone();
-    if layout.dock_root(id.clone(), UiDockSide::Bottom).is_err() && !layout.contains(&id) {
-        layout = default_layout();
-    }
-    dock.set_layout(layout);
-    true
 }
 
 fn default_layout() -> UiDockLayout {
@@ -1927,6 +1912,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ),
         );
 
+    let topbar = build_editor_topbar();
     let mut root = UiDocumentNode::new(ROOT)
         .layout(UiLayout::row().width_full().height_full())
         .style(UiStyle::default())
@@ -1937,6 +1923,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(transform_tooltip)
         .child(transform_hud)
         .child(object_settings)
+        .child(topbar)
         .child(scene_2d_outline)
         .child(viewport_tabs)
         .child(
@@ -2210,6 +2197,56 @@ fn project_rename_field() -> UiDocumentNode {
         }))
 }
 
+fn build_editor_topbar() -> UiDocumentNode {
+    UiDocumentNode::new(TOPBAR)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(TOPBAR_HEIGHT)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(8.0),
+                    right: ignit_ui::UiLengthPercentage::Length(8.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                })
+                .gap(6.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .absolute()
+                .inset(UiEdges {
+                    left: ignit_ui::UiDimension::Length(0.0),
+                    right: ignit_ui::UiDimension::Auto,
+                    top: ignit_ui::UiDimension::Length(0.0),
+                    bottom: ignit_ui::UiDimension::Auto,
+                }),
+        )
+        .style(UiStyle::default().class("panel"))
+        .child(
+            UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
+        )
+        .child(
+            UiDocumentNode::new(STATUS)
+                .text("Ready")
+                .layout(
+                    UiLayout::row()
+                        .grow()
+                        .height(24.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(1.0),
+                )
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ellipsis: true,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(project_compact_button(GLOBAL_SAVE_BUTTON, "Save"))
+        .child(project_compact_button(GLOBAL_CLOSE_BUTTON, "Close"))
+        .child(project_compact_button(CLOSE_BUTTON, "Exit"))
+}
+
 fn build_project_explorer_panel() -> UiDocumentNode {
     let search = UiDocumentNode::new("editor_app_project_search_row")
         .layout(
@@ -2259,40 +2296,6 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                     .justify(ignit_ui::UiJustify::Start),
             ),
         );
-    let global_bar = UiDocumentNode::new("editor_app_global_bar")
-        .layout(
-            UiLayout::row()
-                .width_full()
-                .height(28.0)
-                .gap(6.0)
-                .align_items(ignit_ui::UiAlign::Center)
-                .shrink(0.0),
-        )
-        .child(
-            UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
-        )
-        .child(
-            UiDocumentNode::new(STATUS)
-                .text("Ready")
-                .layout(
-                    UiLayout::row()
-                        .grow()
-                        .height(24.0)
-                        .justify(ignit_ui::UiJustify::End)
-                        .align_items(ignit_ui::UiAlign::Center)
-                        .shrink(1.0),
-                )
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 12.0,
-                    wrap: ignit_ui::UiTextWrap::NoWrap,
-                    ellipsis: true,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                })),
-        )
-        .child(project_compact_button(GLOBAL_SAVE_BUTTON, "Save"))
-        .child(project_compact_button(GLOBAL_CLOSE_BUTTON, "Close"))
-        .child(project_compact_button(CLOSE_BUTTON, "Exit"));
     let picker_bar = UiDocumentNode::new(PROJECT_EXPLORER_PICKER_BAR)
         .layout(
             UiLayout::row()
@@ -2406,7 +2409,6 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                 })
                 .gap(4.0),
         )
-        .child(global_bar)
         .child(search)
         .child(toolbar)
         .child(picker_bar)
@@ -3936,6 +3938,10 @@ fn reset_layout(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn focus_dock_window(world: &mut World, window: &str) {
+    focus_dock_window_on(world, window, UiDockSide::Left);
+}
+
+fn focus_dock_window_on(world: &mut World, window: &str, side: UiDockSide) {
     let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
         return;
     };
@@ -3947,7 +3953,7 @@ fn focus_dock_window(world: &mut World, window: &str) {
         }
         return;
     }
-    if layout.dock_root(id, UiDockSide::Left).is_ok() {
+    if layout.dock_root(id, side).is_ok() {
         dock.set_layout(layout);
     }
 }
@@ -9524,7 +9530,7 @@ fn deselect_all(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn show_project_explorer(world: &mut World, state: &mut EditorAppState) {
-    focus_dock_window(world, PROJECT_EXPLORER);
+    focus_dock_window_on(world, PROJECT_EXPLORER, UiDockSide::Bottom);
     state.status = "Project Explorer".to_string();
 }
 
@@ -11070,28 +11076,132 @@ mod tests {
     }
 
     #[test]
-    fn global_action_buttons_live_outside_a_global_top_bar_and_exit_requests_close() {
+    fn global_action_buttons_live_in_the_editor_top_bar_and_exit_requests_close() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = TOPBAR_HEIGHT;
+        world.insert_resource(dock);
         let root = build_root(1440.0, 900.0);
         UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
 
-        assert!(ui_entity(&world, "editor_app_topbar").is_none());
+        let topbar = ui_entity(&world, TOPBAR).expect("global editor top bar");
+        let explorer = ui_entity(&world, PROJECT_EXPLORER).expect("project explorer");
         for id in [
+            MENU_BAR,
+            STATUS,
             GLOBAL_SAVE_BUTTON,
             GLOBAL_CLOSE_BUTTON,
             CLOSE_BUTTON,
-            MENU_BAR,
-            STATUS,
         ] {
-            assert!(ui_entity(&world, id).is_some(), "missing {id}");
+            let node = ui_entity(&world, id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(
+                ui_ancestor_or_self(&world, topbar, node),
+                "{id} must live in the editor top bar"
+            );
+            assert!(
+                !ui_ancestor_or_self(&world, explorer, node),
+                "{id} must not live in Project Explorer"
+            );
         }
+
+        let rect = |id: &str| {
+            let entity = ui_entity(&world, id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .unwrap_or_else(|| panic!("missing computed rect for {id}"))
+                .rect
+        };
+        let topbar_rect = rect(TOPBAR);
+        assert!(topbar_rect.x.abs() < 0.5);
+        assert!(topbar_rect.y.abs() < 0.5);
+        assert!((topbar_rect.width - 1440.0).abs() < 0.5);
+        assert!((topbar_rect.height - TOPBAR_HEIGHT).abs() < 0.5);
+        let menu_rect = rect(MENU_BAR);
+        assert!(
+            menu_rect.x < 1440.0 * 0.5,
+            "the editor menu bar should sit on the top left: {menu_rect:?}"
+        );
+        for id in [OUTLINER, PROJECT_EXPLORER] {
+            let panel = rect(id);
+            assert!(
+                panel.y >= topbar_rect.y + topbar_rect.height - 0.5,
+                "{id} must stay below the top bar: {panel:?} vs {topbar_rect:?}"
+            );
+        }
+
         world.insert_resource(EngineEvents::default());
         let mut state = EditorAppState::default();
         handle_toolbar(&mut world, &mut state, CLOSE_BUTTON);
 
         let events = world.get_resource::<EngineEvents>().unwrap();
         assert!(matches!(events.0.as_slice(), [EngineEvent::RequestClose]));
+    }
+
+    #[test]
+    fn editor_top_bar_menus_open_dropdowns_from_the_left() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = TOPBAR_HEIGHT;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        if let Some(handle) = UiHandle::find(&world, &UiId::from(TOPBAR)) {
+            let _ = world.attach_component(&handle.entity, UiPaintOrder(TOPBAR_PAINT_ORDER));
+        }
+        world.insert_resource(UiMenuBar::new(MENU_BAR, editor_menus()));
+        ignit_ui::menu::update(&mut world);
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let button = world
+            .get_resource::<UiForest>()
+            .unwrap()
+            .find(&"__ui_menu_button_3".into())
+            .expect("View menu button");
+        let button_rect = world
+            .get_component_store::<UiComputed>()
+            .unwrap()
+            .get_component(button.index)
+            .unwrap()
+            .rect;
+        assert!(
+            button_rect.x < 720.0,
+            "View menu should be in the top-left cluster: {button_rect:?}"
+        );
+        world
+            .get_resource_mut::<ignit_ecs::Events<UiEvent>>()
+            .unwrap()
+            .send(UiEvent::Click {
+                entity: button,
+                id: UiId::from("__ui_menu_button_3"),
+            });
+        ignit_ui::menu::update(&mut world);
+        ignit_ui::update(&mut world, &mut text);
+
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let popup = forest
+            .find(&"__ui_menu_popup_3".into())
+            .expect("View dropdown popup");
+        assert!(forest.find(&"__ui_menu_item_3_4".into()).is_some());
+        let topbar = forest.find(&UiId::from(TOPBAR)).unwrap();
+        let computed = world.get_component_store::<UiComputed>().unwrap();
+        let popup_z = computed.get_component(popup.index).unwrap().z_index;
+        let topbar_z = computed.get_component(topbar.index).unwrap().z_index;
+        assert!(
+            popup_z > topbar_z,
+            "menu popup must paint above the top bar: popup {popup_z} vs top bar {topbar_z}"
+        );
     }
 
     #[test]
@@ -15815,11 +15925,65 @@ mod project_explorer_layout_tests {
     use super::*;
 
     #[test]
-    fn missing_project_explorer_is_redocked_bottom() {
-        let mut dock = UiDockState::new(UiDockLayout::new(UiDockNode::viewport()));
-        assert!(!dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
-        assert!(ensure_project_explorer_dock(&mut dock));
-        assert!(dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
-        assert!(!ensure_project_explorer_dock(&mut dock));
+    fn project_explorer_reopens_bottom_from_the_view_menu() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::viewport());
+        world.insert_resource(dock);
+        let mut state = EditorAppState::default();
+
+        show_project_explorer(&mut world, &mut state);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        let id = UiId::from(PROJECT_EXPLORER);
+        assert!(dock.layout.contains(&id));
+        let regions = dock.layout.regions(UiRect::new(
+            0.0,
+            TOPBAR_HEIGHT,
+            1440.0,
+            900.0 - TOPBAR_HEIGHT,
+        ));
+        let explorer = regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.tabs.contains(&id))
+            .expect("project explorer leaf");
+        assert!(
+            explorer.rect.y >= TOPBAR_HEIGHT + 400.0,
+            "Project Explorer should reopen at the bottom: {explorer:?}"
+        );
+    }
+
+    #[test]
+    fn editor_top_bar_stays_available_without_project_explorer() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::tabs([OUTLINER]));
+        dock.host = Some(ROOT.into());
+        dock.top_inset = TOPBAR_HEIGHT;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        close_orphaned_windows(&mut world, false);
+
+        let topbar = ui_entity(&world, TOPBAR).unwrap();
+        let menu_bar = ui_entity(&world, MENU_BAR).unwrap();
+        assert!(ui_ancestor_or_self(&world, topbar, menu_bar));
+        let project_explorer = ui_entity(&world, PROJECT_EXPLORER).unwrap();
+        let search = ui_entity(&world, PROJECT_EXPLORER_SEARCH).unwrap();
+        assert!(ui_ancestor_or_self(&world, project_explorer, search));
+        let explorer_style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(project_explorer.index).cloned())
+            .unwrap();
+        assert_eq!(
+            explorer_style.visible,
+            Some(false),
+            "the omitted Project Explorer stays hidden while the global top bar remains"
+        );
     }
 }
