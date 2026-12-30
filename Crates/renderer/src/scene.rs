@@ -548,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn extracts_volumetric_clouds_only_in_volume_mode_with_a_generated_sky() {
+    fn extracts_volumetric_clouds_when_enabled_with_a_generated_sky() {
         use ignit_ecs_bridge::{CloudMode, CloudSettings, EnvironmentDescriptorLast};
         use ignit_world_environment::WorldEnvironmentDescriptor;
 
@@ -563,9 +563,15 @@ mod tests {
                 dynamic: false,
             },
         )));
+        assert!(RenderScene::from_world(&world).clouds.is_some());
+
+        world.insert_resource(CloudSettings {
+            mode: CloudMode::Off,
+            ..CloudSettings::default()
+        });
         assert!(
             RenderScene::from_world(&world).clouds.is_none(),
-            "Sky mode must not schedule the raymarch pass"
+            "Off mode must not schedule the raymarch pass"
         );
 
         world.insert_resource(CloudSettings {

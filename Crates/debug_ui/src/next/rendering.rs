@@ -2691,7 +2691,7 @@ mod tests {
         send(&mut world, "debug_render_cloud_temporal", "false");
         send(&mut world, "debug_render_cloud_shadow", "0.25");
         send(&mut world, "debug_render_cloud_quality", "2");
-        send(&mut world, "debug_render_clouds_mode", "2");
+        send(&mut world, "debug_render_clouds_mode", "1");
 
         let clouds = *world
             .get_resource::<CloudSettings>()

@@ -8,37 +8,16 @@ use std::sync::{Arc, RwLock};
 use ignit_camera::{Camera, CameraProjection};
 use ignit_ecs::World;
 use ignit_ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CameraDirty, CameraRealization, CameraStore, CloudSettings,
-    DeviceResource, EnvironmentDescriptorLast, EnvironmentDescriptorResource,
-    EnvironmentGpuResource, GlobalTransform, LightBufferResource, LightDescriptor, LightDirty,
-    LightSlotIndex, LightSlotTracker, MAX_LIGHTS, MaterialCacheResource, MeshCacheResource,
-    ModelDescriptor, ModelDirty, ModelInstances, ModelRealization, PipelineCacheResource, Position,
-    PrevPosition, QueueResource, Rotation, SceneColorFormatResource, ShadowDirtyFlag,
-    SkinComponent, SkyClock,
+    ActiveCamera, CameraDescriptor, CameraDirty, CameraRealization, CameraStore, DeviceResource,
+    EnvironmentDescriptorLast, EnvironmentDescriptorResource, EnvironmentGpuResource,
+    GlobalTransform, LightBufferResource, LightDescriptor, LightDirty, LightSlotIndex,
+    LightSlotTracker, MAX_LIGHTS, MaterialCacheResource, MeshCacheResource, ModelDescriptor,
+    ModelDirty, ModelInstances, ModelRealization, PipelineCacheResource, Position, PrevPosition,
+    QueueResource, Rotation, SceneColorFormatResource, ShadowDirtyFlag, SkinComponent,
 };
 use ignit_model::Model;
 use ignit_world_environment::WorldEnvironmentDescriptor;
 use log::warn;
-
-/// Cloud layer already merged into the realized environment.
-///
-/// Only the sky-visible resolved layer matters for the IBL cubes; renderer
-/// settings such as volumetric quality or cloud shadow strength do not force a
-/// sky rebuild.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct AppliedCloudSettings(ignit_world_environment::CloudLayerParameters);
-
-/// Frames to wait after the last cloud edit before rebuilding the IBL cubes.
-///
-/// Regenerating the sky cubes is expensive; waiting for the sliders to settle
-/// keeps a drag from rebuilding the environment on every event.
-const CLOUD_REBUILD_DELAY_FRAMES: u8 = 6;
-
-#[derive(Debug, Clone, Copy)]
-struct PendingCloudSettings {
-    layer: ignit_world_environment::CloudLayerParameters,
-    idle_frames: u8,
-}
 
 type ModelRealizeEntry = (
     usize,
@@ -798,48 +777,6 @@ pub fn realize_environment(ecs: &mut World) {
     let descriptor_opt = ecs
         .get_resource::<EnvironmentDescriptorResource>()
         .and_then(|r| r.0.clone());
-    let clouds = ecs
-        .get_resource::<CloudSettings>()
-        .map(|settings| *settings);
-    let resolved_clouds = clouds.map(CloudSettings::resolved_layer);
-    let applied_clouds = ecs
-        .get_resource::<AppliedCloudSettings>()
-        .map(|settings| *settings);
-    let cloud_drift = ecs
-        .get_resource::<SkyClock>()
-        .map_or([0.0; 2], |clock| clock.cloud_drift);
-
-    // A changed sky-visible cloud layer re-realizes the sky with the new deck.
-    // Rebuilding the IBL cubes is expensive, so this only runs when the
-    // resolved layer actually differs; volumetric-only edits update the
-    // renderer pass immediately without touching the environment.
-    if descriptor_opt.is_none()
-        && gpu_env.is_some()
-        && let Some(layer) = resolved_clouds
-        && applied_clouds != Some(AppliedCloudSettings(layer))
-        && let Some(last) = ecs
-            .get_resource::<EnvironmentDescriptorLast>()
-            .and_then(|last| last.0.clone())
-    {
-        let pending = ecs
-            .get_resource::<PendingCloudSettings>()
-            .map(|pending| *pending);
-        let idle_frames = match pending {
-            Some(pending) if pending.layer == layer => pending.idle_frames.saturating_add(1),
-            _ => 0,
-        };
-        // Switching to a mode with no analytic deck (Volume/Off) applies
-        // immediately so the skybox never overlaps the raymarched clouds.
-        if idle_frames >= CLOUD_REBUILD_DELAY_FRAMES || layer.coverage <= 0.0 {
-            let updated = with_clouds(last, layer);
-            ecs.insert_resource(EnvironmentDescriptorResource(Some(updated)));
-            ecs.insert_resource(AppliedCloudSettings(layer));
-        } else {
-            ecs.insert_resource(PendingCloudSettings { layer, idle_frames });
-        }
-        return;
-    }
-
     if gpu_env.is_some() && descriptor_opt.is_none() {
         return;
     }
@@ -866,11 +803,6 @@ pub fn realize_environment(ecs: &mut World) {
         }
     };
 
-    let descriptor = match resolved_clouds {
-        Some(layer) => with_clouds(descriptor, layer),
-        None => descriptor,
-    };
-
     // Keep a copy for debug controls: the descriptor below is consumed.
     ecs.insert_resource(EnvironmentDescriptorLast(Some(descriptor.clone())));
 
@@ -887,7 +819,7 @@ pub fn realize_environment(ecs: &mut World) {
             }
             _ => unreachable!("can_update_dynamic_sky only matches Generated"),
         };
-        existing.update_sky_parameters_with_cloud_drift(&params, cloud_drift, &device, &queue);
+        existing.update_sky_parameters(&params, &device, &queue);
         // Descriptor consumed.
         ecs.insert_resource(EnvironmentDescriptorResource(None));
         return;
@@ -903,40 +835,9 @@ pub fn realize_environment(ecs: &mut World) {
             ecs.insert_resource(EnvironmentGpuResource(Some(Arc::new(env))));
             // Clear the descriptor (consumed)
             ecs.insert_resource(EnvironmentDescriptorResource(None));
-            if let Some(layer) = resolved_clouds {
-                ecs.insert_resource(AppliedCloudSettings(layer));
-            }
         }
         Err(e) => {
             warn!("Failed to realize environment: {:?}", e);
         }
-    }
-}
-
-/// Overrides the cloud deck of a generated descriptor with live settings.
-///
-/// Non-generated descriptors are returned unchanged.
-fn with_clouds(
-    descriptor: WorldEnvironmentDescriptor,
-    layer: ignit_world_environment::CloudLayerParameters,
-) -> WorldEnvironmentDescriptor {
-    let WorldEnvironmentDescriptor::Generated {
-        cube_face_size,
-        sampling_type,
-        custom_specular_mip_level_count,
-        parameters,
-        dynamic,
-    } = descriptor
-    else {
-        return descriptor;
-    };
-    let mut parameters = parameters.unwrap_or_default();
-    parameters.clouds = layer;
-    WorldEnvironmentDescriptor::Generated {
-        cube_face_size,
-        sampling_type,
-        custom_specular_mip_level_count,
-        parameters: Some(parameters),
-        dynamic,
     }
 }

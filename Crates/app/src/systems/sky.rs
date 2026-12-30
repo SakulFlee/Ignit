@@ -2,7 +2,7 @@
 
 use ignit_ecs::{ComponentAccess, FunctionSystem, FunctionSystemMetadata, System, World};
 use ignit_ecs_bridge::{
-    DeltaTime, EnvironmentDescriptorLast, EnvironmentDescriptorResource, SkyClock,
+    CloudSettings, DeltaTime, EnvironmentDescriptorLast, EnvironmentDescriptorResource, SkyClock,
 };
 
 /// Full sky regeneration is expensive, so the descriptor changes at ~30 Hz.
@@ -32,6 +32,7 @@ pub fn sky_system() -> Box<dyn System> {
             access: ComponentAccess::new()
                 .reads::<DeltaTime>()
                 .reads::<EnvironmentDescriptorLast>()
+                .reads::<CloudSettings>()
                 .writes::<SkyClock>()
                 .writes::<EnvironmentDescriptorResource>(),
         },
@@ -53,7 +54,10 @@ fn step(world: &World, state: &mut SkySystemState) {
         return;
     }
 
-    let clouds = last.clouds();
+    let clouds = world
+        .get_resource::<CloudSettings>()
+        .filter(|settings| settings.mode == ignit_ecs_bridge::CloudMode::Volume)
+        .map(|settings| settings.layer);
     if !clock.paused {
         let dt = delta.0 as f32;
         clock.hours = (clock.hours + dt * clock.speed).rem_euclid(24.0);
@@ -117,7 +121,7 @@ mod tests {
         }))
     }
 
-    fn dynamic_sky_with_wind(hours: f32, wind_speed: f32) -> EnvironmentDescriptorLast {
+    fn dynamic_sky_with_wind(hours: f32, _wind_speed: f32) -> EnvironmentDescriptorLast {
         EnvironmentDescriptorLast(Some(WorldEnvironmentDescriptor::Generated {
             cube_face_size: 32,
             sampling_type: WorldEnvironmentDescriptor::DEFAULT_SAMPLING_TYPE,
@@ -125,12 +129,6 @@ mod tests {
             parameters: Some(GeneratedSkyParameters {
                 sun_position: SunPosition::TimeOfDay { hours },
                 sun_azimuth: 0.0,
-                clouds: CloudLayerParameters {
-                    wind_speed,
-                    wind_direction: 0.0,
-                    scale: 0.0006,
-                    ..CloudLayerParameters::scattered()
-                },
                 ..GeneratedSkyParameters::default()
             }),
             dynamic: true,
@@ -177,6 +175,15 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(DeltaTime(1.0));
         world.insert_resource(dynamic_sky_with_wind(14.0, 8.0));
+        world.insert_resource(CloudSettings {
+            layer: CloudLayerParameters {
+                wind_speed: 8.0,
+                wind_direction: 0.0,
+                scale: 0.0006,
+                ..CloudLayerParameters::scattered()
+            },
+            ..CloudSettings::default()
+        });
         world.insert_resource(EnvironmentDescriptorResource(None));
         world.insert_resource(SkyClock {
             hours: 14.0,
@@ -192,7 +199,15 @@ mod tests {
             .cloud_drift[0];
         assert!((first - 0.0048).abs() < 1.0e-6, "{first}");
 
-        world.insert_resource(dynamic_sky_with_wind(14.0, 60.0));
+        world.insert_resource(CloudSettings {
+            layer: CloudLayerParameters {
+                wind_speed: 60.0,
+                wind_direction: 0.0,
+                scale: 0.0006,
+                ..CloudLayerParameters::scattered()
+            },
+            ..CloudSettings::default()
+        });
         let mut state = SkySystemState::default();
         step(&world, &mut state);
         let second = world
@@ -210,6 +225,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(DeltaTime(1.0));
         world.insert_resource(dynamic_sky(14.0));
+        world.insert_resource(CloudSettings::default());
         world.insert_resource(EnvironmentDescriptorResource(None));
         world.insert_resource(SkyClock {
             hours: 14.0,

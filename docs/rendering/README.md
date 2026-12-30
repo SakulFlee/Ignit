@@ -65,9 +65,8 @@ and limits:
 - **Reflections** — screen-space reflections replace the specular IBL term on
   polished deferred surfaces; an optional planar pass mirrors up to four planes
   for off-screen reflections. [Read more](reflections.md).
-- **Clouds** — an analytic deck in the generated sky, or a raymarched
-  volumetric slab with thickness, self-shadowing, temporal reprojection, and
-  cloud shadows on geometry. [Read more](clouds.md).
+- **Clouds** — a raymarched volumetric slab with thickness, self-shadowing,
+  temporal reprojection, and cloud shadows on geometry. [Read more](clouds.md).
 - **Volumetric lighting** — opt-in through the `VolumetricSettings` resource:
   height fog, environment radiance, and shadowed light scattering in a froxel
   grid. [ECS resource type](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.VolumetricSettings.html).

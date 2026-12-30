@@ -3345,7 +3345,7 @@ impl Module for ProcgeoSceneModule {
         )));
         ecs.insert_resource(SkyClock::default());
 
-        // Analytic cloud deck (cheap, skybox + IBL path).
+        // Volumetric cloud layer.
         ecs.insert_resource(CloudSettings::default());
 
         // Load scene from the unified scene document format (legacy

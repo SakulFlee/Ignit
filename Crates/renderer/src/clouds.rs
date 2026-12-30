@@ -29,6 +29,8 @@ const CLOUD_PARAMS_BYTES: usize = 432;
 const HISTORY_CURRENT_WEIGHT: f32 = 0.1;
 const HEIGHT_MAP_SIZE: u32 = 256;
 const HEIGHT_MAP_OCTAVES: [(u32, f32); 3] = [(2, 0.55), (4, 0.3), (8, 0.15)];
+const CLOUD_NOISE_SIZE: u32 = 512;
+const CLOUD_NOISE_TILE_CELLS: u32 = 16;
 const CLOUD_PASS_WGSL: &str = include_str!("clouds.wgsl");
 const CLOUD_COMPOSITE_WGSL: &str = include_str!("cloud_composite.wgsl");
 const CLOUD_SHADOW_RESOLVE_WGSL: &str = include_str!("cloud_shadow_resolve.wgsl");
@@ -152,6 +154,60 @@ fn generate_height_map(size: u32) -> Vec<u8> {
         .collect()
 }
 
+/// Builds a tileable 2-channel cloud noise map in `0..=255`.
+///
+/// R stores the normalized two-octave base fBm and G stores the normalized two
+/// high-frequency octaves. Combining them with the layer's `detail` weight
+/// reproduces the original four-octave cloud fBm with one texture fetch instead
+/// of sixteen per-pixel hashes.
+fn generate_cloud_noise_map(size: u32) -> Vec<u8> {
+    let size = size.max(CLOUD_NOISE_TILE_CELLS * 4);
+    let mut low = vec![0.0f32; (size * size) as usize];
+    let mut high = vec![0.0f32; (size * size) as usize];
+    for (octave, frequency) in [1u32, 2, 4, 8].into_iter().enumerate() {
+        let cells = CLOUD_NOISE_TILE_CELLS * frequency;
+        let seed = 0x51ED_2701u32 ^ (octave as u32).wrapping_mul(0x9E37_79B9);
+        let mut lattice = vec![0.0f32; (cells * cells) as usize];
+        for y in 0..cells {
+            for x in 0..cells {
+                lattice[(y * cells + x) as usize] = lattice_hash(x, y, seed);
+            }
+        }
+        let amplitude = 0.5f32.powi(octave as i32 + 1);
+        let target = if octave < 2 { &mut low } else { &mut high };
+        for y in 0..size {
+            let gy = (y as f32 + 0.5) / size as f32 * cells as f32;
+            let y0 = gy.floor() as u32 % cells;
+            let y1 = (y0 + 1) % cells;
+            let fy = gy - gy.floor();
+            let sy = fy * fy * (3.0 - 2.0 * fy);
+            for x in 0..size {
+                let gx = (x as f32 + 0.5) / size as f32 * cells as f32;
+                let x0 = gx.floor() as u32 % cells;
+                let x1 = (x0 + 1) % cells;
+                let fx = gx - gx.floor();
+                let sx = fx * fx * (3.0 - 2.0 * fx);
+                let a = lattice[(y0 * cells + x0) as usize];
+                let b = lattice[(y0 * cells + x1) as usize];
+                let c = lattice[(y1 * cells + x0) as usize];
+                let d = lattice[(y1 * cells + x1) as usize];
+                let value = (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+                target[(y * size + x) as usize] += value * amplitude;
+            }
+        }
+    }
+    // Normalize each band by its total weight: low = 0.5 + 0.25, high =
+    // 0.125 + 0.0625. This matches `cloud_fbm`'s weighted average.
+    let low_sum = 0.75;
+    let high_sum = 0.1875;
+    let mut pixels = Vec::with_capacity((size * size * 2) as usize);
+    for (l, h) in low.iter().zip(high.iter()) {
+        pixels.push((((l / low_sum).clamp(0.0, 1.0)) * 255.0).round() as u8);
+        pixels.push((((h / high_sum).clamp(0.0, 1.0)) * 255.0).round() as u8);
+    }
+    pixels
+}
+
 fn lattice_hash(x: u32, y: u32, seed: u32) -> f32 {
     let mut h = x
         .wrapping_mul(374_761_393)
@@ -218,6 +274,9 @@ pub struct CloudRenderer {
     _height_texture: Texture,
     height_view: TextureView,
     height_sampler: Sampler,
+    _noise_texture: Texture,
+    noise_view: TextureView,
+    noise_sampler: Sampler,
     _shadow_texture: Texture,
     shadow_view: TextureView,
     shadow_buffer: wgpu::Buffer,
@@ -306,6 +365,22 @@ impl CloudRenderer {
                 },
                 LayoutEntry {
                     binding: 5,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+                LayoutEntry {
+                    binding: 6,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                LayoutEntry {
+                    binding: 7,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
@@ -482,6 +557,52 @@ impl CloudRenderer {
             ..Default::default()
         });
 
+        let noise_texture = device.create_texture(&TextureDescriptor {
+            label: Some("Ignit::CloudNoise"),
+            size: Extent3d {
+                width: CLOUD_NOISE_SIZE,
+                height: CLOUD_NOISE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: TextureFormat::Rg8Unorm,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let noise_view = noise_texture.create_view(&Default::default());
+        let noise_pixels = generate_cloud_noise_map(CLOUD_NOISE_SIZE);
+        queue.write_texture(
+            TexelCopyTextureInfo {
+                texture: &noise_texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            &noise_pixels,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(CLOUD_NOISE_SIZE * 2),
+                rows_per_image: Some(CLOUD_NOISE_SIZE),
+            },
+            Extent3d {
+                width: CLOUD_NOISE_SIZE,
+                height: CLOUD_NOISE_SIZE,
+                depth_or_array_layers: 1,
+            },
+        );
+        let noise_sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("Ignit::CloudNoiseSampler"),
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            address_mode_w: AddressMode::Repeat,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+
         let (shadow_texture, shadow_view) =
             create_shadow_texture(device, queue, "Ignit::CloudShadowFallback", 1, 1);
         let shadow_buffer = create_shadow_buffer(device, queue, 1, 1);
@@ -498,6 +619,9 @@ impl CloudRenderer {
             _height_texture: height_texture,
             height_view,
             height_sampler,
+            _noise_texture: noise_texture,
+            noise_view,
+            noise_sampler,
             _shadow_texture: shadow_texture,
             shadow_view,
             shadow_buffer,
@@ -688,6 +812,14 @@ impl CloudRenderer {
                 BindGroupEntry {
                     binding: 5,
                     resource: BindingResource::Sampler(&self.height_sampler),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: BindingResource::TextureView(&self.noise_view),
+                },
+                BindGroupEntry {
+                    binding: 7,
+                    resource: BindingResource::Sampler(&self.noise_sampler),
                 },
             ],
         });
@@ -1057,6 +1189,20 @@ mod tests {
             max_neighbor_delta <= 40,
             "height map should wrap without a seam (max neighbor delta {max_neighbor_delta})"
         );
+    }
+
+    #[test]
+    fn cloud_noise_map_is_deterministic_and_varied() {
+        let map = generate_cloud_noise_map(64);
+        assert_eq!(map.len(), 64 * 64 * 2);
+        assert_eq!(map, generate_cloud_noise_map(64));
+        let min = *map.iter().min().expect("noise min");
+        let max = *map.iter().max().expect("noise max");
+        assert!(max > min + 32, "noise map has contrast");
+        // Both channels are used.
+        let channel_min = map.iter().skip(1).step_by(2).min().copied().unwrap();
+        let channel_max = map.iter().skip(1).step_by(2).max().copied().unwrap();
+        assert!(channel_max > channel_min);
     }
 
     #[test]

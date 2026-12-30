@@ -17,6 +17,8 @@ const HISTORY_DEPTH_TOLERANCE: f32 = 0.05;
 // The tiling height field is sampled in cloud-space, offset and scaled so its
 // broad variation decorrelates from the footprint noise.
 const HEIGHT_FIELD_SCALE: f32 = 0.7;
+// The 512² tileable noise texture spans 16 base noise cells per axis.
+const CLOUD_NOISE_TILE: f32 = 16.0;
 const HEIGHT_FIELD_OFFSET: vec2<f32> = vec2<f32>(0.37, 0.61);
 const MIN_LOCAL_THICKNESS: f32 = 0.35;
 
@@ -57,6 +59,8 @@ struct CloudParams {
 @group(0) @binding(3) var history_depth: texture_2d<f32>;
 @group(0) @binding(4) var cloud_height_texture: texture_2d<f32>;
 @group(0) @binding(5) var cloud_height_sampler: sampler;
+@group(0) @binding(6) var cloud_noise_texture: texture_2d<f32>;
+@group(0) @binding(7) var cloud_noise_sampler: sampler;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -89,33 +93,25 @@ fn cloud_hash(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-fn cloud_value_noise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
-    let f = p - cell;
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = cloud_hash(cell);
-    let b = cloud_hash(cell + vec2<f32>(1.0, 0.0));
-    let c = cloud_hash(cell + vec2<f32>(0.0, 1.0));
-    let d = cloud_hash(cell + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
+/// Four-octave fBm evaluated from the precomputed two-band noise texture.
+///
+/// `octaves == 4` combines the normalized low (two-octave) and high (two
+/// higher-octave) bands using the layer's `detail` weight, matching the
+/// original procedural fBm's weighted average with one texture fetch. Lighter
+/// light/shadow samples pass `octaves == 2` and read only the low band.
 fn cloud_fbm(p: vec2<f32>, detail: f32, octaves: u32) -> f32 {
-    var value = 0.0;
-    var amplitude = 0.5;
-    var frequency = 1.0;
-    var total = 0.0;
-    for (var octave = 0u; octave < octaves; octave += 1u) {
-        var weight = 1.0;
-        if (octave >= 2u) {
-            weight = clamp(detail, 0.0, 1.0);
-        }
-        value += cloud_value_noise(p * frequency) * amplitude * weight;
-        total += amplitude * weight;
-        frequency *= 2.03;
-        amplitude *= 0.5;
+    let noise = textureSampleLevel(
+        cloud_noise_texture,
+        cloud_noise_sampler,
+        p / CLOUD_NOISE_TILE,
+        0.0,
+    );
+    if (octaves >= 4u) {
+        let weight = clamp(detail, 0.0, 1.0);
+        return (noise.r * 0.75 + noise.g * 0.1875 * weight)
+            / max(0.75 + 0.1875 * weight, 1.0e-4);
     }
-    return value / max(total, 1.0e-4);
+    return noise.r;
 }
 
 /// Normalized density at world position `p`, in `0..=1`.
