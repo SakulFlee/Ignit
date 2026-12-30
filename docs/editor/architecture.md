@@ -134,15 +134,16 @@ and toggle are disabled when the editor owns the panels.
 On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
-There is no global top bar. The document tabs live inside the centre viewport
-strip and act as the document switcher. The `UiMenuBar` with File, Edit, Scene,
-View, and Help menus, the status line, and compact Save, Close, and Exit
-controls live in the Project Explorer header so save/close/exit remain directly
-reachable in fullscreen mode and disappear with the overlay outside editor
-scope. Because that header hosts the menu bar, the editor always re-docks
-Project Explorer at the bottom when a restored layout omits it or it is closed
-at runtime. Closing a dirty tab, using File → Close Active, or requesting
-application exit (close button, window close request, or File → Exit) opens a
+The document tabs live inside the centre viewport strip and act as the
+document switcher. A dedicated top bar reserves a 44 px strip across the top of
+the editor; its `UiMenuBar` with File, Edit, Scene, View, and Help menus, the
+status line, and compact Save, Close, and Exit controls are aligned to the
+right so editor-wide actions remain directly reachable in fullscreen mode and
+disappear with the overlay outside editor scope. Project Explorer keeps its
+own search, Refresh/breadcrumb toolbar, picker and rename bars, and asset
+status; none of the global editor menus or action buttons live there. Closing a
+dirty tab, using File → Close Active, or requesting application exit (close
+button, window close request, or File → Exit) opens a
 modal unsaved-changes dialog with Save/Discard/Cancel actions. A multi-document
 exit uses one aggregate Save All / Discard All / Cancel prompt; a failed save
 keeps the dialog and document open, and Cancel or `Esc` preserves state. The
