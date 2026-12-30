@@ -50,10 +50,11 @@ Inactive tabs keep their document and history but tear down their previews
 until activated again. Closing a dirty tab (or exiting with dirty documents)
 opens a modal Save/Discard/Cancel prompt; cancelling or pressing `Esc` leaves
 the document untouched, and failed saves keep the prompt open. Global menus
-and Save/Close/Exit controls live in the editor top bar, while
-mode-specific chrome stays scoped to the active tab. UI documents keep the
-docked inspector, while scene documents edit the selected object in a
-persistent bottom-left viewport **Object Settings** panel.
+live in the editor top bar, Save/Close for scene documents live in the Scene
+window, and Exit lives in the File menu. Mode-specific chrome stays scoped to
+the active tab. UI documents keep the docked inspector, while scene documents
+edit the selected object in a persistent bottom-left viewport **Object
+Settings** panel.
 
 ## What it does
 
@@ -89,8 +90,7 @@ persistent bottom-left viewport **Object Settings** panel.
   switching tabs tears the preview roots down. The same resolver and UI-layer
   helpers are available to runtime games.
 - **Project Explorer** — bottom-docked split browser with double-click/Open
-  for scene and UI documents, global File/Edit/Scene/View/Help menus and
-  compact Save/Close/Exit controls, with a collapsible,
+  for scene and UI documents, with a collapsible,
   indented folder hierarchy tree and direct-child asset-card grid (texture image
   previews plus PBR-shaded geometry-rendered glTF model thumbnails that play
   their first animation clip on hover, and audio cards with a Play/Stop preview

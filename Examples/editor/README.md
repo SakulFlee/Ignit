@@ -38,8 +38,9 @@ cargo run
 - Closing a dirty tab or exiting with unsaved documents opens a Save/Discard/
   Cancel prompt; `Esc` cancels without changing the document.
 - The File/Edit/Scene/View/Help menus live on the left of the editor top bar,
-  with Save/Close/Exit on the right; Project Explorer keeps only its own
-  browser controls.
+  with the status line on the right; Save/Close for scene documents live in the
+  Scene window and Exit lives in the File menu. Project Explorer keeps only its
+  own browser controls.
 - `F1` toggles the editor overlay in the editor example and in the templates.
 - `F2`–`F7` open the optional Performance, Console, Rendering, Animation,
   ECS, and Pipeline windows. They start closed and dock next to the Outliner

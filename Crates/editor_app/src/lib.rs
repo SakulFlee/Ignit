@@ -33,12 +33,13 @@
 //!   the active tab's preview is realized; activating another tab tears down
 //!   the previous preview and resynchronizes the new document's view state.
 //! - Editor-wide chrome lives in a dedicated top bar across the top of the
-//!   editor. The File/Edit/Scene/View/Help menus sit on the left, while the
-//!   status line and compact Save, Close, and Exit controls sit on the right
-//!   beneath a reserved top inset. Project Explorer keeps its own header
-//!   controls only. Mode-specific chrome follows the active tab: scene tabs
-//!   show the viewport transform toolbars and Object Settings overlay, while UI
-//!   tabs show the interactive preview canvas and docked Inspector.
+//!   editor. The File/Edit/Scene/View/Help menus sit on the left and the status
+//!   line sits on the right beneath a reserved top inset; Exit lives in the File
+//!   menu. Scene documents keep Save and Close in the Scene window, while
+//!   Project Explorer keeps its own header controls only. Mode-specific chrome
+//!   follows the active tab: scene tabs show the viewport transform toolbars
+//!   and Object Settings overlay, while UI tabs show the interactive preview
+//!   canvas and docked Inspector.
 //! - Closing a dirty tab, File → Close Active, or an application exit request
 //!   (close button, `EngineEvent::RequestClose`, or window close interception)
 //!   opens a modal Save/Discard/Cancel dialog. Multi-document exits use one
