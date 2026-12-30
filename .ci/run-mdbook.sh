@@ -10,7 +10,9 @@ MDBOOK_VERSION="${MDBOOK_VERSION:-0.5.4}"
 MDBOOK_MERMAID_VERSION="${MDBOOK_MERMAID_VERSION:-0.17.1}"
 
 case "$(uname -m)" in
-    x86_64) ARCH="x86_64-unknown-linux-gnu" ;;
+    # Use static musl builds so CI does not depend on the runner's dynamic
+    # loader/glibc version.
+    x86_64) ARCH="x86_64-unknown-linux-musl" ;;
     aarch64|arm64) ARCH="aarch64-unknown-linux-musl" ;;
     *)
         echo "No prebuilt mdbook for $(uname -m); install mdbook and mdbook-mermaid on PATH" >&2
