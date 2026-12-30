@@ -80,7 +80,10 @@ and limits:
 - **Light glare and bloom** — glare renders positional light diffraction and
   halos; bloom blurs bright HDR light. Both are controlled by `RenderSettings`.
 - **Shadows** — cascaded directional shadow maps and point-light cube faces,
-  regenerated when lights and casters change.
+  regenerated when lights and casters change. Directional cascades snap to
+  whole shadow texels and blend into their neighbours; spot, directional, and
+  point shadows use deterministic PCF kernels selected by `ShadowPcf` (1, 4, 9
+  or 16 taps, default 16). The Rendering panel exposes the same PCF choice.
 
 ## Overlays and render layers
 
