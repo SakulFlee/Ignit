@@ -366,6 +366,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(chrome::button("scene_undo", "Undo"))
         .child(chrome::button("scene_redo", "Redo"))
         .child(chrome::button("scene_add", "+ Entity"))
+        .child(chrome::button("scene_add_group", "+ Group"))
         .child(chrome::button("scene_delete", "Delete"))
         .child(chrome::button("scene_up", "Up"))
         .child(chrome::button("scene_down", "Down"))
@@ -778,6 +779,7 @@ fn handle_toolbar(world: &mut World, state: &mut SceneEditorState, id: &str) {
         "scene_undo" => undo(world, state),
         "scene_redo" => redo(world, state),
         "scene_add" => run_command(world, state, EditorCommand::AddItem),
+        "scene_add_group" => add_group(world, state),
         "scene_delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "scene_up" => run_command(world, state, EditorCommand::MoveUp),
         "scene_down" => run_command(world, state, EditorCommand::MoveDown),
@@ -808,6 +810,41 @@ fn run_command(world: &mut World, state: &mut SceneEditorState, command: EditorC
         Ok(()) => format!("{command:?}"),
         Err(error) => error,
     };
+}
+
+fn add_group(world: &mut World, state: &mut SceneEditorState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    let scene = document
+                        .as_any_mut()
+                        .downcast_mut::<SceneEditorDocument>()
+                        .ok_or_else(|| "active document is not a scene".to_string())?;
+                    scene.add_group(ignit_procgeo::scene::SceneGroup {
+                        id: None,
+                        label: Some("Group".to_string()),
+                        transform: ignit_procgeo::scene::TransformDef::default(),
+                    });
+                    Ok(())
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending("Add group");
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(()) => "Add group".to_string(),
+        Err(error) => error,
+    };
+    state.inspector_signature.clear();
 }
 
 fn save_document(world: &mut World, state: &mut SceneEditorState) {

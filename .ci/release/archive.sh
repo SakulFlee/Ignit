@@ -6,7 +6,7 @@
 #
 # Reads every dist/<rust-target>/ directory and writes
 # release/ignit-examples-<version>-<target>.tar.gz (Unix) or .zip (Windows)
-# plus the per-target CLI binary. The release job adds the APKs and checksums.
+# plus the per-target CLI and launcher binaries. The release job adds the APKs and checksums.
 set -euo pipefail
 
 version="${1:?usage: archive.sh <version>}"
@@ -42,6 +42,19 @@ for dir in "${targets[@]}"; do
     fi
 
     cp "$cli" "$release/ignit-cli-$version-$target$extension"
+
+    launcher="$dir/ignit-launcher"
+    if [ -f "$launcher.exe" ]; then
+        launcher="$launcher.exe"
+        extension=".exe"
+    else
+        extension=""
+    fi
+    if [ ! -f "$launcher" ]; then
+        echo "Missing launcher binary in $dir" >&2
+        exit 1
+    fi
+    cp "$launcher" "$release/ignit-launcher-$version-$target$extension"
 
     work="$root/dist/.archive-$target"
     rm -rf "$work"

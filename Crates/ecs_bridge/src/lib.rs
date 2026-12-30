@@ -17,6 +17,11 @@
 //!
 //! - [`Position`] and [`Rotation`] hold the world-space transform shared by
 //!   cameras, models, lights, and 2D or 3D gameplay entities.
+//! - [`LocalTransform`] and [`GlobalTransform`] describe transform-hierarchy
+//!   nodes. [`Slots`] defines named frames owned by an entity (optionally
+//!   anchored to a skeleton joint), and [`Attachment`] makes an entity follow
+//!   another entity's slot at runtime. [`propagate_transforms`] resolves both
+//!   relationships and updates `Position`/`Rotation` as the world-space cache.
 //! - [`CameraDescriptor`] holds projection properties; [`CameraDirty`] marks
 //!   changes and [`CameraRealization`] marks an entity whose camera has been
 //!   uploaded to the GPU. [`ActiveCamera`] selects the rendered camera, and
@@ -129,6 +134,9 @@ pub use resources::*;
 
 pub mod components;
 pub use components::*;
+
+pub mod transform;
+pub use transform::*;
 
 pub mod scene_2d;
 pub use scene_2d::scene_2d_shape_from_runtime;

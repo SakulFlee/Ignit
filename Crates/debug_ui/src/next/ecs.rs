@@ -147,6 +147,7 @@ fn filter_row() -> UiDocumentNode {
                     drag_min: None,
                     drag_max: None,
                     drag_integer: false,
+                    read_only: false,
                 })
                 .focusable()
                 .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -367,6 +368,7 @@ fn detail_list() -> UiDocumentNode {
                                     drag_min: None,
                                     drag_max: None,
                                     drag_integer: false,
+                                    read_only: false,
                                 })
                                 .focusable()
                                 .style(field_input_style()),

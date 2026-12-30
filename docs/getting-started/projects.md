@@ -18,7 +18,7 @@ ignit run
 - `ignit build [PLATFORM]` builds for `desktop` (the default), `android`, or
   `ios`.
 - `ignit run [PLATFORM]` builds and launches the app on a connected device or
-  simulator.
+  simulator. Pass `--editor` on desktop to start the editor overlay visible.
 - `ignit convert` converts authoring files under `Assets/Sources/` into glTF
   under `Assets/Models/`. `ignit build` and `ignit run` do this automatically
   for stale inputs.

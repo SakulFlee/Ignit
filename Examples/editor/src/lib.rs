@@ -1,12 +1,17 @@
-//! Unified Ignit editor demo application.
+//! Unified Ignit editor and project launcher application.
 //!
-//! Opens the UI and scene document editors in one shared shell with document
-//! tabs and per-document undo/redo. Run with `cargo run -p ignit_editor_demo`
-//! from the repository root or `cargo run` from this directory.
+//! Launched normally, this app shows the RON-authored project launcher screen.
+//! Launching a project in editor mode or opening a document directly starts
+//! the unified editor with that scene document (`IGNIT_EDITOR_OPEN=Assets/...`).
+//! Run with `cargo run -p ignit_editor_demo` from the repository root or
+//! `cargo run` from this directory.
 use std::sync::{Arc, Mutex};
 
 use ignit::app::{App, AppSettings};
-use ignit::editor_app::{EditorAppModule, EditorAppSettings};
+use ignit::editor_app::{
+    EDITOR_OPEN_ENV, EditorAppModule, EditorAppSettings, EditorLauncherModule,
+    EditorLauncherSettings,
+};
 use ignit::logging::{error, info};
 use ignit::ui_render::UiRenderModule;
 use ignit::ui_text::TextEngine;
@@ -14,7 +19,7 @@ use ignit::ui_text::TextEngine;
 /// Window title of the editor demo application.
 pub const NAME: &str = "Ignit Editor";
 
-/// Starts the unified editor demo on the current platform.
+/// Starts the unified editor or launcher on the current platform.
 #[ignit::main]
 pub fn entrypoint(
     event_loop_result: Result<
@@ -25,13 +30,6 @@ pub fn entrypoint(
     ignit::logging::init();
     let event_loop = event_loop_result.expect("Event loop failure");
     let text = Arc::new(Mutex::new(TextEngine::new()));
-    let settings = EditorAppSettings {
-        title: NAME.to_string(),
-        initial_document: Some("Assets/Scenes/scene_demo.ron".to_string()),
-        toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
-        manage_debug_ui: true,
-        ..Default::default()
-    };
     let app_settings = AppSettings {
         fullscreen: false,
         name: NAME.to_string(),
@@ -39,13 +37,34 @@ pub fn entrypoint(
         ..AppSettings::default()
     };
 
-    match App::new()
-        .add_module(UiRenderModule::new(text))
-        .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
-        .add_module(EditorAppModule::new(settings))
-        .add_module(ignit::audio::AudioModule::new())
-        .liftoff(event_loop, app_settings)
-    {
+    let opened_document = std::env::var(EDITOR_OPEN_ENV)
+        .ok()
+        .filter(|path| !path.trim().is_empty());
+
+    let result = if let Some(path) = opened_document {
+        let settings = EditorAppSettings {
+            title: NAME.to_string(),
+            initial_document: Some(path),
+            toggle_key: Some(ignit::winit::keyboard::KeyCode::F1),
+            start_visible: true,
+            manage_debug_ui: true,
+            ..Default::default()
+        };
+        App::new()
+            .add_module(UiRenderModule::new(text))
+            .add_module(ignit::debug_ui::DebugUiModule::new().without_toggle())
+            .add_module(EditorAppModule::new(settings))
+            .add_module(ignit::audio::AudioModule::new())
+            .liftoff(event_loop, app_settings)
+    } else {
+        let settings = EditorLauncherSettings::default();
+        App::new()
+            .add_module(UiRenderModule::new(text))
+            .add_module(EditorLauncherModule::new(settings))
+            .liftoff(event_loop, app_settings)
+    };
+
+    match result {
         Ok(()) => info!("Cleanly exited!"),
         Err(error) => error!("Runtime failure: {error:?}"),
     }

@@ -3,15 +3,17 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use cgmath::{Matrix4, SquareMatrix};
 use ignit_editor::{
     Diagnostic, EditorCommand, EditorDocument, OutlinerItem, PropertyDescriptor, PropertyKind,
     PropertyValue, Selection, Snapshot,
 };
+use ignit_math::Transform;
 use ignit_procgeo::scene::{
     EntityDescriptor, SceneAudioAcoustics, SceneAudioAttenuation, SceneAudioBus,
     SceneAudioHrtfQuality, SceneAudioSource, SceneAudioTrigger, SceneAudioTriggerMode,
-    SceneAudioZone, SceneAudioZoneShape, SceneBuilder, SceneLightKind, SceneMaterial, SceneShape,
-    TransformDef,
+    SceneAudioZone, SceneAudioZoneShape, SceneBuilder, SceneGroup, SceneLightKind, SceneMaterial,
+    SceneShape, TransformDef,
 };
 use ignit_scene_document::{SceneDocument, SceneKind, SceneLayer, layers};
 use ignit_serialization::DocumentFormat;
@@ -198,6 +200,30 @@ impl SceneEditorDocument {
             .position(|model| model.id.as_deref().is_some_and(|candidate| candidate == id))
     }
 
+    /// Index of the selected transform group in [`scene`](Self::scene).
+    pub fn selected_group(&self) -> Option<usize> {
+        let id = self.selection.primary()?;
+        self.scene
+            .groups
+            .iter()
+            .position(|group| group.id.as_deref() == Some(id))
+    }
+
+    /// Appends a transform group, assigning a unique ID when absent and
+    /// selecting it.
+    pub fn add_group(&mut self, mut group: SceneGroup) -> String {
+        let id = match group.id.take() {
+            Some(id) if !id.trim().is_empty() && !self.id_in_use(&id) => id,
+            _ => self.unique_id("group"),
+        };
+        group.id = Some(id.clone());
+        self.scene.groups.push(group);
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        id
+    }
+
     /// Index of the selected light in [`scene`](Self::scene)'s light list.
     pub fn selected_light(&self) -> Option<usize> {
         let id = self.selection.primary()?;
@@ -270,21 +296,17 @@ impl SceneEditorDocument {
             .collect()
     }
 
-    /// Placement transform for a selected entity or model ID.
-    pub(crate) fn transform_for_id(&self, id: &str) -> Option<&TransformDef> {
-        if let Some(entity) = self
+    /// Resolved world placement transform for a group, entity, or model ID.
+    pub(crate) fn transform_for_id(&self, id: &str) -> Option<TransformDef> {
+        if let Some(model) = self
             .scene
-            .entities
-            .iter()
-            .find(|entity| entity.id.as_deref() == Some(id))
-        {
-            return Some(&entity.transform);
-        }
-        self.scene
             .models
             .iter()
             .find(|model| model.id.as_deref() == Some(id))
-            .map(|model| &model.transform)
+        {
+            return Some(self.scene.model_world_transform(model));
+        }
+        self.scene.world_transform(id)
     }
 
     /// Placement transforms of all selected entities and models.
@@ -294,40 +316,90 @@ impl SceneEditorDocument {
             .iter()
             .filter_map(|id| {
                 self.transform_for_id(id)
-                    .cloned()
                     .map(|transform| (id.clone(), transform))
             })
             .collect()
     }
 
-    /// Applies explicit placement transforms to selected entities and models.
+    /// Returns a world transform converted into the local frame of `id`.
+    fn local_from_world(&self, id: &str, world: &TransformDef) -> TransformDef {
+        let Some(parent) = self.scene.parent_of(id) else {
+            return world.clone();
+        };
+        let Some(parent_world) = self.scene.world_transform(parent) else {
+            return world.clone();
+        };
+        let parent_matrix: Matrix4<f32> = Transform::from(parent_world).to_matrix();
+        let Some(inverse) = parent_matrix.invert() else {
+            return world.clone();
+        };
+        let world_matrix: Matrix4<f32> = Transform::from(world.clone()).to_matrix();
+        Transform::from_matrix(inverse * world_matrix).into()
+    }
+
+    /// Converts a world transform into a model's stored placement transform,
+    /// accounting for the model's import adjustments.
+    fn model_local_from_world(&self, index: usize, world: &TransformDef) -> TransformDef {
+        let model = &self.scene.models[index];
+        let parent_local = model
+            .id
+            .as_deref()
+            .map(|id| self.local_from_world(id, world))
+            .unwrap_or_else(|| world.clone());
+        if model.import_adjustments.is_identity() {
+            return parent_local;
+        }
+        let adjustments: Matrix4<f32> =
+            Transform::from(model.import_adjustments.clone()).to_matrix();
+        let Some(inverse) = adjustments.invert() else {
+            return parent_local;
+        };
+        let local: Matrix4<f32> = Transform::from(parent_local).to_matrix();
+        Transform::from_matrix(local * inverse).into()
+    }
+
+    /// Applies explicit world-space placement transforms to selected groups,
+    /// entities, and models.
     ///
     /// Returns `true` when at least one transform changed.
     pub(crate) fn set_selected_transforms(&mut self, updates: &[(String, TransformDef)]) -> bool {
         let mut changed = false;
-        for (id, transform) in updates {
+        for (id, world) in updates {
             if !self.selection.contains(id) {
                 continue;
             }
-            if let Some(entity) = self
+            let local = self.local_from_world(id, world);
+            if let Some(group) = self
+                .scene
+                .groups
+                .iter_mut()
+                .find(|group| group.id.as_deref() == Some(id.as_str()))
+            {
+                if group.transform != local {
+                    group.transform = local;
+                    changed = true;
+                }
+            } else if let Some(entity) = self
                 .scene
                 .entities
                 .iter_mut()
                 .find(|entity| entity.id.as_deref() == Some(id.as_str()))
             {
-                if entity.transform != *transform {
-                    entity.transform = transform.clone();
+                if entity.transform != local {
+                    entity.transform = local;
                     changed = true;
                 }
-            } else if let Some(model) = self
+            } else if let Some(index) = self
                 .scene
                 .models
-                .iter_mut()
-                .find(|model| model.id.as_deref() == Some(id.as_str()))
-                && model.transform != *transform
+                .iter()
+                .position(|model| model.id.as_deref() == Some(id.as_str()))
             {
-                model.transform = transform.clone();
-                changed = true;
+                let model_local = self.model_local_from_world(index, world);
+                if self.scene.models[index].transform != model_local {
+                    self.scene.models[index].transform = model_local;
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -604,7 +676,18 @@ impl SceneEditorDocument {
         if let Err(error) = validate_scene_layers_owned(&self.layers, self.path.as_deref()) {
             self.diagnostics.push(Diagnostic::error(error));
         }
+        if let Err(error) = self.scene.validate_hierarchy() {
+            self.diagnostics.push(Diagnostic::error(error));
+        }
         let mut ids = HashSet::new();
+        for group in &self.scene.groups {
+            if let Some(id) = &group.id
+                && !ids.insert(id.clone())
+            {
+                self.diagnostics
+                    .push(Diagnostic::error(format!("duplicate scene ID '{id}'")));
+            }
+        }
         for entity in &self.scene.entities {
             if let Some(id) = &entity.id
                 && !ids.insert(id.clone())
@@ -685,7 +768,69 @@ impl SceneEditorDocument {
     }
 }
 
+fn push_hierarchy_node(
+    items: &mut Vec<OutlinerItem>,
+    scene: &SceneBuilder,
+    id: &str,
+    depth: usize,
+    visited: &mut HashSet<String>,
+) {
+    if !visited.insert(id.to_string()) {
+        return;
+    }
+    let text = if let Some(group) = scene
+        .groups
+        .iter()
+        .find(|group| group.id.as_deref() == Some(id))
+    {
+        let label = group
+            .label
+            .as_deref()
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id);
+        format!("[group] {id} · {label}")
+    } else if let Some(entity) = scene
+        .entities
+        .iter()
+        .find(|entity| entity.id.as_deref() == Some(id))
+    {
+        let label = entity
+            .label
+            .as_deref()
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id);
+        format!("{id} · {label}")
+    } else if let Some(model) = scene
+        .models
+        .iter()
+        .find(|model| model.id.as_deref() == Some(id))
+    {
+        let label = model
+            .label
+            .as_deref()
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id);
+        format!("[model] {id} · {label}")
+    } else {
+        return;
+    };
+    items.push(OutlinerItem::new(id, text, depth));
+    let children: Vec<String> = scene
+        .children_of(id)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for child in children {
+        push_hierarchy_node(items, scene, &child, depth + 1, visited);
+    }
+}
+
 fn collect_ids(scene: &SceneBuilder, ids: &mut HashSet<String>) {
+    for group in &scene.groups {
+        if let Some(id) = &group.id {
+            ids.insert(id.clone());
+        }
+    }
     for entity in &scene.entities {
         if let Some(id) = &entity.id {
             ids.insert(id.clone());
@@ -720,6 +865,15 @@ fn collect_ids(scene: &SceneBuilder, ids: &mut HashSet<String>) {
 
 fn ensure_ids(scene: &mut SceneBuilder) {
     let mut ids = HashSet::new();
+    for (index, group) in scene.groups.iter_mut().enumerate() {
+        if group.id.as_deref().is_none_or(str::is_empty) {
+            group.id = Some(unique_entity_id(&mut ids, &format!("group_{index}")));
+        } else if let Some(id) = &group.id
+            && !ids.insert(id.clone())
+        {
+            group.id = Some(unique_entity_id(&mut ids, &format!("group_{index}")));
+        }
+    }
     for (index, entity) in scene.entities.iter_mut().enumerate() {
         if entity.id.as_deref().is_none_or(str::is_empty) {
             entity.id = Some(unique_entity_id(&mut ids, &format!("entity_{index}")));
@@ -863,38 +1017,75 @@ impl EditorDocument for SceneEditorDocument {
 
     fn outliner(&self) -> Vec<OutlinerItem> {
         let mut items = Vec::new();
-        for (index, entity) in self.scene.entities.iter().enumerate() {
-            let id = entity.id.as_deref().unwrap_or("entity");
-            let label = entity
-                .label
-                .as_deref()
-                .filter(|label| !label.is_empty())
-                .unwrap_or(id);
-            let mut item = OutlinerItem::new(id, format!("{id} · {label}"), 0);
-            item.is_last = self.scene.models.is_empty()
-                && self.scene.lights.is_empty()
-                && self.scene.audio_sources.is_empty()
-                && self.scene.audio_zones.is_empty()
-                && self.scene.camera.is_none()
-                && self.scene.environment.is_none()
-                && index + 1 == self.scene.entities.len();
-            items.push(item);
+        let mut visited = HashSet::new();
+        for group in &self.scene.groups {
+            let Some(id) = group.id.as_deref() else {
+                continue;
+            };
+            if self
+                .scene
+                .parent_of(id)
+                .is_some_and(|parent| self.scene.node_exists(parent))
+            {
+                continue;
+            }
+            push_hierarchy_node(&mut items, &self.scene, id, 0, &mut visited);
         }
-        for (index, model) in self.scene.models.iter().enumerate() {
-            let id = model.id.as_deref().unwrap_or("model");
-            let label = model
-                .label
-                .as_deref()
-                .filter(|label| !label.is_empty())
-                .unwrap_or(id);
-            let mut item = OutlinerItem::new(id, format!("[model] {id} · {label}"), 0);
-            item.is_last = self.scene.lights.is_empty()
+        for entity in &self.scene.entities {
+            let Some(id) = entity.id.as_deref() else {
+                continue;
+            };
+            if self
+                .scene
+                .parent_of(id)
+                .is_some_and(|parent| self.scene.node_exists(parent))
+            {
+                continue;
+            }
+            push_hierarchy_node(&mut items, &self.scene, id, 0, &mut visited);
+        }
+        for model in &self.scene.models {
+            let Some(id) = model.id.as_deref() else {
+                continue;
+            };
+            if self
+                .scene
+                .parent_of(id)
+                .is_some_and(|parent| self.scene.node_exists(parent))
+            {
+                continue;
+            }
+            push_hierarchy_node(&mut items, &self.scene, id, 0, &mut visited);
+        }
+        // Malformed relationships can leave nodes unreachable from a root;
+        // keep them visible at depth zero so diagnostics can point at them.
+        for group in &self.scene.groups {
+            if let Some(id) = group.id.as_deref()
+                && !visited.contains(id)
+            {
+                push_hierarchy_node(&mut items, &self.scene, id, 0, &mut visited);
+            }
+        }
+        for entity in &self.scene.entities {
+            if let Some(id) = entity.id.as_deref()
+                && !visited.contains(id)
+            {
+                push_hierarchy_node(&mut items, &self.scene, id, 0, &mut visited);
+            }
+        }
+        for model in &self.scene.models {
+            if let Some(id) = model.id.as_deref()
+                && !visited.contains(id)
+            {
+                push_hierarchy_node(&mut items, &self.scene, id, 0, &mut visited);
+            }
+        }
+        if let Some(last) = items.last_mut() {
+            last.is_last = self.scene.lights.is_empty()
                 && self.scene.audio_sources.is_empty()
                 && self.scene.audio_zones.is_empty()
                 && self.scene.camera.is_none()
-                && self.scene.environment.is_none()
-                && index + 1 == self.scene.models.len();
-            items.push(item);
+                && self.scene.environment.is_none();
         }
         for (index, light) in self.scene.lights.iter().enumerate() {
             let id = light.id.as_deref().unwrap_or("light");
@@ -972,6 +1163,8 @@ impl EditorDocument for SceneEditorDocument {
             self.entity_properties(index, &mut properties);
         } else if let Some(index) = self.selected_model() {
             self.model_properties(index, &mut properties);
+        } else if let Some(index) = self.selected_group() {
+            self.group_properties(index, &mut properties);
         } else if let Some(index) = self.selected_light() {
             self.light_properties(index, &mut properties);
         } else if let Some(index) = self.selected_audio_source() {
@@ -1004,6 +1197,7 @@ impl EditorDocument for SceneEditorDocument {
         } else {
             self.set_entity_property(id, &value)?
                 || self.set_model_property(id, &value)?
+                || self.set_group_property(id, &value)?
                 || self.set_light_property(id, &value)?
                 || self.set_audio_source_property(id, &value)?
                 || self.set_audio_zone_property(id, &value)?
@@ -1066,6 +1260,14 @@ impl EditorDocument for SceneEditorDocument {
                     return Err("nothing selected".to_string());
                 }
                 let mut removed = false;
+                self.scene.groups.retain(|group| {
+                    if group.id.as_deref().is_some_and(|id| selected.contains(id)) {
+                        removed = true;
+                        false
+                    } else {
+                        true
+                    }
+                });
                 self.scene.entities.retain(|entity| {
                     if entity.id.as_deref().is_some_and(|id| selected.contains(id)) {
                         removed = true;
@@ -1120,6 +1322,16 @@ impl EditorDocument for SceneEditorDocument {
                     self.scene.environment = None;
                     removed = true;
                 }
+                let parents = std::mem::take(&mut self.scene.parents);
+                self.scene.parents = parents
+                    .into_iter()
+                    .filter(|relationship| {
+                        !selected.contains(&relationship.child)
+                            && !selected.contains(&relationship.parent)
+                            && self.scene.node_exists(&relationship.child)
+                            && self.scene.node_exists(&relationship.parent)
+                    })
+                    .collect();
                 if !removed {
                     return Err("nothing selected".to_string());
                 }
@@ -1138,6 +1350,17 @@ impl EditorDocument for SceneEditorDocument {
                 let mut new_ids = Vec::new();
                 for id in selected {
                     if let Some(index) = self
+                        .scene
+                        .groups
+                        .iter()
+                        .position(|group| group.id.as_deref() == Some(id.as_str()))
+                    {
+                        let mut copy = self.scene.groups[index].clone();
+                        let new_id = self.unique_id("group");
+                        copy.id = Some(new_id.clone());
+                        self.scene.groups.insert(index + 1, copy);
+                        new_ids.push(new_id);
+                    } else if let Some(index) = self
                         .scene
                         .entities
                         .iter()
@@ -1213,7 +1436,16 @@ impl EditorDocument for SceneEditorDocument {
                     self.refresh_diagnostics();
                     return Ok(());
                 }
-                if let Some(index) = self.selected_entity() {
+                if let Some(index) = self.selected_group() {
+                    let target = if command == EditorCommand::MoveUp {
+                        index.checked_sub(1)
+                    } else {
+                        (index + 1 < self.scene.groups.len()).then_some(index + 1)
+                    };
+                    if let Some(target) = target {
+                        self.scene.groups.swap(index, target);
+                    }
+                } else if let Some(index) = self.selected_entity() {
                     let target = if command == EditorCommand::MoveUp {
                         index.checked_sub(1)
                     } else {
@@ -1280,6 +1512,17 @@ impl SceneEditorDocument {
     ) -> Result<bool, String> {
         let entity_indices = self.selected_entity_indices();
         let model_indices = self.selected_model_indices();
+        let group_indices: Vec<usize> = self
+            .selection
+            .ids()
+            .iter()
+            .filter_map(|id| {
+                self.scene
+                    .groups
+                    .iter()
+                    .position(|group| group.id.as_deref() == Some(id.as_str()))
+            })
+            .collect();
         let mut handled = false;
         for index in entity_indices {
             if set_transform_property(&mut self.scene.entities[index].transform, id, value)? {
@@ -1291,13 +1534,37 @@ impl SceneEditorDocument {
                 handled = true;
             }
         }
+        for index in group_indices {
+            if set_transform_property(&mut self.scene.groups[index].transform, id, value)? {
+                handled = true;
+            }
+        }
         Ok(handled)
+    }
+
+    fn group_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
+        let group = &self.scene.groups[index];
+        let id = group.id.clone().unwrap_or_default();
+        out.push(text("scene.id", "ID", "Identity", id.clone()));
+        out.push(text(
+            "scene.label",
+            "Label",
+            "Identity",
+            group.label.clone().unwrap_or_default(),
+        ));
+        out.push(text(
+            "scene.parent",
+            "Parent",
+            "Hierarchy",
+            self.scene.parent_of(&id).unwrap_or_default().to_string(),
+        ));
+        push_transform_properties(&group.transform, out);
     }
 
     fn entity_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
         let entity = &self.scene.entities[index];
         let id = entity.id.clone().unwrap_or_default();
-        out.push(text("scene.id", "ID", "Identity", id));
+        out.push(text("scene.id", "ID", "Identity", id.clone()));
         out.push(text(
             "scene.label",
             "Label",
@@ -1309,6 +1576,12 @@ impl SceneEditorDocument {
             "Material",
             "Identity",
             entity.material.clone(),
+        ));
+        out.push(text(
+            "scene.parent",
+            "Parent",
+            "Hierarchy",
+            self.scene.parent_of(&id).unwrap_or_default().to_string(),
         ));
 
         out.push(PropertyDescriptor::new(
@@ -1402,6 +1675,17 @@ impl SceneEditorDocument {
             "Path",
             "Identity",
             model.path.clone(),
+        ));
+        out.push(text(
+            "scene.parent",
+            "Parent",
+            "Hierarchy",
+            model
+                .id
+                .as_deref()
+                .and_then(|id| self.scene.parent_of(id))
+                .unwrap_or_default()
+                .to_string(),
         ));
         let t = &model.transform;
         for (axis, value) in ["x", "y", "z"].iter().zip(t.position) {
@@ -1911,7 +2195,10 @@ impl SceneEditorDocument {
             {
                 return Err(format!("duplicate scene ID '{new_id}'"));
             }
-            self.scene.entities[index].id = Some(new_id.clone());
+            let old_id = self.scene.entities[index].id.replace(new_id.clone());
+            if let Some(old_id) = old_id {
+                self.rename_parent_references(&old_id, &new_id);
+            }
             self.selection = Selection::single(new_id);
             return Ok(true);
         }
@@ -1919,6 +2206,10 @@ impl SceneEditorDocument {
             let label = value.text().unwrap_or_default().trim().to_string();
             self.scene.entities[index].label = (!label.is_empty()).then_some(label);
             return Ok(true);
+        }
+        if id == "scene.parent" {
+            let entity_id = self.scene.entities[index].id.clone().unwrap_or_default();
+            return self.set_parent_property(&entity_id, value);
         }
         if id == "scene.material" {
             let material = value.text().unwrap_or_default().trim().to_string();
@@ -1982,7 +2273,10 @@ impl SceneEditorDocument {
             if ids.contains(&new_id) && self.scene.models[index].id.as_deref() != Some(&new_id) {
                 return Err(format!("duplicate scene ID '{new_id}'"));
             }
-            self.scene.models[index].id = Some(new_id.clone());
+            let old_id = self.scene.models[index].id.replace(new_id.clone());
+            if let Some(old_id) = old_id {
+                self.rename_parent_references(&old_id, &new_id);
+            }
             self.selection = Selection::single(new_id);
             return Ok(true);
         }
@@ -1990,6 +2284,10 @@ impl SceneEditorDocument {
             let label = value.text().unwrap_or_default().trim().to_string();
             self.scene.models[index].label = (!label.is_empty()).then_some(label);
             return Ok(true);
+        }
+        if id == "scene.parent" {
+            let model_id = self.scene.models[index].id.clone().unwrap_or_default();
+            return self.set_parent_property(&model_id, value);
         }
         if id == "scene.model.path" {
             let path = value.text().unwrap_or_default().trim().to_string();
@@ -2000,6 +2298,59 @@ impl SceneEditorDocument {
             return Ok(true);
         }
         set_transform_property(&mut self.scene.models[index].transform, id, value)
+    }
+
+    fn rename_parent_references(&mut self, old_id: &str, new_id: &str) {
+        for relationship in &mut self.scene.parents {
+            if relationship.child == old_id {
+                relationship.child = new_id.to_string();
+            }
+            if relationship.parent == old_id {
+                relationship.parent = new_id.to_string();
+            }
+        }
+    }
+
+    fn set_parent_property(&mut self, child: &str, value: &PropertyValue) -> Result<bool, String> {
+        let parent = value.text().unwrap_or_default().trim().to_string();
+        self.scene
+            .set_parent(child, (!parent.is_empty()).then_some(parent))?;
+        Ok(true)
+    }
+
+    fn set_group_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
+        let Some(index) = self.selected_group() else {
+            return Ok(false);
+        };
+        if id == "scene.id" {
+            let new_id = value.text().unwrap_or_default().trim().to_string();
+            if new_id.is_empty() {
+                return Err("scene ID cannot be empty".to_string());
+            }
+            let mut ids = HashSet::new();
+            collect_ids(&self.scene, &mut ids);
+            if ids.contains(&new_id)
+                && self.scene.groups[index].id.as_deref() != Some(new_id.as_str())
+            {
+                return Err(format!("duplicate scene ID '{new_id}'"));
+            }
+            let old_id = self.scene.groups[index].id.replace(new_id.clone());
+            if let Some(old_id) = old_id {
+                self.rename_parent_references(&old_id, &new_id);
+            }
+            self.selection = Selection::single(new_id);
+            return Ok(true);
+        }
+        if id == "scene.label" {
+            let label = value.text().unwrap_or_default().trim().to_string();
+            self.scene.groups[index].label = (!label.is_empty()).then_some(label);
+            return Ok(true);
+        }
+        if id == "scene.parent" {
+            let group_id = self.scene.groups[index].id.clone().unwrap_or_default();
+            return self.set_parent_property(&group_id, value);
+        }
+        set_transform_property(&mut self.scene.groups[index].transform, id, value)
     }
 
     fn set_light_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
@@ -2495,6 +2846,36 @@ fn bounded_number(
         PropertyValue::Number(value),
         PropertyKind::bounded_number(min, max, step),
     )
+}
+
+fn push_transform_properties(transform: &TransformDef, out: &mut Vec<PropertyDescriptor>) {
+    for (axis, value) in ["x", "y", "z"].iter().zip(transform.position) {
+        out.push(number(
+            format!("scene.position.{axis}"),
+            axis.to_uppercase(),
+            "Transform",
+            value as f64,
+        ));
+    }
+    for (axis, value) in ["x", "y", "z"]
+        .iter()
+        .zip(quaternion_to_euler_degrees(transform.rotation))
+    {
+        out.push(number(
+            format!("scene.rotation_euler.{axis}"),
+            format!("R{axis}"),
+            "Transform",
+            value as f64,
+        ));
+    }
+    for (axis, value) in ["x", "y", "z"].iter().zip(transform.scale) {
+        out.push(number(
+            format!("scene.scale.{axis}"),
+            format!("S{axis}"),
+            "Transform",
+            value as f64,
+        ));
+    }
 }
 
 fn is_shared_transform_property(id: &str) -> bool {
@@ -3982,5 +4363,112 @@ mod tests {
         assert_eq!(parsed.layers[0].id, "overlay");
         let reloaded = SceneEditorDocument::from_ron(&source).unwrap();
         assert_eq!(reloaded.layers(), document.layers());
+    }
+
+    #[test]
+    fn groups_nest_outliner_rows_and_preserve_world_transforms() {
+        let mut scene = SceneBuilder::new();
+        scene.add_group(SceneGroup {
+            id: Some("group".into()),
+            label: Some("Rig".into()),
+            transform: TransformDef {
+                position: [5.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        });
+        scene.add_entity(EntityDescriptor {
+            physics: None,
+            id: Some("child".into()),
+            label: Some("Child".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "m".into(),
+            transform: TransformDef {
+                position: [1.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            material_override: None,
+        });
+        scene.materials.insert(
+            "m".into(),
+            SceneMaterial::Color {
+                albedo: [1.0; 4],
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        let mut document = SceneEditorDocument::new(scene);
+        document
+            .set_parent_for_test("child", Some("group"))
+            .unwrap();
+
+        let rows = document.outliner();
+        let group_row = rows.iter().find(|row| row.id == "group").unwrap();
+        let child_row = rows.iter().find(|row| row.id == "child").unwrap();
+        assert_eq!(group_row.depth, 0);
+        assert_eq!(child_row.depth, 1);
+        assert!(
+            rows.iter().position(|row| row.id == "group")
+                < rows.iter().position(|row| row.id == "child")
+        );
+        assert_eq!(
+            document.transform_for_id("child").unwrap().position,
+            [6.0, 0.0, 0.0]
+        );
+
+        // Dragging the child in world space stores a local transform.
+        document.set_selection(Selection::single("child"));
+        assert!(document.set_selected_transforms(&[(
+            "child".into(),
+            TransformDef {
+                position: [8.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        )]));
+        assert_eq!(
+            document.scene().entities[0].transform.position,
+            [3.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            document.transform_for_id("child").unwrap().position,
+            [8.0, 0.0, 0.0]
+        );
+
+        document.set_selection(Selection::single("group"));
+        let properties = document.properties();
+        assert!(
+            properties
+                .iter()
+                .any(|property| property.id == "scene.position.x")
+        );
+        document
+            .set_property("scene.parent", PropertyValue::Text("child".into()))
+            .unwrap_err();
+    }
+
+    #[test]
+    fn deleting_a_group_cleans_its_parent_relationships() {
+        let mut doc = SceneEditorDocument::new(SceneBuilder::new());
+        let group = doc.add_group(SceneGroup {
+            id: None,
+            label: Some("Group".into()),
+            transform: TransformDef::default(),
+        });
+        doc.command(EditorCommand::AddItem).unwrap();
+        let entity = doc.selection().primary().unwrap().to_string();
+        doc.scene.set_parent(&entity, Some(&group)).unwrap();
+        doc.set_selection(Selection::single(group));
+        doc.command(EditorCommand::RemoveSelection).unwrap();
+        assert!(doc.scene().groups.is_empty());
+        assert!(doc.scene().parents.is_empty());
+        assert!(doc.scene().node_exists(&entity));
+    }
+
+    impl SceneEditorDocument {
+        #[cfg(test)]
+        fn set_parent_for_test(&mut self, child: &str, parent: Option<&str>) -> Result<(), String> {
+            self.scene.set_parent(child, parent)
+        }
     }
 }

@@ -13,6 +13,9 @@ categories = ["command-line-utilities", "game-development"]
 [[bin]]
 name = "ignit"
 path = "src/main.rs"
+# The binary crate name matches the `ignit` facade crate, so rustdoc would
+# write both crates to target/doc/ignit and race during `cargo doc --workspace`.
+doc = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

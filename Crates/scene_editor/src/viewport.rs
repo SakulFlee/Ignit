@@ -19,9 +19,9 @@ use ignit_audio::{
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
     ActiveCamera, AnimationClips, AnimationPlayer, CameraDescriptor, CameraDirty, CameraStore,
-    CursorGrabState, DeltaTime, EditorCamera, EngineEvent, EngineEvents, LightDescriptor,
-    LightDirty, ModelDescriptor, ModelDirty, ModelInstances, Position, Rotation, SkeletonComponent,
-    SkinComponent,
+    CursorGrabState, DeltaTime, EditorCamera, EngineEvent, EngineEvents, GlobalTransform,
+    LightDescriptor, LightDirty, LocalTransform, ModelDescriptor, ModelDirty, ModelInstances,
+    Position, Rotation, SkeletonComponent, SkinComponent,
 };
 use ignit_editor::EditorShell;
 use ignit_importer_gltf::{GltfImport, GltfImportTask, GltfImporter};
@@ -411,6 +411,7 @@ struct DragTarget {
 struct PreviewModel {
     id: Option<String>,
     descriptor: ignit_procgeo::scene::EntityDescriptor,
+    world_transform: TransformDef,
     material: Option<ignit_procgeo::scene::SceneMaterial>,
     entity: Entity,
     instance: ulid::Ulid,
@@ -462,7 +463,24 @@ struct ModelPartPickBounds {
 #[derive(Clone, Debug)]
 struct ModelPickBounds {
     id: String,
+    entity: Option<Entity>,
     parts: Vec<ModelPartPickBounds>,
+}
+
+fn resolved_part_transforms(
+    world: Option<&World>,
+    model: &ModelPickBounds,
+    part: &ModelPartPickBounds,
+) -> Vec<MathTransform> {
+    if let Some(world) = world
+        && let Some(entity) = model.entity
+        && let Some(global) = world
+            .get_component_store::<GlobalTransform>()
+            .and_then(|store| store.get_component(entity.index).copied())
+    {
+        return vec![MathTransform::from_matrix(global.matrix())];
+    }
+    part.transforms.clone()
 }
 
 /// Pick bounds for imported models in the active preview, keyed by document
@@ -841,7 +859,10 @@ impl SceneViewport {
             {
                 continue;
             }
-            let transform = MathTransform::from(entity.transform.clone());
+            let world_transform =
+                scene.compose_parent_world(entity.id.as_deref(), &entity.transform);
+            let transform = MathTransform::from(world_transform.clone());
+            let local_transform = MathTransform::from(entity.transform.clone());
             let material_spec = scene.materials.get(&entity.material).cloned();
             if let Some(index) = previous.iter().position(|model| {
                 model.id == entity.id
@@ -854,8 +875,15 @@ impl SceneViewport {
                 // move its stable instance. Avoid generating every mesh and
                 // material in the scene on each drag frame.
                 let mut model = previous.remove(index);
-                update_preview_instance(world, model.entity, model.instance, transform);
+                update_preview_instance(
+                    world,
+                    model.entity,
+                    model.instance,
+                    transform,
+                    local_transform,
+                );
                 model.descriptor = entity.clone();
+                model.world_transform = world_transform;
                 next.push(model);
                 continue;
             }
@@ -880,10 +908,17 @@ impl SceneViewport {
                     },
                 );
                 let _ = world.attach_component(&old.entity, ModelDirty(true));
-                update_preview_instance(world, old.entity, old.instance, transform);
+                update_preview_instance(
+                    world,
+                    old.entity,
+                    old.instance,
+                    transform,
+                    local_transform,
+                );
                 next.push(PreviewModel {
                     id: entity.id.clone(),
                     descriptor: entity.clone(),
+                    world_transform: world_transform.clone(),
                     material: material_spec,
                     entity: old.entity,
                     instance: old.instance,
@@ -915,10 +950,11 @@ impl SceneViewport {
                 // An adopted host entity may already be realized. Mark it dirty
                 // so material/shape edits re-realize without needing a move.
                 let _ = world.attach_component(&world_entity, ModelDirty(true));
-                update_preview_instance(world, world_entity, instance, transform);
+                update_preview_instance(world, world_entity, instance, transform, local_transform);
                 next.push(PreviewModel {
                     id: entity.id.clone(),
                     descriptor: entity.clone(),
+                    world_transform: world_transform.clone(),
                     material: material_spec,
                     entity: world_entity,
                     instance,
@@ -948,6 +984,7 @@ impl SceneViewport {
             next.push(PreviewModel {
                 id: entity.id.clone(),
                 descriptor: entity.clone(),
+                world_transform,
                 material: material_spec,
                 entity: world_entity,
                 instance,
@@ -1072,7 +1109,8 @@ impl SceneViewport {
             {
                 continue;
             }
-            let placement = MathTransform::from(model.effective_transform());
+            let placement_def = scene.model_world_transform(model);
+            let placement = MathTransform::from(placement_def.clone());
             if let Some(position) = previous.iter().position(|entry| {
                 entry.id == id
                     && entry.path == model.path
@@ -1082,7 +1120,7 @@ impl SceneViewport {
                 for part in &entry.parts {
                     apply_asset_transform(world, part, &placement);
                 }
-                entry.transform = model.effective_transform();
+                entry.transform = placement_def;
                 next.push(entry);
                 continue;
             }
@@ -1224,7 +1262,7 @@ impl SceneViewport {
             next.push(PreviewAssetModel {
                 id,
                 path: model.path.clone(),
-                transform: model.effective_transform(),
+                transform: placement_def,
                 material_overrides: model.material_overrides.clone(),
                 parts,
             });
@@ -1260,11 +1298,12 @@ impl SceneViewport {
             };
             targets.push(ModelPickBounds {
                 id,
+                entity: Some(model.entity),
                 parts: vec![ModelPartPickBounds {
                     mesh: Arc::clone(&descriptor.mesh),
                     local_min: min,
                     local_max: max,
-                    transforms: vec![MathTransform::from(model.descriptor.transform.clone())],
+                    transforms: vec![MathTransform::from(model.world_transform.clone())],
                 }],
             });
         }
@@ -1295,7 +1334,11 @@ impl SceneViewport {
                 })
                 .collect::<Vec<_>>();
             if !parts.is_empty() {
-                targets.push(ModelPickBounds { id, parts });
+                targets.push(ModelPickBounds {
+                    id,
+                    entity: None,
+                    parts,
+                });
             }
         }
         SceneModelPickBounds(targets)
@@ -2343,7 +2386,26 @@ fn update_preview_instance(
     entity: Entity,
     instance: ulid::Ulid,
     transform: ignit_math::Transform,
+    local_transform: ignit_math::Transform,
 ) {
+    // Host entities that already participate in the transform hierarchy keep
+    // their identity instance and update the local node transform instead;
+    // otherwise the node global would be applied twice.
+    let uses_hierarchy = world
+        .get_component_store::<LocalTransform>()
+        .is_some_and(|store| store.get_component(entity.index).is_some());
+    if uses_hierarchy {
+        let changed = world
+            .get_component_store::<LocalTransform>()
+            .and_then(|store| store.get_component(entity.index).copied())
+            .is_none_or(|current| !transforms_match(&current.0, &local_transform));
+        if changed {
+            let _ = world.attach_component(&entity, LocalTransform(local_transform));
+            let _ = world.attach_component(&entity, ModelDirty(true));
+        }
+        return;
+    }
+
     let mut instances = world
         .get_component_store::<ModelInstances>()
         .and_then(|store| store.get_component(entity.index).cloned())
@@ -2383,11 +2445,18 @@ fn find_existing_model(
         let Some(instances) = instances.get_component(entity.index) else {
             continue;
         };
-        if let Some((ulid, _)) = instances
-            .0
-            .iter()
-            .find(|(_, instance)| transforms_match(instance, transform))
-        {
+        let global = world
+            .get_component_store::<GlobalTransform>()
+            .and_then(|store| store.get_component(entity.index).copied());
+        if let Some((ulid, _)) = instances.0.iter().find(|(_, instance)| {
+            let effective = match global {
+                Some(global) => {
+                    ignit_math::Transform::from_matrix(global.matrix() * instance.to_matrix())
+                }
+                None => **instance,
+            };
+            transforms_match(&effective, transform)
+        }) {
             return Some((entity, *ulid));
         }
     }
@@ -3275,10 +3344,20 @@ fn viewport_ray(
 fn pick_entity(world: &World, viewport: &UiRect, pointer: UiPoint) -> Option<String> {
     let (origin, direction) = viewport_ray(world, viewport, pointer)?;
     let bounds = world.get_resource::<SceneModelPickBounds>()?;
-    raycast_targets(&bounds, origin, direction)
+    raycast_targets_in(Some(world), &bounds, origin, direction)
 }
 
+#[cfg(test)]
 fn raycast_targets(
+    bounds: &SceneModelPickBounds,
+    origin: Point3<f32>,
+    direction: Vector3<f32>,
+) -> Option<String> {
+    raycast_targets_in(None, bounds, origin, direction)
+}
+
+fn raycast_targets_in(
+    world: Option<&World>,
     bounds: &SceneModelPickBounds,
     origin: Point3<f32>,
     direction: Vector3<f32>,
@@ -3287,7 +3366,8 @@ fn raycast_targets(
     for target in &bounds.0 {
         let mut nearest = f32::INFINITY;
         for part in &target.parts {
-            for transform in &part.transforms {
+            let transforms = resolved_part_transforms(world, target, part);
+            for transform in &transforms {
                 let Some(inverse) = transform.to_matrix().invert() else {
                     continue;
                 };
@@ -3787,10 +3867,11 @@ fn selection_outline_segments(
             .and_then(|bounds| bounds.0.iter().find(|bounds| bounds.id == *id))
         {
             for part in &model_bounds.parts {
+                let transforms = resolved_part_transforms(Some(world), model_bounds, part);
                 push_mesh_silhouette(
                     &mut segments,
                     &part.mesh,
-                    &part.transforms,
+                    &transforms,
                     view_projection,
                     camera,
                     MAX_SELECTION_OUTLINE_SEGMENTS,
@@ -4141,7 +4222,8 @@ fn model_focus(world: &World, id: Option<&str>) -> Option<(Point3<f32>, f32)> {
             Vector3::new(part.local_min.x, part.local_max.y, part.local_max.z),
             Vector3::new(part.local_max.x, part.local_max.y, part.local_max.z),
         ];
-        for transform in &part.transforms {
+        let transforms = resolved_part_transforms(Some(world), model, part);
+        for transform in &transforms {
             for corner in corners {
                 let world =
                     transform.position + transform.rotation * scaled(corner, transform.scale);
@@ -4515,6 +4597,7 @@ mod tests {
         world.insert_resource(shell);
         world.insert_resource(SceneModelPickBounds(vec![ModelPickBounds {
             id: "fox".into(),
+            entity: None,
             parts: vec![ModelPartPickBounds {
                 mesh: Arc::new(ignit_procgeo::shapes::box_(Vector3::new(2.0, 2.0, 2.0))),
                 local_min: Vector3::new(-1.0, -1.0, -1.0),
@@ -5300,6 +5383,96 @@ mod tests {
     }
 
     #[test]
+    fn grouped_scene_objects_are_pickable_and_adopt_hierarchy_hosts() {
+        let mut world = World::new();
+        let mut scene = test_scene("child");
+        scene.add_group(ignit_procgeo::scene::SceneGroup {
+            id: Some("group".into()),
+            label: Some("Group".into()),
+            transform: TransformDef {
+                position: [5.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        });
+        scene.set_parent("child", Some("group")).unwrap();
+
+        let built = scene.build();
+        let (mesh, material, _) = built.into_iter().next().expect("child mesh");
+        let group = world.spawn_bundle((LocalTransform(MathTransform::from(TransformDef {
+            position: [5.0, 0.0, 0.0],
+            ..Default::default()
+        })),));
+        let existing = world.spawn_entity();
+        world
+            .attach_component(
+                &existing,
+                ModelDescriptor {
+                    label: "child".into(),
+                    mesh: std::sync::Arc::new(mesh),
+                    materials: vec![material],
+                },
+            )
+            .unwrap();
+        let mut instances = ModelInstances::new();
+        instances.add_instance(MathTransform::identity());
+        world.attach_component(&existing, instances).unwrap();
+        world
+            .attach_component(&existing, LocalTransform(MathTransform::identity()))
+            .unwrap();
+        ignit_ecs::hierarchy::add_child(&mut world, &group, &existing).unwrap();
+        ignit_ecs_bridge::propagate_transforms(&mut world);
+
+        let mut viewport = SceneViewport::default();
+        viewport.sync(&mut world, &scene, 1);
+        assert_eq!(viewport.preview.models.len(), 1);
+        assert_eq!(viewport.preview.models[0].entity, existing);
+        assert!(!viewport.preview.models[0].owned);
+        assert_eq!(
+            world
+                .get_component_store::<ModelDescriptor>()
+                .unwrap()
+                .dense
+                .len(),
+            1,
+            "grouped host entity is adopted instead of cloned"
+        );
+        let picked_x = {
+            let bounds = world
+                .get_resource::<SceneModelPickBounds>()
+                .expect("pick bounds");
+            let target = bounds
+                .0
+                .iter()
+                .find(|target| target.id == "child")
+                .expect("grouped child is pickable");
+            target.parts[0].transforms[0].position.x
+        };
+        assert!((picked_x - 5.0).abs() < 1e-4);
+
+        let mut moved = scene.clone();
+        moved.entities[0].transform.position[0] = 2.0;
+        viewport.sync(&mut world, &moved, 2);
+        let local = world
+            .get_component_store::<LocalTransform>()
+            .unwrap()
+            .get_component(existing.index)
+            .copied()
+            .expect("local transform");
+        assert!((local.0.position.x - 2.0).abs() < 1e-4);
+        let instance = world
+            .get_component_store::<ModelInstances>()
+            .unwrap()
+            .get_component(existing.index)
+            .and_then(|instances| instances.0.values().next())
+            .copied()
+            .expect("identity instance");
+        assert!(
+            (instance.position.x).abs() < 1e-4,
+            "hierarchy host must not receive the world pose a second time"
+        );
+    }
+
+    #[test]
     fn moving_an_entity_updates_its_preview_instance() {
         let mut world = World::new();
         let mut viewport = SceneViewport::default();
@@ -5665,6 +5838,7 @@ mod tests {
         let mesh = Arc::new(SceneShape::Box { size: [1.0; 3] }.generate());
         let bounds = SceneModelPickBounds(vec![ModelPickBounds {
             id: "helmet".into(),
+            entity: None,
             parts: vec![ModelPartPickBounds {
                 mesh,
                 local_min: Vector3::new(-0.5, -0.5, -0.5),
@@ -6282,6 +6456,7 @@ mod tests {
         let bounds = SceneModelPickBounds(vec![
             ModelPickBounds {
                 id: "floor".into(),
+                entity: None,
                 parts: vec![ModelPartPickBounds {
                     mesh: floor,
                     local_min: Vector3::new(-10.0, -0.5, -2.0),
@@ -6295,6 +6470,7 @@ mod tests {
             },
             ModelPickBounds {
                 id: "wall".into(),
+                entity: None,
                 parts: vec![ModelPartPickBounds {
                     mesh: wall,
                     local_min: Vector3::new(-2.0, -1.0, -0.5),

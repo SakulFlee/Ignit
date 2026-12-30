@@ -1291,6 +1291,18 @@ impl ModuleRuntime {
         use std::time::Instant;
         let t_realize_start = Instant::now();
 
+        // Apply camera commands before realization so changes take effect in
+        // this frame without recreating entities or GPU cameras.
+        apply_camera_commands(&mut self.ecs_world);
+
+        // Dock/viewport state comes from the UI phase. Apply it before camera
+        // realization so the active camera uses the reserved scene aspect.
+        self.apply_scene_viewport();
+
+        // Resolve parent/child and attachment transforms after gameplay,
+        // physics, and editor updates, and before realization consumes them.
+        ignit_ecs_bridge::propagate_transforms(&mut self.ecs_world);
+
         // Check for any model modifications BEFORE realize clears ModelDirty.
         // This catches newly-imported models (e.g. DamagedHelmet) whose
         // ModelDirty(true) is cleared by realize_models on the same frame;
@@ -1315,14 +1327,6 @@ impl ModuleRuntime {
             }
         };
 
-        // Apply camera commands before realization so changes take effect in
-        // this frame without recreating entities or GPU cameras.
-        apply_camera_commands(&mut self.ecs_world);
-
-        // Dock/viewport state comes from the UI phase. Apply it before camera
-        // realization so the active camera uses the reserved scene aspect.
-        self.apply_scene_viewport();
-
         // Realize all ECS state (needs &mut self.ecs_world)
         let t_realize_cameras_start = Instant::now();
         crate::systems::realize::realize_cameras(&mut self.ecs_world);
@@ -1341,6 +1345,14 @@ impl ModuleRuntime {
             .unwrap_or(0.0);
         let animated_shadow_lights =
             crate::systems::animation::sys_animate(&self.ecs_world, animation_delta);
+
+        // Animation updates skeleton joint worlds; resolve joint-anchored
+        // slots and followers before this frame is extracted.
+        if ignit_ecs_bridge::propagate_transforms(&mut self.ecs_world) {
+            crate::systems::realize::realize_cameras(&mut self.ecs_world);
+            crate::systems::realize::realize_lights(&mut self.ecs_world);
+            crate::systems::realize::realize_models(&mut self.ecs_world);
+        }
         let t_stagger_start = Instant::now();
         let d_realize = t_stagger_start - t_realize_start;
         let d_realize_env = t_models_start - t_env_start;

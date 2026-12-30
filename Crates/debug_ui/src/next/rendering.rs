@@ -9,7 +9,7 @@ use std::any::TypeId;
 use ignit_app::{CameraControlSettings, OrthographicForwardMode, RenderSettings, Scene2DBatch};
 use ignit_audio::AudioDebugSettings;
 use ignit_camera::ProjectionMode;
-use ignit_debug_render::{BoundsMode, DebugToggleState};
+use ignit_debug_render::{BoundsMode, DebugToggleState, TransformDebugSettings};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
     ActiveCamera, CameraDescriptor, CloudMode, CloudQuality, CloudSettings, ShadowPcf,
@@ -107,6 +107,9 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         .map(|settings| *settings);
     let physics_2d = world
         .get_resource::<PhysicsDebugSettings2D>()
+        .map(|settings| *settings);
+    let transform_debug = world
+        .get_resource::<TransformDebugSettings>()
         .map(|settings| *settings);
     let audio_debug = world
         .get_resource::<AudioDebugSettings>()
@@ -770,6 +773,39 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         ));
     }
 
+    content = content.child(subheading("Transforms"));
+    if let Some(settings) = transform_debug {
+        content = content.child(toggle_row(
+            "Transform debug overlay",
+            "debug_render_transforms",
+            settings.enabled,
+        ));
+        let mut details = UiDocumentNode::new("debug_render_transforms_details")
+            .layout(UiLayout::column().width_full().gap(4.0))
+            .style(UiStyle::default().visible(settings.enabled));
+        details = details
+            .child(toggle_row(
+                "Parent / child links",
+                "debug_render_transforms_hierarchy",
+                settings.hierarchy,
+            ))
+            .child(toggle_row(
+                "Named slots",
+                "debug_render_transforms_slots",
+                settings.slots,
+            ))
+            .child(toggle_row(
+                "Attachments",
+                "debug_render_transforms_attachments",
+                settings.attachments,
+            ));
+        content = content.child(details);
+    } else {
+        content = content.child(note(
+            "TransformDebug is not installed; hierarchy overlays are unavailable.",
+        ));
+    }
+
     content = content.child(subheading("Audio"));
     if let Some(settings) = audio_debug {
         content = content.child(toggle_row(
@@ -1178,6 +1214,43 @@ pub(super) fn handle_event(world: &mut World, event: &UiEvent) -> bool {
                             "debug_render_physics2d_axes" => settings.axes = on,
                             "debug_render_physics2d_contacts" => settings.contacts = on,
                             "debug_render_physics2d_sensors" => settings.sensors = on,
+                            _ => {}
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if changed {
+                        crate::mark_debug_dirty(world);
+                    }
+                }
+                return true;
+            }
+            if id == "debug_render_transforms" || id.starts_with("debug_render_transforms_") {
+                if let Some(on) = parse_bool(value) {
+                    let changed = if let Some(mut settings) =
+                        world.get_resource_mut::<TransformDebugSettings>()
+                    {
+                        match id {
+                            "debug_render_transforms" => settings.enabled = on,
+                            "debug_render_transforms_hierarchy" => {
+                                settings.hierarchy = on;
+                                if on {
+                                    settings.enabled = true;
+                                }
+                            }
+                            "debug_render_transforms_slots" => {
+                                settings.slots = on;
+                                if on {
+                                    settings.enabled = true;
+                                }
+                            }
+                            "debug_render_transforms_attachments" => {
+                                settings.attachments = on;
+                                if on {
+                                    settings.enabled = true;
+                                }
+                            }
                             _ => {}
                         }
                         true
@@ -1897,6 +1970,24 @@ pub(super) fn refresh(world: &mut World) {
         set_toggle(world, "debug_render_physics2d_sensors", settings.sensors);
     }
     if let Some(settings) = world
+        .get_resource::<TransformDebugSettings>()
+        .map(|settings| *settings)
+    {
+        set_toggle(world, "debug_render_transforms", settings.enabled);
+        super::set_visible_by_id(world, "debug_render_transforms_details", settings.enabled);
+        set_toggle(
+            world,
+            "debug_render_transforms_hierarchy",
+            settings.hierarchy,
+        );
+        set_toggle(world, "debug_render_transforms_slots", settings.slots);
+        set_toggle(
+            world,
+            "debug_render_transforms_attachments",
+            settings.attachments,
+        );
+    }
+    if let Some(settings) = world
         .get_resource::<AudioDebugSettings>()
         .map(|settings| *settings)
     {
@@ -2311,6 +2402,7 @@ mod tests {
         });
         world.insert_resource(PhysicsDebugSettings3D::default());
         world.insert_resource(PhysicsDebugSettings2D::default());
+        world.insert_resource(TransformDebugSettings::default());
         world.insert_resource(AudioDebugSettings::default());
         world.insert_resource(ignit_ui::UiDebugSettings::default());
         world.insert_resource(DebugToggleState {
@@ -2416,6 +2508,7 @@ mod tests {
             "Debug render overlay",
             "Physics 3D",
             "Physics 2D",
+            "Transforms",
             "Audio",
             "UI debug",
         ] {
@@ -2518,6 +2611,10 @@ mod tests {
             "debug_render_selection",
             "debug_render_bones",
             "debug_render_weights",
+            "debug_render_transforms",
+            "debug_render_transforms_hierarchy",
+            "debug_render_transforms_slots",
+            "debug_render_transforms_attachments",
         ] {
             assert!(find(&world, id).is_some(), "missing {id}");
         }
@@ -2797,6 +2894,14 @@ mod tests {
         assert!(audio.enabled);
         assert!(!audio.listener);
 
+        send(&mut world, "debug_render_transforms", "true");
+        send(&mut world, "debug_render_transforms_slots", "false");
+        let transforms = *world
+            .get_resource::<TransformDebugSettings>()
+            .expect("transform debug settings");
+        assert!(transforms.enabled);
+        assert!(!transforms.slots);
+
         refresh(&mut world);
         assert!(matches!(
             widget(&world, "debug_render_physics3d").spec,
@@ -2811,6 +2916,10 @@ mod tests {
             Some(true)
         );
         assert_eq!(visible(&world, "debug_render_audio_details"), Some(true));
+        assert_eq!(
+            visible(&world, "debug_render_transforms_details"),
+            Some(true)
+        );
     }
 
     #[test]

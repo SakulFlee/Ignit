@@ -16,6 +16,7 @@ pattern, its variants, and the limits that matter when you use it.
 | Choose between a function and a custom `System` | [Write a system](systems.md) |
 | Iterate components with required and excluded filters | [Query components](query-components.md) |
 | Send a fact from one system and react to it in another | [Send and consume events](events.md) |
+| Move a group together or attach an object to a slot | [Group, parent, and attach objects](transform-hierarchy.md) |
 
 ## Engine recipes
 

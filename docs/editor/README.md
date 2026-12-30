@@ -16,10 +16,19 @@ into a shared workspace. It is built on the same ECS-native UI stack as games.
 
 ## Trying it
 
-The unified editor is the standalone `Examples/editor` app and is also available
-as an in-game overlay in the templates. In the templates the editor starts
-hidden and toggles with `F1`; `F2`–`F7` toggle the optional debug panel windows.
-The standalone example starts visible.
+The standalone launcher is `ignit-launcher`, available as a crates.io package
+(`cargo install ignit-launcher`) and as a `ignit-launcher-<version>-<target>`
+GitLab release binary. It opens projects in editor mode and installs a matching
+`ignit` CLI into its local cache if one is not found. The unified editor is also
+available as an in-game overlay in templates, where it starts hidden and toggles
+with `F1`; `F2`–`F7` toggle optional debug panel windows.
+
+```shell
+cargo install ignit-launcher
+ignit-launcher
+```
+
+The developer example remains available from the repository:
 
 ```shell
 cargo run -p ignit_editor_demo

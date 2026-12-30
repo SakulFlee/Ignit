@@ -4,9 +4,9 @@ SceneBuilder(
         // One floor spans both room rows and the hallway. The rooms no longer
         // own individual floor planes, which keeps the planar reflector to a
         // single mesh and makes the whole gallery read as one marble surface.
-        Entity(label: Some("Gallery Floor"), shape: Plane(size: (70.0, 30.0), subdivisions: 2), material: "marble", transform: Transform(position: (10.0, 0.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Gallery Floor"), shape: Plane(size: (80.0, 30.0), subdivisions: 2), material: "marble", transform: Transform(position: (15.0, 0.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Hall End Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (-25.0, 5.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("Hall End Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (45.0, 5.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Hall End Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (55.0, 5.0, 10.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Room 4: Metallic Shape Gallery (x: -25 to -15) ──
         Entity(label: Some("R4 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (-20.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
@@ -88,9 +88,9 @@ SceneBuilder(
         // The audio exhibit lives here; R12 continues the gallery with terrain.
         Entity(label: Some("R11 Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (30.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R11 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        // ── Room 12: Terrain Gallery (first row, x: 35 to 45) ──
-        Entity(label: Some("R12 Back"), shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (40.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("R12 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (45.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        // ── Room 12: Terrain Gallery (first row, x: 35 to 55) ──
+        Entity(label: Some("R12 Back"), shape: Cube(size: (20.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (45.0, 5.0, -5.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("R12 Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (55.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("R12 Terrain"), shape: Terrain(width: 8.0, depth: 6.0, height: 2.2, subdivisions: 48, seed: 7), material: "terrain", transform: Transform(position: (40.0, 1.1, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // ── Physics gallery (second row, x: 25 to 35) ──
@@ -98,7 +98,6 @@ SceneBuilder(
         // second row so the mirroring pass does not duplicate them.
         Entity(label: Some("Physics Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (30.0, 5.0, 25.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Physics Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (35.0, 5.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-
         // ── Particle gallery (second row, x: 35 to 45) ──
         // Extends the second row beyond the physics room. Physics Right is the
         // shared left wall; the back and outer wall close the room.
@@ -106,6 +105,34 @@ SceneBuilder(
         Entity(label: Some("Particles Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (45.0, 5.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Particle Torch Stand"), shape: Cylinder(radius: 0.14, height: 1.35, segments: 16), material: "pedestal", transform: Transform(position: (37.4, 0.675, 22.4), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Particle Torch Bowl"), shape: Cylinder(radius: 0.38, height: 0.24, segments: 20), material: "bronze", transform: Transform(position: (37.4, 1.45, 22.4), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+
+        // ── Groups & Slots room (second row, x: 45 to 55) ──
+        // Extends the second row beyond the particle gallery. Its left wall is
+        // the shared Particles Right panel. It demonstrates ECS parent/child
+        // groups and named-slot attachments.
+        Entity(label: Some("Groups Back"),  shape: Cube(size: (10.0, 10.0, 0.1)), material: "wall", transform: Transform(position: (50.0, 5.0, 25.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Groups Right"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (55.0, 5.0, 20.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+
+        // Groups & Slots exhibit. These entries are authored in the scene
+        // document so the editor can select them; the runtime turns their
+        // parent links into ECS transforms and converts the held objects into
+        // named-slot attachments.
+        Entity(id: Some("groups_orbit_gold"), label: Some("Groups Orbit Gold"), shape: Cube(size: (0.8, 0.8, 0.8)), material: "gold", transform: Transform(position: (1.5, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(id: Some("groups_orbit_pink"), label: Some("Groups Orbit Pink"), shape: UvSphere(radius: 0.42, segments: 20, rings: 10), material: "r3_pink", transform: Transform(position: (-1.0, 0.65, 0.4), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(id: Some("groups_carrier_body"), label: Some("Groups Carrier Body"), shape: Cube(size: (0.85, 0.85, 0.85)), material: "r3_cyan", transform: Transform(position: (0.0, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(id: Some("groups_held_red"), label: Some("Groups Held Red"), shape: UvSphere(radius: 0.38, segments: 20, rings: 10), material: "r3_red", transform: Transform(position: (-0.85, 0.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(id: Some("groups_held_green"), label: Some("Groups Held Green"), shape: Cube(size: (0.45, 0.45, 0.45)), material: "r3_green", transform: Transform(position: (0.85, 0.25, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+    ],
+    groups: [
+        Group(id: Some("groups_orbit"), label: Some("Groups Orbit"), transform: Transform(position: (47.8, 2.6, 20.5), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Group(id: Some("groups_carrier"), label: Some("Groups Carrier"), transform: Transform(position: (52.0, 2.2, 20.5), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+    ],
+    parents: [
+        SceneParent(child: "groups_orbit_gold", parent: "groups_orbit"),
+        SceneParent(child: "groups_orbit_pink", parent: "groups_orbit"),
+        SceneParent(child: "groups_carrier_body", parent: "groups_carrier"),
+        SceneParent(child: "groups_held_red", parent: "groups_carrier"),
+        SceneParent(child: "groups_held_green", parent: "groups_carrier"),
     ],
     materials: {
         "wall":       Color(albedo: (0.7, 0.7, 0.72, 1.0), metallic: 0.0, roughness: 0.95),

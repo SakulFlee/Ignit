@@ -131,14 +131,26 @@ To read or write a resource, use `world.get_resource::<T>()` or
 not have been inserted. Systems can also take `Res<T>` or `ResMut<T>` as
 function parameters; see [Systems and queries](systems-and-queries.md).
 
-## Hierarchy is data, not a transform system
+## Hierarchy is data; the engine propagates transforms
 
 The ECS crate provides [`Parent` and `Children`](https://docs.rs/ignit/latest/ignit/ecs/hierarchy/index.html)
 components and helpers to maintain a structural parent/child relationship.
-That relationship does not propagate transforms or imply rendering ownership.
-In particular, attaching `Parent` to a 3D model does not make it inherit a
-parent's position or rotation. Gameplay that needs hierarchical transforms
-must calculate and apply them explicitly.
+The components themselves are pure data: despawning a parent does not despawn
+its children, and a bare `Parent` component does not compute transforms on its
+own.
+
+When an entity needs to follow another, add
+[`LocalTransform`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.LocalTransform.html)
+to the hierarchy nodes. The runtime's transform pass resolves `Parent` links
+into [`GlobalTransform`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.GlobalTransform.html)
+and writes the world pose back to [`Position`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Position.html)
+and [`Rotation`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Rotation.html)
+for cameras, lights, renderers, and other consumers. Runtime links such as a
+held object or a rider use [`Slots`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Slots.html)
+and [`Attachment`](https://docs.rs/ignit/latest/ignit/ecs_bridge/struct.Attachment.html)
+instead of changing the scene parent. See the
+[Transform hierarchy and attachments](../../cookbook/transform-hierarchy.md)
+recipe for both patterns.
 
 ## API reference
 

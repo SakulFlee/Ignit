@@ -297,6 +297,28 @@ pub struct EditorAppSettings {
     pub manage_debug_ui: bool,
 }
 
+/// Environment variable that requests editor mode on startup.
+pub const EDITOR_MODE_ENV: &str = "IGNIT_EDITOR";
+
+/// Whether the current process was launched with editor mode requested.
+///
+/// Projects opened through the editor launcher run with `IGNIT_EDITOR=1`
+/// (or `ignit run --editor`), which starts [`EditorAppModule`] visible even
+/// when its [`EditorAppSettings::start_visible`] is `false`. The `F1` toggle
+/// keeps working normally after startup.
+pub fn editor_mode_requested() -> bool {
+    editor_mode_flag(std::env::var(EDITOR_MODE_ENV).ok().as_deref())
+}
+
+fn editor_mode_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        let value = value.trim();
+        !value.is_empty()
+            && !value.eq_ignore_ascii_case("0")
+            && !value.eq_ignore_ascii_case("false")
+    })
+}
+
 impl Default for EditorAppSettings {
     fn default() -> Self {
         Self {
@@ -632,6 +654,7 @@ impl Module for EditorAppModule {
     ) -> Vec<Box<dyn ignit_ecs::System>> {
         ignit_ui::init(ecs);
         install_themes(ecs);
+        let start_visible = self.settings.start_visible || editor_mode_requested();
         let managed_2d = ecs.get_resource::<ignit_2d::Scene2DBatch>().is_none();
         if managed_2d {
             ecs.insert_resource(ignit_2d::Scene2DBatch::default());
@@ -671,7 +694,7 @@ impl Module for EditorAppModule {
 
         let debug_docked = self.settings.manage_debug_ui && debug_panels_present(ecs);
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
-            dock.enabled = self.settings.start_visible;
+            dock.enabled = start_visible;
             dock.floating_viewport = true;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
@@ -679,7 +702,7 @@ impl Module for EditorAppModule {
                 .settings
                 .layout_path
                 .as_deref()
-                .map(|path| mode_layout_path(path, self.settings.start_visible));
+                .map(|path| mode_layout_path(path, start_visible));
             dock.persist_path = layout_path.clone();
             if let Some(path) = &layout_path {
                 dock.restore(path);
@@ -689,6 +712,7 @@ impl Module for EditorAppModule {
                 let layout = dock.layout.clone();
                 dock.set_layout(layout);
             }
+            ensure_project_explorer_dock(&mut dock);
         }
 
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
@@ -740,14 +764,14 @@ impl Module for EditorAppModule {
 
         if debug_docked {
             adopt_debug_panels(ecs);
-            install_docked_debug_state(ecs, self.settings.start_visible);
+            install_docked_debug_state(ecs, start_visible);
             sync_docked_panel_flags(ecs);
         }
         close_orphaned_windows(ecs, debug_docked);
 
         let saved_camera = ecs.get_resource::<ActiveCamera>().map(|active| active.0);
         let saved_camera_aspect = saved_camera.and_then(|camera| camera_aspect(ecs, camera));
-        if !self.settings.start_visible {
+        if !start_visible {
             set_node_visible(ecs, ROOT, false);
             set_node_visible(ecs, MOBILE_ROOT, true);
             ecs.insert_resource(UiViewportRect::default());
@@ -756,13 +780,13 @@ impl Module for EditorAppModule {
         let _ = initial_active;
         ecs.insert_resource(EditorAppState {
             status: startup_status,
-            visible: self.settings.start_visible,
+            visible: start_visible,
             debug_docked,
             saved_camera,
             saved_camera_aspect,
             ..Default::default()
         });
-        if self.settings.start_visible {
+        if start_visible {
             let mut state = ecs
                 .get_resource::<EditorAppState>()
                 .map(|state| (*state).clone())
@@ -926,6 +950,12 @@ impl UiSystem for EditorAppSystem {
                 }
             }
         }
+        if let Some(mut dock) = world.get_resource_mut::<UiDockState>()
+            && dock.enabled
+        {
+            ensure_project_explorer_dock(&mut dock);
+        }
+
         handle_events_with_modifiers(world, &mut state, &events, input.modifiers);
         let prompt_active = prompt_open || state.unsaved_prompt.is_some();
         if !prompt_active {
@@ -1355,6 +1385,21 @@ fn mode_layout_path(base: &str, standalone: bool) -> String {
     }
 }
 
+/// Ensures the Project Explorer remains docked because its header hosts the
+/// editor menu bar. Older saved layouts could omit it and hide all menus.
+fn ensure_project_explorer_dock(dock: &mut UiDockState) -> bool {
+    let id = UiId::from(PROJECT_EXPLORER);
+    if dock.layout.contains(&id) {
+        return false;
+    }
+    let mut layout = dock.layout.clone();
+    if layout.dock_root(id.clone(), UiDockSide::Bottom).is_err() && !layout.contains(&id) {
+        layout = default_layout();
+    }
+    dock.set_layout(layout);
+    true
+}
+
 fn default_layout() -> UiDockLayout {
     UiDockLayout::new(UiDockNode::split_with(
         UiDockAxis::Vertical,
@@ -1395,6 +1440,7 @@ fn editor_menus() -> Vec<UiMenu> {
             title: "Scene".to_string(),
             items: vec![
                 UiMenuItem::action("Add Entity", "editor.add"),
+                UiMenuItem::action("Add Group", "editor.add_group"),
                 UiMenuItem::action("Add Shape…", "scene.add_shape"),
                 UiMenuItem::action("Import Model…", "scene.import_model"),
                 UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
@@ -2096,6 +2142,7 @@ fn search_box_with_clear(field_id: &str, clear_id: &str, placeholder: &str) -> U
                     drag_min: None,
                     drag_max: None,
                     drag_integer: false,
+                    read_only: false,
                 })
                 .focusable()
                 .style(UiStyle::default().padding_text(UiTextStyle {
@@ -2153,6 +2200,7 @@ fn project_rename_field() -> UiDocumentNode {
             drag_min: None,
             drag_max: None,
             drag_integer: false,
+            read_only: false,
         })
         .focusable()
         .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
@@ -3787,6 +3835,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.undo" => undo(world, state),
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
+        "editor.add_group" => add_scene_group(world, state),
         "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor.focus" => {
@@ -4597,6 +4646,41 @@ fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCom
         Ok(()) => format!("{command:?}"),
         Err(error) => error,
     };
+}
+
+fn add_scene_group(world: &mut World, state: &mut EditorAppState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    let scene = document
+                        .as_any_mut()
+                        .downcast_mut::<SceneEditorDocument>()
+                        .ok_or_else(|| "active document is not a 3D scene".to_string())?;
+                    scene.add_group(ignit_procgeo::scene::SceneGroup {
+                        id: None,
+                        label: Some("Group".to_string()),
+                        transform: ignit_procgeo::scene::TransformDef::default(),
+                    });
+                    Ok(())
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending("Add group");
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(()) => "Add group".to_string(),
+        Err(error) => error,
+    };
+    state.inspector_signature.clear();
 }
 
 fn toggle_debug_panels(world: &mut World, state: &mut EditorAppState) {
@@ -15707,5 +15791,35 @@ mod tests {
         rebuild_project_explorer(&mut world, &mut state);
         ignit_ui::update(&mut world, &mut text);
         assert!(ui_entity(&world, &waveform_id).is_none());
+    }
+}
+
+#[cfg(test)]
+mod editor_mode_tests {
+    use super::editor_mode_flag;
+
+    #[test]
+    fn editor_mode_env_is_truthy_unless_disabled() {
+        assert!(editor_mode_flag(Some("1")));
+        assert!(editor_mode_flag(Some("true")));
+        assert!(editor_mode_flag(Some("yes")));
+        assert!(!editor_mode_flag(None));
+        assert!(!editor_mode_flag(Some("0")));
+        assert!(!editor_mode_flag(Some("false")));
+        assert!(!editor_mode_flag(Some("  ")));
+    }
+}
+
+#[cfg(test)]
+mod project_explorer_layout_tests {
+    use super::*;
+
+    #[test]
+    fn missing_project_explorer_is_redocked_bottom() {
+        let mut dock = UiDockState::new(UiDockLayout::new(UiDockNode::viewport()));
+        assert!(!dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
+        assert!(ensure_project_explorer_dock(&mut dock));
+        assert!(dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
+        assert!(!ensure_project_explorer_dock(&mut dock));
     }
 }
