@@ -9,9 +9,9 @@ struct ShadowSlot {
     resolution: u32,
     uv_scale: f32,
     cascade_blend_start: f32,
+    texel_world_scale: f32,
     pad0: f32,
     pad1: f32,
-    pad2: f32,
 }
 
 // Keep in sync with `ignit_shadow::ShadowGpuData`.

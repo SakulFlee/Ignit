@@ -122,6 +122,42 @@ fn sample_point_shadow_pcf(
     return sum / max(f32(count), 1.0);
 }
 
+fn pcf_kernel_radius(taps: u32) -> f32 {
+    if (taps <= 1u) {
+        return 0.0;
+    }
+    if (taps <= 4u) {
+        return 1.5;
+    }
+    if (taps <= 9u) {
+        return 2.5;
+    }
+    return 3.5;
+}
+
+fn shadow_world_bias(
+    slot_bias: f32,
+    n_dot_l: f32,
+    resolution_scale: f32,
+    world_texel: f32,
+    pcf: bool,
+    kernel_radius: f32,
+) -> f32 {
+    let legacy =
+        slot_bias * max(1.0 - clamp(n_dot_l, 0.0, 1.0), 0.01) * 2.0 * resolution_scale;
+    if (!pcf || kernel_radius <= 0.0) {
+        return legacy;
+    }
+
+    // Offset the receiver toward the light so every PCF tap compares against
+    // the surface behind the receiver plane instead of the receiver itself.
+    // The depth change across the kernel grows with the surface slope.
+    let cos_light = clamp(n_dot_l, 0.0, 1.0);
+    let slope = sqrt(max(1.0 - cos_light * cos_light, 0.0)) / max(cos_light, 0.15);
+    let pcf_offset = world_texel * kernel_radius * (0.1 + min(slope, 6.0)) * 1.25;
+    return max(legacy, pcf_offset);
+}
+
 fn compute_shadow_for_light_with_taps(
     world_pos: vec3<f32>,
     view_depth: f32,
@@ -144,6 +180,8 @@ fn compute_shadow_for_light_with_taps(
         return 1.0;
     }
 
+    let taps = shadow_data.header.y;
+    let kernel_radius = pcf_kernel_radius(taps);
     let word = light_idx / 4u;
     let lane = light_idx % 4u;
     let first = shadow_data.first_slot[word][lane];
@@ -160,14 +198,19 @@ fn compute_shadow_for_light_with_taps(
         );
         let bias = slope_scaled_bias(slot.bias, n_dot_l) * resolution_scale;
 
-        let world_bias =
-            slot.bias * max(1.0 - clamp(n_dot_l, 0.0, 1.0), 0.01) * 2.0 * resolution_scale;
-        let biased_world_pos = world_pos + to_light * world_bias;
-
         if (slot.shadow_type == SHADOW_TYPE_DIRECTIONAL_CASCADE) {
             if (view_depth > slot.cascade_split_depth) {
                 continue;
             }
+            let world_bias = shadow_world_bias(
+                slot.bias,
+                n_dot_l,
+                resolution_scale,
+                slot.texel_world_scale,
+                pcf,
+                kernel_radius,
+            );
+            let biased_world_pos = world_pos + to_light * world_bias;
             let current = sample_shadow_directional_cascade(
                 slot, biased_world_pos, bias, pcf
             );
@@ -185,8 +228,19 @@ fn compute_shadow_for_light_with_taps(
                         );
                         let next_bias =
                             slope_scaled_bias(next.bias, n_dot_l) * next_resolution_scale;
+                        let next_world_bias = shadow_world_bias(
+                            next.bias,
+                            n_dot_l,
+                            next_resolution_scale,
+                            next.texel_world_scale,
+                            pcf,
+                            kernel_radius,
+                        );
                         let next_factor = sample_shadow_directional_cascade(
-                            next, biased_world_pos, next_bias, true
+                            next,
+                            world_pos + to_light * next_world_bias,
+                            next_bias,
+                            true,
                         );
                         if (next_factor >= 0.0) {
                             let weight = smoothstep(
@@ -207,8 +261,16 @@ fn compute_shadow_for_light_with_taps(
             }
 
             let bias_scale = clamp(SPOT_BIAS_SCALE / max(dist * dist, 0.1), 0.5, 5.0);
-
-            let clip_pos = slot.light_view_proj * vec4<f32>(world_pos, 1.0);
+            let world_bias = shadow_world_bias(
+                slot.bias,
+                n_dot_l,
+                resolution_scale,
+                dist * slot.texel_world_scale,
+                pcf,
+                kernel_radius,
+            );
+            let biased_world_pos = world_pos + to_light * world_bias;
+            let clip_pos = slot.light_view_proj * vec4<f32>(biased_world_pos, 1.0);
 
             if (clip_pos.w <= 0.001) {
                 return 1.0;
@@ -236,6 +298,16 @@ fn compute_shadow_for_light_with_taps(
             continue;
         } else if (slot.shadow_type == SHADOW_TYPE_POINT) {
             let light_pos = slot.light_view_proj[3].xyz;
+            let light_dist = length(light_pos - world_pos);
+            let world_bias = shadow_world_bias(
+                slot.bias,
+                n_dot_l,
+                resolution_scale,
+                light_dist * slot.texel_world_scale,
+                pcf,
+                kernel_radius,
+            );
+            let biased_world_pos = world_pos + to_light * world_bias;
             let frag_to_light = biased_world_pos - light_pos;
             let direction = normalize(frag_to_light);
             let abs_vec = abs(frag_to_light);
@@ -251,7 +323,7 @@ fn compute_shadow_for_light_with_taps(
                     direction,
                     depth - bias,
                     f32(slot.resolution),
-                    shadow_data.header.y,
+                    taps,
                 );
             } else {
                 factor = textureSampleCompareLevel(

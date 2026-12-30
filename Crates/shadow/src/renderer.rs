@@ -29,6 +29,7 @@ struct CascadeInfo {
     vp: Matrix4<f32>,
     split_depth: f32,
     blend_start: f32,
+    texel_world_scale: f32,
 }
 
 struct ShadowPipelineEntry {
@@ -563,7 +564,8 @@ impl ShadowRenderer {
                         resolution: self.cube_resolution,
                         uv_scale: 1.0,
                         cascade_blend_start: far_plane,
-                        padding: [0.0; 3],
+                        texel_world_scale: 2.0 / self.cube_resolution.max(1) as f32,
+                        padding: [0.0; 2],
                     };
                     slot_data.light_view_proj[3] =
                         [light.position.x, light.position.y, light.position.z, 1.0];
@@ -657,7 +659,8 @@ impl ShadowRenderer {
                             resolution,
                             uv_scale,
                             cascade_blend_start: cascade.blend_start,
-                            padding: [0.0; 3],
+                            texel_world_scale: cascade.texel_world_scale,
+                            padding: [0.0; 2],
                         };
 
                         slot_matrix_offsets.push(matrix_index);
@@ -699,6 +702,8 @@ impl ShadowRenderer {
                     );
                     let (resolution, uv_scale) =
                         Self::slot_resolution(light.caster.resolution, self.resolution);
+                    let texel_world_scale =
+                        Self::spot_texel_world_scale(light.outer_cone_angle, resolution);
 
                     self.gpu_data.slots[slot_index as usize] = ShadowSlotData {
                         light_view_proj: vp.into(),
@@ -711,7 +716,8 @@ impl ShadowRenderer {
                         resolution,
                         uv_scale,
                         cascade_blend_start: SPOT_SHADOW_FAR,
-                        padding: [0.0; 3],
+                        texel_world_scale,
+                        padding: [0.0; 2],
                     };
                     slot_matrix_offsets.push(matrix_index);
                     let off = matrix_index as usize * self.slot_stride as usize;
@@ -1171,6 +1177,7 @@ fn compute_csm_cascades(
             vp: proj * view,
             split_depth: d_max,
             blend_start: d_max - blend_span,
+            texel_world_scale: width.max(height) / resolution_f,
         });
     }
 
@@ -1204,6 +1211,17 @@ fn interpolate_frustum_edges(corners: &[Point3<f32>; 8], t: f32) -> [Point3<f32>
 }
 
 impl ShadowRenderer {
+    /// Vertical field of view of a spot shadow map in radians.
+    fn spot_shadow_fov(outer_cone_angle: f32) -> f32 {
+        (outer_cone_angle * 2.0 * 1.02).clamp(0.05, 2.96)
+    }
+
+    /// World-space size of one spot-shadow texel per unit of receiver distance.
+    fn spot_texel_world_scale(outer_cone_angle: f32, resolution: u32) -> f32 {
+        let half_fov = Self::spot_shadow_fov(outer_cone_angle) * 0.5;
+        2.0 * half_fov.tan() / resolution.max(1) as f32
+    }
+
     /// Compute the view-projection matrix for a spot light shadow map.
     ///
     /// A single perspective projection covering exactly the outer cone of the
@@ -1229,7 +1247,7 @@ impl ShadowRenderer {
         };
         let pos = Point3::new(position.x, position.y, position.z);
         let view = Matrix4::look_at_rh(pos, pos + dir, up);
-        let fov = Rad((outer_cone_angle * 2.0 * 1.02).clamp(0.05, 2.96));
+        let fov = Rad(Self::spot_shadow_fov(outer_cone_angle));
         let proj = perspective_wgpu(fov, 1.0, near, far, false);
         proj * view
     }
@@ -1290,6 +1308,13 @@ mod tests {
         assert_slot(4096, 2048, 2048, 1.0);
         assert_slot(0, 2048, 1, 1.0 / 2048.0);
         assert_slot(512, 0, 1, 1.0);
+    }
+
+    #[test]
+    fn spot_texel_scale_follows_the_cone_fov() {
+        let scale = ShadowRenderer::spot_texel_world_scale(0.44, 1024);
+        let expected = 2.0 * (0.44_f32 * 1.02).tan() / 1024.0;
+        assert!((scale - expected).abs() < 1.0e-7);
     }
 
     #[test]

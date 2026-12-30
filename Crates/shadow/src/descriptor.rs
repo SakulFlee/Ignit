@@ -51,8 +51,11 @@ pub struct ShadowSlotData {
     ///
     /// Equal to [`Self::cascade_split_depth`] when no blend band applies.
     pub cascade_blend_start: f32, // offset 96, size 4
+    /// World-space size of one shadow texel at unit distance for perspective
+    /// maps, or directly at the receiver for orthographic cascades.
+    pub texel_world_scale: f32, // offset 100, size 4
     /// Padding to the 16-byte WGSL array stride.
-    pub padding: [f32; 3], // offset 100, size 12
+    pub padding: [f32; 2], // offset 104, size 8
 } // total: 112 bytes
 
 impl ShadowSlotData {
@@ -105,7 +108,8 @@ impl ShadowGpuData {
                 resolution: DEFAULT_SHADOW_RESOLUTION,
                 uv_scale: 1.0,
                 cascade_blend_start: 0.0,
-                padding: [0.0; 3],
+                texel_world_scale: 1.0,
+                padding: [0.0; 2],
             }; MAX_SHADOW_SLOTS as usize],
             // [active slot count, pcf_taps, ..]; 16 taps matches the default quality.
             header: [0, 16, 0, 0],
