@@ -837,8 +837,8 @@ gamepad input so gameplay and editor shortcuts do not fire through it.
 - `Up`/`Down` (or the D-pad/left stick) selects a row; `Enter`/`A` toggles a
   boolean or advances a choice; `Left`/`Right` changes a choice.
 - Mouse hover selects a row, clicking a row toggles it or selects the clicked
-  radio option, and the wheel scrolls the list. Clicking outside the panel does
-  not close the menu. Selection follows the visible edge with minimal scrolling
+  radio option, and the wheel scrolls the list. Clicking outside the panel
+  closes the menu. Selection follows the visible edge with minimal scrolling
   instead of recentering on every hover.
 - `Esc`, `B`/East, or `Start` closes the menu; `L1+R1` toggles it. The footer
   keeps compact keyboard and controller hint lines visible.
