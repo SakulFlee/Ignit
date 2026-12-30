@@ -61,6 +61,9 @@ are brighter. The froxel view loads one slice of the 3D grid.
 
 ## Controls
 
+Shadow comparison quality is changed from the Rendering panel's **PCF** control
+(`ShadowSettings::pcf`), not from the Pipeline panel.
+
 The Pipeline panel exposes these runtime settings:
 
 - **Debug view** — the fullscreen stage, or `Off`. Only stages that are

@@ -1,6 +1,5 @@
-// PBR shading keeps the 3x3 comparison kernel; volumetrics use the single
-// tap below because fog is low-frequency and pays for every light in every
-// froxel.
+// PBR shading uses the configured PCF kernel; volumetrics use the single-tap
+// path because fog is low-frequency and pays for every light in every froxel.
 fn compute_shadow_for_light(world_pos: vec3<f32>, view_depth: f32, light_idx: u32, normal: vec3<f32>) -> f32 {
     return compute_shadow_for_light_with_taps(world_pos, view_depth, light_idx, normal, true);
 }
@@ -21,6 +20,105 @@ fn sample_shadow_2d_single(
     return textureSampleCompareLevel(
         shadow_map_array, shadow_sampler, clamped_uv, i32(layer), depth
     );
+}
+
+// Returns a negative value when the sample falls outside the cascade.
+fn sample_shadow_directional_cascade(
+    slot: ShadowSlot,
+    biased_world_pos: vec3<f32>,
+    bias: f32,
+    pcf: bool,
+) -> f32 {
+    let clip_pos = slot.light_view_proj * vec4<f32>(biased_world_pos, 1.0);
+    let ndc = clip_pos.xyz / clip_pos.w;
+    let shadow_coord = vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
+    if (!(all(shadow_coord.xy >= vec2<f32>(0.0))
+        && all(shadow_coord.xy < vec2<f32>(1.0))
+        && shadow_coord.z >= 0.0
+        && shadow_coord.z <= 1.0)) {
+        return -1.0;
+    }
+    if (pcf) {
+        return sample_shadow_2d_pcf(
+            slot.layer_index,
+            shadow_coord.xy * slot.uv_scale,
+            shadow_coord.z - bias,
+            slot.uv_scale,
+        );
+    }
+    return sample_shadow_2d_single(
+        slot.layer_index,
+        shadow_coord.xy * slot.uv_scale,
+        shadow_coord.z - bias,
+        slot.uv_scale,
+    );
+}
+
+fn sample_point_shadow_pcf(
+    layer: u32,
+    direction: vec3<f32>,
+    depth: f32,
+    resolution: f32,
+    taps: u32,
+) -> f32 {
+    if (taps <= 1u) {
+        return textureSampleCompareLevel(
+            point_shadow_maps, point_shadow_sampler, direction, i32(layer), depth
+        );
+    }
+
+    let reference_up = select(
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(1.0, 0.0, 0.0),
+        abs(direction.y) > 0.99,
+    );
+    let right = normalize(cross(reference_up, direction));
+    let up = cross(direction, right);
+    // A cube face spans 90 degrees, so one face texel is approximately
+    // 1 / resolution in tangent direction units.
+    let texel_angle = 1.0 / max(resolution, 1.0);
+
+    var sum = 0.0;
+    var count = 0u;
+    if (taps <= 4u) {
+        for (var y = 0; y < 2; y++) {
+            for (var x = 0; x < 2; x++) {
+                let offset = (vec2<f32>(f32(x), f32(y)) - vec2<f32>(0.5)) * texel_angle;
+                let sample_dir = normalize(direction + right * offset.x + up * offset.y);
+                sum += textureSampleCompareLevel(
+                    point_shadow_maps, point_shadow_sampler,
+                    sample_dir, i32(layer), depth
+                );
+                count += 1u;
+            }
+        }
+    } else if (taps <= 9u) {
+        let spacing = 1.5;
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let offset = vec2<f32>(f32(x), f32(y)) * spacing * texel_angle;
+                let sample_dir = normalize(direction + right * offset.x + up * offset.y);
+                sum += textureSampleCompareLevel(
+                    point_shadow_maps, point_shadow_sampler,
+                    sample_dir, i32(layer), depth
+                );
+                count += 1u;
+            }
+        }
+    } else {
+        for (var y = 0; y < 4; y++) {
+            for (var x = 0; x < 4; x++) {
+                let offset = (vec2<f32>(f32(x), f32(y)) - vec2<f32>(1.5)) * texel_angle;
+                let sample_dir = normalize(direction + right * offset.x + up * offset.y);
+                sum += textureSampleCompareLevel(
+                    point_shadow_maps, point_shadow_sampler,
+                    sample_dir, i32(layer), depth
+                );
+                count += 1u;
+            }
+        }
+    }
+    return sum / max(f32(count), 1.0);
 }
 
 fn compute_shadow_for_light_with_taps(
@@ -69,24 +167,35 @@ fn compute_shadow_for_light_with_taps(
             if (view_depth > slot.cascade_split_depth) {
                 continue;
             }
-            let clip_pos = slot.light_view_proj * vec4<f32>(biased_world_pos, 1.0);
-            let ndc = clip_pos.xyz / clip_pos.w;
-            let shadow_coord = vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
-            if (all(shadow_coord.xy >= vec2<f32>(0.0)) && all(shadow_coord.xy < vec2<f32>(1.0)) && shadow_coord.z >= 0.0 && shadow_coord.z <= 1.0) {
-                if (pcf) {
-                    factor = sample_shadow_2d_pcf(
-                        slot.layer_index,
-                        shadow_coord.xy * slot.uv_scale,
-                        shadow_coord.z - bias,
-                        slot.uv_scale,
-                    );
-                } else {
-                    factor = sample_shadow_2d_single(
-                        slot.layer_index,
-                        shadow_coord.xy * slot.uv_scale,
-                        shadow_coord.z - bias,
-                        slot.uv_scale,
-                    );
+            let current = sample_shadow_directional_cascade(
+                slot, biased_world_pos, bias, pcf
+            );
+            if (current >= 0.0) {
+                factor = current;
+                if (pcf
+                    && view_depth > slot.cascade_blend_start
+                    && offset + 1u < count) {
+                    let next = shadow_data.slots[first + offset + 1u];
+                    if (next.shadow_type == SHADOW_TYPE_DIRECTIONAL_CASCADE) {
+                        let next_resolution_scale = max(
+                            1.0,
+                            f32(textureDimensions(shadow_map_array).x)
+                                / max(f32(next.resolution), 1.0),
+                        );
+                        let next_bias =
+                            slope_scaled_bias(next.bias, n_dot_l) * next_resolution_scale;
+                        let next_factor = sample_shadow_directional_cascade(
+                            next, biased_world_pos, next_bias, true
+                        );
+                        if (next_factor >= 0.0) {
+                            let weight = smoothstep(
+                                slot.cascade_blend_start,
+                                slot.cascade_split_depth,
+                                view_depth,
+                            );
+                            factor = mix(current, next_factor, weight);
+                        }
+                    }
                 }
                 return factor;
             }
@@ -135,10 +244,20 @@ fn compute_shadow_for_light_with_taps(
 
             let depth = far_plane / (far_plane - near_plane) - far_plane * near_plane / (view_z * (far_plane - near_plane));
 
-            factor = textureSampleCompareLevel(
-                point_shadow_maps, point_shadow_sampler,
-                direction, i32(slot.layer_index), depth - bias
-            );
+            if (pcf) {
+                factor = sample_point_shadow_pcf(
+                    slot.layer_index,
+                    direction,
+                    depth - bias,
+                    f32(slot.resolution),
+                    shadow_data.header.y,
+                );
+            } else {
+                factor = textureSampleCompareLevel(
+                    point_shadow_maps, point_shadow_sampler,
+                    direction, i32(slot.layer_index), depth - bias
+                );
+            }
             return factor;
         }
     }

@@ -23,8 +23,8 @@ pub const DEFAULT_CASCADE_SPLIT_LAMBDA: f32 = 0.75;
 /// and for the world-space normal‑bias offset that prevents self‑shadowing.
 pub const DEFAULT_SHADOW_BIAS: f32 = 0.0005;
 
-/// Per-slot GPU data (96 bytes, matches WGSL ShadowSlot).
-/// 16 slots × 96 bytes + 16 bytes header = 1552 bytes uniform buffer.
+/// Per-slot GPU data (112 bytes, matches WGSL ShadowSlot).
+/// 16 slots × 112 bytes + 16 bytes header = 1808 bytes before the light lookup.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ShadowSlotData {
@@ -47,10 +47,16 @@ pub struct ShadowSlotData {
     pub resolution: u32, // offset 88,  size 4
     /// UV scale from the full light frustum to the rendered viewport.
     pub uv_scale: f32, // offset 92,  size 4
-} // total: 96 bytes
+    /// View depth where this cascade starts blending into the next one.
+    ///
+    /// Equal to [`Self::cascade_split_depth`] when no blend band applies.
+    pub cascade_blend_start: f32, // offset 96, size 4
+    /// Padding to the 16-byte WGSL array stride.
+    pub padding: [f32; 3], // offset 100, size 12
+} // total: 112 bytes
 
 impl ShadowSlotData {
-    /// View this slot's 96-byte GPU payload as a byte slice.
+    /// View this slot's 112-byte GPU payload as a byte slice.
     pub fn as_bytes(&self) -> &[u8] {
         let size = std::mem::size_of::<Self>();
         unsafe { std::slice::from_raw_parts(self as *const Self as *const u8, size) }
@@ -62,20 +68,20 @@ pub const MAX_SHADOW_LIGHTS: u32 = 256;
 
 /// Uniform buffer payload: slots array, header, and per-light slot lookup.
 /// WGSL struct ShadowData mirrors this layout exactly.
-/// Total: 96*16 + 16 + 2*64*16 = 3600 bytes.
+/// Total: 112*16 + 16 + 2*64*16 = 3856 bytes.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ShadowGpuData {
     /// Per-slot shadow data for every active and inactive slot.
-    pub slots: [ShadowSlotData; MAX_SHADOW_SLOTS as usize], // offset 0, size 1536
+    pub slots: [ShadowSlotData; MAX_SHADOW_SLOTS as usize], // offset 0, size 1792
     /// `header[0]` is the active slot count, `header[1]` is the PCF tap count;
     /// the rest is 16-byte alignment padding.
-    pub header: [u32; 4], // offset 1536, size 16
+    pub header: [u32; 4], // offset 1792, size 16
     /// First slot index per light, packed as vec4 to match the uniform layout.
-    pub first_slot: [[u32; 4]; 64], // offset 1552
+    pub first_slot: [[u32; 4]; 64], // offset 1808
     /// Number of consecutive slots per light, packed as vec4.
-    pub slot_count: [[u32; 4]; 64], // offset 2576
-} // total: 3600 bytes
+    pub slot_count: [[u32; 4]; 64], // offset 2832
+} // total: 3856 bytes
 
 impl Default for ShadowGpuData {
     fn default() -> Self {
@@ -97,6 +103,8 @@ impl ShadowGpuData {
                 near_plane: 0.1,
                 resolution: DEFAULT_SHADOW_RESOLUTION,
                 uv_scale: 1.0,
+                cascade_blend_start: 0.0,
+                padding: [0.0; 3],
             }; MAX_SHADOW_SLOTS as usize],
             // [cascade_count, pcf_taps, ..]; 9 taps matches the default quality.
             header: [0, 9, 0, 0],
@@ -203,7 +211,7 @@ mod tests {
 
     #[test]
     fn shadow_slot_size() {
-        assert_eq!(std::mem::size_of::<ShadowSlotData>(), 96);
+        assert_eq!(std::mem::size_of::<ShadowSlotData>(), 112);
     }
 
     #[test]
@@ -223,7 +231,7 @@ mod tests {
 
     #[test]
     fn shadow_gpu_data_size() {
-        assert_eq!(std::mem::size_of::<ShadowGpuData>(), 3600);
+        assert_eq!(std::mem::size_of::<ShadowGpuData>(), 3856);
     }
 
     #[test]

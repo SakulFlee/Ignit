@@ -44,9 +44,9 @@ SceneBuilder(
         Entity(label: Some("R1 Right / R2 Left"), shape: Cube(size: (0.1, 10.0, 10.0)), material: "wall", transform: Transform(position: (5.0, 5.0, 0.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // Room 1 objects
-        Entity(label: Some("Red Sphere"), shape: UvSphere(radius: 0.5, segments: 32, rings: 16), material: "red", transform: Transform(position: (-2.0, 0.5, -1.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Red Sphere"), shape: UvSphere(radius: 0.5, segments: 96, rings: 48), material: "red", transform: Transform(position: (-2.0, 0.5, -1.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
         Entity(label: Some("Blue Cube"),  shape: Cube(size: (0.8, 0.8, 0.8)), material: "blue", transform: Transform(position: (2.0, 0.4, -1.0), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
-        Entity(label: Some("Green Cyl"),  shape: Cylinder(radius: 0.4, height: 0.8, segments: 24), material: "green", transform: Transform(position: (0.0, 0.4, -2.5), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
+        Entity(label: Some("Green Cyl"),  shape: Cylinder(radius: 0.4, height: 0.8, segments: 96), material: "green", transform: Transform(position: (0.0, 0.4, -2.5), rotation: (1.0, 0.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))),
 
         // Room 7: Anti-Aliasing — high-contrast staircase. The alternating steps create
         // dense geometric and shadow edges for AA/TSAA stress testing.

@@ -28,6 +28,7 @@ const SHADOW_DEPTH_SHADER: &str = include_str!("shadow_depth.wgsl");
 struct CascadeInfo {
     vp: Matrix4<f32>,
     split_depth: f32,
+    blend_start: f32,
 }
 
 struct ShadowPipelineEntry {
@@ -62,6 +63,8 @@ const POINT_LIGHT_NEAR: f32 = 0.1;
 /// avoids the worst non-linearity right at the light source.
 const SPOT_SHADOW_FAR: f32 = 50.0;
 const SPOT_SHADOW_NEAR: f32 = 1.0;
+/// Fraction of each directional cascade that fades into the next cascade.
+const CASCADE_BLEND_FRACTION: f32 = 0.1;
 
 const CUBE_FACE_DIRECTIONS: [(Vector3<f32>, Vector3<f32>); 6] = [
     (Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, -1.0, 0.0)), // +X
@@ -559,6 +562,8 @@ impl ShadowRenderer {
                         near_plane,
                         resolution: self.cube_resolution,
                         uv_scale: 1.0,
+                        cascade_blend_start: far_plane,
+                        padding: [0.0; 3],
                     };
                     slot_data.light_view_proj[3] =
                         [light.position.x, light.position.y, light.position.z, 1.0];
@@ -625,6 +630,8 @@ impl ShadowRenderer {
                         }
                         continue;
                     }
+                    let (resolution, uv_scale) =
+                        Self::slot_resolution(light.caster.resolution, self.resolution);
                     let cascades = compute_csm_cascades(
                         camera_perspective_view_proj,
                         light.direction,
@@ -632,10 +639,8 @@ impl ShadowRenderer {
                         camera_far,
                         light.caster.cascade_count.max(1),
                         light.caster.cascade_split_lambda,
+                        resolution,
                     );
-
-                    let (resolution, uv_scale) =
-                        Self::slot_resolution(light.caster.resolution, self.resolution);
 
                     for cascade in &cascades {
                         if slot_index >= self.max_slots {
@@ -651,6 +656,8 @@ impl ShadowRenderer {
                             near_plane: 0.1,
                             resolution,
                             uv_scale,
+                            cascade_blend_start: cascade.blend_start,
+                            padding: [0.0; 3],
                         };
 
                         slot_matrix_offsets.push(matrix_index);
@@ -703,6 +710,8 @@ impl ShadowRenderer {
                         near_plane: SPOT_SHADOW_NEAR,
                         resolution,
                         uv_scale,
+                        cascade_blend_start: SPOT_SHADOW_FAR,
+                        padding: [0.0; 3],
                     };
                     slot_matrix_offsets.push(matrix_index);
                     let off = matrix_index as usize * self.slot_stride as usize;
@@ -1030,8 +1039,21 @@ fn compute_frustum_corners_world(inv_view_proj: &Matrix4<f32>) -> [Point3<f32>; 
     world
 }
 
+/// Snap a light-space center coordinate to the shadow-map texel grid.
+fn snap_cascade_center(center: f32, extent: f32, resolution: u32) -> f32 {
+    if extent <= 1.0e-5 {
+        return center;
+    }
+    let texel = extent / resolution.max(1) as f32;
+    (center / texel).round() * texel
+}
+
 /// Compute CSM cascade splits using the practical split scheme.
 /// Blends between uniform and logarithmic splits.
+///
+/// `resolution` is the shadow-map size used by the caster. Cascade bounds are
+/// snapped to whole texels so translating the camera does not slide the depth
+/// map sub-texel each frame.
 fn compute_csm_cascades(
     camera_view_proj: &Matrix4<f32>,
     light_direction: Vector3<f32>,
@@ -1039,9 +1061,11 @@ fn compute_csm_cascades(
     far: f32,
     cascade_count: u32,
     lambda: f32,
+    resolution: u32,
 ) -> Vec<CascadeInfo> {
     let inv = camera_view_proj.invert().unwrap_or(Matrix4::identity());
     let frustum_corners = compute_frustum_corners_world(&inv);
+    let depth_span = (far - near).max(f32::EPSILON);
 
     // Compute split depths
     let mut split_depths = vec![near];
@@ -1059,26 +1083,30 @@ fn compute_csm_cascades(
     }
     split_depths.push(far);
 
+    let light_dir = light_direction.normalize();
+    let light_up = if light_dir.y.abs() < 0.9 {
+        Vector3::unit_y()
+    } else {
+        Vector3::unit_z()
+    };
+    let light_right = light_dir.cross(light_up).normalize();
+    let light_up_actual = light_right.cross(light_dir).normalize();
+
     let mut cascades = Vec::with_capacity(cascade_count as usize);
 
     for i in 0..cascade_count as usize {
         let d_min = split_depths[i];
         let d_max = split_depths[i + 1];
 
-        // Interpolate frustum edges at the cascade boundaries
-        let near_corners = interpolate_frustum_edges(&frustum_corners, d_min / far);
-        let far_corners = interpolate_frustum_edges(&frustum_corners, d_max / far);
+        // Interpolate frustum edges at the cascade boundaries. The edges run
+        // from the near plane to the far plane, so the interpolation parameter
+        // is based on the view-depth range, not raw depth.
+        let t_min = ((d_min - near) / depth_span).clamp(0.0, 1.0);
+        let t_max = ((d_max - near) / depth_span).clamp(0.0, 1.0);
+        let near_corners = interpolate_frustum_edges(&frustum_corners, t_min);
+        let far_corners = interpolate_frustum_edges(&frustum_corners, t_max);
 
-        // Build the bounding box in light space
-        let light_dir = light_direction.normalize();
-        let light_up = if light_dir.y.abs() < 0.9 {
-            Vector3::unit_y()
-        } else {
-            Vector3::unit_z()
-        };
-        let light_right = light_dir.cross(light_up).normalize();
-        let light_up_actual = light_right.cross(light_dir).normalize();
-
+        // Build the bounding box in light space.
         let mut min_bb = Vector3::new(f32::MAX, f32::MAX, f32::MAX);
         let mut max_bb = Vector3::new(f32::MIN, f32::MIN, f32::MIN);
 
@@ -1096,35 +1124,53 @@ fn compute_csm_cascades(
             max_bb.z = max_bb.z.max(lz);
         }
 
-        // Light view matrix: look from the center of the cascade, along light direction
-        let cascade_center = Vector3::new(
-            (max_bb.x + min_bb.x) * 0.5,
-            (max_bb.y + min_bb.y) * 0.5,
-            (max_bb.z + min_bb.z) * 0.5,
-        );
-        let light_pos = Point3::new(
-            cascade_center.x + light_dir.x * max_bb.z * 2.0,
-            cascade_center.y + light_dir.y * max_bb.z * 2.0,
-            cascade_center.z + light_dir.z * max_bb.z * 2.0,
-        );
-        let cascade_center_pt = Point3::new(cascade_center.x, cascade_center.y, cascade_center.z);
-        let view = Matrix4::look_at_rh(light_pos, cascade_center_pt, light_up_actual);
+        let raw_width = (max_bb.x - min_bb.x).max(1.0e-4);
+        let raw_height = (max_bb.y - min_bb.y).max(1.0e-4);
+        // Pad each side by one texel so snapping the center and sampling the
+        // neighbouring cascade near a split cannot land on the map border.
+        let resolution_f = resolution.max(1) as f32;
+        let width = raw_width + 2.0 * (raw_width / resolution_f);
+        let height = raw_height + 2.0 * (raw_height / resolution_f);
+        let center_x = snap_cascade_center((min_bb.x + max_bb.x) * 0.5, width, resolution);
+        let center_y = snap_cascade_center((min_bb.y + max_bb.y) * 0.5, height, resolution);
+        let half_width = width * 0.5;
+        let half_height = height * 0.5;
 
-        // Orthographic projection from the bounding box (wgpu clip convention,
-        // Y is flipped in the shader sampling, not the projection).
+        let slice_depth = (max_bb.z - min_bb.z).max(0.0);
+        let scene_scale = width.max(height).max(slice_depth).max(1.0);
+        // Put the orthographic light far enough upstream to include casters
+        // standing in front of the cascade slice.
+        let upstream_margin = scene_scale * 4.0;
+        let far_depth = upstream_margin + slice_depth + 0.1;
+
+        // Reconstruct the light-space center in world space, then move it
+        // upstream so the view looks along +light_dir.
+        let upstream_z = min_bb.z - upstream_margin;
+        let light_pos = Point3::new(
+            light_right.x * center_x + light_up_actual.x * center_y + light_dir.x * upstream_z,
+            light_right.y * center_x + light_up_actual.y * center_y + light_dir.y * upstream_z,
+            light_right.z * center_x + light_up_actual.z * center_y + light_dir.z * upstream_z,
+        );
+        let view = Matrix4::look_at_rh(light_pos, light_pos + light_dir, light_up_actual);
+
+        // The view is centered on the snapped light-space center, so the
+        // orthographic bounds are relative to that center. Y is flipped in the
+        // shader sampling, not the projection.
         let proj = ortho_wgpu(
-            min_bb.x,
-            max_bb.x,
-            min_bb.y,
-            max_bb.y,
+            -half_width,
+            half_width,
+            -half_height,
+            half_height,
             0.0,
-            (max_bb.z * 3.0).max(1.0),
+            far_depth,
             false,
         );
 
+        let blend_span = (d_max - d_min) * CASCADE_BLEND_FRACTION;
         cascades.push(CascadeInfo {
             vp: proj * view,
             split_depth: d_max,
+            blend_start: d_max - blend_span,
         });
     }
 
@@ -1244,5 +1290,65 @@ mod tests {
         assert_slot(4096, 2048, 2048, 1.0);
         assert_slot(0, 2048, 1, 1.0 / 2048.0);
         assert_slot(512, 0, 1, 1.0);
+    }
+
+    #[test]
+    fn cascade_center_snaps_to_texel_grid() {
+        let extent = 10.0;
+        let resolution = 1024;
+        let texel = extent / resolution as f32;
+        let snapped = snap_cascade_center(1.03, extent, resolution);
+        let texels = snapped / texel;
+        assert!((texels - texels.round()).abs() < 1.0e-3);
+        assert!((snapped - 1.03).abs() <= texel * 0.5 + 1.0e-5);
+        assert_eq!(snap_cascade_center(1.0, 0.0, resolution), 1.0);
+    }
+
+    #[test]
+    fn cascades_cover_their_frustum_slices() {
+        let near = 0.1_f32;
+        let far = 100.0_f32;
+        let view = Matrix4::look_at_rh(
+            Point3::new(0.0, 3.0, 12.0),
+            Point3::new(0.0, 2.0, 0.0),
+            Vector3::unit_y(),
+        );
+        let proj = perspective_wgpu(Rad::from(Deg(60.0)), 16.0 / 9.0, near, far, false);
+        let view_proj = proj * view;
+        let cascades = compute_csm_cascades(
+            &view_proj,
+            Vector3::new(0.0, -0.6, -0.8),
+            near,
+            far,
+            4,
+            0.75,
+            1024,
+        );
+
+        let inv = view_proj.invert().unwrap();
+        let corners = compute_frustum_corners_world(&inv);
+        let span = far - near;
+        let mut previous_split = near;
+        for cascade in &cascades {
+            assert!(cascade.blend_start < cascade.split_depth);
+            let t_min = ((previous_split - near) / span).clamp(0.0, 1.0);
+            let t_max = ((cascade.split_depth - near) / span).clamp(0.0, 1.0);
+            let near_corners = interpolate_frustum_edges(&corners, t_min);
+            let far_corners = interpolate_frustum_edges(&corners, t_max);
+            for corner in near_corners.iter().chain(far_corners.iter()) {
+                let clip = cascade.vp * Vector4::new(corner.x, corner.y, corner.z, 1.0);
+                let ndc = Vector3::new(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
+                assert!(
+                    ndc.x >= -1.001
+                        && ndc.x <= 1.001
+                        && ndc.y >= -1.001
+                        && ndc.y <= 1.001
+                        && ndc.z >= -0.001
+                        && ndc.z <= 1.001,
+                    "corner outside cascade clip space: {ndc:?}"
+                );
+            }
+            previous_split = cascade.split_depth;
+        }
     }
 }

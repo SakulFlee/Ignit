@@ -43,7 +43,12 @@ const SMAA_OPTIONS: [SmaaQuality; 4] = [
     SmaaQuality::High,
     SmaaQuality::Ultra,
 ];
-const PCF_OPTIONS: [ShadowPcf; 3] = [ShadowPcf::One, ShadowPcf::Four, ShadowPcf::Nine];
+const PCF_OPTIONS: [ShadowPcf; 4] = [
+    ShadowPcf::One,
+    ShadowPcf::Four,
+    ShadowPcf::Nine,
+    ShadowPcf::Sixteen,
+];
 const BOUNDS_OPTIONS: [BoundsMode; 4] = [
     BoundsMode::Off,
     BoundsMode::Spheres,

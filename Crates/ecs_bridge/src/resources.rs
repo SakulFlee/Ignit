@@ -1918,14 +1918,16 @@ pub enum ShadowPcf {
     One,
     /// Four taps in a 2x2 pattern.
     Four,
-    /// Nine taps (3x3), the historical default.
+    /// Nine taps in a wider 3x3 disk, the default.
     #[default]
     Nine,
+    /// Sixteen taps in a 4x4 grid for smoother large shadow edges.
+    Sixteen,
 }
 
 impl ShadowPcf {
     /// Every shadow PCF quality, in ascending tap order.
-    pub const ALL: [Self; 3] = [Self::One, Self::Four, Self::Nine];
+    pub const ALL: [Self; 4] = [Self::One, Self::Four, Self::Nine, Self::Sixteen];
 
     /// Number of comparison taps per sample.
     pub const fn taps(self) -> u32 {
@@ -1933,6 +1935,7 @@ impl ShadowPcf {
             Self::One => 1,
             Self::Four => 4,
             Self::Nine => 9,
+            Self::Sixteen => 16,
         }
     }
 
@@ -1942,6 +1945,7 @@ impl ShadowPcf {
             Self::One => "1 tap",
             Self::Four => "4 taps",
             Self::Nine => "9 taps",
+            Self::Sixteen => "16 taps",
         }
     }
 }
@@ -1949,7 +1953,7 @@ impl ShadowPcf {
 /// Shadow rendering quality settings.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShadowSettings {
-    /// Shadow comparison-tap quality.
+    /// Shadow comparison-tap quality; the default is the wider 9-tap kernel.
     pub pcf: ShadowPcf,
 }
 
@@ -2931,6 +2935,8 @@ mod volumetric_tests {
         assert_eq!(ShadowPcf::One.taps(), 1);
         assert_eq!(ShadowPcf::Four.taps(), 4);
         assert_eq!(ShadowPcf::Nine.taps(), 9);
+        assert_eq!(ShadowPcf::Sixteen.taps(), 16);
+        assert_eq!(ShadowPcf::ALL.len(), 4);
     }
 
     #[test]
