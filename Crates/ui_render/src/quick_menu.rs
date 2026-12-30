@@ -902,33 +902,43 @@ pub(crate) fn update(world: &mut World, input: &mut UiInputState) -> bool {
         }
 
         if state.open {
-            // Mouse hover/click rows. Outside clicks are intentionally ignored;
-            // the menu stays open until its toggle key, Escape, or a pad close
-            // button is pressed. Skip pointer edges on the opening frame so a
-            // click used to open the menu cannot also activate a row.
+            // Mouse hover/click rows. Clicking outside the panel closes the menu
+            // like Escape. Skip pointer edges on the opening frame so a click
+            // used to open the menu cannot also activate a row or close it.
             if !just_opened {
-                let moved = input.pointer_delta.x != 0.0 || input.pointer_delta.y != 0.0;
-                if moved || input.primary_pressed {
-                    for (visible_pos, &setting_index) in indices.iter().enumerate() {
-                        let Some(row) = ui
-                            .rows
-                            .iter()
-                            .find(|row| row.setting_index == setting_index)
-                        else {
-                            continue;
-                        };
-                        if row_rect(world, &row.handle)
-                            .is_some_and(|rect| rect.contains(input.pointer))
-                        {
-                            if moved {
-                                state.selected = visible_pos;
+                let outside_panel = input.primary_pressed
+                    && ui
+                        .panel
+                        .as_ref()
+                        .and_then(|panel| row_rect(world, panel))
+                        .is_some_and(|rect| !rect.contains(input.pointer));
+                if outside_panel {
+                    state.close();
+                    restore_cursor_from_menu(world, &mut ui);
+                } else {
+                    let moved = input.pointer_delta.x != 0.0 || input.pointer_delta.y != 0.0;
+                    if moved || input.primary_pressed {
+                        for (visible_pos, &setting_index) in indices.iter().enumerate() {
+                            let Some(row) = ui
+                                .rows
+                                .iter()
+                                .find(|row| row.setting_index == setting_index)
+                            else {
+                                continue;
+                            };
+                            if row_rect(world, &row.handle)
+                                .is_some_and(|rect| rect.contains(input.pointer))
+                            {
+                                if moved {
+                                    state.selected = visible_pos;
+                                }
+                                if input.primary_pressed {
+                                    state.selected = visible_pos;
+                                    let change = row_click_change(world, row, input.pointer);
+                                    apply_setting(world, &indices, state.selected, change);
+                                }
+                                break;
                             }
-                            if input.primary_pressed {
-                                state.selected = visible_pos;
-                                let change = row_click_change(world, row, input.pointer);
-                                apply_setting(world, &indices, state.selected, change);
-                            }
-                            break;
                         }
                     }
                 }
@@ -1475,8 +1485,9 @@ mod tests {
     }
 
     #[test]
-    fn mouse_click_toggles_and_selects_choices_while_outside_clicks_stay_open() {
+    fn mouse_click_toggles_and_selects_choices_and_outside_click_closes() {
         let mut world = world();
+        world.insert_resource(CursorGrabState(true));
         let mut input = UiInputState::default();
         open_menu(&mut world, &mut input);
         layout(&mut world);
@@ -1502,13 +1513,49 @@ mod tests {
         assert_eq!(world.get_resource::<TestState>().unwrap().mode, 2);
         input.end_frame();
 
-        // Clicking outside the panel no longer closes the menu.
+        // Clicking outside the panel closes the menu and consumes the click.
         input.pointer = UiPoint::new(1.0, 1.0);
         input.pointer_delta = UiPoint::new(1.0, 1.0);
         input.primary_pressed = true;
-        update(&mut world, &mut input);
+        assert!(update(&mut world, &mut input));
+        assert!(!world.get_resource::<QuickMenuState>().unwrap().open);
+        assert!(world.get_resource::<CursorGrabState>().unwrap().0);
+        assert!(!input.primary_pressed);
+    }
+
+    #[test]
+    fn click_inside_panel_background_keeps_menu_open() {
+        let mut world = world();
+        let mut input = UiInputState::default();
+        open_menu(&mut world, &mut input);
+        layout(&mut world);
+
+        let panel = rect(&world, PANEL_ID);
+        input.pointer = UiPoint::new(panel.x + 4.0, panel.y + panel.height - 4.0);
+        input.pointer_delta = UiPoint::new(1.0, 0.0);
+        input.primary_pressed = true;
+        assert!(update(&mut world, &mut input));
         assert!(world.get_resource::<QuickMenuState>().unwrap().open);
         assert!(!input.primary_pressed);
+        let state = world.get_resource::<TestState>().unwrap();
+        assert!(!state.enabled);
+        assert_eq!(state.mode, 0);
+    }
+
+    #[test]
+    fn opening_click_does_not_close_or_activate_the_menu() {
+        let mut world = world();
+        let mut input = UiInputState::default();
+        press(&mut input, UiKey::Backquote);
+        input.pointer = UiPoint::new(1.0, 1.0);
+        input.pointer_delta = UiPoint::new(1.0, 1.0);
+        input.primary_pressed = true;
+        assert!(update(&mut world, &mut input));
+        assert!(world.get_resource::<QuickMenuState>().unwrap().open);
+        assert!(!input.primary_pressed);
+        let state = world.get_resource::<TestState>().unwrap();
+        assert!(!state.enabled);
+        assert_eq!(state.mode, 0);
     }
 
     #[test]
