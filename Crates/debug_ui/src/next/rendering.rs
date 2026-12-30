@@ -247,7 +247,7 @@ pub(super) fn build(world: &World) -> UiDocumentNode {
         PCF_OPTIONS
             .iter()
             .position(|pcf| *pcf == shadow_pcf)
-            .unwrap_or(2),
+            .unwrap_or(3),
     ));
     content = content.child(heading("Rendering path"));
     content = content.child(toggle_row(
@@ -1590,7 +1590,7 @@ pub(super) fn refresh(world: &mut World) {
         PCF_OPTIONS
             .iter()
             .position(|pcf| *pcf == shadow_pcf)
-            .unwrap_or(2),
+            .unwrap_or(3),
     );
     set_toggle(world, "debug_render_deferred", settings.deferred_enabled);
     set_toggle(

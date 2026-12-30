@@ -206,7 +206,7 @@ impl RenderScene {
             shadow_pcf_taps: world
                 .get_resource::<ignit_ecs_bridge::ShadowSettings>()
                 .map(|settings| settings.pcf.taps())
-                .unwrap_or(9),
+                .unwrap_or_else(|| ignit_ecs_bridge::ShadowPcf::default().taps()),
         }
     }
 }

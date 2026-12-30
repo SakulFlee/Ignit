@@ -84,7 +84,7 @@ and limits:
   regenerated when lights and casters change. Directional cascades snap to
   whole shadow texels and blend into their neighbours; spot, directional, and
   point shadows use deterministic PCF kernels selected by `ShadowPcf` (1, 4, 9
-  or 16 taps, default 9). The Rendering panel exposes the same PCF choice.
+  or 16 taps, default 16). The Rendering panel exposes the same PCF choice.
 
 ## Overlays and render layers
 

@@ -57,10 +57,12 @@ fn sample_shadow_2d_pcf(
             }
         }
     } else {
-        // 4x4 grid spanning the same wider footprint as the 9-tap kernel.
+        // 4x4 grid spaced wider than the 9-tap kernel for softer, smoother
+        // edges on large spot-light texels.
+        let spacing = 1.5;
         for (var y = 0; y < 4; y++) {
             for (var x = 0; x < 4; x++) {
-                let offset = (vec2<f32>(f32(x), f32(y)) - vec2<f32>(1.5)) * texel;
+                let offset = (vec2<f32>(f32(x), f32(y)) - vec2<f32>(1.5)) * spacing * texel;
                 sum += textureSampleCompareLevel(
                     shadow_map_array,
                     shadow_sampler,

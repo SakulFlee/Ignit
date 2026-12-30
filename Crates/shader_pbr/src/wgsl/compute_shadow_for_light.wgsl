@@ -106,9 +106,10 @@ fn sample_point_shadow_pcf(
             }
         }
     } else {
+        let spacing = 1.5;
         for (var y = 0; y < 4; y++) {
             for (var x = 0; x < 4; x++) {
-                let offset = (vec2<f32>(f32(x), f32(y)) - vec2<f32>(1.5)) * texel_angle;
+                let offset = (vec2<f32>(f32(x), f32(y)) - vec2<f32>(1.5)) * spacing * texel_angle;
                 let sample_dir = normalize(direction + right * offset.x + up * offset.y);
                 sum += textureSampleCompareLevel(
                     point_shadow_maps, point_shadow_sampler,

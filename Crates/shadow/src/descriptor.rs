@@ -92,6 +92,7 @@ impl Default for ShadowGpuData {
 impl ShadowGpuData {
     /// Creates zeroed shadow data with no active slots and the default PCF tap count.
     pub fn new() -> Self {
+        // Keep the initial tap count in sync with the default PCF quality.
         Self {
             slots: [ShadowSlotData {
                 light_view_proj: [[0.0; 4]; 4],
@@ -106,8 +107,8 @@ impl ShadowGpuData {
                 cascade_blend_start: 0.0,
                 padding: [0.0; 3],
             }; MAX_SHADOW_SLOTS as usize],
-            // [cascade_count, pcf_taps, ..]; 9 taps matches the default quality.
-            header: [0, 9, 0, 0],
+            // [active slot count, pcf_taps, ..]; 16 taps matches the default quality.
+            header: [0, 16, 0, 0],
             first_slot: [[0; 4]; 64],
             slot_count: [[0; 4]; 64],
         }
