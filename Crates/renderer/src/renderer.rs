@@ -1143,6 +1143,8 @@ pub struct Renderer {
     probe_bind_group_cache: [Option<CachedWorldBindGroup>; 6],
     /// Per-face cull buffers for the reflection probe.
     probe_cull: Option<Vec<CullResources>>,
+    /// Per-plane cull buffers for the mirrored planar reflection cameras.
+    planar_cull: Option<Vec<CullResources>>,
     /// Last captured probe state used to skip redundant captures.
     probe_capture_state: Option<ProbeCaptureState>,
     /// Frame index of the last probe capture.
@@ -1513,6 +1515,7 @@ impl Renderer {
             self.reflection_probe = None;
             self.probe_bind_group_cache = std::array::from_fn(|_| None);
             self.probe_cull = None;
+            self.planar_cull = None;
             self.probe_capture_state = None;
             self.probe_last_capture_frame = 0;
         }
@@ -1753,6 +1756,7 @@ impl Renderer {
             reflection_probe: None,
             probe_bind_group_cache: std::array::from_fn(|_| None),
             probe_cull: None,
+            planar_cull: None,
             probe_capture_state: None,
             probe_last_capture_frame: 0,
             planar_params,
@@ -2888,6 +2892,7 @@ impl Renderer {
             self.planar_world_bind_group_cache = std::array::from_fn(|_| None);
         }
         let mut planar_camera_positions = Vec::with_capacity(planars.len());
+        let mut planar_frustums = Vec::with_capacity(planars.len());
         if let Some(camera) = scene.camera.as_ref() {
             for (index, planar) in planars.iter().enumerate() {
                 let mirror = reflection_matrix(planar.plane_point, planar.plane_normal);
@@ -2902,6 +2907,9 @@ impl Renderer {
                     homogeneous.y / homogeneous.w,
                     homogeneous.z / homogeneous.w,
                 );
+                planar_frustums.push(Frustum::from_view_projection_matrix(
+                    &(camera.projection_matrix * mirrored_view),
+                ));
                 self.planar_cameras[index].write_view_projection(
                     mirrored_position,
                     mirrored_view,
@@ -2911,6 +2919,40 @@ impl Renderer {
                 );
                 planar_camera_positions.push(mirrored_position);
             }
+        }
+        // Build per-plane cull buffers for the mirrored cameras so planar
+        // passes draw only instances inside the reflected view, matching the
+        // main camera's CPU frustum culling.
+        if has_planar && planar_frustums.len() == planars.len() {
+            let models = &scene.models;
+            let model_count = models.len() as u32;
+            let total_instances: u32 = models.iter().map(|model| model.instance_count()).sum();
+            let required_instances = total_instances.max(1).next_power_of_two();
+            let needs_cull_buffers = self.planar_cull.as_ref().is_none_or(|culls| {
+                culls.len() != planars.len()
+                    || culls[0].capacity() < required_instances
+                    || culls[0].model_capacity() < model_count.max(1)
+            });
+            if needs_cull_buffers {
+                self.planar_cull = Some(
+                    (0..planars.len())
+                        .map(|_| CullResources::new(device, required_instances, model_count.max(1)))
+                        .collect(),
+                );
+            }
+            if let Some(culls) = self.planar_cull.as_mut() {
+                for (index, cull) in culls.iter_mut().enumerate() {
+                    cull_probe_face(
+                        cull,
+                        models,
+                        &planar_frustums[index],
+                        planar_camera_positions[index],
+                        queue,
+                    );
+                }
+            }
+        } else {
+            self.planar_cull = None;
         }
 
         let (camera_near, camera_far, camera_is_perspective) = scene
@@ -3352,6 +3394,9 @@ impl Renderer {
                         timestamps.write_until(context.encoder, 1);
                     }
                     ScenePass::PrepareWorld => {
+                        if let Some(environment) = scene.environment.as_deref() {
+                            environment.record_pending_dynamic_sky_update(context.encoder);
+                        }
                         world_bind_group = Some(self.world_bind_group(scene, device, queue));
                     }
                     ScenePass::PlanarReflection => {
@@ -3382,15 +3427,14 @@ impl Renderer {
                                     context.encoder,
                                 );
                                 self.clear_depth(context.encoder, &planar_depth.view);
+                                let plane_cull =
+                                    self.planar_cull.as_ref().and_then(|culls| culls.get(plane));
                                 self.render_models(
                                     &scene.models,
                                     target_view,
                                     planar_bind_group,
                                     context.encoder,
-                                    // The CPU cull set is built from the main
-                                    // camera; the mirrored view must see off-screen
-                                    // geometry too, so draw every instance.
-                                    None,
+                                    plane_cull,
                                     &planar_depth.view,
                                     ModelDraw::ForwardOpaqueAll,
                                     planar_camera_position,
@@ -3400,7 +3444,7 @@ impl Renderer {
                                     target_view,
                                     planar_bind_group,
                                     context.encoder,
-                                    None,
+                                    plane_cull,
                                     &planar_depth.view,
                                     ModelDraw::Transparent,
                                     planar_camera_position,

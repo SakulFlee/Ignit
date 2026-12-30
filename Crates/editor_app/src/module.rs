@@ -712,6 +712,7 @@ impl Module for EditorAppModule {
                 let layout = dock.layout.clone();
                 dock.set_layout(layout);
             }
+            ensure_project_explorer_dock(&mut dock);
         }
 
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
@@ -949,6 +950,12 @@ impl UiSystem for EditorAppSystem {
                 }
             }
         }
+        if let Some(mut dock) = world.get_resource_mut::<UiDockState>()
+            && dock.enabled
+        {
+            ensure_project_explorer_dock(&mut dock);
+        }
+
         handle_events_with_modifiers(world, &mut state, &events, input.modifiers);
         let prompt_active = prompt_open || state.unsaved_prompt.is_some();
         if !prompt_active {
@@ -1376,6 +1383,21 @@ fn mode_layout_path(base: &str, standalone: bool) -> String {
         Some((stem, extension)) => format!("{stem}.{suffix}.{extension}"),
         None => format!("{base}.{suffix}"),
     }
+}
+
+/// Ensures the Project Explorer remains docked because its header hosts the
+/// editor menu bar. Older saved layouts could omit it and hide all menus.
+fn ensure_project_explorer_dock(dock: &mut UiDockState) -> bool {
+    let id = UiId::from(PROJECT_EXPLORER);
+    if dock.layout.contains(&id) {
+        return false;
+    }
+    let mut layout = dock.layout.clone();
+    if layout.dock_root(id.clone(), UiDockSide::Bottom).is_err() && !layout.contains(&id) {
+        layout = default_layout();
+    }
+    dock.set_layout(layout);
+    true
 }
 
 fn default_layout() -> UiDockLayout {
@@ -15785,5 +15807,19 @@ mod editor_mode_tests {
         assert!(!editor_mode_flag(Some("0")));
         assert!(!editor_mode_flag(Some("false")));
         assert!(!editor_mode_flag(Some("  ")));
+    }
+}
+
+#[cfg(test)]
+mod project_explorer_layout_tests {
+    use super::*;
+
+    #[test]
+    fn missing_project_explorer_is_redocked_bottom() {
+        let mut dock = UiDockState::new(UiDockLayout::new(UiDockNode::viewport()));
+        assert!(!dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
+        assert!(ensure_project_explorer_dock(&mut dock));
+        assert!(dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
+        assert!(!ensure_project_explorer_dock(&mut dock));
     }
 }

@@ -131,6 +131,11 @@ for template in minimal-3d all-in-one minimal-2d; do
 
     (
         cd "$project"
+        # Template builds are compile checks only; drop debug info and LTO and
+        # keep parallelism modest so the shared runner stays within memory.
+        CARGO_PROFILE_DEV_DEBUG=0 \
+        CARGO_PROFILE_DEV_LTO=false \
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" \
         CARGO_TARGET_DIR="$TEMPLATE_TARGET_DIR" cargo check
     )
 done

@@ -47,14 +47,14 @@ use std::error::Error;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use wgpu::MipmapFilterMode;
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType,
-    BufferBindingType, BufferUsages, CompareFunction, ComputePassDescriptor, ComputePipeline,
-    ComputePipelineDescriptor, Device, Extent3d, FilterMode as WFilterMode,
+    BufferBindingType, BufferUsages, CommandEncoder, CompareFunction, ComputePassDescriptor,
+    ComputePipeline, ComputePipelineDescriptor, Device, Extent3d, FilterMode as WFilterMode,
     PipelineLayoutDescriptor, Queue, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor,
     ShaderStages, StorageTextureAccess, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, include_wgsl,
@@ -164,6 +164,8 @@ struct DynamicSkyState {
     /// Star density baked into the static star map. A different value
     /// requires a full environment rebuild.
     star_density: f32,
+    /// Set when the uniform changed and the diffuse cube needs re-baking.
+    diffuse_pending: AtomicBool,
 }
 
 /// GPU resources for an active skybox and image-based lighting environment.
@@ -1252,6 +1254,7 @@ impl WorldEnvironment {
             pipeline_diffuse,
             cube_face_size,
             star_density: params.star_density,
+            diffuse_pending: AtomicBool::new(false),
         }
     }
 
@@ -1282,13 +1285,18 @@ impl WorldEnvironment {
     /// caller integrates it from the layer's wind velocity, so changing the
     /// wind speed does not jump the deck. Zero drift freezes it.
     ///
+    /// The uniform update is recorded immediately; the diffuse bake is queued
+    /// and recorded into the next renderer command buffer by
+    /// [`Self::record_pending_dynamic_sky_update`], avoiding a separate encoder
+    /// and queue submission for every update.
+    ///
     /// Only valid for environments created from
     /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
     pub fn update_sky_parameters_with_cloud_drift(
         &self,
         params: &GeneratedSkyParameters,
         cloud_drift: [f32; 2],
-        device: &Device,
+        _device: &Device,
         queue: &Queue,
     ) {
         let Some(state) = &self.dynamic_state else {
@@ -1298,11 +1306,24 @@ impl WorldEnvironment {
 
         DYNAMIC_SKY_UPDATES.fetch_add(1, Ordering::Relaxed);
 
-        queue.write_buffer(
-            &state.params_buffer,
-            0,
-            &Self::make_sky_parameters_data_with_cloud_drift(params, 1.0, cloud_drift),
-        );
+        let data = Self::make_sky_parameters_data_with_cloud_drift(params, 1.0, cloud_drift);
+        queue.write_buffer(&state.params_buffer, 0, &data);
+        state.diffuse_pending.store(true, Ordering::Release);
+    }
+
+    /// Records the deferred dynamic-sky diffuse bake into `encoder`, if one is
+    /// pending.
+    ///
+    /// The renderer calls this once per frame before the sky pass so the
+    /// compute dispatch shares the frame's command buffer and submission
+    /// instead of creating its own. Returns whether a dispatch was recorded.
+    pub fn record_pending_dynamic_sky_update(&self, encoder: &mut CommandEncoder) -> bool {
+        let Some(state) = &self.dynamic_state else {
+            return false;
+        };
+        if !state.diffuse_pending.swap(false, Ordering::AcqRel) {
+            return false;
+        }
 
         let workgroup_size = 8u32;
         // The analytic diffuse is regenerated at a fixed smaller size (see
@@ -1310,18 +1331,14 @@ impl WorldEnvironment {
         let diffuse_size = self.ibl_diffuse.texture().size().width;
         let diffuse_wg = diffuse_size.div_ceil(workgroup_size);
 
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Dynamic Sky: Diffuse"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&state.pipeline_diffuse);
-            pass.set_bind_group(0, &state.diffuse_bind_group, &[]);
-            pass.dispatch_workgroups(diffuse_wg, diffuse_wg, 6);
-        }
-
-        queue.submit([encoder.finish()]);
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Dynamic Sky: Diffuse"),
+            ..Default::default()
+        });
+        pass.set_pipeline(&state.pipeline_diffuse);
+        pass.set_bind_group(0, &state.diffuse_bind_group, &[]);
+        pass.dispatch_workgroups(diffuse_wg, diffuse_wg, 6);
+        true
     }
 
     /// Whether this environment can be updated in-place from `descriptor` —
@@ -1741,7 +1758,7 @@ impl WorldEnvironment {
     pub(crate) fn make_sky_parameters_data_with_mode(
         params: &GeneratedSkyParameters,
         environment_mode: f32,
-    ) -> Vec<u8> {
+    ) -> [u8; 256] {
         Self::make_sky_parameters_data_with_cloud_drift(params, environment_mode, [0.0; 2])
     }
 
@@ -1750,33 +1767,37 @@ impl WorldEnvironment {
         params: &GeneratedSkyParameters,
         environment_mode: f32,
         cloud_drift: [f32; 2],
-    ) -> Vec<u8> {
-        let mut data = Vec::with_capacity(256);
+    ) -> [u8; 256] {
+        let mut data = [0u8; 256];
+        let mut offset = 0usize;
 
-        let wf = |v: &mut Vec<u8>, f: f32| v.extend_from_slice(&f.to_le_bytes());
+        let mut wf = |f: f32| {
+            data[offset..offset + 4].copy_from_slice(&f.to_le_bytes());
+            offset += 4;
+        };
 
         let sun_dir = params.sun_direction();
 
         // Row 0: sun_direction (vec3) + _pad
-        wf(&mut data, sun_dir[0]);
-        wf(&mut data, sun_dir[1]);
-        wf(&mut data, sun_dir[2]);
-        wf(&mut data, 0.0);
+        wf(sun_dir[0]);
+        wf(sun_dir[1]);
+        wf(sun_dir[2]);
+        wf(0.0);
         // Row 1: 4 × f32
-        wf(&mut data, params.sun_angular_radius);
-        wf(&mut data, params.sun_intensity);
-        wf(&mut data, params.moon_angular_radius);
-        wf(&mut data, params.moon_intensity);
+        wf(params.sun_angular_radius);
+        wf(params.sun_intensity);
+        wf(params.moon_angular_radius);
+        wf(params.moon_intensity);
         // Row 2: 4 × f32
-        wf(&mut data, params.star_intensity);
-        wf(&mut data, params.star_density);
-        wf(&mut data, params.exposure);
-        wf(&mut data, environment_mode);
+        wf(params.star_intensity);
+        wf(params.star_density);
+        wf(params.exposure);
+        wf(environment_mode);
         // Row 3: ground_albedo (vec3) + _pad
-        wf(&mut data, params.ground_albedo[0]);
-        wf(&mut data, params.ground_albedo[1]);
-        wf(&mut data, params.ground_albedo[2]);
-        wf(&mut data, 0.0);
+        wf(params.ground_albedo[0]);
+        wf(params.ground_albedo[1]);
+        wf(params.ground_albedo[2]);
+        wf(0.0);
         // Rows 4-10: palette (7 × vec3 + pad each)
         for c in [
             &params.palette.day_zenith,
@@ -1787,37 +1808,38 @@ impl WorldEnvironment {
             &params.palette.sun_color,
             &params.palette.moon_color,
         ] {
-            wf(&mut data, c[0]);
-            wf(&mut data, c[1]);
-            wf(&mut data, c[2]);
-            wf(&mut data, 0.0);
+            wf(c[0]);
+            wf(c[1]);
+            wf(c[2]);
+            wf(0.0);
         }
         // Row 11: cloud coverage, softness, density, scale
-        wf(&mut data, params.clouds.coverage);
-        wf(&mut data, params.clouds.softness);
-        wf(&mut data, params.clouds.density);
-        wf(&mut data, params.clouds.scale);
+        wf(params.clouds.coverage);
+        wf(params.clouds.softness);
+        wf(params.clouds.density);
+        wf(params.clouds.scale);
         // Row 12: cloud altitude, offset x/y, detail
-        wf(&mut data, params.clouds.altitude);
-        wf(&mut data, params.clouds.offset[0]);
-        wf(&mut data, params.clouds.offset[1]);
-        wf(&mut data, params.clouds.detail);
+        wf(params.clouds.altitude);
+        wf(params.clouds.offset[0]);
+        wf(params.clouds.offset[1]);
+        wf(params.clouds.detail);
         // Row 13: cloud lit colour + direct sun strength
-        wf(&mut data, params.clouds.lit_color[0]);
-        wf(&mut data, params.clouds.lit_color[1]);
-        wf(&mut data, params.clouds.lit_color[2]);
-        wf(&mut data, params.clouds.sun_strength);
+        wf(params.clouds.lit_color[0]);
+        wf(params.clouds.lit_color[1]);
+        wf(params.clouds.lit_color[2]);
+        wf(params.clouds.sun_strength);
         // Row 14: cloud shadow colour + pad
-        wf(&mut data, params.clouds.shadow_color[0]);
-        wf(&mut data, params.clouds.shadow_color[1]);
-        wf(&mut data, params.clouds.shadow_color[2]);
-        wf(&mut data, 0.0);
+        wf(params.clouds.shadow_color[0]);
+        wf(params.clouds.shadow_color[1]);
+        wf(params.clouds.shadow_color[2]);
+        wf(0.0);
         // Row 15: cloud drift x/y (noise cells) + padding
-        wf(&mut data, cloud_drift[0]);
-        wf(&mut data, cloud_drift[1]);
-        wf(&mut data, 0.0);
-        wf(&mut data, 0.0);
+        wf(cloud_drift[0]);
+        wf(cloud_drift[1]);
+        wf(0.0);
+        wf(0.0);
 
+        debug_assert_eq!(offset, 256);
         data
     }
 
@@ -1838,7 +1860,7 @@ impl WorldEnvironment {
 
         device.create_buffer_init(&BufferInitDescriptor {
             label: Some("Sky Parameters"),
-            contents: &data,
+            contents: &data[..],
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         })
     }
