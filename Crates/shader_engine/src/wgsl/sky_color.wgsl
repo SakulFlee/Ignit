@@ -74,6 +74,14 @@ fn sky_color(
 
     let day_factor = smoothstep(-0.1, 0.25, sun_elev);
     let night_factor = 1.0 - day_factor;
+    let ground_fade = smoothstep(-0.02, 0.02, D.y);
+    let ground_tint = mix(0.03, 1.0, day_factor);
+
+    // Fully below the horizon the sky is only the flat ground tint; skip the
+    // expensive sun/moon and star evaluation for those pixels.
+    if (D.y <= -0.02) {
+        return ground_albedo * ground_tint * exposure;
+    }
 
     let zenith = mix(night_zenith, day_zenith, day_factor);
     let horizon = mix(night_horizon, day_horizon, day_factor);
@@ -110,11 +118,11 @@ fn sky_color(
     let moon_halo = exp(-moon_ang * moon_ang / (2.0 * moon_halo_sigma * moon_halo_sigma));
     colour += moon_color * moon_intensity * 0.1 * moon_halo * moon_visible;
 
-    colour += star_color_smooth(D, star_density) * star_intensity
-        * night_factor * 0.8;
+    if (star_intensity > 0.0 && night_factor > 0.0 && star_density > 0.0) {
+        colour += star_color_smooth(D, star_density) * star_intensity
+            * night_factor * 0.8;
+    }
 
-    let ground_fade = smoothstep(-0.02, 0.02, D.y);
-    let ground_tint = mix(0.03, 1.0, day_factor);
     colour = mix(ground_albedo * ground_tint, colour, ground_fade);
 
     colour *= exposure;

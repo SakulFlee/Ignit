@@ -46,14 +46,14 @@ use log::{debug, info, warn};
 use std::error::Error;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use wgpu::MipmapFilterMode;
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType,
-    BufferBindingType, BufferUsages, CompareFunction, ComputePassDescriptor, ComputePipeline,
-    ComputePipelineDescriptor, Device, Extent3d, FilterMode as WFilterMode,
+    BufferBindingType, BufferUsages, CommandEncoder, CompareFunction, ComputePassDescriptor,
+    ComputePipeline, ComputePipelineDescriptor, Device, Extent3d, FilterMode as WFilterMode,
     PipelineLayoutDescriptor, Queue, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor,
     ShaderStages, StorageTextureAccess, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, include_wgsl,
@@ -68,6 +68,7 @@ pub use error::*;
 
 mod cache_file;
 pub use cache_file::*;
+mod star_map_cache;
 
 mod skybox_type;
 pub use skybox_type::*;
@@ -162,6 +163,8 @@ struct DynamicSkyState {
     /// Star density baked into the static star map. A different value
     /// requires a full environment rebuild.
     star_density: f32,
+    /// Set when the uniform changed and the diffuse cube needs re-baking.
+    diffuse_pending: AtomicBool,
 }
 
 /// GPU resources for an active skybox and image-based lighting environment.
@@ -395,15 +398,23 @@ impl WorldEnvironment {
         // file/data environments keep the texture-sampled skybox.
         let generated = matches!(descriptor, WorldEnvironmentDescriptor::Generated { .. });
 
-        let cache_file = Self::find_cache_file(descriptor);
-        debug!("Cache file: {:?}", cache_file);
+        // Dynamic generated skies update in place and do not use the static
+        // IBL disk cache, so avoid hashing the descriptor for it at all.
+        let cache_file = if dynamic {
+            None
+        } else {
+            let path = Self::find_cache_file(descriptor);
+            debug!("Cache file: {:?}", path);
+            Some(path)
+        };
 
         // Try loading cache file
         let (pbr_ibl_diffuse, pbr_ibl_specular, write_to_cache) = if dynamic {
             let (x, y) = Self::make_from_descriptor(descriptor, device, queue)?;
             (x, y, false)
         } else {
-            match CacheFile::from_path(&cache_file) {
+            let cache_file = cache_file.as_deref().expect("non-dynamic cache path");
+            match CacheFile::from_path(cache_file) {
                 Ok(cache_file) => {
                     let (pbr_ibl_diffuse, pbr_ibl_specular) =
                         cache_file.make_textures(descriptor, device, queue);
@@ -495,7 +506,10 @@ impl WorldEnvironment {
             ));
         }
 
-        if write_to_cache && let Err(e) = s.write_to_cache(&cache_file, device, queue) {
+        if write_to_cache
+            && let Some(cache_file) = cache_file.as_deref()
+            && let Err(e) = s.write_to_cache(cache_file, device, queue)
+        {
             warn!("[IBL] Failed to write IBL cache (non-fatal): {e:?}");
         }
 
@@ -878,41 +892,14 @@ impl WorldEnvironment {
     ) -> Result<Texture, Box<dyn Error>> {
         let (width, height) = Self::star_map_size(cube_face_size);
         let mip_count = 6u32.min(width.ilog2() + 1).min(height.ilog2() + 1);
-
-        let map_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Dynamic Sky Star Map"),
-            size: Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: mip_count,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::STORAGE_BINDING
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC
-                | TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let map_view = map_texture.create_view(&TextureViewDescriptor {
-            label: Some("Dynamic Sky Star Map view"),
-            dimension: Some(TextureViewDimension::D2),
-            ..Default::default()
-        });
-        let sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("Dynamic Sky Star Map sampler"),
-            address_mode_u: AddressMode::Repeat,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
-            mag_filter: WFilterMode::Linear,
-            min_filter: WFilterMode::Linear,
-            mipmap_filter: MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let map = Texture::from_existing(map_texture, map_view, sampler, TextureViewDimension::D2);
+        let cache_path = star_map_cache::cache_path(width, height, mip_count, params.star_density);
+        if let Some(map) =
+            star_map_cache::load(&cache_path, width, height, mip_count, device, queue)
+        {
+            debug!("Using cached dynamic sky star map: {cache_path}");
+            return Ok(map);
+        }
+        let map = star_map_cache::create_texture(width, height, mip_count, device);
 
         let map_mip0_view = map.texture().create_view(&TextureViewDescriptor {
             label: Some("Dynamic Sky Star Map mip0"),
@@ -1062,6 +1049,10 @@ impl WorldEnvironment {
                 pass.dispatch_workgroups(mip_width.div_ceil(8), mip_height.div_ceil(8), 1);
             }
             queue.submit([encoder.finish()]);
+        }
+
+        if let Err(error) = star_map_cache::store(&cache_path, &map, device, queue) {
+            warn!("[Sky] Failed to write star map cache (non-fatal): {error:?}");
         }
 
         Ok(map)
@@ -1217,22 +1208,24 @@ impl WorldEnvironment {
             pipeline_diffuse,
             cube_face_size,
             star_density: params.star_density,
+            diffuse_pending: AtomicBool::new(false),
         }
     }
 
     /// In-place update of a generated dynamic sky.
     ///
     /// Only the `SkyParams` uniform and the small analytic diffuse cube are
-    /// refreshed. The specular cube is a static star map; the gradient and the
-    /// moving sun/moon are evaluated analytically in the PBR shaders, so no
-    /// full-size cube or mip level is rewritten while the sky clock runs.
+    /// refreshed. The uniform update is recorded immediately; the diffuse bake
+    /// is queued and recorded into the next renderer command buffer by
+    /// [`Self::record_pending_dynamic_sky_update`], avoiding a separate encoder
+    /// and queue submission for every update.
     ///
     /// Only valid for environments created from
     /// `WorldEnvironmentDescriptor::Generated { dynamic: true }`.
     pub fn update_sky_parameters(
         &self,
         params: &GeneratedSkyParameters,
-        device: &Device,
+        _device: &Device,
         queue: &Queue,
     ) {
         let Some(state) = &self.dynamic_state else {
@@ -1242,11 +1235,24 @@ impl WorldEnvironment {
 
         DYNAMIC_SKY_UPDATES.fetch_add(1, Ordering::Relaxed);
 
-        queue.write_buffer(
-            &state.params_buffer,
-            0,
-            &Self::make_sky_parameters_data_with_mode(params, 1.0),
-        );
+        let data = Self::make_sky_parameters_data_with_mode(params, 1.0);
+        queue.write_buffer(&state.params_buffer, 0, &data);
+        state.diffuse_pending.store(true, Ordering::Release);
+    }
+
+    /// Records the deferred dynamic-sky diffuse bake into `encoder`, if one is
+    /// pending.
+    ///
+    /// The renderer calls this once per frame before the sky pass so the
+    /// compute dispatch shares the frame's command buffer and submission
+    /// instead of creating its own. Returns whether a dispatch was recorded.
+    pub fn record_pending_dynamic_sky_update(&self, encoder: &mut CommandEncoder) -> bool {
+        let Some(state) = &self.dynamic_state else {
+            return false;
+        };
+        if !state.diffuse_pending.swap(false, Ordering::AcqRel) {
+            return false;
+        }
 
         let workgroup_size = 8u32;
         // The analytic diffuse is regenerated at a fixed smaller size (see
@@ -1254,18 +1260,14 @@ impl WorldEnvironment {
         let diffuse_size = self.ibl_diffuse.texture().size().width;
         let diffuse_wg = diffuse_size.div_ceil(workgroup_size);
 
-        let mut encoder = device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("Dynamic Sky: Diffuse"),
-                ..Default::default()
-            });
-            pass.set_pipeline(&state.pipeline_diffuse);
-            pass.set_bind_group(0, &state.diffuse_bind_group, &[]);
-            pass.dispatch_workgroups(diffuse_wg, diffuse_wg, 6);
-        }
-
-        queue.submit([encoder.finish()]);
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Dynamic Sky: Diffuse"),
+            ..Default::default()
+        });
+        pass.set_pipeline(&state.pipeline_diffuse);
+        pass.set_bind_group(0, &state.diffuse_bind_group, &[]);
+        pass.dispatch_workgroups(diffuse_wg, diffuse_wg, 6);
+        true
     }
 
     /// In-place update of a generated dynamic sky.
@@ -1700,7 +1702,7 @@ impl WorldEnvironment {
     pub(crate) fn make_sky_parameters_data_with_mode(
         params: &GeneratedSkyParameters,
         environment_mode: f32,
-    ) -> Vec<u8> {
+    ) -> [u8; 256] {
         Self::make_sky_parameters_data_with_cloud_drift(params, environment_mode, [0.0; 2])
     }
 
@@ -1709,33 +1711,37 @@ impl WorldEnvironment {
         params: &GeneratedSkyParameters,
         environment_mode: f32,
         cloud_drift: [f32; 2],
-    ) -> Vec<u8> {
-        let mut data = Vec::with_capacity(256);
+    ) -> [u8; 256] {
+        let mut data = [0u8; 256];
+        let mut offset = 0usize;
 
-        let wf = |v: &mut Vec<u8>, f: f32| v.extend_from_slice(&f.to_le_bytes());
+        let mut wf = |f: f32| {
+            data[offset..offset + 4].copy_from_slice(&f.to_le_bytes());
+            offset += 4;
+        };
 
         let sun_dir = params.sun_direction();
 
         // Row 0: sun_direction (vec3) + _pad
-        wf(&mut data, sun_dir[0]);
-        wf(&mut data, sun_dir[1]);
-        wf(&mut data, sun_dir[2]);
-        wf(&mut data, 0.0);
+        wf(sun_dir[0]);
+        wf(sun_dir[1]);
+        wf(sun_dir[2]);
+        wf(0.0);
         // Row 1: 4 × f32
-        wf(&mut data, params.sun_angular_radius);
-        wf(&mut data, params.sun_intensity);
-        wf(&mut data, params.moon_angular_radius);
-        wf(&mut data, params.moon_intensity);
+        wf(params.sun_angular_radius);
+        wf(params.sun_intensity);
+        wf(params.moon_angular_radius);
+        wf(params.moon_intensity);
         // Row 2: 4 × f32
-        wf(&mut data, params.star_intensity);
-        wf(&mut data, params.star_density);
-        wf(&mut data, params.exposure);
-        wf(&mut data, environment_mode);
+        wf(params.star_intensity);
+        wf(params.star_density);
+        wf(params.exposure);
+        wf(environment_mode);
         // Row 3: ground_albedo (vec3) + _pad
-        wf(&mut data, params.ground_albedo[0]);
-        wf(&mut data, params.ground_albedo[1]);
-        wf(&mut data, params.ground_albedo[2]);
-        wf(&mut data, 0.0);
+        wf(params.ground_albedo[0]);
+        wf(params.ground_albedo[1]);
+        wf(params.ground_albedo[2]);
+        wf(0.0);
         // Rows 4-10: palette (7 × vec3 + pad each)
         for c in [
             &params.palette.day_zenith,
@@ -1746,17 +1752,18 @@ impl WorldEnvironment {
             &params.palette.sun_color,
             &params.palette.moon_color,
         ] {
-            wf(&mut data, c[0]);
-            wf(&mut data, c[1]);
-            wf(&mut data, c[2]);
-            wf(&mut data, 0.0);
+            wf(c[0]);
+            wf(c[1]);
+            wf(c[2]);
+            wf(0.0);
         }
         // Rows 11-15 are reserved padding for the 256-byte uniform layout.
         for _ in 0..20 {
-            wf(&mut data, 0.0);
+            wf(0.0);
         }
         let _ = cloud_drift;
 
+        debug_assert_eq!(offset, 256);
         data
     }
 
@@ -1777,7 +1784,7 @@ impl WorldEnvironment {
 
         device.create_buffer_init(&BufferInitDescriptor {
             label: Some("Sky Parameters"),
-            contents: &data,
+            contents: &data[..],
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         })
     }

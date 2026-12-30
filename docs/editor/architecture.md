@@ -139,7 +139,9 @@ strip and act as the document switcher. The `UiMenuBar` with File, Edit, Scene,
 View, and Help menus, the status line, and compact Save, Close, and Exit
 controls live in the Project Explorer header so save/close/exit remain directly
 reachable in fullscreen mode and disappear with the overlay outside editor
-scope. Closing a dirty tab, using File → Close Active, or requesting
+scope. Because that header hosts the menu bar, the editor always re-docks
+Project Explorer at the bottom when a restored layout omits it or it is closed
+at runtime. Closing a dirty tab, using File → Close Active, or requesting
 application exit (close button, window close request, or File → Exit) opens a
 modal unsaved-changes dialog with Save/Discard/Cancel actions. A multi-document
 exit uses one aggregate Save All / Discard All / Cancel prompt; a failed save
