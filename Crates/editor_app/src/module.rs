@@ -158,7 +158,10 @@ const PROJECT_EXPLORER_CONTEXT_DELETE: &str = "editor_app_project_context_delete
 const PROJECT_EXPLORER_CONTEXT_CUT: &str = "editor_app_project_context_cut";
 const PROJECT_EXPLORER_CONTEXT_COPY: &str = "editor_app_project_context_copy";
 const PROJECT_EXPLORER_CONTEXT_PASTE: &str = "editor_app_project_context_paste";
-const PROJECT_EXPLORER_CONTEXT_WIDTH: f32 = 176.0;
+const PROJECT_EXPLORER_CONTEXT_MIN_WIDTH: f32 = 112.0;
+const PROJECT_EXPLORER_CONTEXT_MAX_WIDTH: f32 = 260.0;
+const PROJECT_EXPLORER_CONTEXT_CHAR_WIDTH: f32 = 7.0;
+const PROJECT_EXPLORER_CONTEXT_CHROME_WIDTH: f32 = 28.0;
 const PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT: f32 = 24.0;
 const PROJECT_EXPLORER_CONTEXT_PADDING: f32 = 6.0;
 const PROJECT_EXPLORER_CONTEXT_GAP: f32 = 1.0;
@@ -2503,7 +2506,7 @@ fn project_context_menu_node() -> UiDocumentNode {
             UiLayout::column()
                 .absolute()
                 .size(
-                    PROJECT_EXPLORER_CONTEXT_WIDTH,
+                    PROJECT_EXPLORER_CONTEXT_MIN_WIDTH,
                     PROJECT_EXPLORER_CONTEXT_PADDING * 2.0 + PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT,
                 )
                 .padding(PROJECT_EXPLORER_CONTEXT_PADDING)
@@ -2533,14 +2536,15 @@ fn project_context_menu_item(id: &str, label: &str) -> UiDocumentNode {
             label: label.to_string(),
         })
         .focusable()
-        .style(UiStyle::default().class("panel").radius(3.0))
+        .style(UiStyle::default().class("menu_item"))
         .child(
             UiDocumentNode::new(format!("{id}_label"))
                 .layout(
-                    UiLayout::default()
+                    UiLayout::row()
                         .grow()
                         .shrink(1.0)
                         .height_full()
+                        .justify(ignit_ui::UiJustify::Start)
                         .align_items(ignit_ui::UiAlign::Center),
                 )
                 .text(label)
@@ -8748,6 +8752,14 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
     if state.project_clipboard.is_some() {
         rows.push((PROJECT_EXPLORER_CONTEXT_PASTE, "Paste"));
     }
+    let width = rows
+        .iter()
+        .map(|(_, label)| {
+            label.chars().count() as f32 * PROJECT_EXPLORER_CONTEXT_CHAR_WIDTH
+                + PROJECT_EXPLORER_CONTEXT_CHROME_WIDTH
+        })
+        .fold(PROJECT_EXPLORER_CONTEXT_MIN_WIDTH, f32::max)
+        .min(PROJECT_EXPLORER_CONTEXT_MAX_WIDTH);
     let height = PROJECT_EXPLORER_CONTEXT_PADDING * 2.0
         + rows.len() as f32 * PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT
         + rows.len().saturating_sub(1) as f32 * PROJECT_EXPLORER_CONTEXT_GAP;
@@ -8768,21 +8780,14 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
         })
         .unwrap_or((0.0, 0.0, 1440.0, 900.0));
     let x = (pointer.x - view_size.0)
-        .min((view_size.2 - PROJECT_EXPLORER_CONTEXT_WIDTH - 4.0).max(4.0))
+        .min((view_size.2 - width - 4.0).max(4.0))
         .max(4.0)
         + view_size.0;
     let y = (pointer.y - view_size.1)
         .min((view_size.3 - height - 4.0).max(4.0))
         .max(4.0)
         + view_size.1;
-    set_overlay_layout(
-        world,
-        PROJECT_EXPLORER_CONTEXT_MENU,
-        x,
-        y,
-        PROJECT_EXPLORER_CONTEXT_WIDTH,
-        height,
-    );
+    set_overlay_layout(world, PROJECT_EXPLORER_CONTEXT_MENU, x, y, width, height);
     set_node_visible(world, PROJECT_EXPLORER_CONTEXT_MENU, true);
 }
 
@@ -12736,18 +12741,31 @@ mod tests {
             labels.iter().any(|label| label == "New Folder"),
             "context menu must paint its labels: {labels:?}"
         );
+        let new_folder_style = world
+            .get_resource::<ignit_ui::UiDrawList>()
+            .unwrap()
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                ignit_ui::UiDrawCommand::Text { text, style, .. } if text == "New Folder" => {
+                    Some(style.clone())
+                }
+                _ => None,
+            })
+            .expect("New Folder label command");
+        assert_eq!(
+            new_folder_style.align,
+            ignit_ui::UiTextAlign::Start,
+            "context menu item text is left-aligned"
+        );
         assert!(
-            world
-                .get_resource::<ignit_ui::UiDrawList>()
-                .unwrap()
-                .commands
-                .iter()
-                .any(|command| matches!(
-                    command,
-                    ignit_ui::UiDrawCommand::Text { style, .. }
-                        if style.color[3] > 0.5
-                )),
+            new_folder_style.color[3] > 0.5,
             "context menu labels must have visible text colour"
+        );
+        let menu_rect = computed(&world, PROJECT_EXPLORER_CONTEXT_MENU);
+        assert!(
+            menu_rect.width <= 130.0,
+            "context menu width should fit its longest label: {menu_rect:?}"
         );
         handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CONTEXT_NEW_FOLDER);
         assert!(state.project_context_menu.is_none());
