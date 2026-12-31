@@ -162,6 +162,7 @@ pub fn build_draw_list(world: &World, list: &mut UiDrawList) {
     let texts = world.get_component_store::<UiText>();
     let images = world.get_component_store::<UiImage>();
     let widgets = world.get_component_store::<UiWidget>();
+    let themes = world.get_resource::<crate::style::UiThemes>();
     let focused = world
         .get_resource::<UiFocusState>()
         .and_then(|state| state.focused);
@@ -280,6 +281,51 @@ pub fn build_draw_list(world: &World, list: &mut UiDrawList) {
                 caret,
                 selection,
             });
+        }
+        if let Some(widget) = widgets
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            && let UiWidgetSpec::TextBox {
+                value, placeholder, ..
+            } = &widget.spec
+            && value.is_empty()
+            && !placeholder.is_empty()
+            && focused != Some(entity)
+            && let Some(text_style) = &style.text
+        {
+            let text_clip = Some(match clip {
+                Some(clip) => clip.intersect(computed.content).unwrap_or(UiRect::ZERO),
+                None => computed.content,
+            });
+            if text_clip.is_none_or(|clip| !clip.is_empty()) {
+                let mut placeholder_style = text_style.clone();
+                let muted = themes
+                    .as_ref()
+                    .and_then(|themes| themes.active.color("text_muted"))
+                    .unwrap_or([0.60, 0.64, 0.74, 1.0]);
+                placeholder_style.color = [muted[0], muted[1], muted[2], muted[3] * style.opacity];
+                let layout = world
+                    .get_component_store::<UiLayout>()
+                    .and_then(|store| store.get_component(entity.index).cloned())
+                    .unwrap_or_default();
+                let (inherited_horizontal, inherited_vertical) = inherited_text_align(&layout);
+                if placeholder_style.align == UiTextAlign::Auto {
+                    placeholder_style.align = inherited_horizontal;
+                }
+                if placeholder_style.vertical_align == UiTextAlign::Auto {
+                    placeholder_style.vertical_align =
+                        widget_default_vertical_align(Some(widget)).unwrap_or(inherited_vertical);
+                }
+                list.commands.push(UiDrawCommand::Text {
+                    entity,
+                    rect: computed.content,
+                    text: placeholder.clone(),
+                    style: placeholder_style,
+                    clip: text_clip,
+                    caret: None,
+                    selection: None,
+                });
+            }
         }
         if let Some(image) = images
             .as_ref()
@@ -455,5 +501,75 @@ mod tests {
             .expect("text draw command");
         assert_eq!(text.align, UiTextAlign::Center);
         assert_eq!(text.vertical_align, UiTextAlign::Center);
+    }
+
+    #[test]
+    fn empty_unfocused_text_box_paints_placeholder_and_focus_hides_it() {
+        let mut world = World::new();
+        crate::init(&mut world);
+        let document = UiDocument {
+            version: crate::UI_DOCUMENT_VERSION,
+            roots: vec![
+                UiDocumentNode::new("screen")
+                    .layout(UiLayout {
+                        width: crate::UiDimension::Length(200.0),
+                        height: crate::UiDimension::Length(40.0),
+                        ..Default::default()
+                    })
+                    .child(
+                        UiDocumentNode::new("search")
+                            .layout(UiLayout {
+                                width: crate::UiDimension::Length(180.0),
+                                height: crate::UiDimension::Length(28.0),
+                                ..Default::default()
+                            })
+                            .widget(UiWidgetSpec::TextBox {
+                                value: String::new(),
+                                placeholder: "Type to search…".into(),
+                                multiline: false,
+                                numeric: false,
+                                drag_step: None,
+                                drag_min: None,
+                                drag_max: None,
+                                drag_integer: false,
+                                read_only: false,
+                            })
+                            .focusable()
+                            .style(UiStyle::default().padding_text(UiTextStyle {
+                                size: 12.0,
+                                ..Default::default()
+                            })),
+                    ),
+            ],
+        };
+        crate::spawn_document(&mut world, &document, None).unwrap();
+        let mut measure = crate::UiFallbackTextMeasure;
+        crate::update(&mut world, &mut measure);
+        let mut list = UiDrawList::default();
+        build_draw_list(&world, &mut list);
+        let placeholder = list
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                UiDrawCommand::Text { text, style, .. } if text == "Type to search…" => {
+                    Some(style)
+                }
+                _ => None,
+            })
+            .expect("placeholder draw command");
+        assert_eq!(placeholder.color, [0.60, 0.64, 0.74, 1.0]);
+
+        let search = world
+            .get_resource::<crate::UiForest>()
+            .unwrap()
+            .find(&"search".into())
+            .unwrap();
+        crate::focus_entity(&mut world, search);
+        crate::update(&mut world, &mut measure);
+        list.commands.clear();
+        build_draw_list(&world, &mut list);
+        assert!(!list.commands.iter().any(
+            |command| matches!(command, UiDrawCommand::Text { text, .. } if text == "Type to search…")
+        ));
     }
 }

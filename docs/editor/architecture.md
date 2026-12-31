@@ -134,16 +134,19 @@ and toggle are disabled when the editor owns the panels.
 On Android and iOS the hidden editor installs a touch `Editor` button in the
 top-right corner, so the overlay does not depend on a function key.
 
-There is no global top bar. The document tabs live inside the centre viewport
-strip and act as the document switcher. The `UiMenuBar` with File, Edit, Scene,
-View, and Help menus, the status line, and compact Save, Close, and Exit
-controls live in the Project Explorer header so save/close/exit remain directly
-reachable in fullscreen mode and disappear with the overlay outside editor
-scope. Because that header hosts the menu bar, the editor always re-docks
-Project Explorer at the bottom when a restored layout omits it or it is closed
-at runtime. Closing a dirty tab, using File → Close Active, or requesting
-application exit (close button, window close request, or File → Exit) opens a
-modal unsaved-changes dialog with Save/Discard/Cancel actions. A multi-document
+The document tabs live inside the centre viewport strip and act as the
+document switcher. A dedicated top bar reserves a 44 px strip across the top of
+the editor; its `UiMenuBar` with File, Edit, Scene, View, and Help menus is
+left-aligned, while the status line sits on the right so editor-wide actions
+remain directly reachable in fullscreen mode and disappear with the overlay
+outside editor scope. Save and Close for scene documents live in the Scene
+window; Exit lives in the File menu. Project Explorer keeps its own search,
+Refresh/breadcrumb toolbar, picker bar, and asset status; none of the global
+editor menus or action buttons live there. Search fields show a muted
+placeholder until focused or typed into. Closing a dirty tab, using File →
+Close Active, or requesting application exit (close button, window close
+request, or File → Exit) opens a modal unsaved-changes dialog with
+Save/Discard/Cancel actions. A multi-document
 exit uses one aggregate Save All / Discard All / Cancel prompt; a failed save
 keeps the dialog and document open, and Cancel or `Esc` preserves state. The
 active viewport has two
@@ -581,8 +584,8 @@ asset visually so it cannot be confused with a previously clicked item.
 On mutable backends (desktop), right-clicking a file, folder card, folder-tree
 row, or empty browser area opens a context menu with **New Folder**,
 **Rename**, **Delete**, **Cut**, **Copy**, and **Paste** where applicable. New
-Folder and Rename use a compact inline name field; Paste moves a cut asset or
-copies a copied asset into the targeted folder, and Copy stays on the clipboard
+Folder and Rename open a modal name dialog; Paste moves a cut asset or copies a
+copied asset into the targeted folder, and Copy stays on the clipboard
 for repeated pastes. The catalog records explicit empty folders alongside asset
 files so a newly created folder appears immediately and can receive cut
 assets. Packaged mobile and manifest-backed web backends remain read-only and

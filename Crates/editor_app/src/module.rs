@@ -70,7 +70,9 @@ const UNSAVED_SAVE: &str = "editor_app_unsaved_save";
 const UNSAVED_DISCARD: &str = "editor_app_unsaved_discard";
 const UNSAVED_CANCEL: &str = "editor_app_unsaved_cancel";
 const OUTLINER_ACTIONS: &str = "editor_app_outliner_actions";
-const CLOSE_BUTTON: &str = "editor_app_close";
+const TOPBAR: &str = "editor_app_topbar";
+const TOPBAR_HEIGHT: f32 = 44.0;
+const TOPBAR_PAINT_ORDER: i32 = 900_000;
 const GLOBAL_SAVE_BUTTON: &str = "editor_app_global_save";
 const GLOBAL_CLOSE_BUTTON: &str = "editor_app_global_close";
 const OUTLINER: &str = "editor_app_outliner";
@@ -143,7 +145,7 @@ const PROJECT_EXPLORER_BREADCRUMBS: &str = "editor_app_project_breadcrumbs";
 const PROJECT_EXPLORER_SEARCH: &str = "editor_app_project_search";
 const PROJECT_EXPLORER_SEARCH_CLEAR: &str = "editor_app_project_search_clear";
 const PROJECT_EXPLORER_REFRESH: &str = "editor_app_project_refresh";
-const PROJECT_EXPLORER_RENAME_BAR: &str = "editor_app_project_rename_bar";
+const PROJECT_EXPLORER_RENAME_DIALOG: &str = "editor_app_project_rename_dialog";
 const PROJECT_EXPLORER_RENAME_LABEL: &str = "editor_app_project_rename_caption";
 const PROJECT_EXPLORER_RENAME_INPUT: &str = "editor_app_project_rename_input";
 const PROJECT_EXPLORER_RENAME_CONFIRM: &str = "editor_app_project_rename_confirm";
@@ -156,7 +158,10 @@ const PROJECT_EXPLORER_CONTEXT_DELETE: &str = "editor_app_project_context_delete
 const PROJECT_EXPLORER_CONTEXT_CUT: &str = "editor_app_project_context_cut";
 const PROJECT_EXPLORER_CONTEXT_COPY: &str = "editor_app_project_context_copy";
 const PROJECT_EXPLORER_CONTEXT_PASTE: &str = "editor_app_project_context_paste";
-const PROJECT_EXPLORER_CONTEXT_WIDTH: f32 = 176.0;
+const PROJECT_EXPLORER_CONTEXT_MIN_WIDTH: f32 = 112.0;
+const PROJECT_EXPLORER_CONTEXT_MAX_WIDTH: f32 = 260.0;
+const PROJECT_EXPLORER_CONTEXT_CHAR_WIDTH: f32 = 7.0;
+const PROJECT_EXPLORER_CONTEXT_CHROME_WIDTH: f32 = 28.0;
 const PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT: f32 = 24.0;
 const PROJECT_EXPLORER_CONTEXT_PADDING: f32 = 6.0;
 const PROJECT_EXPLORER_CONTEXT_GAP: f32 = 1.0;
@@ -698,6 +703,7 @@ impl Module for EditorAppModule {
             dock.floating_viewport = true;
             dock.layout = default_layout();
             dock.host = Some(ROOT.into());
+            dock.top_inset = TOPBAR_HEIGHT;
             let layout_path = self
                 .settings
                 .layout_path
@@ -712,7 +718,6 @@ impl Module for EditorAppModule {
                 let layout = dock.layout.clone();
                 dock.set_layout(layout);
             }
-            ensure_project_explorer_dock(&mut dock);
         }
 
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
@@ -750,6 +755,9 @@ impl Module for EditorAppModule {
         }
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(VIEWPORT_TABS)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(VIEWPORT_TABS_PAINT_ORDER));
+        }
+        if let Some(handle) = UiHandle::find(ecs, &UiId::from(TOPBAR)) {
+            let _ = ecs.attach_component(&handle.entity, UiPaintOrder(TOPBAR_PAINT_ORDER));
         }
         if let Some(handle) = UiHandle::find(ecs, &UiId::from(PREVIEW_CHANNEL_ZOOM)) {
             let _ = ecs.attach_component(&handle.entity, UiPaintOrder(PREVIEW_ZOOM_PAINT_ORDER));
@@ -950,12 +958,6 @@ impl UiSystem for EditorAppSystem {
                 }
             }
         }
-        if let Some(mut dock) = world.get_resource_mut::<UiDockState>()
-            && dock.enabled
-        {
-            ensure_project_explorer_dock(&mut dock);
-        }
-
         handle_events_with_modifiers(world, &mut state, &events, input.modifiers);
         let prompt_active = prompt_open || state.unsaved_prompt.is_some();
         if !prompt_active {
@@ -1385,21 +1387,6 @@ fn mode_layout_path(base: &str, standalone: bool) -> String {
     }
 }
 
-/// Ensures the Project Explorer remains docked because its header hosts the
-/// editor menu bar. Older saved layouts could omit it and hide all menus.
-fn ensure_project_explorer_dock(dock: &mut UiDockState) -> bool {
-    let id = UiId::from(PROJECT_EXPLORER);
-    if dock.layout.contains(&id) {
-        return false;
-    }
-    let mut layout = dock.layout.clone();
-    if layout.dock_root(id.clone(), UiDockSide::Bottom).is_err() && !layout.contains(&id) {
-        layout = default_layout();
-    }
-    dock.set_layout(layout);
-    true
-}
-
 fn default_layout() -> UiDockLayout {
     UiDockLayout::new(UiDockNode::split_with(
         UiDockAxis::Vertical,
@@ -1677,7 +1664,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                         .child(search_box_with_clear(
                             SCENE_SEARCH,
                             SCENE_SEARCH_CLEAR,
-                            "Search scene…",
+                            "Type to search scene…",
                         )),
                 )
                 .child(
@@ -1692,7 +1679,9 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                         )
                         .child(chrome::button(OUTLINER_ADD_BUTTON, "Add"))
                         .child(chrome::button(OUTLINER_IMPORT_BUTTON, "Import Model"))
-                        .child(chrome::button("editor_app_open_model_preview", "Preview")),
+                        .child(chrome::button("editor_app_open_model_preview", "Preview"))
+                        .child(project_compact_button(GLOBAL_SAVE_BUTTON, "Save"))
+                        .child(project_compact_button(GLOBAL_CLOSE_BUTTON, "Close")),
                 )
                 .child(
                     UiDocumentNode::new(OUTLINER_OUTER_SCROLL)
@@ -1927,6 +1916,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ),
         );
 
+    let topbar = build_editor_topbar();
     let mut root = UiDocumentNode::new(ROOT)
         .layout(UiLayout::row().width_full().height_full())
         .style(UiStyle::default())
@@ -1937,6 +1927,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(transform_tooltip)
         .child(transform_hud)
         .child(object_settings)
+        .child(topbar)
         .child(scene_2d_outline)
         .child(viewport_tabs)
         .child(
@@ -2048,6 +2039,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 ("Panels", "View → Debug Panels, or press F2 – F7 or F10"),
             ],
         ))
+        .child(build_project_rename_dialog())
         .child(build_unsaved_dialog())
         .child(preview_channel_zoom_node())
         .child(color_picker::panel(COLOR_PICKER_PREFIX, [1.0; 4]));
@@ -2178,18 +2170,15 @@ fn search_box_with_clear(field_id: &str, clear_id: &str, placeholder: &str) -> U
 fn project_rename_field() -> UiDocumentNode {
     UiDocumentNode::new(PROJECT_EXPLORER_RENAME_INPUT)
         .layout(
-            UiLayout {
-                flex_grow: 1.0,
-                min_width: UiDimension::Length(0.0),
-                height: UiDimension::Length(24.0),
-                ..Default::default()
-            }
-            .padding_edges(UiEdges {
-                left: ignit_ui::UiLengthPercentage::Length(6.0),
-                right: ignit_ui::UiLengthPercentage::Length(6.0),
-                top: ignit_ui::UiLengthPercentage::Zero,
-                bottom: ignit_ui::UiLengthPercentage::Zero,
-            }),
+            UiLayout::default()
+                .width_full()
+                .height(24.0)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(6.0),
+                    right: ignit_ui::UiLengthPercentage::Length(6.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                }),
         )
         .widget(ignit_ui::UiWidgetSpec::TextBox {
             value: String::new(),
@@ -2210,6 +2199,96 @@ fn project_rename_field() -> UiDocumentNode {
         }))
 }
 
+fn build_project_rename_dialog() -> UiDocumentNode {
+    UiDocumentNode::new(PROJECT_EXPLORER_RENAME_DIALOG)
+        .layout(
+            UiLayout::column()
+                .absolute()
+                .size(380.0, 150.0)
+                .padding(16.0)
+                .gap(10.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Modal { open: false })
+        .style(UiStyle::default().class("panel").visible(false))
+        .child(
+            UiDocumentNode::new(PROJECT_EXPLORER_RENAME_LABEL)
+                .text("New Folder")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 16.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
+        )
+        .child(project_rename_field())
+        .child(
+            UiDocumentNode::new("editor_app_project_rename_actions")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(28.0)
+                        .gap(8.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(project_compact_button(
+                    PROJECT_EXPLORER_RENAME_CANCEL,
+                    "Cancel",
+                ))
+                .child(project_compact_button(
+                    PROJECT_EXPLORER_RENAME_CONFIRM,
+                    "OK",
+                )),
+        )
+}
+
+fn build_editor_topbar() -> UiDocumentNode {
+    UiDocumentNode::new(TOPBAR)
+        .layout(
+            UiLayout::row()
+                .width_full()
+                .height(TOPBAR_HEIGHT)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(8.0),
+                    right: ignit_ui::UiLengthPercentage::Length(8.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                })
+                .gap(6.0)
+                .align_items(ignit_ui::UiAlign::Center)
+                .absolute()
+                .inset(UiEdges {
+                    left: ignit_ui::UiDimension::Length(0.0),
+                    right: ignit_ui::UiDimension::Auto,
+                    top: ignit_ui::UiDimension::Length(0.0),
+                    bottom: ignit_ui::UiDimension::Auto,
+                }),
+        )
+        .style(UiStyle::default().class("panel"))
+        .child(
+            UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
+        )
+        .child(
+            UiDocumentNode::new(STATUS)
+                .text("Ready")
+                .layout(
+                    UiLayout::row()
+                        .grow()
+                        .height(24.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(1.0),
+                )
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    wrap: ignit_ui::UiTextWrap::NoWrap,
+                    ellipsis: true,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+}
+
 fn build_project_explorer_panel() -> UiDocumentNode {
     let search = UiDocumentNode::new("editor_app_project_search_row")
         .layout(
@@ -2222,7 +2301,7 @@ fn build_project_explorer_panel() -> UiDocumentNode {
         .child(search_box_with_clear(
             PROJECT_EXPLORER_SEARCH,
             PROJECT_EXPLORER_SEARCH_CLEAR,
-            "Search assets…",
+            "Type to search assets…",
         ));
     let toolbar = UiDocumentNode::new("editor_app_project_toolbar")
         .layout(
@@ -2259,40 +2338,6 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                     .justify(ignit_ui::UiJustify::Start),
             ),
         );
-    let global_bar = UiDocumentNode::new("editor_app_global_bar")
-        .layout(
-            UiLayout::row()
-                .width_full()
-                .height(28.0)
-                .gap(6.0)
-                .align_items(ignit_ui::UiAlign::Center)
-                .shrink(0.0),
-        )
-        .child(
-            UiDocumentNode::new(MENU_BAR).layout(UiLayout::row().height(28.0).gap(2.0).shrink(0.0)),
-        )
-        .child(
-            UiDocumentNode::new(STATUS)
-                .text("Ready")
-                .layout(
-                    UiLayout::row()
-                        .grow()
-                        .height(24.0)
-                        .justify(ignit_ui::UiJustify::End)
-                        .align_items(ignit_ui::UiAlign::Center)
-                        .shrink(1.0),
-                )
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 12.0,
-                    wrap: ignit_ui::UiTextWrap::NoWrap,
-                    ellipsis: true,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                })),
-        )
-        .child(project_compact_button(GLOBAL_SAVE_BUTTON, "Save"))
-        .child(project_compact_button(GLOBAL_CLOSE_BUTTON, "Close"))
-        .child(project_compact_button(CLOSE_BUTTON, "Exit"));
     let picker_bar = UiDocumentNode::new(PROJECT_EXPLORER_PICKER_BAR)
         .layout(
             UiLayout::row()
@@ -2321,36 +2366,6 @@ fn build_project_explorer_panel() -> UiDocumentNode {
         )
         .child(project_compact_button(
             PROJECT_EXPLORER_PICKER_CANCEL,
-            "Cancel",
-        ));
-    let rename_bar = UiDocumentNode::new(PROJECT_EXPLORER_RENAME_BAR)
-        .layout(
-            UiLayout::row()
-                .width_full()
-                .height(28.0)
-                .gap(4.0)
-                .align_items(ignit_ui::UiAlign::Center)
-                .shrink(0.0),
-        )
-        .style(UiStyle::default().visible(false))
-        .child(
-            UiDocumentNode::new(PROJECT_EXPLORER_RENAME_LABEL)
-                .text("Rename")
-                .layout(UiLayout::default().width(78.0).shrink(0.0))
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 11.0,
-                    wrap: ignit_ui::UiTextWrap::NoWrap,
-                    color: UiColor::token("text_muted"),
-                    ..Default::default()
-                })),
-        )
-        .child(project_rename_field())
-        .child(project_compact_button(
-            PROJECT_EXPLORER_RENAME_CONFIRM,
-            "OK",
-        ))
-        .child(project_compact_button(
-            PROJECT_EXPLORER_RENAME_CANCEL,
             "Cancel",
         ));
     let tree = UiDocumentNode::new(PROJECT_EXPLORER_TREE)
@@ -2406,11 +2421,9 @@ fn build_project_explorer_panel() -> UiDocumentNode {
                 })
                 .gap(4.0),
         )
-        .child(global_bar)
         .child(search)
         .child(toolbar)
         .child(picker_bar)
-        .child(rename_bar)
         .child(split)
         .child(
             UiDocumentNode::new(PROJECT_EXPLORER_STATUS)
@@ -2493,7 +2506,7 @@ fn project_context_menu_node() -> UiDocumentNode {
             UiLayout::column()
                 .absolute()
                 .size(
-                    PROJECT_EXPLORER_CONTEXT_WIDTH,
+                    PROJECT_EXPLORER_CONTEXT_MIN_WIDTH,
                     PROJECT_EXPLORER_CONTEXT_PADDING * 2.0 + PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT,
                 )
                 .padding(PROJECT_EXPLORER_CONTEXT_PADDING)
@@ -2523,9 +2536,17 @@ fn project_context_menu_item(id: &str, label: &str) -> UiDocumentNode {
             label: label.to_string(),
         })
         .focusable()
-        .style(UiStyle::default().class("panel").radius(3.0))
+        .style(UiStyle::default().class("menu_item"))
         .child(
             UiDocumentNode::new(format!("{id}_label"))
+                .layout(
+                    UiLayout::row()
+                        .grow()
+                        .shrink(1.0)
+                        .height_full()
+                        .justify(ignit_ui::UiJustify::Start)
+                        .align_items(ignit_ui::UiAlign::Center),
+                )
                 .text(label)
                 .style(UiStyle::default().padding_text(UiTextStyle {
                     size: 12.0,
@@ -3936,6 +3957,10 @@ fn reset_layout(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn focus_dock_window(world: &mut World, window: &str) {
+    focus_dock_window_on(world, window, UiDockSide::Left);
+}
+
+fn focus_dock_window_on(world: &mut World, window: &str, side: UiDockSide) {
     let Some(mut dock) = world.get_resource_mut::<UiDockState>() else {
         return;
     };
@@ -3947,7 +3972,7 @@ fn focus_dock_window(world: &mut World, window: &str) {
         }
         return;
     }
-    if layout.dock_root(id, UiDockSide::Left).is_ok() {
+    if layout.dock_root(id, side).is_ok() {
         dock.set_layout(layout);
     }
 }
@@ -4123,10 +4148,6 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         }
         OBJECT_SETTINGS_DESELECT_BUTTON => deselect_all(world, state),
         "editor_app_open_model_preview" => show_model_preview(world, state),
-        CLOSE_BUTTON => {
-            stop_audio_preview(world, state);
-            request_exit(world, state);
-        }
         OUTLINER_ADD_BUTTON => {
             if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
                 run_command(world, state, EditorCommand::AddItem);
@@ -8643,15 +8664,34 @@ fn sync_project_explorer_picker(world: &mut World, state: &EditorAppState) {
     }
 }
 
+fn set_project_rename_dialog_visible(world: &mut World, visible: bool) {
+    let Some(entity) = ui_entity(world, PROJECT_EXPLORER_RENAME_DIALOG) else {
+        return;
+    };
+    let open = world
+        .get_component_store::<ignit_ui::UiWidget>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .is_some_and(|widget| matches!(widget.spec, ignit_ui::UiWidgetSpec::Modal { open: true }));
+    let style_visible = world
+        .get_component_store::<UiStyle>()
+        .and_then(|store| store.get_component(entity.index).cloned())
+        .and_then(|style| style.visible)
+        .unwrap_or(true);
+    if open == visible && style_visible == visible {
+        return;
+    }
+    set_modal_visible(world, PROJECT_EXPLORER_RENAME_DIALOG, visible);
+}
+
 fn sync_project_explorer_mutation_controls(world: &mut World, state: &EditorAppState) {
     let rename_open = state.project_rename.is_some();
-    set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, rename_open);
+    set_project_rename_dialog_visible(world, rename_open);
     if let Some(action) = &state.project_rename {
         set_label(
             world,
             PROJECT_EXPLORER_RENAME_LABEL,
             match action {
-                ProjectRenameAction::NewFolder { .. } => "New folder",
+                ProjectRenameAction::NewFolder { .. } => "New Folder",
                 ProjectRenameAction::Rename(_) => "Rename",
             },
         );
@@ -8712,6 +8752,14 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
     if state.project_clipboard.is_some() {
         rows.push((PROJECT_EXPLORER_CONTEXT_PASTE, "Paste"));
     }
+    let width = rows
+        .iter()
+        .map(|(_, label)| {
+            label.chars().count() as f32 * PROJECT_EXPLORER_CONTEXT_CHAR_WIDTH
+                + PROJECT_EXPLORER_CONTEXT_CHROME_WIDTH
+        })
+        .fold(PROJECT_EXPLORER_CONTEXT_MIN_WIDTH, f32::max)
+        .min(PROJECT_EXPLORER_CONTEXT_MAX_WIDTH);
     let height = PROJECT_EXPLORER_CONTEXT_PADDING * 2.0
         + rows.len() as f32 * PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT
         + rows.len().saturating_sub(1) as f32 * PROJECT_EXPLORER_CONTEXT_GAP;
@@ -8732,21 +8780,14 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
         })
         .unwrap_or((0.0, 0.0, 1440.0, 900.0));
     let x = (pointer.x - view_size.0)
-        .min((view_size.2 - PROJECT_EXPLORER_CONTEXT_WIDTH - 4.0).max(4.0))
+        .min((view_size.2 - width - 4.0).max(4.0))
         .max(4.0)
         + view_size.0;
     let y = (pointer.y - view_size.1)
         .min((view_size.3 - height - 4.0).max(4.0))
         .max(4.0)
         + view_size.1;
-    set_overlay_layout(
-        world,
-        PROJECT_EXPLORER_CONTEXT_MENU,
-        x,
-        y,
-        PROJECT_EXPLORER_CONTEXT_WIDTH,
-        height,
-    );
+    set_overlay_layout(world, PROJECT_EXPLORER_CONTEXT_MENU, x, y, width, height);
     set_node_visible(world, PROJECT_EXPLORER_CONTEXT_MENU, true);
 }
 
@@ -8881,6 +8922,7 @@ fn navigate_project_folder(world: &mut World, state: &mut EditorAppState, folder
     state.project_filter.clear();
     state.last_explorer_click = None;
     state.project_rename = None;
+    set_project_rename_dialog_visible(world, false);
     set_text_field_value(world, PROJECT_EXPLORER_SEARCH, "");
     ignit_ui::blur(world);
 }
@@ -9103,7 +9145,7 @@ fn project_context_menu_target(state: &EditorAppState) -> Option<String> {
 fn cancel_project_rename(world: &mut World, state: &mut EditorAppState) {
     if state.project_rename.take().is_some() {
         set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, "");
-        set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+        set_project_rename_dialog_visible(world, false);
         ignit_ui::blur(world);
     }
 }
@@ -9172,7 +9214,7 @@ fn submit_project_rename(world: &mut World, state: &mut EditorAppState) {
                     state.project_folder = folder;
                     state.project_selected = Some(path.clone());
                     set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, "");
-                    set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+                    set_project_rename_dialog_visible(world, false);
                     ignit_ui::blur(world);
                     refresh_project_assets_manual(state);
                     state.status = format!("Created folder {path}");
@@ -9185,7 +9227,7 @@ fn submit_project_rename(world: &mut World, state: &mut EditorAppState) {
                 let was_folder = !state.project_assets.contains(&path);
                 state.project_rename = None;
                 set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, "");
-                set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+                set_project_rename_dialog_visible(world, false);
                 ignit_ui::blur(world);
                 state.project_selected = Some(destination.clone());
                 if was_folder {
@@ -9255,7 +9297,7 @@ fn delete_selected_asset(world: &mut World, state: &mut EditorAppState) {
                 state.project_clipboard = None;
             }
             state.project_rename = None;
-            set_node_visible(world, PROJECT_EXPLORER_RENAME_BAR, false);
+            set_project_rename_dialog_visible(world, false);
             refresh_project_assets_manual(state);
             state.status = format!("Deleted {path}");
         }
@@ -9524,7 +9566,7 @@ fn deselect_all(world: &mut World, state: &mut EditorAppState) {
 }
 
 fn show_project_explorer(world: &mut World, state: &mut EditorAppState) {
-    focus_dock_window(world, PROJECT_EXPLORER);
+    focus_dock_window_on(world, PROJECT_EXPLORER, UiDockSide::Bottom);
     state.status = "Project Explorer".to_string();
 }
 
@@ -11070,28 +11112,146 @@ mod tests {
     }
 
     #[test]
-    fn global_action_buttons_live_outside_a_global_top_bar_and_exit_requests_close() {
+    fn editor_top_bar_menus_and_scene_actions_live_in_the_right_chrome() {
         let mut world = World::new();
         ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = TOPBAR_HEIGHT;
+        world.insert_resource(dock);
         let root = build_root(1440.0, 900.0);
         UiBuilder::new().root(root).build(&mut world).unwrap();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
 
-        assert!(ui_entity(&world, "editor_app_topbar").is_none());
-        for id in [
-            GLOBAL_SAVE_BUTTON,
-            GLOBAL_CLOSE_BUTTON,
-            CLOSE_BUTTON,
-            MENU_BAR,
-            STATUS,
-        ] {
-            assert!(ui_entity(&world, id).is_some(), "missing {id}");
+        let topbar = ui_entity(&world, TOPBAR).expect("global editor top bar");
+        let explorer = ui_entity(&world, PROJECT_EXPLORER).expect("project explorer");
+        let scene_window = ui_entity(&world, OUTLINER).expect("scene window");
+        for id in [MENU_BAR, STATUS] {
+            let node = ui_entity(&world, id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(
+                ui_ancestor_or_self(&world, topbar, node),
+                "{id} must live in the editor top bar"
+            );
+            assert!(
+                !ui_ancestor_or_self(&world, explorer, node),
+                "{id} must not live in Project Explorer"
+            );
         }
+        for id in [GLOBAL_SAVE_BUTTON, GLOBAL_CLOSE_BUTTON] {
+            let node = ui_entity(&world, id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(
+                ui_ancestor_or_self(&world, scene_window, node),
+                "{id} must live in the Scene window"
+            );
+            assert!(
+                !ui_ancestor_or_self(&world, topbar, node),
+                "{id} must not live in the editor top bar"
+            );
+            assert!(
+                !ui_ancestor_or_self(&world, explorer, node),
+                "{id} must not live in Project Explorer"
+            );
+        }
+        assert!(
+            ui_entity(&world, "editor_app_close").is_none(),
+            "Exit is only in the File menu, not duplicated in the top bar"
+        );
+
+        let rect = |id: &str| {
+            let entity = ui_entity(&world, id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .unwrap_or_else(|| panic!("missing computed rect for {id}"))
+                .rect
+        };
+        let topbar_rect = rect(TOPBAR);
+        assert!(topbar_rect.x.abs() < 0.5);
+        assert!(topbar_rect.y.abs() < 0.5);
+        assert!((topbar_rect.width - 1440.0).abs() < 0.5);
+        assert!((topbar_rect.height - TOPBAR_HEIGHT).abs() < 0.5);
+        let menu_rect = rect(MENU_BAR);
+        assert!(
+            menu_rect.x < 1440.0 * 0.5,
+            "the editor menu bar should sit on the top left: {menu_rect:?}"
+        );
+        for id in [OUTLINER, PROJECT_EXPLORER] {
+            let panel = rect(id);
+            assert!(
+                panel.y >= topbar_rect.y + topbar_rect.height - 0.5,
+                "{id} must stay below the top bar: {panel:?} vs {topbar_rect:?}"
+            );
+        }
+
         world.insert_resource(EngineEvents::default());
         let mut state = EditorAppState::default();
-        handle_toolbar(&mut world, &mut state, CLOSE_BUTTON);
+        handle_menu_action(&mut world, &mut state, "editor.exit");
 
         let events = world.get_resource::<EngineEvents>().unwrap();
         assert!(matches!(events.0.as_slice(), [EngineEvent::RequestClose]));
+    }
+
+    #[test]
+    fn editor_top_bar_menus_open_dropdowns_from_the_left() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = default_layout();
+        dock.host = Some(ROOT.into());
+        dock.top_inset = TOPBAR_HEIGHT;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        if let Some(handle) = UiHandle::find(&world, &UiId::from(TOPBAR)) {
+            let _ = world.attach_component(&handle.entity, UiPaintOrder(TOPBAR_PAINT_ORDER));
+        }
+        world.insert_resource(UiMenuBar::new(MENU_BAR, editor_menus()));
+        ignit_ui::menu::update(&mut world);
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let button = world
+            .get_resource::<UiForest>()
+            .unwrap()
+            .find(&"__ui_menu_button_3".into())
+            .expect("View menu button");
+        let button_rect = world
+            .get_component_store::<UiComputed>()
+            .unwrap()
+            .get_component(button.index)
+            .unwrap()
+            .rect;
+        assert!(
+            button_rect.x < 720.0,
+            "View menu should be in the top-left cluster: {button_rect:?}"
+        );
+        world
+            .get_resource_mut::<ignit_ecs::Events<UiEvent>>()
+            .unwrap()
+            .send(UiEvent::Click {
+                entity: button,
+                id: UiId::from("__ui_menu_button_3"),
+            });
+        ignit_ui::menu::update(&mut world);
+        ignit_ui::update(&mut world, &mut text);
+
+        let forest = world.get_resource::<UiForest>().unwrap();
+        let popup = forest
+            .find(&"__ui_menu_popup_3".into())
+            .expect("View dropdown popup");
+        assert!(forest.find(&"__ui_menu_item_3_4".into()).is_some());
+        let topbar = forest.find(&UiId::from(TOPBAR)).unwrap();
+        let computed = world.get_component_store::<UiComputed>().unwrap();
+        let popup_z = computed.get_component(popup.index).unwrap().z_index;
+        let topbar_z = computed.get_component(topbar.index).unwrap().z_index;
+        assert!(
+            popup_z > topbar_z,
+            "menu popup must paint above the top bar: popup {popup_z} vs top bar {topbar_z}"
+        );
     }
 
     #[test]
@@ -12558,14 +12718,85 @@ mod tests {
         assert!(menu.target.is_none());
         assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_NEW_FOLDER).is_some());
         assert!(ui_entity(&world, PROJECT_EXPLORER_CONTEXT_RENAME).is_none());
+        ignit_ui::update(&mut world, &mut text);
+        let new_folder_label = computed(
+            &world,
+            &format!("{PROJECT_EXPLORER_CONTEXT_NEW_FOLDER}_label"),
+        );
+        assert!(
+            new_folder_label.width > 20.0 && new_folder_label.height > 0.0,
+            "context menu item labels must have visible layout space: {new_folder_label:?}"
+        );
+        let labels: Vec<String> = world
+            .get_resource::<ignit_ui::UiDrawList>()
+            .unwrap()
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                ignit_ui::UiDrawCommand::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.iter().any(|label| label == "New Folder"),
+            "context menu must paint its labels: {labels:?}"
+        );
+        let new_folder_style = world
+            .get_resource::<ignit_ui::UiDrawList>()
+            .unwrap()
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                ignit_ui::UiDrawCommand::Text { text, style, .. } if text == "New Folder" => {
+                    Some(style.clone())
+                }
+                _ => None,
+            })
+            .expect("New Folder label command");
+        assert_eq!(
+            new_folder_style.align,
+            ignit_ui::UiTextAlign::Start,
+            "context menu item text is left-aligned"
+        );
+        assert!(
+            new_folder_style.color[3] > 0.5,
+            "context menu labels must have visible text colour"
+        );
+        let menu_rect = computed(&world, PROJECT_EXPLORER_CONTEXT_MENU);
+        assert!(
+            menu_rect.width <= 130.0,
+            "context menu width should fit its longest label: {menu_rect:?}"
+        );
         handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CONTEXT_NEW_FOLDER);
         assert!(state.project_context_menu.is_none());
+        let dialog = ui_entity(&world, PROJECT_EXPLORER_RENAME_DIALOG).unwrap();
+        let dialog_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(dialog.index).cloned())
+            .and_then(|style| style.visible);
+        assert_eq!(dialog_visible, Some(true));
+        let dialog_modal = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| store.get_component(dialog.index).cloned())
+            .is_some_and(|widget| {
+                matches!(widget.spec, ignit_ui::UiWidgetSpec::Modal { open: true })
+            });
+        assert!(dialog_modal, "New Folder must open as a modal dialog");
         set_text_field_value(&mut world, PROJECT_EXPLORER_RENAME_INPUT, "");
         handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_RENAME_CONFIRM);
         assert!(state.project_rename.is_some());
         assert!(state.status.contains("invalid"));
         set_text_field_value(&mut world, PROJECT_EXPLORER_RENAME_INPUT, "Props");
         handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_RENAME_CONFIRM);
+        let dialog_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(dialog.index).cloned())
+            .and_then(|style| style.visible);
+        assert_eq!(
+            dialog_visible,
+            Some(false),
+            "the folder dialog closes after creation"
+        );
         let props = format!("{rel}/Props");
         assert!(manager.asset_exists(&props));
         assert_eq!(state.project_selected.as_deref(), Some(props.as_str()));
@@ -15815,11 +16046,65 @@ mod project_explorer_layout_tests {
     use super::*;
 
     #[test]
-    fn missing_project_explorer_is_redocked_bottom() {
-        let mut dock = UiDockState::new(UiDockLayout::new(UiDockNode::viewport()));
-        assert!(!dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
-        assert!(ensure_project_explorer_dock(&mut dock));
-        assert!(dock.layout.contains(&UiId::from(PROJECT_EXPLORER)));
-        assert!(!ensure_project_explorer_dock(&mut dock));
+    fn project_explorer_reopens_bottom_from_the_view_menu() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::viewport());
+        world.insert_resource(dock);
+        let mut state = EditorAppState::default();
+
+        show_project_explorer(&mut world, &mut state);
+
+        let dock = world.get_resource::<UiDockState>().unwrap();
+        let id = UiId::from(PROJECT_EXPLORER);
+        assert!(dock.layout.contains(&id));
+        let regions = dock.layout.regions(UiRect::new(
+            0.0,
+            TOPBAR_HEIGHT,
+            1440.0,
+            900.0 - TOPBAR_HEIGHT,
+        ));
+        let explorer = regions
+            .leaves
+            .iter()
+            .find(|leaf| leaf.tabs.contains(&id))
+            .expect("project explorer leaf");
+        assert!(
+            explorer.rect.y >= TOPBAR_HEIGHT + 400.0,
+            "Project Explorer should reopen at the bottom: {explorer:?}"
+        );
+    }
+
+    #[test]
+    fn editor_top_bar_stays_available_without_project_explorer() {
+        let mut world = World::new();
+        ignit_ui::init(&mut world);
+        let mut dock = UiDockState::default();
+        dock.enabled = true;
+        dock.layout = UiDockLayout::new(UiDockNode::tabs([OUTLINER]));
+        dock.host = Some(ROOT.into());
+        dock.top_inset = TOPBAR_HEIGHT;
+        world.insert_resource(dock);
+        let root = build_root(1440.0, 900.0);
+        UiBuilder::new().root(root).build(&mut world).unwrap();
+        close_orphaned_windows(&mut world, false);
+
+        let topbar = ui_entity(&world, TOPBAR).unwrap();
+        let menu_bar = ui_entity(&world, MENU_BAR).unwrap();
+        assert!(ui_ancestor_or_self(&world, topbar, menu_bar));
+        let project_explorer = ui_entity(&world, PROJECT_EXPLORER).unwrap();
+        let search = ui_entity(&world, PROJECT_EXPLORER_SEARCH).unwrap();
+        assert!(ui_ancestor_or_self(&world, project_explorer, search));
+        let explorer_style = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(project_explorer.index).cloned())
+            .unwrap();
+        assert_eq!(
+            explorer_style.visible,
+            Some(false),
+            "the omitted Project Explorer stays hidden while the global top bar remains"
+        );
     }
 }
