@@ -108,7 +108,7 @@ const ORIENTATION_BUTTON_PREFIX: &str = "editor_app_orientation_";
 const TRANSFORM_TOOLBAR_WIDTH: f32 = 124.0;
 const ORIENTATION_TOOLBAR_WIDTH: f32 = 124.0;
 const ORIENTATION_TOOLBAR_2D_WIDTH: f32 = 84.0;
-const PHYSICS_TOOLBAR_WIDTH: f32 = 74.0;
+const PHYSICS_TOOLBAR_WIDTH: f32 = 44.0;
 const TRANSFORM_TOOLBAR_GAP: f32 = 18.0;
 const TRANSFORM_HUD: &str = "editor_app_transform_hud";
 const OBJECT_SETTINGS: &str = "editor_app_object_settings";
@@ -1045,6 +1045,7 @@ impl UiSystem for EditorAppSystem {
         let prompt_open = state.unsaved_prompt.is_some();
         let mut dragging_asset = false;
         if prompt_open {
+            release_cursor_for_modal(world);
             if input.key_pressed(UiKey::Escape) {
                 cancel_unsaved_prompt(world, &mut state);
             }
@@ -1789,33 +1790,6 @@ fn toolbar_symbol_button_sized(
         )
 }
 
-fn toolbar_text_button(id: &str, label: &str) -> UiDocumentNode {
-    UiDocumentNode::new(id)
-        .layout(
-            UiLayout::row()
-                .size(66.0, 28.0)
-                .justify(ignit_ui::UiJustify::Center)
-                .align_items(ignit_ui::UiAlign::Center)
-                .shrink(0.0),
-        )
-        .widget(ignit_ui::UiWidgetSpec::Button {
-            label: label.to_string(),
-        })
-        .focusable()
-        .style(UiStyle::default().class("panel").radius(4.0))
-        .child(
-            UiDocumentNode::new(format!("{id}_label"))
-                .text(label)
-                .style(UiStyle::default().padding_text(UiTextStyle {
-                    size: 12.0,
-                    line_height: Some(18.0),
-                    weight: 600,
-                    center_glyphs: true,
-                    ..Default::default()
-                })),
-        )
-}
-
 fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
     let viewport_tabs = UiDocumentNode::new(VIEWPORT_TABS)
         .layout(
@@ -2027,7 +2001,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 .shrink(0.0),
         )
         .style(UiStyle::default().class("panel").radius(8.0).visible(false))
-        .child(toolbar_text_button(PHYSICS_TOGGLE, "Physics"));
+        .child(toolbar_symbol_button(PHYSICS_TOGGLE, "⚛"));
     let transform_tooltip = UiDocumentNode::new(TRANSFORM_TOOLTIP)
         .layout(
             UiLayout::default()
@@ -5040,6 +5014,40 @@ fn unsaved_dialog_content(world: &World, prompt: &UnsavedPrompt) -> (String, Str
     }
 }
 
+fn set_button_label(world: &mut World, id: &str, value: &str) {
+    if let Some(entity) = ui_entity(world, id) {
+        let mut changed = false;
+        if let Some(store) = world.get_component_store_mut::<ignit_ui::UiWidget>()
+            && let Some(widget) = store.get_mut_store().get_component_mut(entity.index)
+            && let ignit_ui::UiWidgetSpec::Button { label } = &mut widget.spec
+            && label != value
+        {
+            *label = value.to_string();
+            changed = true;
+        }
+        if changed && let Some(store) = world.get_component_store_mut::<UiDirty>() {
+            let store = store.get_mut_store();
+            let next = store
+                .get_component(entity.index)
+                .copied()
+                .unwrap_or_default()
+                | UiDirty::PAINT;
+            store.attach(entity.index, next);
+        }
+    }
+    let label_id = format!("{id}_label");
+    set_label(world, &label_id, value);
+}
+
+fn release_cursor_for_modal(world: &mut World) {
+    if world
+        .get_resource::<CursorGrabState>()
+        .is_some_and(|state| state.0)
+    {
+        set_cursor_grabbed(world, false);
+    }
+}
+
 fn sync_unsaved_dialog(world: &mut World, state: &EditorAppState) {
     let Some(prompt) = state.unsaved_prompt.as_ref() else {
         set_modal_visible(world, UNSAVED_DIALOG, false);
@@ -5047,8 +5055,9 @@ fn sync_unsaved_dialog(world: &mut World, state: &EditorAppState) {
     };
     let (message, save_label, discard_label) = unsaved_dialog_content(world, prompt);
     set_label(world, UNSAVED_MESSAGE, &message);
-    set_label(world, UNSAVED_SAVE, &save_label);
-    set_label(world, UNSAVED_DISCARD, &discard_label);
+    set_button_label(world, UNSAVED_SAVE, &save_label);
+    set_button_label(world, UNSAVED_DISCARD, &discard_label);
+    release_cursor_for_modal(world);
     set_modal_visible(world, UNSAVED_DIALOG, true);
 }
 
@@ -12524,7 +12533,7 @@ fn transform_tooltip_text(id: &str) -> Option<(&'static str, &'static str)> {
         )),
         PHYSICS_TOGGLE => Some((
             PHYSICS_TOGGLE,
-            "Physics preview — Enable or disable live physics simulation in the viewport without changing the scene document.",
+            "Physics preview (⚛) — Enable or disable live physics simulation in the viewport without changing the scene document.",
         )),
         _ => None,
     }
@@ -12956,7 +12965,7 @@ mod tests {
             .iter()
             .map(|text| text.value.clone())
             .collect();
-        for symbol in ["⊕", "❖", "○"] {
+        for symbol in ["⊕", "❖", "○", "⚛"] {
             assert!(texts.iter().any(|text| text == symbol), "missing {symbol}");
         }
     }
@@ -12995,6 +13004,7 @@ mod tests {
             ("editor_app_orientation_world", "⊕"),
             ("editor_app_orientation_local", "❖"),
             ("editor_app_orientation_view", "○"),
+            (PHYSICS_TOGGLE, "⚛"),
         ] {
             let label_id = format!("{id}_label");
             let button = computed_rect(&world, id);
@@ -17236,16 +17246,36 @@ mod tests {
             state.unsaved_prompt.as_ref().map(|prompt| &prompt.action),
             Some(UnsavedAction::Exit)
         ));
-        let save = ui_entity(&world, UNSAVED_SAVE).unwrap();
         let label = world
             .get_component_store::<UiText>()
             .and_then(|store| {
+                let entity = ui_entity(&world, &format!("{UNSAVED_SAVE}_label"))?;
                 store
-                    .get_component(save.index)
+                    .get_component(entity.index)
                     .map(|text| text.value.clone())
             })
             .unwrap_or_default();
         assert_eq!(label, "Save All");
+        let save_button = ui_entity(&world, UNSAVED_SAVE).unwrap();
+        assert!(
+            world
+                .get_component_store::<UiText>()
+                .and_then(|store| store.get_component(save_button.index).map(|_| ()))
+                .is_none(),
+            "button text must live on the child label, not the button node"
+        );
+        let widget_label = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(save_button.index)
+                    .map(|widget| match &widget.spec {
+                        ignit_ui::UiWidgetSpec::Button { label } => label.clone(),
+                        _ => String::new(),
+                    })
+            })
+            .unwrap_or_default();
+        assert_eq!(widget_label, "Save All");
         assert!(world.get_resource::<EngineEvents>().unwrap().0.is_empty());
 
         handle_events(
@@ -17318,6 +17348,12 @@ mod tests {
         assert!(intercept_close_request(&mut world));
         let state = world.get_resource::<EditorAppState>().unwrap();
         assert!(state.unsaved_prompt.is_some());
+        assert!(
+            world
+                .get_resource::<CursorGrabState>()
+                .is_none_or(|grab| !grab.0),
+            "the exit prompt releases a grabbed cursor"
+        );
         let dialog = ui_entity(&world, UNSAVED_DIALOG).unwrap();
         let open = world
             .get_component_store::<ignit_ui::UiWidget>()
@@ -17328,6 +17364,55 @@ mod tests {
             })
             .unwrap_or(false);
         assert!(open);
+        assert!(
+            world
+                .get_component_store::<UiText>()
+                .and_then(|store| {
+                    let entity = ui_entity(&world, &format!("{UNSAVED_DISCARD}_label"))?;
+                    store
+                        .get_component(entity.index)
+                        .map(|text| text.value.clone())
+                })
+                .is_some_and(|text| text == "Discard All"),
+            "exit prompt updates the discard label once"
+        );
+        assert!(
+            world
+                .get_component_store::<UiText>()
+                .and_then(|store| {
+                    let entity = ui_entity(&world, &format!("{UNSAVED_SAVE}_label"))?;
+                    store
+                        .get_component(entity.index)
+                        .map(|text| text.value.clone())
+                })
+                .is_some_and(|text| text == "Save All")
+        );
+    }
+
+    #[test]
+    fn unsaved_prompt_releases_a_grabbed_cursor() {
+        let mut world = test_editor_world();
+        world.insert_resource(CursorGrabState(true));
+        let mut shell = EditorShell::new();
+        shell.open_document(Box::new(starter_scene()), None);
+        shell.run_command(EditorCommand::AddItem).unwrap();
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+
+        request_exit(&mut world, &mut state);
+        assert!(state.unsaved_prompt.is_some());
+        assert_eq!(world.get_resource::<CursorGrabState>().unwrap().0, false);
+        let events = &world.get_resource::<EngineEvents>().unwrap().0;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::CursorGrabbed(false)))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::CursorVisible(true)))
+        );
     }
 
     #[test]
@@ -18211,7 +18296,7 @@ mod tests {
             .get_component_store::<UiText>()
             .and_then(|store| store.get_component(label.index).map(|t| t.value.clone()))
             .unwrap();
-        assert_eq!(value, "Physics");
+        assert_eq!(value, "⚛");
     }
 
     #[test]
