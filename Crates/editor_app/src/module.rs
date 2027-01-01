@@ -2001,7 +2001,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 .shrink(0.0),
         )
         .style(UiStyle::default().class("panel").radius(8.0).visible(false))
-        .child(toolbar_symbol_button(PHYSICS_TOGGLE, "⚛"));
+        .child(toolbar_symbol_button(PHYSICS_TOGGLE, "▶"));
     let transform_tooltip = UiDocumentNode::new(TRANSFORM_TOOLTIP)
         .layout(
             UiLayout::default()
@@ -12377,6 +12377,11 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         state.scene3d_physics_playing
     };
     set_tool_button_active(world, PHYSICS_TOGGLE, physics_playing);
+    set_button_label(
+        world,
+        PHYSICS_TOGGLE,
+        if physics_playing { "■" } else { "▶" },
+    );
 
     let hud = if is_2d {
         state.scene2d_view.modal.as_ref().map(|modal| {
@@ -12533,7 +12538,7 @@ fn transform_tooltip_text(id: &str) -> Option<(&'static str, &'static str)> {
         )),
         PHYSICS_TOGGLE => Some((
             PHYSICS_TOGGLE,
-            "Physics preview (⚛) — Enable or disable live physics simulation in the viewport without changing the scene document.",
+            "Physics preview (▶/■) — Enable or disable live physics simulation in the viewport without changing the scene document.",
         )),
         _ => None,
     }
@@ -12965,7 +12970,7 @@ mod tests {
             .iter()
             .map(|text| text.value.clone())
             .collect();
-        for symbol in ["⊕", "❖", "○", "⚛"] {
+        for symbol in ["⊕", "❖", "○", "▶"] {
             assert!(texts.iter().any(|text| text == symbol), "missing {symbol}");
         }
     }
@@ -13004,7 +13009,7 @@ mod tests {
             ("editor_app_orientation_world", "⊕"),
             ("editor_app_orientation_local", "❖"),
             ("editor_app_orientation_view", "○"),
-            (PHYSICS_TOGGLE, "⚛"),
+            (PHYSICS_TOGGLE, "▶"),
         ] {
             let label_id = format!("{id}_label");
             let button = computed_rect(&world, id);
@@ -18296,7 +18301,15 @@ mod tests {
             .get_component_store::<UiText>()
             .and_then(|store| store.get_component(label.index).map(|t| t.value.clone()))
             .unwrap();
-        assert_eq!(value, "⚛");
+        assert_eq!(value, "▶");
+        state.scene2d_physics_playing = true;
+        update_viewport_overlay(&mut world, &state, true);
+        ignit_ui::update(&mut world, &mut text);
+        let value = world
+            .get_component_store::<UiText>()
+            .and_then(|store| store.get_component(label.index).map(|t| t.value.clone()))
+            .unwrap();
+        assert_eq!(value, "■");
     }
 
     #[test]

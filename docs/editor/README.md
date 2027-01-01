@@ -73,7 +73,7 @@ Settings** panel.
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D
   viewport. Always-on viewport markers indicate live lights, physics and audio
   trigger volumes, and positional audio sources without enabling debug
-  visualization. The viewport toolbar adds a Physics (⚛) toggle beside the
+  visualization. The viewport toolbar adds a Physics preview (▶/■) toggle beside the
   transform and orientation controls; when built with `physics3d`, it runs an
   isolated preview of the active scene's physics declarations without mutating
   the document. The viewport uses the normal render path, so AA, bloom,
@@ -85,7 +85,7 @@ Settings** panel.
   `G`/`R`/`S` transforms, snapping, `F` framing, `P` isolation, and live
   Editor/Scene camera preview (orthographic and perspective). Authored collider
   markers are always shown; an optional `physics2d` preview provides isolated
-  simulation through the viewport Physics (⚛) toggle or Scene → 2D Physics Preview
+  simulation through the viewport Physics preview (▶/■) toggle or Scene → 2D Physics Preview
   Play/Pause/Reset/Step controls without mutating the document. The 2D
   orientation toolbar shows only World/Local, and the scene camera marker is
   drawn only when the camera is selected in the editor camera view.
