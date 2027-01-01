@@ -35,16 +35,20 @@ the deferred general anchor API.
 ## Scene documents
 
 `Scene2D` stores shapes (`Rect`, `Triangle`, `Circle`, `Polygon`), size,
-pivot, transform, color, z order, visibility, optional clip rectangle, an
-optional camera, and optional physics declarations (`Static`, `Dynamic`, or
-`Kinematic` bodies with automatic or explicit colliders). It round-trips
+pivot, transform, color, z order, visibility, optional clip rectangle, optional
+groups and parent relationships, an optional camera, optional physics
+declarations (`Static`, `Dynamic`, or `Kinematic` bodies with automatic or
+explicit colliders), and an optional linear background color. It round-trips
 through `ignit_scene_document::SceneDocument` in RON, JSON, TOML, or YAML and
-supports layers referencing other scene files by asset-root logical path.
+supports matching-kind 3D/2D layers and UI overlays referenced by asset-root
+logical path. `compose_resolved_scene` flattens nested layers with scoped IDs
+and a source map.
 `ignit_ecs_bridge::scene_2d` converts document shapes and cameras to and from
 `Shape2D` and `Camera2DComponent`; `ignit_physics_2d::scene_2d` converts
 physics declarations to `RigidBody2D`, `Collider2D`, and `PhysicsModule2D`
 settings. `Scene2DEditorDocument` implements `EditorDocument` for headless 2D
-scene editing with undo snapshots and structural commands.
+scene editing with multi-selection, groups, full property coverage, undo
+snapshots, and structural commands.
 
 ## Physics
 

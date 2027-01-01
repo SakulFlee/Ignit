@@ -431,14 +431,19 @@ layer and `Extract2DSystem`. The editor inserts those systems only when the app
 did not already register `Scene2DModule` (so a 2D game with the editor overlay
 does not duplicate extraction). Each rendered shape spawns preview `Shape2D` and
 `Transform2D` entities and a private `Camera2DComponent`/`ActiveCamera2D`;
-switching tabs or hiding the editor clears them and the extracted batch. The
-active document's optional 2D camera seeds the initial pan/zoom; left-click
-picks the topmost visible shape by its transformed polygon, dragging moves it
-through `scene2d.position.*` live properties as one undo step, right-drag or
-Alt+left-drag pans, and the wheel zooms around the pointer. The selected shape
-gets the same accent screen-space outline used on the UI canvas. The
-`World2DLayer` also respects `SceneViewportRect` now, so docked/floating
-editor viewports clip and center 2D content correctly.
+switching tabs or hiding the editor clears them and the extracted batch. Shapes
+and groups support multi-selection, nested parent hierarchies with resolved world
+transforms, pivot/clip/collider/contact-threshold properties, a scene background,
+and undoable Add 2D Shape / camera / physics / group actions. The 2D viewport
+draws Move/Rotate/Scale gizmo handles with World/Local orientation, full shape
+outlines, direct drag transforms, Ctrl snapping, modal `G`/`R`/`S` transforms
+with HUD/axis/numeric input, `F` framing, and `P` isolation. The editor and
+scene camera modes (`C` or View → Scene Camera) preview authored orthographic
+and perspective cameras live, and picking/dragging use the active camera. The
+`World2DLayer` also respects `SceneViewportRect`, so docked/floating editor
+viewports clip and center 2D content correctly. Authored collider/sensor markers
+are always drawn; when built with the `physics2d` feature, an isolated preview
+world supports Play/Pause/Reset/Step without mutating the document.
 
 For 3D and 2D scene tabs, `SceneEditorDocument` and `Scene2DEditorDocument`
 preserve the document's ordered `SceneLayer` list and expose each layer as an
@@ -449,13 +454,20 @@ compatibility check, rejects missing/duplicate/invalid paths through the shared
 validator, and adds the layer as one undoable edit. On each active scene
 revision, `ignit_scene_document` resolves the layers from the document plus
 asset sources and spawns visible UI layers via
-`ignit_ui::spawn_document_with_prefix`. Layer node IDs are namespaced with the
-layer index, root views are fitted to the current viewport with `UiView::fit_in`
-and ordered below the editor chrome, and hidden or removed layers despawn their
+`ignit_ui::spawn_document_with_prefix`; matching-kind 3D/2D layers are flattened
+by `compose_resolved_scene` with scoped child IDs, remapped materials, source
+metadata, and mixed-kind diagnostics, so the editor preview includes nested
+content. Root cameras/environments/physics/background win. Nested picks select
+their owning layer row and double-click opens the child document; Scene →
+Reload Layers re-resolves changes. Layer node IDs are namespaced with the layer
+index, root views are fitted to the current viewport with `UiView::fit_in` and
+ordered below the editor chrome, and hidden or removed layers despawn their
 roots through the `editor_app_scene_ui_layers` document name. Runtime games use
-the same resolver and `spawn_resolved_ui_layers` helper (the all-in-one example
-loads its root scene through `resolve_scene_document_from_file_manager` and
-refits any UI layers on window resize).
+the same resolver and `spawn_resolved_ui_layers` helper and can consume the
+composer in runtime loaders (the all-in-one example controller skips marked
+cameras, so WASD and mouse look never move the scene viewport camera twice while
+an in-game editor overlay owns the pointer.
+
 ## Model preview
 
 `ignit_scene_editor::preview` provides the headless model/material inspection
@@ -817,13 +829,15 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   the single path supplied in `EditorAppSettings::initial_document` and opens
   additional scene/UI/2D documents from Project Explorer; an OS picker can be
   added later on top of the same mode/loader entry point.
-- Layer previews in the editor spawn UI layers only; nested 3D or 2D scene
-  layers are validated and resolved by the shared loader but not composited
-  into the editor viewport yet. UI layer files are resolved when added/toggled,
-  not hot-reloaded from disk.
-- The 2D editor viewport edits shapes and scene layers; it does not yet draw
-  transform gizmos or simulate 2D physics declarations during preview. Moving a
-  shape is a screen-plane drag through Object Settings position properties.
+- Nested 3D/2D layer content is composited read-only in the parent viewport;
+  selecting it chooses the owning layer row and double-click opens the child
+  document. Layer files are not hot-reloaded by a watcher; use Scene → Reload
+  Layers or reopen/save the child document. Scene layers are additive and do not
+  carry per-layer placement transforms.
+- The 2D editor transforms use TRS composition; non-uniform parent scale with a
+  rotated child approximates shear component-wise. Live 2D physics preview
+  requires the `physics2d` feature and writes simulated poses only to preview
+  transforms, not authored scene data.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,
   clicks do not pick a scene entity.
 

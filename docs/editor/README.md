@@ -76,19 +76,24 @@ Settings** panel.
   visualization. The viewport uses the normal render path, so AA, bloom,
   volumetrics, and resize behaviour match the game.
 - **2D editing** — unified 2D scene tabs preview shapes with the existing 2D
-  renderer through the editor-managed viewport, with left-click picking,
-  selected-object drag movement, a canvas selection outline, right-button or
-  Alt+left-button panning, and wheel zoom around the cursor. Shapes, camera,
-  physics settings, and scene layers are editable through the shared outliner
-  and Object Settings with snapshot undo/redo.
+  renderer through the editor-managed viewport, with multi-selection, full
+  property/collider/pivot/clip/background editing, groups, an Add 2D Shape dialog,
+  camera/physics creation, Move/Rotate/Scale gizmo handles, direct drags, modal
+  `G`/`R`/`S` transforms, snapping, `F` framing, `P` isolation, and live
+  Editor/Scene camera preview (orthographic and perspective). Authored collider
+  markers are always shown; an optional `physics2d` preview provides isolated
+  Play/Pause/Reset/Step simulation without mutating the document.
 - **Scene layers** — a 3D or 2D scene can reference other scene documents as
   ordered `layers`. Dragging a UI scene from Project Explorer onto the active
   scene viewport adds a layer; its outliner row exposes label, path, visibility,
   and ID properties plus duplicate/reorder/delete commands. Visible UI layers
   are resolved and spawned with namespaced node IDs, fitted into the active
-  viewport above the 3D/2D scene and below editor panels; hiding, removing, or
-  switching tabs tears the preview roots down. The same resolver and UI-layer
-  helpers are available to runtime games.
+  viewport above the 3D/2D scene and below editor panels; matching-kind 3D/2D
+  layers are composited read-only with scoped IDs, with nested picks mapping to
+  the owning layer row and double-click opening the child scene. Scene → Reload
+  Layers re-resolves layer changes; hiding, removing, or switching tabs tears
+  preview roots down. The same resolver/composer and UI-layer helpers are
+  available to runtime games.
 - **Project Explorer** — bottom-docked split browser with double-click/Open
   for scene and UI documents, with a collapsible,
   indented folder hierarchy tree and direct-child asset-card grid (texture image

@@ -2160,6 +2160,18 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     "4 / 5 / 6",
                     "Switch the transform orientation between World, Local, and View",
                 ),
+                (
+                    "2D: 1 / 2 / 3, 4 / 5",
+                    "Select the 2D Move, Rotate, or Scale tool and World or Local orientation",
+                ),
+                (
+                    "2D: G / R / S",
+                    "Grab, rotate, or scale the selected 2D objects; X/Y constrains an axis, type a number or use arrow keys, then Enter",
+                ),
+                (
+                    "C",
+                    "Toggle the 2D Scene Camera / Editor Camera preview when the scene has a camera",
+                ),
                 ("D", "Deselect the current object or asset (Esc also clears it)"),
                 (
                     "Shift+drag / middle-drag",
