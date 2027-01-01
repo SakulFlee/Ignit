@@ -34,7 +34,7 @@ gamepad_input_poll = [
 # Will automatically request a redraw when the last frame was rendered.
 auto_request_redraw = ["ignit_app/auto_request_redraw"]
 # Rapier 2D backend. Bootstrap it only when a scene needs 2D physics.
-physics2d = ["dep:ignit_physics_2d"]
+physics2d = ["dep:ignit_physics_2d", "ignit_editor_app/physics2d"]
 # Rapier 3D backend. Bootstrap it only when a scene needs 3D physics.
 physics3d = ["dep:ignit_physics_3d"]
 

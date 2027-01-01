@@ -94,6 +94,7 @@
 pub mod audio_preview;
 pub mod launcher;
 pub mod module;
+mod physics_preview;
 pub mod project_explorer;
 
 pub use launcher::{
