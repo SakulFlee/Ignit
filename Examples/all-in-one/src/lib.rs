@@ -2743,6 +2743,18 @@ fn platform_pose(x: f32) -> PhysicsPose3D {
     )
 }
 
+/// Ensures the example's runtime assets resolve when launched from the
+/// workspace root with `cargo run -p template_all_in_one`.
+fn ensure_asset_working_directory() {
+    if std::path::Path::new("Assets").is_dir() {
+        return;
+    }
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    if manifest_dir.join("Assets").is_dir() {
+        let _ = std::env::set_current_dir(manifest_dir);
+    }
+}
+
 /// Starts the all-in-one gallery on the current platform.
 #[ignit::main]
 pub fn entrypoint(
@@ -2751,6 +2763,7 @@ pub fn entrypoint(
         ignit::winit::error::EventLoopError,
     >,
 ) {
+    ensure_asset_working_directory();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     logging::init();
 
