@@ -84,6 +84,7 @@ const SELECTION_MARKER: &str = "editor_app_selection_marker";
 const UI_SELECTION_OUTLINE: &str = "editor_app_ui_selection_outline";
 const UI_SELECTION_OUTLINE_PAINT_ORDER: i32 = 1_520_000_000;
 const SCENE_2D_SELECTION_OUTLINE: &str = "editor_app_scene_2d_selection_outline";
+const SCENE_2D_CAMERA_MARKER: &str = "editor_app_scene_2d_camera_marker";
 const SCENE_UI_LAYERS: &str = "editor_app_scene_ui_layers";
 const SCENE_UI_LAYER_PREFIX: &str = "editor_app_scene_layer_";
 const SCENE_UI_LAYER_ORDER: i32 = -1;
@@ -387,12 +388,20 @@ struct DocumentViewState {
     outliner_expanded: HashSet<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Scene2DCameraMode {
+    #[default]
+    Editor,
+    Scene,
+}
+
 /// Orbit-independent editor view over a 2D scene document.
 #[derive(Clone, Debug)]
 struct Scene2DViewState {
     eye: [f32; 2],
     zoom: f32,
     initialized: bool,
+    camera_mode: Scene2DCameraMode,
     pan: Option<UiPoint>,
     drag: Option<Scene2DDrag>,
 }
@@ -403,6 +412,7 @@ impl Default for Scene2DViewState {
             eye: [0.0, 0.0],
             zoom: 100.0,
             initialized: false,
+            camera_mode: Scene2DCameraMode::Editor,
             pan: None,
             drag: None,
         }
@@ -412,7 +422,7 @@ impl Default for Scene2DViewState {
 #[derive(Clone, Debug)]
 struct Scene2DDrag {
     id: String,
-    start: UiPoint,
+    pointer_world: [f32; 2],
     base: [f32; 2],
 }
 
@@ -1498,6 +1508,7 @@ fn editor_menus() -> Vec<UiMenu> {
                 UiMenuItem::action("Project Explorer", "view.project_explorer"),
                 UiMenuItem::action("Model Preview", "view.model_preview"),
                 UiMenuItem::action("Free-flight Camera", "view.fly").shortcut("G"),
+                UiMenuItem::action("Scene Camera", "view.scene2d_camera").shortcut("C"),
                 UiMenuItem::submenu(
                     "Debug Panels",
                     vec![
@@ -1788,6 +1799,16 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
     let scene_2d_outline = UiDocumentNode::new(SCENE_2D_SELECTION_OUTLINE)
         .layout(outline_layout)
         .style(outline_style);
+    let scene_2d_camera_marker = UiDocumentNode::new(SCENE_2D_CAMERA_MARKER)
+        .layout(UiLayout::default().absolute().size(14.0, 14.0))
+        .style(UiStyle {
+            visible: Some(false),
+            border: Some(ignit_ui::UiBorder {
+                width: 2.0,
+                color: UiColor::Rgba([1.0, 0.72, 0.22, 1.0]),
+            }),
+            ..Default::default()
+        });
 
     let transform_toolbar = UiDocumentNode::new(TRANSFORM_TOOLBAR)
         .layout(
@@ -1972,6 +1993,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(object_settings)
         .child(topbar)
         .child(scene_2d_outline)
+        .child(scene_2d_camera_marker)
         .child(viewport_tabs)
         .child(
             UiDocumentNode::new(OUTLINER)
@@ -3658,6 +3680,13 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
     }
     if !text_input
         && !ctrl
+        && active_document_mode(world) == Some(EditorDocumentMode::Scene2d)
+        && (input.key_pressed(UiKey::Character('c')) || input.key_pressed(UiKey::Character('C')))
+    {
+        toggle_scene2d_camera_mode(world, state);
+    }
+    if !text_input
+        && !ctrl
         && !state.scene_view.is_flying()
         && (input.key_pressed(UiKey::Character('d')) || input.key_pressed(UiKey::Character('D')))
         && has_any_selection(world, state)
@@ -3996,6 +4025,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
         "editor.add_group" => add_scene_group(world, state),
         "scene.add_2d_camera" => add_2d_scene_component(world, state, true),
+        "view.scene2d_camera" => toggle_scene2d_camera_mode(world, state),
         "scene.add_2d_physics" => add_2d_scene_component(world, state, false),
         "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
@@ -4378,6 +4408,7 @@ fn clear_active_editor_overlays(world: &mut World, state: &mut EditorAppState) {
     state.viewport_tabs_signature.clear();
     hide_ui_selection_outline(world);
     hide_scene2d_selection_outline(world);
+    hide_scene2d_camera_marker(world);
     state.scene2d_view.pan = None;
     state.scene2d_view.drag = None;
     hide_marker(world);
@@ -5085,6 +5116,7 @@ fn clear_scene2d_preview(world: &mut World, state: &mut EditorAppState) {
     state.scene2d_revision = u64::MAX;
     if let Some(mut batch) = world.get_resource_mut::<ignit_2d::Scene2DBatch>() {
         batch.clear();
+        batch.set_background(None);
     }
 }
 
@@ -5198,11 +5230,57 @@ fn scene2d_camera(view: &Scene2DViewState) -> Camera2D {
     Camera2D::orthographic_at(Point2::new(view.eye[0], view.eye[1]), view.zoom.max(1.0))
 }
 
+fn scene2d_active_camera_from(
+    view: &Scene2DViewState,
+    document: Option<&Scene2DEditorDocument>,
+) -> Camera2D {
+    if view.camera_mode == Scene2DCameraMode::Scene
+        && let Some(camera) = document.and_then(|document| document.scene().camera.as_ref())
+    {
+        return Camera2D::from(camera);
+    }
+    scene2d_camera(view)
+}
+
+fn scene2d_active_camera(world: &World, view: &Scene2DViewState) -> Camera2D {
+    let shell = world.get_resource::<EditorShell>();
+    let document = shell.as_ref().and_then(|shell| {
+        shell
+            .active_document()?
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+    });
+    scene2d_active_camera_from(view, document)
+}
+
+fn toggle_scene2d_camera_mode(world: &mut World, state: &mut EditorAppState) {
+    if active_document_mode(world) != Some(EditorDocumentMode::Scene2d) {
+        return;
+    }
+    let has_camera = active_scene2d_document(world)
+        .and_then(|document| document.as_scene_2d().map(|scene| scene.camera.is_some()))
+        .unwrap_or(false);
+    if !has_camera {
+        state.status = "Scene camera unavailable: add a 2D camera first".to_string();
+        return;
+    }
+    state.scene2d_view.camera_mode = match state.scene2d_view.camera_mode {
+        Scene2DCameraMode::Editor => Scene2DCameraMode::Scene,
+        Scene2DCameraMode::Scene => Scene2DCameraMode::Editor,
+    };
+    update_scene2d_camera(world, state);
+    update_scene2d_camera_marker(world, state);
+    state.status = match state.scene2d_view.camera_mode {
+        Scene2DCameraMode::Editor => "2D editor camera".to_string(),
+        Scene2DCameraMode::Scene => "2D scene camera".to_string(),
+    };
+}
+
 fn update_scene2d_camera(world: &mut World, state: &EditorAppState) {
     let Some(camera_entity) = state.scene2d_camera else {
         return;
     };
-    let camera = scene2d_camera(&state.scene2d_view);
+    let camera = scene2d_active_camera(world, &state.scene2d_view);
     if let Some(store) = world.get_component_store_mut::<Camera2DComponent>()
         && let Some(component) = store.get_mut_store().get_component_mut(camera_entity.index)
     {
@@ -5238,11 +5316,17 @@ fn sync_scene2d_preview(
                     state.scene2d_view.zoom = 100.0;
                 }
             }
+            state.scene2d_view.camera_mode = Scene2DCameraMode::Scene;
+        } else {
+            state.scene2d_view.camera_mode = Scene2DCameraMode::Editor;
         }
         state.scene2d_view.initialized = true;
     }
     if world.get_resource::<ignit_2d::Scene2DBatch>().is_none() {
         world.insert_resource(ignit_2d::Scene2DBatch::default());
+    }
+    if let Some(mut batch) = world.get_resource_mut::<ignit_2d::Scene2DBatch>() {
+        batch.set_background(scene.background);
     }
     for shape in &scene.shapes {
         let entity = world.spawn_entity();
@@ -5253,10 +5337,20 @@ fn sync_scene2d_preview(
         state.scene2d_preview_entities.push(entity);
     }
     let camera_entity = world.spawn_entity();
-    let _ = world.attach_component(
-        &camera_entity,
-        Camera2DComponent(scene2d_camera(&state.scene2d_view)),
+    let active_camera = scene2d_active_camera_from(
+        &state.scene2d_view,
+        world
+            .get_resource::<EditorShell>()
+            .and_then(|shell| {
+                shell
+                    .active_document()?
+                    .as_any()
+                    .downcast_ref::<Scene2DEditorDocument>()
+                    .cloned()
+            })
+            .as_ref(),
     );
+    let _ = world.attach_component(&camera_entity, Camera2DComponent(active_camera));
     world.insert_resource(ActiveCamera2D(camera_entity));
     state.scene2d_camera = Some(camera_entity);
     state.scene2d_revision = revision;
@@ -5273,9 +5367,8 @@ fn scene2d_viewport_size(viewport: UiRect) -> (f32, f32) {
 fn scene2d_pointer_world(
     viewport: UiRect,
     pointer: UiPoint,
-    view: &Scene2DViewState,
+    camera: &Camera2D,
 ) -> cgmath::Point2<f32> {
-    let camera = scene2d_camera(view);
     let (width, height) = scene2d_viewport_size(viewport);
     camera.screen_to_world(
         cgmath::Point2::new(pointer.x - viewport.x, pointer.y - viewport.y),
@@ -5349,6 +5442,45 @@ fn hide_scene2d_selection_outline(world: &mut World) {
     set_node_visible(world, SCENE_2D_SELECTION_OUTLINE, false);
 }
 
+fn hide_scene2d_camera_marker(world: &mut World) {
+    set_node_visible(world, SCENE_2D_CAMERA_MARKER, false);
+}
+
+fn update_scene2d_camera_marker(world: &mut World, state: &EditorAppState) {
+    let Some(viewport) = viewport_rect(world) else {
+        hide_scene2d_camera_marker(world);
+        return;
+    };
+    let eye = world.get_resource::<EditorShell>().and_then(|shell| {
+        let document = shell.active_document()?;
+        let document = document.as_any().downcast_ref::<Scene2DEditorDocument>()?;
+        let camera = document.scene().camera.as_ref()?;
+        Some(match &camera.projection {
+            ignit_2d::Scene2DCameraProjection::Orthographic { eye, .. } => *eye,
+            ignit_2d::Scene2DCameraProjection::Perspective { eye, .. } => [eye[0], eye[1]],
+        })
+    });
+    let Some(eye) = eye else {
+        hide_scene2d_camera_marker(world);
+        return;
+    };
+    let camera = scene2d_camera(&state.scene2d_view);
+    let (width, height) = scene2d_viewport_size(viewport);
+    let screen = camera.world_to_screen(cgmath::Point2::new(eye[0], eye[1]), width, height);
+    let x = viewport.x + screen.x - 7.0;
+    let y = viewport.y + screen.y - 7.0;
+    if x + 14.0 < viewport.x
+        || y + 14.0 < viewport.y
+        || x > viewport.x + viewport.width
+        || y > viewport.y + viewport.height
+    {
+        hide_scene2d_camera_marker(world);
+        return;
+    }
+    set_overlay_layout(world, SCENE_2D_CAMERA_MARKER, x, y, 14.0, 14.0);
+    set_node_visible(world, SCENE_2D_CAMERA_MARKER, true);
+}
+
 fn update_scene2d_selection_outline(world: &mut World, state: &EditorAppState) {
     let Some(viewport) = viewport_rect(world) else {
         hide_scene2d_selection_outline(world);
@@ -5383,7 +5515,7 @@ fn update_scene2d_selection_outline(world: &mut World, state: &EditorAppState) {
             .unwrap_or(shape.transform)
     };
     let transform = Transform2D::from(world_transform);
-    let camera = scene2d_camera(&state.scene2d_view);
+    let camera = scene2d_active_camera(world, &state.scene2d_view);
     let (width, height) = scene2d_viewport_size(viewport);
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
@@ -5446,6 +5578,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_ui_preview(world, state);
             clear_scene2d_preview(world, state);
             hide_scene2d_selection_outline(world);
+            hide_scene2d_camera_marker(world);
             if state.scene_view.revision() != revision
                 && let Some(scene) = active_scene(world)
             {
@@ -5476,6 +5609,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
                 update_scene2d_camera(world, state);
             }
             update_scene2d_selection_outline(world, state);
+            update_scene2d_camera_marker(world, state);
             if let Some((document, path)) = active_scene_layers_document(world) {
                 sync_scene_layers(world, state, &document, path.as_deref());
             }
@@ -5485,6 +5619,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_scene2d_preview(world, state);
             clear_scene_layers(world, state);
             hide_scene2d_selection_outline(world);
+            hide_scene2d_camera_marker(world);
             state.scene_view.hide_content(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -5504,6 +5639,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_ui_preview(world, state);
             clear_scene2d_preview(world, state);
             clear_scene_layers(world, state);
+            hide_scene2d_camera_marker(world);
             state.scene_view.clear(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -5745,44 +5881,52 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
         }
         return;
     }
-    if input.wheel.y.abs() > 0.01 {
-        let factor = if input.wheel.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
-        let (width, height) = scene2d_viewport_size(viewport);
-        let local = cgmath::Point2::new(input.pointer.x - viewport.x, input.pointer.y - viewport.y);
-        let before = scene2d_camera(&state.scene2d_view).screen_to_world(local, width, height);
-        let zoom = (state.scene2d_view.zoom * factor).clamp(1.0, 10_000.0);
-        let mut next = state.scene2d_view.clone();
-        next.zoom = zoom;
-        let after = scene2d_camera(&next).screen_to_world(local, width, height);
-        next.eye[0] += before.x - after.x;
-        next.eye[1] += before.y - after.y;
-        state.scene2d_view.eye = next.eye;
-        state.scene2d_view.zoom = next.zoom;
-        update_scene2d_camera(world, state);
-    }
-    let pan_button = input.secondary_pressed || (input.primary_pressed && input.modifiers.alt);
-    if pan_button {
-        state.scene2d_view.pan = Some(input.pointer);
-        state.scene2d_view.drag = None;
-    }
-    if let Some(origin) = state.scene2d_view.pan {
-        let panning = input.secondary_down || (input.primary_down && input.modifiers.alt);
-        if panning {
-            let dx = input.pointer.x - origin.x;
-            let dy = input.pointer.y - origin.y;
-            if dx != 0.0 || dy != 0.0 {
-                let zoom = state.scene2d_view.zoom.max(1.0);
-                state.scene2d_view.eye[0] -= dx / zoom;
-                state.scene2d_view.eye[1] += dy / zoom;
-                state.scene2d_view.pan = Some(input.pointer);
-                update_scene2d_camera(world, state);
-            }
-        } else {
-            state.scene2d_view.pan = None;
+    if state.scene2d_view.camera_mode == Scene2DCameraMode::Editor {
+        if input.wheel.y.abs() > 0.01 {
+            let factor = if input.wheel.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
+            let (width, height) = scene2d_viewport_size(viewport);
+            let local =
+                cgmath::Point2::new(input.pointer.x - viewport.x, input.pointer.y - viewport.y);
+            let before = scene2d_camera(&state.scene2d_view).screen_to_world(local, width, height);
+            let zoom = (state.scene2d_view.zoom * factor).clamp(1.0, 10_000.0);
+            let mut next = state.scene2d_view.clone();
+            next.zoom = zoom;
+            let after = scene2d_camera(&next).screen_to_world(local, width, height);
+            next.eye[0] += before.x - after.x;
+            next.eye[1] += before.y - after.y;
+            state.scene2d_view.eye = next.eye;
+            state.scene2d_view.zoom = next.zoom;
+            update_scene2d_camera(world, state);
+            update_scene2d_camera_marker(world, state);
         }
+        let pan_button = input.secondary_pressed || (input.primary_pressed && input.modifiers.alt);
+        if pan_button {
+            state.scene2d_view.pan = Some(input.pointer);
+            state.scene2d_view.drag = None;
+        }
+        if let Some(origin) = state.scene2d_view.pan {
+            let panning = input.secondary_down || (input.primary_down && input.modifiers.alt);
+            if panning {
+                let dx = input.pointer.x - origin.x;
+                let dy = input.pointer.y - origin.y;
+                if dx != 0.0 || dy != 0.0 {
+                    let zoom = state.scene2d_view.zoom.max(1.0);
+                    state.scene2d_view.eye[0] -= dx / zoom;
+                    state.scene2d_view.eye[1] += dy / zoom;
+                    state.scene2d_view.pan = Some(input.pointer);
+                    update_scene2d_camera(world, state);
+                    update_scene2d_camera_marker(world, state);
+                }
+            } else {
+                state.scene2d_view.pan = None;
+            }
+        }
+    } else {
+        state.scene2d_view.pan = None;
     }
     if input.primary_pressed && !input.modifiers.alt {
-        let point = scene2d_pointer_world(viewport, input.pointer, &state.scene2d_view);
+        let camera = scene2d_active_camera(world, &state.scene2d_view);
+        let point = scene2d_pointer_world(viewport, input.pointer, &camera);
         let picked = {
             let shell = world.get_resource::<EditorShell>();
             let document = shell
@@ -5803,7 +5947,7 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
             state.status = format!("Selected {id}");
             state.scene2d_view.drag = Some(Scene2DDrag {
                 id,
-                start: input.pointer,
+                pointer_world: [point.x, point.y],
                 base,
             });
         } else {
@@ -5819,9 +5963,10 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
     if let Some(drag) = state.scene2d_view.drag.clone()
         && input.primary_down
     {
-        let zoom = state.scene2d_view.zoom.max(1.0);
-        let dx = (input.pointer.x - drag.start.x) / zoom;
-        let dy = -(input.pointer.y - drag.start.y) / zoom;
+        let camera = scene2d_active_camera(world, &state.scene2d_view);
+        let current = scene2d_pointer_world(viewport, input.pointer, &camera);
+        let dx = current.x - drag.pointer_world[0];
+        let dy = current.y - drag.pointer_world[1];
         let active_id = world
             .get_resource::<EditorShell>()
             .and_then(|shell| shell.selection().primary().map(str::to_string));
@@ -11030,6 +11175,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         hide_marker(world);
         hide_ui_selection_outline(world);
         hide_scene2d_selection_outline(world);
+        hide_scene2d_camera_marker(world);
         clear_ui_preview(world, state);
         clear_scene2d_preview(world, state);
         clear_scene_layers(world, state);
@@ -16203,6 +16349,139 @@ mod tests {
             .unwrap();
         assert_eq!(document.layers().len(), 1);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn scene2d_background_and_scene_camera_preview_are_live() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("box".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [2.0, 2.0],
+                color: [1.0, 0.0, 0.0, 1.0],
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            camera: Some(ignit_2d::Scene2DCamera::perspective(
+                [0.0, 0.0, 5.0],
+                45.0,
+                0.1,
+                100.0,
+            )),
+            background: Some([0.2, 0.3, 0.4, 1.0]),
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        assert_eq!(state.scene2d_view.camera_mode, Scene2DCameraMode::Scene);
+        assert_eq!(
+            world
+                .get_resource::<ignit_2d::Scene2DBatch>()
+                .unwrap()
+                .background,
+            Some([0.2, 0.3, 0.4, 1.0])
+        );
+        let camera = world
+            .get_component_store::<Camera2DComponent>()
+            .and_then(|store| {
+                store
+                    .get_component(state.scene2d_camera.unwrap().index)
+                    .cloned()
+            })
+            .unwrap();
+        assert!(matches!(camera.0, Camera2D::Perspective { .. }));
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_CAMERA_MARKER),
+            Some(true)
+        );
+
+        // Editing the camera property updates the live preview camera.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select_one(ignit_scene_document::SCENE_2D_CAMERA_ID);
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .set_property(
+                "scene2d.camera.eye.z",
+                ignit_editor::PropertyValue::Number(8.0),
+            )
+            .unwrap();
+        sync_center(&mut world, &mut state);
+        let camera = world
+            .get_component_store::<Camera2DComponent>()
+            .and_then(|store| {
+                store
+                    .get_component(state.scene2d_camera.unwrap().index)
+                    .cloned()
+            })
+            .unwrap();
+        assert!(matches!(
+            camera.0,
+            Camera2D::Perspective { eye, .. } if (eye.z - 8.0).abs() < 1e-4
+        ));
+
+        // Picking works through the perspective camera.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::none());
+        let viewport = viewport_rect(&world).unwrap();
+        let (width, height) = scene2d_viewport_size(viewport);
+        let center = scene2d_active_camera(&world, &state.scene2d_view).world_to_screen(
+            cgmath::Point2::new(0.0, 0.0),
+            width,
+            height,
+        );
+        let pointer = UiPoint::new(viewport.x + center.x, viewport.y + center.y);
+        let mut input = UiInputState {
+            pointer,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        handle_scene2d_input(&mut world, &mut state, &input);
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary(),
+            Some("box")
+        );
+        input.primary_down = false;
+        input.primary_released = true;
+        handle_scene2d_input(&mut world, &mut state, &input);
+
+        // The View menu toggle switches to the editor camera and back.
+        handle_menu_action(&mut world, &mut state, "view.scene2d_camera");
+        assert_eq!(state.scene2d_view.camera_mode, Scene2DCameraMode::Editor);
+        let camera = world
+            .get_component_store::<Camera2DComponent>()
+            .and_then(|store| {
+                store
+                    .get_component(state.scene2d_camera.unwrap().index)
+                    .cloned()
+            })
+            .unwrap();
+        assert!(matches!(camera.0, Camera2D::Orthographic { .. }));
+        handle_menu_action(&mut world, &mut state, "view.scene2d_camera");
+        assert_eq!(state.scene2d_view.camera_mode, Scene2DCameraMode::Scene);
+
+        // Leaving the 2D tab clears the background.
+        clear_scene2d_preview(&mut world, &mut state);
+        assert_eq!(
+            world
+                .get_resource::<ignit_2d::Scene2DBatch>()
+                .unwrap()
+                .background,
+            None
+        );
     }
 
     #[test]

@@ -317,10 +317,48 @@ impl System for UpdateCursorWorld2DSystem {
     }
 }
 
+const BACKGROUND_SHADER_SRC: &str = r#"
+struct BackgroundUniform {
+    color: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> background: BackgroundUniform;
+
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    var positions = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
+    );
+    var output: VertexOutput;
+    let position = positions[vertex_index];
+    output.clip_position = vec4<f32>(position, 0.0, 1.0);
+    output.color = background.color;
+    return output;
+}
+
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    return input.color;
+}
+"#;
+
 struct World2DLayer {
     renderer: Renderer2D,
     camera_buffer: Buffer,
     camera_bind_group: BindGroup,
+    background_pipeline: wgpu::RenderPipeline,
+    background_buffer: Buffer,
+    background_bind_group: BindGroup,
 }
 
 impl World2DLayer {
@@ -333,11 +371,95 @@ impl World2DLayer {
             mapped_at_creation: false,
         });
         let camera_bind_group = renderer.create_bind_group(device, &camera_buffer);
+        let background_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("2D Background Shader"),
+            source: wgpu::ShaderSource::Wgsl(BACKGROUND_SHADER_SRC.into()),
+        });
+        let background_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("2D Background Bind Group Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let background_buffer = device.create_buffer(&BufferDescriptor {
+            label: Some("2D Background Buffer"),
+            size: std::mem::size_of::<[f32; 4]>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let background_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("2D Background Bind Group"),
+            layout: &background_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: background_buffer.as_entire_binding(),
+            }],
+        });
+        let background_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("2D Background Pipeline Layout"),
+                bind_group_layouts: &[Some(&background_layout)],
+                immediate_size: 0,
+            });
+        let background_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("2D Background Pipeline"),
+            layout: Some(&background_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &background_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &background_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         Self {
             renderer,
             camera_buffer,
             camera_bind_group,
+            background_pipeline,
+            background_buffer,
+            background_bind_group,
         }
     }
 }
@@ -355,7 +477,7 @@ impl LayerRenderer for World2DLayer {
         let Some(scene) = ctx.ecs.get_resource::<Scene2DBatch>() else {
             return;
         };
-        if scene.is_empty() {
+        if scene.is_render_empty() {
             return;
         }
 
@@ -379,6 +501,10 @@ impl LayerRenderer for World2DLayer {
         };
         ctx.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
+        if let Some(background) = scene.background {
+            ctx.queue
+                .write_buffer(&self.background_buffer, 0, bytemuck::bytes_of(&background));
+        }
 
         let Some(encoder) = ctx.encoder else {
             return;
@@ -405,10 +531,6 @@ impl LayerRenderer for World2DLayer {
         });
 
         RenderOverlayContext::apply_viewport(&mut render_pass, viewport);
-        render_pass.set_pipeline(self.renderer.pipeline());
-        render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, self.renderer.vertex_buffer().slice(..));
-
         let full = match viewport {
             Some(_) => [
                 origin_x,
@@ -418,6 +540,15 @@ impl LayerRenderer for World2DLayer {
             ],
             None => ignit_2d::full_scissor(width, height),
         };
+        if scene.background.is_some() {
+            render_pass.set_pipeline(&self.background_pipeline);
+            render_pass.set_bind_group(0, &self.background_bind_group, &[]);
+            render_pass.set_scissor_rect(full[0], full[1], full[2], full[3]);
+            render_pass.draw(0..6, 0..1);
+        }
+        render_pass.set_pipeline(self.renderer.pipeline());
+        render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, self.renderer.vertex_buffer().slice(..));
         for call in &scene.batch.draw_calls {
             let scissor = match call.clip {
                 Some(clip) => {
@@ -705,5 +836,27 @@ mod tests {
         assert_eq!(output.stats.vertices, 12);
         // The z=-1 shape must be extracted first.
         assert_eq!(output.batch.vertices[0].color, [0.0, 1.0, 0.0, 1.0]);
+    }
+    #[test]
+    fn extraction_preserves_the_scene_background() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch {
+            background: Some([0.2, 0.3, 0.4, 1.0]),
+            ..Scene2DBatch::default()
+        });
+        world.insert_resource(WindowSize(cgmath::Vector2::new(800, 600)));
+        world.spawn_bundle((
+            Transform2D::identity(),
+            Shape2D::quad(Vector2::new(1.0, 1.0), [1.0, 0.0, 0.0, 1.0]),
+        ));
+        let output = run_extract(&world);
+        assert_eq!(output.background, Some([0.2, 0.3, 0.4, 1.0]));
+        assert_eq!(output.stats.shapes, 1);
+
+        let empty = Scene2DBatch {
+            background: Some([0.1, 0.2, 0.3, 0.5]),
+            ..Scene2DBatch::default()
+        };
+        assert!(!empty.is_render_empty());
     }
 }

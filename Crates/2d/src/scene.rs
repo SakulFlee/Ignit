@@ -25,6 +25,8 @@ pub struct Scene2DBatch {
     pub batch: Batch2D,
     /// Extraction counters for the current frame.
     pub stats: Scene2DStats,
+    /// Optional linear RGBA viewport background drawn before shapes.
+    pub background: Option<[f32; 4]>,
 }
 
 impl Scene2DBatch {
@@ -34,8 +36,18 @@ impl Scene2DBatch {
         self.stats = Scene2DStats::default();
     }
 
+    /// Sets or clears the viewport background color without clearing shapes.
+    pub fn set_background(&mut self, background: Option<[f32; 4]>) {
+        self.background = background;
+    }
+
     /// Whether the extracted batch contains no vertices.
     pub fn is_empty(&self) -> bool {
         self.batch.is_empty()
+    }
+
+    /// Whether there is nothing to draw for this batch.
+    pub fn is_render_empty(&self) -> bool {
+        self.batch.is_empty() && self.background.is_none()
     }
 }
