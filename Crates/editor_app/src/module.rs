@@ -20,8 +20,9 @@ use ignit_editor::{
 };
 use ignit_procgeo::scene::{SceneBuilder, SceneMaterial, SceneShape, TransformDef};
 use ignit_scene_document::{
-    Scene2DEditorDocument, SceneDocument, SceneDocumentError, SceneDocumentSource, SceneKind,
-    SpawnedUiLayer, apply_ui_layer_views, resolve_scene_document_data, spawn_resolved_ui_layers,
+    ComposedScene, Scene2DEditorDocument, SceneDocument, SceneDocumentError, SceneDocumentSource,
+    SceneKind, SpawnedUiLayer, apply_ui_layer_views, compose_resolved_scene,
+    resolve_scene_document_data, spawn_resolved_ui_layers,
 };
 use ignit_scene_editor::{
     EmbeddedTexturePreview, MaterialPreview, ModelPreviewData, ModelThumbnailAnimation,
@@ -510,6 +511,8 @@ pub struct EditorAppState {
     scene2d_revision: u64,
     scene_layer_roots: Vec<SpawnedUiLayer>,
     scene_layer_signature: String,
+    scene_layer_composed: Option<ComposedScene>,
+    scene_layer_revision: u64,
     views: HashMap<DocumentId, DocumentViewState>,
     unsaved_prompt: Option<UnsavedPrompt>,
     ui_roots: Vec<Entity>,
@@ -669,6 +672,8 @@ impl Default for EditorAppState {
             scene2d_revision: u64::MAX,
             scene_layer_roots: Vec::new(),
             scene_layer_signature: String::new(),
+            scene_layer_composed: None,
+            scene_layer_revision: 0,
             views: HashMap::new(),
             unsaved_prompt: None,
             ui_roots: Vec::new(),
@@ -1557,6 +1562,7 @@ fn editor_menus() -> Vec<UiMenu> {
                         UiMenuItem::action("Step", "scene.physics2d.step"),
                     ],
                 ),
+                UiMenuItem::action("Reload Layers", "scene.reload_layers"),
                 UiMenuItem::action("Add Shape…", "scene.add_shape"),
                 UiMenuItem::action("Import Model…", "scene.import_model"),
                 UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
@@ -3841,12 +3847,19 @@ fn toggle_scene2d_isolate(world: &mut World, state: &mut EditorAppState) {
         (None, Some(id)) => Some(id),
         _ => None,
     };
-    let Some(document) = active_scene2d_document(world) else {
+    let Some(scene) = state
+        .scene_layer_composed
+        .as_ref()
+        .and_then(|composed| composed.scene_2d.clone())
+        .or_else(|| {
+            active_scene2d_document(world).and_then(|document| document.as_scene_2d().cloned())
+        })
+    else {
         return;
     };
     let revision = state.scene2d_revision;
     clear_scene2d_preview(world, state);
-    sync_scene2d_preview(world, state, &document, revision);
+    sync_scene2d_preview(world, state, &scene, revision);
     state.status = if state.scene2d_view.isolated.is_some() {
         "Isolated 2D selection".to_string()
     } else {
@@ -4320,6 +4333,10 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "scene.tool.move" => set_scene_tool_for_mode(world, state, SceneTransformTool::Move),
         "scene.tool.rotate" => set_scene_tool_for_mode(world, state, SceneTransformTool::Rotate),
         "scene.tool.scale" => set_scene_tool_for_mode(world, state, SceneTransformTool::Scale),
+        "scene.reload_layers" => {
+            clear_scene_layers(world, state);
+            state.status = "Reloading scene layers".to_string();
+        }
         "scene.add_shape" => {
             if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
                 show_add_shape_2d_window(world, state);
@@ -5420,14 +5437,13 @@ fn active_scene_layers_document(world: &World) -> Option<(SceneDocument, Option<
     let path = active_document_path(world);
     if let Some(scene) = document.as_any().downcast_ref::<SceneEditorDocument>() {
         return Some((
-            SceneDocument::scene_3d(SceneBuilder::new()).with_layers(scene.layers().to_vec()),
+            SceneDocument::scene_3d(scene.scene().clone()).with_layers(scene.layers().to_vec()),
             path,
         ));
     }
     if let Some(scene) = document.as_any().downcast_ref::<Scene2DEditorDocument>() {
         return Some((
-            SceneDocument::scene_2d(ignit_2d::Scene2D::default())
-                .with_layers(scene.layers().to_vec()),
+            SceneDocument::scene_2d(scene.scene().clone()).with_layers(scene.layers().to_vec()),
             path,
         ));
     }
@@ -5438,6 +5454,19 @@ fn active_document_path(world: &World) -> Option<String> {
     let shell = world.get_resource::<EditorShell>()?;
     let id = shell.active_id()?;
     shell.document_path(id).map(str::to_string)
+}
+
+fn resolved_layer_document_path(world: &World, path: &str) -> String {
+    if let Some(owner) = active_document_path(world)
+        && !owner.starts_with("Assets/")
+        && let Some(parent) = Path::new(&owner).parent()
+    {
+        let candidate = parent.join(path);
+        if candidate.exists() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    path.to_string()
 }
 
 fn clear_scene2d_preview(world: &mut World, state: &mut EditorAppState) {
@@ -5468,6 +5497,7 @@ fn clear_scene_layers(world: &mut World, state: &mut EditorAppState) {
     ignit_ui::despawn_document(world, SCENE_UI_LAYERS);
     state.scene_layer_roots.clear();
     state.scene_layer_signature.clear();
+    state.scene_layer_composed = None;
 }
 
 struct EditorSceneSource {
@@ -5537,6 +5567,12 @@ fn sync_scene_layers(
             let source = editor_scene_source(path);
             match resolve_scene_document_data(document.clone(), path, &source) {
                 Ok(resolved) => {
+                    let composed = compose_resolved_scene(&resolved);
+                    if !composed.diagnostics.is_empty() {
+                        state.status = format!("Scene layers: {}", composed.diagnostics_text());
+                    }
+                    state.scene_layer_composed = Some(composed);
+                    state.scene_layer_revision = state.scene_layer_revision.wrapping_add(1);
                     let viewport = viewport_rect(world)
                         .unwrap_or_else(|| UiRect::new(0.0, 0.0, 1280.0, 720.0));
                     match spawn_resolved_ui_layers(
@@ -5554,6 +5590,7 @@ fn sync_scene_layers(
                     }
                 }
                 Err(error) => {
+                    state.scene_layer_composed = None;
                     state.status = format!("Scene layers: {error}");
                 }
             }
@@ -6035,13 +6072,10 @@ fn update_scene2d_camera(world: &mut World, state: &EditorAppState) {
 fn sync_scene2d_preview(
     world: &mut World,
     state: &mut EditorAppState,
-    document: &SceneDocument,
+    scene: &ignit_2d::Scene2D,
     revision: u64,
 ) {
     clear_scene2d_preview(world, state);
-    let Some(scene) = document.as_scene_2d() else {
-        return;
-    };
     if !state.scene2d_view.initialized {
         if let Some(camera) = &scene.camera {
             match &camera.projection {
@@ -6159,21 +6193,17 @@ fn scene2d_shape_contains(
 }
 
 fn pick_scene2d_shape(
-    document: &Scene2DEditorDocument,
+    scene: &ignit_2d::Scene2D,
     point: cgmath::Point2<f32>,
     isolated: Option<&str>,
 ) -> Option<String> {
-    let mut shapes: Vec<&Scene2DShape> = document.scene().shapes.iter().collect();
+    let mut shapes: Vec<&Scene2DShape> = scene.shapes.iter().collect();
     shapes.sort_by(|a, b| b.z.total_cmp(&a.z));
     shapes
         .into_iter()
         .filter(|shape| {
             isolated.is_none_or(|id| shape.id.as_deref() == Some(id))
-                && scene2d_shape_contains(
-                    shape,
-                    document.scene().shape_world_transform(shape),
-                    point,
-                )
+                && scene2d_shape_contains(shape, scene.shape_world_transform(shape), point)
         })
         .find_map(|shape| shape.id.clone())
 }
@@ -6536,19 +6566,24 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             hide_scene2d_selection_outline(world);
             hide_scene2d_camera_marker(world);
             clear_scene2d_markers(world);
-            if state.scene_view.revision() != revision
-                && let Some(scene) = active_scene(world)
+            if let Some((document, path)) = active_scene_layers_document(world) {
+                sync_scene_layers(world, state, &document, path.as_deref());
+            }
+            let preview_revision = revision.rotate_left(20) ^ state.scene_layer_revision;
+            if state.scene_view.revision() != preview_revision
+                && let Some(scene) = state
+                    .scene_layer_composed
+                    .as_ref()
+                    .and_then(|composed| composed.scene_3d.clone())
+                    .or_else(|| active_scene(world))
             {
-                state.scene_view.sync(world, &scene, revision);
+                state.scene_view.sync(world, &scene, preview_revision);
             }
             state.scene_view.activate_camera(world);
             state.scene_view.update_camera(world);
             state.scene_view.update_marker(world, SELECTION_MARKER);
             hide_ui_selection_outline(world);
             update_viewport_overlay(world, state, true);
-            if let Some((document, path)) = active_scene_layers_document(world) {
-                sync_scene_layers(world, state, &document, path.as_deref());
-            }
         }
         CenterDocument::Scene2d { revision } => {
             set_floating_scene_visible(world, true);
@@ -6558,19 +6593,27 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             hide_marker(world);
             hide_ui_selection_outline(world);
             update_viewport_overlay(world, state, true);
-            if revision != state.scene2d_revision
-                && let Some(document) = active_scene2d_document(world)
+            if let Some((document, path)) = active_scene_layers_document(world) {
+                sync_scene_layers(world, state, &document, path.as_deref());
+            }
+            let preview_revision = revision.rotate_left(20) ^ state.scene_layer_revision;
+            if preview_revision != state.scene2d_revision
+                && let Some(scene) = state
+                    .scene_layer_composed
+                    .as_ref()
+                    .and_then(|composed| composed.scene_2d.clone())
+                    .or_else(|| {
+                        active_scene2d_document(world)
+                            .and_then(|document| document.as_scene_2d().cloned())
+                    })
             {
-                sync_scene2d_preview(world, state, &document, revision);
+                sync_scene2d_preview(world, state, &scene, preview_revision);
             } else {
                 update_scene2d_camera(world, state);
             }
             update_scene2d_selection_outline(world, state);
             update_scene2d_camera_marker(world, state);
             update_scene2d_markers(world, state);
-            if let Some((document, path)) = active_scene_layers_document(world) {
-                sync_scene_layers(world, state, &document, path.as_deref());
-            }
         }
         CenterDocument::Ui { revision } => {
             set_floating_scene_visible(world, false);
@@ -6773,33 +6816,87 @@ fn handle_viewport(world: &mut World, state: &mut EditorAppState, input: &UiInpu
                 state.preview_selected_material = 0;
                 state.status = match pick {
                     ViewportPick::Entity(id) => {
-                        state.outliner_anchor = Some(id.clone());
-                        if state.scene_view.isolated().is_some() {
-                            state.scene_view.set_isolated(Some(id.clone()));
-                        }
-                        let plain_click = input.modifiers.is_empty();
-                        let now = Instant::now();
-                        let double_click = plain_click
-                            && state
-                                .last_viewport_click
-                                .as_ref()
-                                .is_some_and(|(last, at)| {
-                                    last == &id
-                                        && now.duration_since(*at) <= Duration::from_millis(350)
-                                });
-                        if plain_click {
-                            state.last_viewport_click = Some((id.clone(), now));
-                        }
-                        let count = world
-                            .get_resource::<EditorShell>()
-                            .map(|shell| shell.selection().len())
-                            .unwrap_or(1);
-                        if double_click && state.scene_view.focus_selection(world) {
-                            format!("Focused {id}")
-                        } else if count > 1 {
-                            format!("Selected {count} objects ({id})")
+                        let nested_source = state
+                            .scene_layer_composed
+                            .as_ref()
+                            .and_then(|composed| composed.source_for(&id).cloned())
+                            .filter(|_| {
+                                world
+                                    .get_resource::<EditorShell>()
+                                    .and_then(|shell| {
+                                        let document = shell.active_document()?;
+                                        let document = document
+                                            .as_any()
+                                            .downcast_ref::<SceneEditorDocument>()?;
+                                        Some(
+                                            !document.scene().entities.iter().any(|entity| {
+                                                entity.id.as_deref() == Some(id.as_str())
+                                            }) && !document.scene().models.iter().any(|model| {
+                                                model.id.as_deref() == Some(id.as_str())
+                                            }),
+                                        )
+                                    })
+                                    .unwrap_or(false)
+                            });
+                        if let Some(source) = nested_source {
+                            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                                shell.commit_pending("Select");
+                                shell.select_one(source.layer_selection_id.clone());
+                            }
+                            let plain_click = input.modifiers.is_empty();
+                            let now = Instant::now();
+                            let double_click = plain_click
+                                && state
+                                    .last_viewport_click
+                                    .as_ref()
+                                    .is_some_and(|(last, at)| {
+                                        last == &id
+                                            && now.duration_since(*at) <= Duration::from_millis(350)
+                                    });
+                            if plain_click {
+                                state.last_viewport_click = Some((id.clone(), now));
+                            }
+                            if double_click {
+                                let target = resolved_layer_document_path(world, &source.path);
+                                match open_document_from_path(world, state, &target) {
+                                    Ok(_) => format!("Opened layer {}", source.path),
+                                    Err(error) => error,
+                                }
+                            } else {
+                                format!(
+                                    "Layer {} (open {} to edit)",
+                                    source.layer_selection_id, source.path
+                                )
+                            }
                         } else {
-                            format!("Selected {id}")
+                            state.outliner_anchor = Some(id.clone());
+                            if state.scene_view.isolated().is_some() {
+                                state.scene_view.set_isolated(Some(id.clone()));
+                            }
+                            let plain_click = input.modifiers.is_empty();
+                            let now = Instant::now();
+                            let double_click = plain_click
+                                && state
+                                    .last_viewport_click
+                                    .as_ref()
+                                    .is_some_and(|(last, at)| {
+                                        last == &id
+                                            && now.duration_since(*at) <= Duration::from_millis(350)
+                                    });
+                            if plain_click {
+                                state.last_viewport_click = Some((id.clone(), now));
+                            }
+                            let count = world
+                                .get_resource::<EditorShell>()
+                                .map(|shell| shell.selection().len())
+                                .unwrap_or(1);
+                            if double_click && state.scene_view.focus_selection(world) {
+                                format!("Focused {id}")
+                            } else if count > 1 {
+                                format!("Selected {count} objects ({id})")
+                            } else {
+                                format!("Selected {id}")
+                            }
                         }
                     }
                     ViewportPick::Empty => {
@@ -6967,47 +7064,103 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
             let point = cgmath::Point2::new(current_world[0], current_world[1]);
             let picked = {
                 let isolated = state.scene2d_view.isolated.as_deref();
+                let composed_scene = state
+                    .scene_layer_composed
+                    .as_ref()
+                    .and_then(|composed| composed.scene_2d.clone());
                 let shell = world.get_resource::<EditorShell>();
                 let document = shell
                     .as_ref()
                     .and_then(|shell| shell.active_document())
                     .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>());
-                document.and_then(|document| pick_scene2d_shape(document, point, isolated))
+                document.and_then(|document| {
+                    let scene = composed_scene.unwrap_or_else(|| document.scene().clone());
+                    pick_scene2d_shape(&scene, point, isolated)
+                })
             };
             if let Some(id) = picked {
-                if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                    shell.commit_pending("Select");
-                    let ctrl = input.modifiers.ctrl || input.modifiers.super_key;
-                    if ctrl {
-                        let mut selection = shell.selection();
-                        selection.toggle(id.clone());
-                        shell.select(selection);
-                    } else if input.modifiers.shift {
-                        let mut selection = shell.selection();
-                        selection.set_primary(Some(id.clone()));
-                        shell.select(selection);
-                    } else {
-                        shell.select_one(id.clone());
+                let nested_source = state
+                    .scene_layer_composed
+                    .as_ref()
+                    .and_then(|composed| composed.source_for(&id).cloned())
+                    .filter(|_| {
+                        world
+                            .get_resource::<EditorShell>()
+                            .and_then(|shell| {
+                                shell
+                                    .active_document()?
+                                    .as_any()
+                                    .downcast_ref::<Scene2DEditorDocument>()
+                                    .map(|document| document.scene().shape(&id).is_none())
+                            })
+                            .unwrap_or(false)
+                    });
+                if let Some(source) = nested_source {
+                    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                        shell.commit_pending("Select");
+                        shell.select_one(source.layer_selection_id.clone());
                     }
-                    shell.begin_edit();
+                    let plain_click = input.modifiers.is_empty();
+                    let now = Instant::now();
+                    let double_click = plain_click
+                        && state
+                            .last_viewport_click
+                            .as_ref()
+                            .is_some_and(|(last, at)| {
+                                last == &id && now.duration_since(*at) <= Duration::from_millis(350)
+                            });
+                    if plain_click {
+                        state.last_viewport_click = Some((id.clone(), now));
+                    }
+                    state.status = if double_click {
+                        let target = resolved_layer_document_path(world, &source.path);
+                        match open_document_from_path(world, state, &target) {
+                            Ok(_) => format!("Opened layer {}", source.path),
+                            Err(error) => error,
+                        }
+                    } else {
+                        format!(
+                            "Layer {} (open {} to edit)",
+                            source.layer_selection_id, source.path
+                        )
+                    };
+                    state.scene2d_view.drag = None;
+                    state.scene2d_view.gizmo_drag = None;
+                } else {
+                    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                        shell.commit_pending("Select");
+                        let ctrl = input.modifiers.ctrl || input.modifiers.super_key;
+                        if ctrl {
+                            let mut selection = shell.selection();
+                            selection.toggle(id.clone());
+                            shell.select(selection);
+                        } else if input.modifiers.shift {
+                            let mut selection = shell.selection();
+                            selection.set_primary(Some(id.clone()));
+                            shell.select(selection);
+                        } else {
+                            shell.select_one(id.clone());
+                        }
+                        shell.begin_edit();
+                    }
+                    state.status = format!("Selected {id}");
+                    let base_transforms = world
+                        .get_resource::<EditorShell>()
+                        .and_then(|shell| {
+                            shell
+                                .active_document()?
+                                .as_any()
+                                .downcast_ref::<Scene2DEditorDocument>()
+                                .map(Scene2DEditorDocument::selected_world_transforms)
+                        })
+                        .unwrap_or_default();
+                    state.scene2d_view.drag = Some(Scene2DDrag {
+                        id,
+                        pointer_world: current_world,
+                        base_transforms,
+                    });
+                    state.scene2d_view.gizmo_drag = None;
                 }
-                state.status = format!("Selected {id}");
-                let base_transforms = world
-                    .get_resource::<EditorShell>()
-                    .and_then(|shell| {
-                        shell
-                            .active_document()?
-                            .as_any()
-                            .downcast_ref::<Scene2DEditorDocument>()
-                            .map(Scene2DEditorDocument::selected_world_transforms)
-                    })
-                    .unwrap_or_default();
-                state.scene2d_view.drag = Some(Scene2DDrag {
-                    id,
-                    pointer_world: current_world,
-                    base_transforms,
-                });
-                state.scene2d_view.gizmo_drag = None;
             } else {
                 if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
                     shell.commit_pending("Select");
@@ -18007,10 +18160,144 @@ mod tests {
             .unwrap()
             .clone();
         let camera = scene2d_active_camera(&world, &state.scene2d_view);
-        assert!(pick_scene2d_shape(&document, cgmath::Point2::new(3.0, 4.0), Some("a")).is_some());
-        assert!(pick_scene2d_shape(&document, cgmath::Point2::new(-9.0, 0.0), Some("a")).is_none());
-        assert!(pick_scene2d_shape(&document, cgmath::Point2::new(-9.0, 0.0), None).is_some());
+        assert!(
+            pick_scene2d_shape(document.scene(), cgmath::Point2::new(3.0, 4.0), Some("a"))
+                .is_some()
+        );
+        assert!(
+            pick_scene2d_shape(document.scene(), cgmath::Point2::new(-9.0, 0.0), Some("a"))
+                .is_none()
+        );
+        assert!(
+            pick_scene2d_shape(document.scene(), cgmath::Point2::new(-9.0, 0.0), None).is_some()
+        );
         let _ = camera;
+    }
+
+    #[test]
+    fn composed_2d_layers_preview_and_select_the_owning_layer_row() {
+        let directory = temp_editor_dir("composed-2d");
+        let root_path = directory.join("root.ron");
+        let child_path = directory.join("props.ron");
+        let root = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("root".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        let child = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("nested".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                transform: ignit_2d::Scene2DTransform::from_translation([3.0, 0.0]),
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        std::fs::write(
+            &root_path,
+            SceneDocument::scene_2d(root)
+                .with_layer(ignit_scene_document::SceneLayer::new("props", "props.ron"))
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &child_path,
+            SceneDocument::scene_2d(child).to_ron().unwrap(),
+        )
+        .unwrap();
+
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+        open_document_from_path(&mut world, &mut state, root_path.to_str().unwrap()).unwrap();
+        sync_center(&mut world, &mut state);
+        let composed = state.scene_layer_composed.as_ref().expect("composed scene");
+        let scene = composed.scene_2d.as_ref().unwrap();
+        let ids: Vec<&str> = scene
+            .shapes
+            .iter()
+            .map(|shape| shape.id.as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["root", "props::nested"]);
+        assert_eq!(
+            composed
+                .source_for("props::nested")
+                .unwrap()
+                .layer_selection_id,
+            "__scene_layer:props"
+        );
+        assert_eq!(state.scene2d_preview_entities.len(), 2);
+
+        let viewport = viewport_rect(&world).unwrap();
+        let (width, height) = scene2d_viewport_size(viewport);
+        let camera = scene2d_active_camera(&world, &state.scene2d_view);
+        let screen = camera.world_to_screen(cgmath::Point2::new(3.0, 0.0), width, height);
+        let pointer = UiPoint::new(viewport.x + screen.x, viewport.y + screen.y);
+        let input = UiInputState {
+            pointer,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        handle_scene2d_input(&mut world, &mut state, &input);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        assert_eq!(shell.selection().primary(), Some("__scene_layer:props"));
+        assert!(state.status.contains("Layer"), "{}", state.status);
+        drop(shell);
+        handle_menu_action(&mut world, &mut state, "scene.reload_layers");
+        assert!(state.scene_layer_composed.is_none());
+        sync_center(&mut world, &mut state);
+        assert!(state.scene_layer_composed.is_some());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn composed_3d_layers_join_the_preview_and_reload_layers_resyncs() {
+        let directory = temp_editor_dir("composed-3d");
+        let root_path = directory.join("root.ron");
+        let child_path = directory.join("props.ron");
+        std::fs::write(
+            &root_path,
+            SceneDocument::scene_3d(starter_scene().scene().clone())
+                .with_layer(ignit_scene_document::SceneLayer::new("props", "props.ron"))
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &child_path,
+            SceneDocument::scene_3d(starter_scene().scene().clone())
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+        open_document_from_path(&mut world, &mut state, root_path.to_str().unwrap()).unwrap();
+        sync_center(&mut world, &mut state);
+        let composed = state.scene_layer_composed.as_ref().expect("composed scene");
+        let scene = composed.scene_3d.as_ref().unwrap();
+        assert!(
+            scene
+                .entities
+                .iter()
+                .any(|entity| entity.id.as_deref() == Some("props::cube"))
+        );
+        assert!(composed.source_for("props::cube").is_some());
+        let revision_before = state.scene_view.revision();
+        assert_ne!(revision_before, 0);
+        handle_menu_action(&mut world, &mut state, "scene.reload_layers");
+        sync_center(&mut world, &mut state);
+        assert!(state.scene_layer_composed.is_some());
+        assert_ne!(state.scene_view.revision(), revision_before);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

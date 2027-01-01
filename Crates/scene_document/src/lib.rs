@@ -85,12 +85,14 @@
 //! # let _ = SceneBuilder::new();
 //! ```
 
+pub mod compose;
 pub mod document;
 pub mod layers;
 pub mod loader;
 pub mod scene_2d_document;
 pub mod ui_layers;
 
+pub use compose::{ComposedScene, ComposedSource, compose_resolved_scene};
 pub use document::{
     SCENE_DOCUMENT_VERSION, SceneContent, SceneDocument, SceneDocumentError, SceneKind, SceneLayer,
     is_legacy_ui_path, validate_scene_layers,
