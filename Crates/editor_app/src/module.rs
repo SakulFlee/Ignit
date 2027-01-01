@@ -793,10 +793,11 @@ impl Module for EditorAppModule {
         let mut shell = EditorShell::new();
         let mut startup_status = "Empty workspace".to_string();
         if let Some(path) = self.settings.initial_document.as_deref() {
-            match load_document_for_path(path) {
+            let resolved = resolve_document_path(path);
+            match load_document_for_path(&resolved) {
                 Ok(document) => {
-                    shell.open_document(document, Some(path.to_string()));
-                    startup_status = format!("Opened {path}");
+                    shell.open_document(document, Some(resolved.clone()));
+                    startup_status = format!("Opened {resolved}");
                 }
                 Err(error) => {
                     let message = format!("Could not open {path}: {error}");
@@ -1444,23 +1445,35 @@ fn hide_debug_root(world: &mut World) {
     set_node_visible(world, DEBUG_ROOT, false);
 }
 
+fn resolve_document_path(path: &str) -> String {
+    if Path::new(path).is_file() {
+        return path.to_string();
+    }
+    let asset_path = Path::new("Assets").join(path);
+    if asset_path.is_file() {
+        return asset_path.to_string_lossy().into_owned();
+    }
+    path.to_string()
+}
+
 fn load_document_from_path(path: &str) -> Result<Box<dyn EditorDocument>, String> {
-    let document =
-        SceneDocument::load(path).map_err(|error| format!("scene document '{path}': {error}"))?;
+    let resolved = resolve_document_path(path);
+    let document = SceneDocument::load(&resolved)
+        .map_err(|error| format!("scene document '{path}': {error}"))?;
     match document.kind() {
         SceneKind::Ui => {
             let mut editor = UiEditorDocument::from_scene_document(document)?;
-            editor.set_path(path);
+            editor.set_path(&resolved);
             Ok(Box::new(editor))
         }
         SceneKind::Scene3D => {
             let mut editor = SceneEditorDocument::from_scene_document(document)?;
-            editor.set_path(path);
+            editor.set_path(&resolved);
             Ok(Box::new(editor))
         }
         SceneKind::Scene2D => {
             let mut editor = Scene2DEditorDocument::from_document(document)?;
-            editor.set_path(path);
+            editor.set_path(&resolved);
             Ok(Box::new(editor))
         }
     }
@@ -5214,6 +5227,8 @@ fn open_document_from_path(
     state: &mut EditorAppState,
     path: &str,
 ) -> Result<DocumentId, String> {
+    let resolved = resolve_document_path(path);
+    let path = resolved.as_str();
     let existing = world.get_resource::<EditorShell>().and_then(|shell| {
         shell
             .documents()
@@ -16924,6 +16939,33 @@ mod tests {
         let _ = std::fs::remove_file(scene_path);
         let _ = std::fs::remove_file(ui_path);
         let _ = std::fs::remove_file(invalid_path);
+    }
+
+    #[test]
+    fn logical_asset_document_paths_resolve_into_assets_for_saving() {
+        let rel = format!(
+            "ignit_editor_resolve_{}_{}.ron",
+            std::process::id(),
+            DocumentId::next().0
+        );
+        let disk_path = Path::new("Assets").join(&rel);
+        std::fs::create_dir_all(disk_path.parent().unwrap()).unwrap();
+        std::fs::write(&disk_path, starter_scene().to_ron().unwrap()).unwrap();
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+        open_document_from_path(&mut world, &mut state, &rel).expect("logical asset path opens");
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let id = shell.active_id().unwrap();
+        let expected = disk_path.to_string_lossy().into_owned();
+        assert_eq!(shell.document_path(id), Some(expected.as_str()));
+        assert!(
+            !Path::new(&rel).exists(),
+            "opening must not create a project-root copy"
+        );
+        drop(shell);
+        let _ = std::fs::remove_file(&disk_path);
+        let _ = std::fs::remove_file(&rel);
     }
 
     #[test]
