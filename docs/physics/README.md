@@ -158,6 +158,8 @@ the solver so it can push dynamic bodies.
 
 ## Examples
 
-`Examples/minimal-2d` is the 2D reference: stacking crates, bouncing balls, a
-shelf, a kinematic character, and a sensor. `Examples/all-in-one` is the 3D
-reference, with a walkable gallery and a physics room that resets on a timer.
+`Examples/all-in-one` is the 3D reference, with a walkable gallery and a physics
+room that resets on a timer. It also ships `Assets/Scenes/physics_2d.ron`, a
+loadable 2D physics scene with stacking crates, bouncing balls, a shelf, a
+kinematic character, and a sensor trigger that can be opened in the editor.
+`Examples/minimal-2d` is a minimal static 2D shapes example.

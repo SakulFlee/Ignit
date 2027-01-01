@@ -222,7 +222,7 @@ Mesh, material, and descriptor caches are keyed by descriptor and use `ignit_cor
 - 2D and 3D queries return ECS entities. Collision start/stop events are always published; contact-force events are opt-in per collider. Colliders enable all Rapier collision types so fixed sensors see kinematic characters.
 - 3D model entities render from `ModelInstances`. `PhysicsSystem3D` writes the selected instance (lowest ULID by default, or `ModelInstanceSelector3D`) and only sets `ModelDirty` when the pose changed.
 - Debug overlays are opt-in: `PhysicsDebug2D` (F8) uses `Renderer2D`; `PhysicsDebug3D` (F9) contributes lines to `DebugModule` through `DebugLineSegments`. `PhysicsDiagnostics2D` and `PhysicsDiagnostics3D` feed the debug UI's Physics sections.
-- Examples: `minimal-2d` is the 2D reference; the all-in-one **Physics** room is the 3D reference. Both are mirrored into the CLI templates.
+- Examples: `minimal-2d` is the minimal static 2D shapes example; the all-in-one example carries the loadable 2D physics scene `Assets/Scenes/physics_2d.ron` and the 3D **Physics** room. They are mirrored into the CLI templates.
 
 ### Audio
 
@@ -380,7 +380,7 @@ opens the shortcut help window.
 |-----------|---------|-------|
 | `Examples/minimal-3d` | `template_minimal_3d` | Procedural 3D scene; no asset files. |
 | `Examples/all-in-one` | `template_all_in_one` | Scene, glTF, lighting, shadows, billboards, volumetric fog, SMAA, UI, overlays, a walkable physics gallery with switchable third/first/freecam camera, and the 3D **Physics** room. Ships its own minimal `Assets/`. |
-| `Examples/minimal-2d` | `template_minimal_2d` | 2D physics showcase: falling props, stacking, character, sensor, and a Quick Settings debug overlay; no asset files. |
+| `Examples/minimal-2d` | `template_minimal_2d` | Minimal static 2D shapes scene and a Quick Settings debug overlay; no asset files or physics setup. |
 | `Examples/ui` | `template_ui` | ECS-native UI showcase: code/RON screens, themes, and widgets. |
 | `Examples/editor` | `ignit_editor_demo` | Unified UI and scene editor with document tabs and a shared shell; developer tool. |
 

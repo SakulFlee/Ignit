@@ -17133,6 +17133,29 @@ mod tests {
     }
 
     #[test]
+    fn all_in_one_two_d_physics_scene_opens_in_the_two_d_editor() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Examples/all-in-one/Assets/Scenes/physics_2d.ron");
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let mut state = EditorAppState::default();
+        open_document_from_path(&mut world, &mut state, path.to_str().unwrap())
+            .expect("AiO 2D physics scene opens");
+        sync_center(&mut world, &mut state);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .expect("loaded as 2D editor document");
+        assert_eq!(document.scene().shapes.len(), 14);
+        assert!(document.scene().camera.is_some());
+        assert!(document.scene().physics.is_some());
+        assert!(world.get_resource::<ActiveCamera2D>().is_some());
+    }
+
+    #[test]
     fn default_settings_start_without_forcing_two_documents() {
         let settings = EditorAppSettings::default();
         assert!(settings.initial_document.is_none());

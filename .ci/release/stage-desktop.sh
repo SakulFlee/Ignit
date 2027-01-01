@@ -44,6 +44,8 @@ mkdir -p "$out/template_all_in_one/Assets/Scenes"
 mkdir -p "$out/template_all_in_one/Assets/Models"
 cp "$root/Examples/all-in-one/Assets/Scenes/procgeo_demo.ron" \
     "$out/template_all_in_one/Assets/Scenes/"
+cp "$root/Examples/all-in-one/Assets/Scenes/physics_2d.ron" \
+    "$out/template_all_in_one/Assets/Scenes/"
 cp "$root/Examples/all-in-one/Assets/Models/DamagedHelmet.glb" \
     "$out/template_all_in_one/Assets/Models/"
 

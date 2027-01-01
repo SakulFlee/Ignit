@@ -16,6 +16,7 @@ required_example_assets=(
     "Examples/all-in-one/Assets/Models/Fox-Run.glb"
     "Examples/all-in-one/Assets/Models/CREDITS.md"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron"
+    "Examples/all-in-one/Assets/Scenes/physics_2d.ron"
     "Examples/all-in-one/Assets/Textures/ignit-bc1.dds"
     "Examples/all-in-one/Assets/Textures/marble_albedo.png"
     "Examples/all-in-one/Assets/Textures/marble_roughness.png"
@@ -40,6 +41,7 @@ vendored_templates=(
     "Examples/all-in-one/src/lib.rs:Crates/cli/src/template/app/all-in-one.rs"
     "Examples/all-in-one/src/custom_shader.wgsl:Crates/cli/src/template/app/all-in-one-custom-shader.wgsl"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron:Crates/cli/src/template/app/procgeo_demo.ron"
+    "Examples/all-in-one/Assets/Scenes/physics_2d.ron:Crates/cli/src/template/app/physics_2d.ron"
     "Examples/all-in-one/Assets/Models/DamagedHelmet.glb:Crates/cli/src/template/app/DamagedHelmet.glb"
     "Examples/all-in-one/Assets/Models/Fox-Survey.glb:Crates/cli/src/template/app/Fox-Survey.glb"
     "Examples/all-in-one/Assets/Models/Fox-Walk.glb:Crates/cli/src/template/app/Fox-Walk.glb"
@@ -101,6 +103,7 @@ for template in minimal-3d all-in-one minimal-2d; do
         for file in \
             src/custom_shader.wgsl \
             Assets/Scenes/procgeo_demo.ron \
+            Assets/Scenes/physics_2d.ron \
             Assets/Models/DamagedHelmet.glb \
             Assets/Models/Fox-Survey.glb \
             Assets/Models/Fox-Walk.glb \

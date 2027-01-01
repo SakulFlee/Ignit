@@ -114,6 +114,11 @@ fn write_all_in_one_assets(project_dir: &Path) -> Result<()> {
         ALL_IN_ONE_SCENE,
     )
     .context("Failed to write Assets/Scenes/procgeo_demo.ron")?;
+    fs::write(
+        assets.join("Scenes").join("physics_2d.ron"),
+        ALL_IN_ONE_2D_SCENE,
+    )
+    .context("Failed to write Assets/Scenes/physics_2d.ron")?;
 
     fs::create_dir_all(assets.join("Models")).context("Failed to create Assets/Models")?;
     fs::write(
@@ -175,11 +180,10 @@ fn cargo_toml(config: &ProjectConfig) -> String {
     let lib_name = config.project_name.replace('-', "_").to_lowercase();
 
     // The all-in-one template runs the Rapier 3D exhibit in its physics room
-    // and minimal-2d showcases the Rapier 2D backend, so both generated
-    // projects need their opt-in backend feature.
+    // and offers a loadable 2D physics scene in the editor, so its generated
+    // project enables both opt-in backends.
     let features = match config.template.as_str() {
-        "all-in-one" => r#", features = ["physics3d"]"#,
-        "minimal-2d" => r#", features = ["physics2d"]"#,
+        "all-in-one" => r#", features = ["physics2d", "physics3d"]"#,
         _ => "",
     };
 
@@ -321,6 +325,7 @@ const MINIMAL_3D_TEMPLATE: &str = include_str!("../template/app/minimal-3d.rs");
 const ALL_IN_ONE_TEMPLATE: &str = include_str!("../template/app/all-in-one.rs");
 
 const ALL_IN_ONE_SCENE: &[u8] = include_bytes!("../template/app/procgeo_demo.ron");
+const ALL_IN_ONE_2D_SCENE: &[u8] = include_bytes!("../template/app/physics_2d.ron");
 
 const ALL_IN_ONE_HELMET: &[u8] = include_bytes!("../template/app/DamagedHelmet.glb");
 const ALL_IN_ONE_MARBLE_ALBEDO: &[u8] = include_bytes!("../template/app/marble_albedo.png");
@@ -368,12 +373,13 @@ mod tests {
         let mut all_in_one = project_config(EngineSource::Path("/tmp/Ignit".to_string()));
         all_in_one.template = "all-in-one".to_string();
         let content = cargo_toml(&all_in_one);
-        assert!(content.contains(r#"features = ["physics3d"]"#));
+        assert!(content.contains(r#"features = ["physics2d", "physics3d"]"#));
 
         let mut minimal_2d = project_config(EngineSource::Path("/tmp/Ignit".to_string()));
         minimal_2d.template = "minimal-2d".to_string();
         let content = cargo_toml(&minimal_2d);
-        assert!(content.contains(r#"features = ["physics2d"]"#));
+        assert!(!content.contains("physics2d"));
+        assert!(!content.contains("physics3d"));
 
         let minimal = cargo_toml(&project_config(EngineSource::Path(
             "/tmp/Ignit".to_string(),

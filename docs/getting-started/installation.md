@@ -52,7 +52,7 @@ ignit run
 | Template | What it shows |
 |----------|---------------|
 | `minimal-3d` | A small procedural 3D scene with a camera and a spotlight. No assets. |
-| `minimal-2d` | A 2D physics playground with stacking, a character, a sensor, and debug overlays. No assets. |
+| `minimal-2d` | A minimal static 2D scene with a few shapes and debug overlays. No assets. |
 | `all-in-one` | Procedural and glTF scenes, lighting, shadows, reflections, clouds, billboards, volumetrics, UI, audio, and a walkable 3D physics gallery. |
 | `ui` | The ECS-native UI stack with code- and RON-authored screens, themes, and widgets. |
 
