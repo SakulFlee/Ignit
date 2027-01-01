@@ -32,6 +32,7 @@ ignit_file_manager = { path = "../file_manager", version = "1.9.0" }
 ignit_procgeo = { path = "../procgeo", version = "1.9.0" }
 ignit_physics = { path = "../physics", version = "1.9.0" }
 ignit_physics_2d = { path = "../physics_2d", version = "1.9.0", optional = true }
+ignit_physics_3d = { path = "../physics_3d", version = "1.9.0", optional = true }
 ignit_scene_document = { path = "../scene_document", version = "1.9.0" }
 ignit_scene_editor = { path = "../scene_editor", version = "1.9.0" }
 ignit_serialization = { path = "../serialization", version = "1.9.0" }
@@ -48,6 +49,7 @@ ignit_ui_text = { path = "../ui_text", version = "1.9.0" }
 
 [features]
 physics2d = ["dep:ignit_physics_2d"]
+physics3d = ["dep:ignit_physics_3d"]
 
 [lints]
 workspace = true

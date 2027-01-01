@@ -779,6 +779,52 @@ impl SceneViewport {
         self.revision
     }
 
+    /// Returns the preview entity representing a procedural scene entity ID.
+    ///
+    /// Imported models and lights expose their entities through their own
+    /// preview data; this returns only procedural entities spawned from
+    /// [`SceneBuilder::entities`](ignit_procgeo::scene::SceneBuilder::entities).
+    pub fn preview_model_entity(&self, object_id: &str) -> Option<Entity> {
+        self.preview
+            .models
+            .iter()
+            .find(|model| model.id.as_deref() == Some(object_id))
+            .map(|model| model.entity)
+    }
+
+    /// Moves a procedural preview model to a new world and local transform.
+    ///
+    /// Used by the editor's isolated physics preview to render simulated
+    /// poses without mutating the authored scene document. Returns whether a
+    /// preview model with `object_id` exists. Authoring transforms are restored
+    /// by invalidating the viewport and syncing the document again.
+    pub fn set_preview_model_transform(
+        &mut self,
+        world: &mut World,
+        object_id: &str,
+        world_transform: TransformDef,
+        local_transform: TransformDef,
+    ) -> bool {
+        let Some(model) = self
+            .preview
+            .models
+            .iter_mut()
+            .find(|model| model.id.as_deref() == Some(object_id))
+        else {
+            return false;
+        };
+        update_preview_instance(
+            world,
+            model.entity,
+            model.instance,
+            MathTransform::from(world_transform.clone()),
+            MathTransform::from(local_transform.clone()),
+        );
+        model.world_transform = world_transform;
+        model.descriptor.transform = local_transform;
+        true
+    }
+
     /// Short names of every ECS component attached to the preview entity or
     /// entities representing `object_id` in the scene document.
     ///

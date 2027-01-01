@@ -73,7 +73,10 @@ Settings** panel.
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D
   viewport. Always-on viewport markers indicate live lights, physics and audio
   trigger volumes, and positional audio sources without enabling debug
-  visualization. The viewport uses the normal render path, so AA, bloom,
+  visualization. The viewport toolbar adds a Physics toggle beside the
+  transform and orientation controls; when built with `physics3d`, it runs an
+  isolated preview of the active scene's physics declarations without mutating
+  the document. The viewport uses the normal render path, so AA, bloom,
   volumetrics, and resize behaviour match the game.
 - **2D editing** — unified 2D scene tabs preview shapes with the existing 2D
   renderer through the editor-managed viewport, with multi-selection, full
@@ -82,7 +85,10 @@ Settings** panel.
   `G`/`R`/`S` transforms, snapping, `F` framing, `P` isolation, and live
   Editor/Scene camera preview (orthographic and perspective). Authored collider
   markers are always shown; an optional `physics2d` preview provides isolated
-  Play/Pause/Reset/Step simulation without mutating the document.
+  simulation through the viewport Physics toggle or Scene → 2D Physics Preview
+  Play/Pause/Reset/Step controls without mutating the document. The 2D
+  orientation toolbar shows only World/Local, and the scene camera marker is
+  drawn only when the camera is selected in the editor camera view.
 - **Scene layers** — a 3D or 2D scene can reference other scene documents as
   ordered `layers`. Dragging a UI scene from Project Explorer onto the active
   scene viewport adds a layer; its outliner row exposes label, path, visibility,

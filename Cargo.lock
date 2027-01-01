@@ -2284,6 +2284,7 @@ dependencies = [
  "ignit_file_manager",
  "ignit_physics",
  "ignit_physics_2d",
+ "ignit_physics_3d",
  "ignit_procgeo",
  "ignit_scene_document",
  "ignit_scene_editor",

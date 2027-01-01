@@ -10,8 +10,8 @@ default-on and can be disabled.
 | `gamepad_gilrs` | via `gamepad_input_poll` | desktop gilrs backend; mobile uses platform providers |
 | `auto_request_redraw` | yes | requests a redraw when the previous frame finished |
 | `audio` | yes | compiles the Kira/cpal backend and `ignit::audio::AudioModule` |
-| `physics2d` | no | compiles the Rapier 2D backend and `ignit::physics_2d` |
-| `physics3d` | no | compiles the Rapier 3D backend and `ignit::physics_3d` |
+| `physics2d` | no | compiles the Rapier 2D backend, `ignit::physics_2d`, and the editor's 2D physics preview |
+| `physics3d` | no | compiles the Rapier 3D backend, `ignit::physics_3d`, and the editor's 3D physics preview |
 | `renderdoc` | no | hooks for RenderDoc captures |
 
 Enable a backend explicitly:
