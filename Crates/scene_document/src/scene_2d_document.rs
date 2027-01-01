@@ -6,7 +6,7 @@ use std::path::Path;
 use ignit_2d::document::{
     Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DClipRect, Scene2DCollider,
     Scene2DGroup, Scene2DMotion, Scene2DParent, Scene2DPhysics, Scene2DPhysicsSettings,
-    Scene2DShape, Scene2DShapeKind,
+    Scene2DShape, Scene2DShapeKind, Scene2DTransform,
 };
 use ignit_editor::{
     Diagnostic, EditorCommand, EditorDocument, OutlinerItem, PropertyDescriptor, PropertyKind,
@@ -245,6 +245,68 @@ impl Scene2DEditorDocument {
         self.touch();
         self.refresh_diagnostics();
         id
+    }
+
+    /// World transforms of every selected shape or group, keyed by ID.
+    pub fn selected_world_transforms(&self) -> Vec<(String, Scene2DTransform)> {
+        self.selection
+            .ids()
+            .iter()
+            .filter_map(|id| {
+                self.scene()
+                    .world_transform(id)
+                    .map(|transform| (id.clone(), transform))
+            })
+            .collect()
+    }
+
+    /// Applies desired world transforms to selected shapes and groups, storing
+    /// each edit in its local parent space as one undoable document revision.
+    pub fn apply_selected_world_transforms(
+        &mut self,
+        targets: &[(String, Scene2DTransform)],
+    ) -> Result<(), String> {
+        let mut changed = false;
+        for (id, world) in targets {
+            if let Some(index) = self
+                .scene()
+                .shapes
+                .iter()
+                .position(|shape| shape.id.as_deref() == Some(id.as_str()))
+            {
+                let parent = self
+                    .scene()
+                    .parent_of(id)
+                    .and_then(|parent| self.scene().world_transform(parent));
+                let local = parent
+                    .as_ref()
+                    .map(|parent| ignit_2d::local_transform_from_world(parent, world))
+                    .unwrap_or(*world);
+                self.scene_mut().shapes[index].transform = local;
+                changed = true;
+            } else if let Some(index) = self
+                .scene()
+                .groups
+                .iter()
+                .position(|group| group.id.as_deref() == Some(id.as_str()))
+            {
+                let parent = self
+                    .scene()
+                    .parent_of(id)
+                    .and_then(|parent| self.scene().world_transform(parent));
+                let local = parent
+                    .as_ref()
+                    .map(|parent| ignit_2d::local_transform_from_world(parent, world))
+                    .unwrap_or(*world);
+                self.scene_mut().groups[index].transform = local;
+                changed = true;
+            }
+        }
+        if changed {
+            self.touch();
+            self.refresh_diagnostics();
+        }
+        Ok(())
     }
 
     /// Stable IDs of every selected shape, in selection order.

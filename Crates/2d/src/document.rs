@@ -394,6 +394,31 @@ pub fn inverse_transform_point(transform: &Scene2DTransform, world: [f32; 2]) ->
     [x / scale_x, y / scale_y]
 }
 
+/// Converts a world-space TRS transform into the local transform under
+/// `parent`. Non-uniform parent scale with a rotated child cannot represent
+/// shear exactly and is approximated component-wise.
+pub fn local_transform_from_world(
+    parent: &Scene2DTransform,
+    world: &Scene2DTransform,
+) -> Scene2DTransform {
+    let position = inverse_transform_point(parent, world.position);
+    let scale_x = if parent.scale[0].abs() < f32::EPSILON {
+        1.0
+    } else {
+        parent.scale[0]
+    };
+    let scale_y = if parent.scale[1].abs() < f32::EPSILON {
+        1.0
+    } else {
+        parent.scale[1]
+    };
+    Scene2DTransform {
+        position,
+        rotation: world.rotation - parent.rotation,
+        scale: [world.scale[0] / scale_x, world.scale[1] / scale_y],
+    }
+}
+
 /// One serializable 2D shape entity.
 ///
 /// `size` is the shape's full local extent in world units and `pivot` is the
