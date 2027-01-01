@@ -443,7 +443,21 @@ and perspective cameras live, and picking/dragging use the active camera. The
 `World2DLayer` also respects `SceneViewportRect`, so docked/floating editor
 viewports clip and center 2D content correctly. Authored collider/sensor markers
 are always drawn; when built with the `physics2d` feature, an isolated preview
-world supports Play/Pause/Reset/Step without mutating the document.
+world supports Play/Pause/Reset/Step without mutating the document. The
+viewport toolbar's Physics toggle enables or disables that preview next to the
+transform and orientation controls, and Scene → Enable Physics Preview mirrors
+it for both 2D and 3D scenes. The 2D orientation toolbar sizes itself for the
+two visible World/Local buttons instead of leaving space for the hidden View
+button. The scene camera marker is shown only while the camera is selected in
+the editor camera mode, so it does not appear as a stray selection box.
+
+Hiding the editor or switching the centre view away from a scene clears the 2D
+selection outline, camera marker, screen markers, background, and preview batch,
+so no 2D debug outlines leak into the 3D game when the editor is toggled off.
+For 3D scene documents with physics declarations, enabling the viewport Physics
+toggle (or Scene → Enable Physics Preview) builds an isolated `PhysicsWorld3D`
+preview behind the `physics3d` feature; simulated poses update preview model
+instances only and disabling restores the authored transforms.
 
 For 3D and 2D scene tabs, `SceneEditorDocument` and `Scene2DEditorDocument`
 preserve the document's ordered `SceneLayer` list and expose each layer as an
@@ -837,7 +851,9 @@ viewport camera twice while an in-game editor overlay owns the pointer.
 - The 2D editor transforms use TRS composition; non-uniform parent scale with a
   rotated child approximates shear component-wise. Live 2D physics preview
   requires the `physics2d` feature and writes simulated poses only to preview
-  transforms, not authored scene data.
+  transforms, not authored scene data. Live 3D physics preview requires the
+  `physics3d` feature and edits only preview model instances; scenes without
+  physics declarations report that no bodies were found.
 - Free-flight selection needs a visible pointer: while the cursor is grabbed,
   clicks do not pick a scene entity.
 

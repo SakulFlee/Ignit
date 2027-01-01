@@ -101,10 +101,14 @@ const COLOR_PICKER_PREFIX: &str = "editor_app_color_picker";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
 const TRANSFORM_TOOLBAR: &str = "editor_app_transform_toolbar";
 const ORIENTATION_TOOLBAR: &str = "editor_app_orientation_toolbar";
+const PHYSICS_TOOLBAR: &str = "editor_app_physics_toolbar";
+const PHYSICS_TOGGLE: &str = "editor_app_physics_toggle";
 const TRANSFORM_TOOLTIP: &str = "editor_app_transform_tooltip";
 const ORIENTATION_BUTTON_PREFIX: &str = "editor_app_orientation_";
 const TRANSFORM_TOOLBAR_WIDTH: f32 = 124.0;
 const ORIENTATION_TOOLBAR_WIDTH: f32 = 124.0;
+const ORIENTATION_TOOLBAR_2D_WIDTH: f32 = 84.0;
+const PHYSICS_TOOLBAR_WIDTH: f32 = 74.0;
 const TRANSFORM_TOOLBAR_GAP: f32 = 18.0;
 const TRANSFORM_HUD: &str = "editor_app_transform_hud";
 const OBJECT_SETTINGS: &str = "editor_app_object_settings";
@@ -507,6 +511,8 @@ pub struct EditorAppState {
     scene2d_view: Scene2DViewState,
     scene2d_preview_entities: Vec<Entity>,
     scene2d_physics_playing: bool,
+    scene3d_physics_playing: bool,
+    scene3d_physics_revision: u64,
     scene2d_camera: Option<Entity>,
     scene2d_revision: u64,
     scene_layer_roots: Vec<SpawnedUiLayer>,
@@ -668,6 +674,8 @@ impl Default for EditorAppState {
             scene2d_view: Scene2DViewState::default(),
             scene2d_preview_entities: Vec::new(),
             scene2d_physics_playing: false,
+            scene3d_physics_playing: false,
+            scene3d_physics_revision: u64::MAX,
             scene2d_camera: None,
             scene2d_revision: u64::MAX,
             scene_layer_roots: Vec::new(),
@@ -1006,6 +1014,11 @@ impl UiSystem for EditorAppSystem {
                 state.scene_view.hide_transform_gizmo(world);
                 hide_marker(world);
                 hide_ui_selection_outline(world);
+                hide_scene2d_selection_outline(world);
+                hide_scene2d_camera_marker(world);
+                clear_scene2d_markers(world);
+                clear_scene2d_preview(world, &mut state);
+                physics_preview::clear_preview_3d(world);
                 set_node_visible(world, PREVIEW_CHANNEL_ZOOM, false);
                 world.insert_resource(UiViewportRect::default());
                 world.insert_resource(state);
@@ -1090,12 +1103,23 @@ impl UiSystem for EditorAppSystem {
             handle_viewport(world, &mut state, &input);
         }
         sync_center(world, &mut state);
-        if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
-            let dt = world
-                .get_resource::<DeltaTime>()
-                .map(|delta| delta.0 as f32)
-                .unwrap_or(1.0 / 60.0);
-            physics_preview::step_preview(world, state.scene2d_physics_playing, dt);
+        let dt = world
+            .get_resource::<DeltaTime>()
+            .map(|delta| delta.0 as f32)
+            .unwrap_or(1.0 / 60.0);
+        match active_document_mode(world) {
+            Some(EditorDocumentMode::Scene2d) => {
+                physics_preview::step_preview(world, state.scene2d_physics_playing, dt);
+            }
+            Some(EditorDocumentMode::Scene3d) => {
+                physics_preview::step_preview_3d(
+                    world,
+                    &mut state.scene_view,
+                    state.scene3d_physics_playing,
+                    dt,
+                );
+            }
+            _ => {}
         }
         sync_model_preview(world, &mut state);
         sync_import_model_panel(world, &mut state);
@@ -1553,6 +1577,7 @@ fn editor_menus() -> Vec<UiMenu> {
                 UiMenuItem::action("Add Group", "editor.add_group"),
                 UiMenuItem::action("Add 2D Camera", "scene.add_2d_camera"),
                 UiMenuItem::action("Add 2D Physics", "scene.add_2d_physics"),
+                UiMenuItem::action("Enable Physics Preview", "scene.physics.toggle"),
                 UiMenuItem::submenu(
                     "2D Physics Preview",
                     vec![
@@ -1744,6 +1769,33 @@ fn toolbar_symbol_button_sized(
                 .style(UiStyle::default().padding_text(UiTextStyle {
                     size,
                     line_height,
+                    weight: 600,
+                    center_glyphs: true,
+                    ..Default::default()
+                })),
+        )
+}
+
+fn toolbar_text_button(id: &str, label: &str) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::row()
+                .size(66.0, 28.0)
+                .justify(ignit_ui::UiJustify::Center)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Button {
+            label: label.to_string(),
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").radius(4.0))
+        .child(
+            UiDocumentNode::new(format!("{id}_label"))
+                .text(label)
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 12.0,
+                    line_height: Some(18.0),
                     weight: 600,
                     center_glyphs: true,
                     ..Default::default()
@@ -1951,6 +2003,18 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                     "○",
                 )),
         );
+    let physics_toolbar = UiDocumentNode::new(PHYSICS_TOOLBAR)
+        .layout(
+            UiLayout::row()
+                .absolute()
+                .size(PHYSICS_TOOLBAR_WIDTH, 36.0)
+                .padding(4.0)
+                .justify(ignit_ui::UiJustify::Center)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .style(UiStyle::default().class("panel").radius(8.0).visible(false))
+        .child(toolbar_text_button(PHYSICS_TOGGLE, "Physics"));
     let transform_tooltip = UiDocumentNode::new(TRANSFORM_TOOLTIP)
         .layout(
             UiLayout::default()
@@ -2070,6 +2134,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(ui_outline)
         .child(transform_toolbar)
         .child(orientation_toolbar)
+        .child(physics_toolbar)
         .child(transform_tooltip)
         .child(transform_hud)
         .child(object_settings)
@@ -4335,6 +4400,7 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
             scene2d_physics_action(world, state, Scene2DPhysicsAction::Reset)
         }
         "scene.physics2d.step" => scene2d_physics_action(world, state, Scene2DPhysicsAction::Step),
+        "scene.physics.toggle" => toggle_scene_physics_preview(world, state),
         "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor.focus" => {
@@ -4643,6 +4709,9 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_orientation_view" => {
             set_scene_orientation_for_mode(world, state, TransformOrientation::View)
         }
+        PHYSICS_TOGGLE | "editor_app_physics_toggle_label" => {
+            toggle_scene_physics_preview(world, state)
+        }
         SCENE_SEARCH_CLEAR => {
             state.outliner_filter.clear();
             set_text_field_value(world, SCENE_SEARCH, "");
@@ -4741,6 +4810,7 @@ fn clear_active_editor_overlays(world: &mut World, state: &mut EditorAppState) {
     hide_marker(world);
     set_node_visible(world, TRANSFORM_TOOLBAR, false);
     set_node_visible(world, ORIENTATION_TOOLBAR, false);
+    set_node_visible(world, PHYSICS_TOOLBAR, false);
     set_node_visible(world, TRANSFORM_TOOLTIP, false);
     set_node_visible(world, TRANSFORM_HUD, false);
     set_node_visible(world, OBJECT_SETTINGS, false);
@@ -5215,6 +5285,72 @@ fn scene2d_physics_action(
     }
 }
 
+fn toggle_scene_physics_preview(world: &mut World, state: &mut EditorAppState) {
+    match active_document_mode(world) {
+        Some(EditorDocumentMode::Scene2d) => {
+            if !physics_preview::available() {
+                state.status = "2D physics preview unavailable: rebuild with the physics2d feature"
+                    .to_string();
+                return;
+            }
+            let Some(scene) =
+                active_scene2d_document(world).and_then(|document| document.as_scene_2d().cloned())
+            else {
+                return;
+            };
+            if state.scene2d_physics_playing {
+                state.scene2d_physics_playing = false;
+                physics_preview::restore_preview(world, &scene, &state.scene2d_preview_entities);
+                physics_preview::reset_preview(
+                    world,
+                    &state.scene2d_preview_entities,
+                    &scene,
+                    false,
+                );
+                state.status = "2D physics preview disabled".to_string();
+            } else {
+                state.scene2d_physics_playing = true;
+                physics_preview::restore_preview(world, &scene, &state.scene2d_preview_entities);
+                physics_preview::reset_preview(
+                    world,
+                    &state.scene2d_preview_entities,
+                    &scene,
+                    true,
+                );
+                state.status = "2D physics preview enabled".to_string();
+            }
+        }
+        Some(EditorDocumentMode::Scene3d) => {
+            if !physics_preview::available_3d() {
+                state.status = "3D physics preview unavailable: rebuild with the physics3d feature"
+                    .to_string();
+                return;
+            }
+            if state.scene3d_physics_playing {
+                state.scene3d_physics_playing = false;
+                state.scene3d_physics_revision = u64::MAX;
+                physics_preview::clear_preview_3d(world);
+                state.scene_view.invalidate();
+                state.status = "3D physics preview disabled".to_string();
+            } else {
+                let Some(scene) = active_scene(world) else {
+                    return;
+                };
+                let bodies =
+                    physics_preview::reset_preview_3d(world, &state.scene_view, &scene, true);
+                state.scene3d_physics_playing = true;
+                state.scene3d_physics_revision = state.scene_view.revision();
+                state.status = if bodies == 0 {
+                    "3D physics preview enabled (scene has no physics bodies)".to_string()
+                } else {
+                    format!("3D physics preview enabled ({bodies} bodies)")
+                };
+            }
+        }
+        _ => state.status = "Open a 3D or 2D scene to preview physics".to_string(),
+    }
+}
+
 fn add_2d_scene_component(world: &mut World, state: &mut EditorAppState, camera: bool) {
     let result = world
         .get_resource_mut::<EditorShell>()
@@ -5483,6 +5619,7 @@ fn resolved_layer_document_path(world: &World, path: &str) -> String {
 
 fn clear_scene2d_preview(world: &mut World, state: &mut EditorAppState) {
     physics_preview::clear_preview(world);
+    clear_scene2d_markers(world);
     if state.scene2d_preview_entities.is_empty()
         && state.scene2d_camera.is_none()
         && state.scene2d_revision == u64::MAX
@@ -6445,6 +6582,17 @@ fn update_scene2d_markers(world: &mut World, state: &EditorAppState) {
 }
 
 fn update_scene2d_camera_marker(world: &mut World, state: &EditorAppState) {
+    if state.scene2d_view.camera_mode != Scene2DCameraMode::Editor {
+        hide_scene2d_camera_marker(world);
+        return;
+    }
+    let camera_selected = world.get_resource::<EditorShell>().is_some_and(|shell| {
+        shell.selection().primary() == Some(ignit_scene_document::SCENE_2D_CAMERA_ID)
+    });
+    if !camera_selected {
+        hide_scene2d_camera_marker(world);
+        return;
+    }
     let Some(viewport) = viewport_rect(world) else {
         hide_scene2d_camera_marker(world);
         return;
@@ -6590,6 +6738,10 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
                     .or_else(|| active_scene(world))
             {
                 state.scene_view.sync(world, &scene, preview_revision);
+                if state.scene3d_physics_playing {
+                    physics_preview::reset_preview_3d(world, &state.scene_view, &scene, true);
+                    state.scene3d_physics_revision = preview_revision;
+                }
             }
             state.scene_view.activate_camera(world);
             state.scene_view.update_camera(world);
@@ -6600,6 +6752,9 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
         CenterDocument::Scene2d { revision } => {
             set_floating_scene_visible(world, true);
             clear_ui_preview(world, state);
+            physics_preview::clear_preview_3d(world);
+            state.scene3d_physics_playing = false;
+            state.scene3d_physics_revision = u64::MAX;
             state.scene_view.hide_content(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -6634,6 +6789,9 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             hide_scene2d_selection_outline(world);
             hide_scene2d_camera_marker(world);
             clear_scene2d_markers(world);
+            physics_preview::clear_preview_3d(world);
+            state.scene3d_physics_playing = false;
+            state.scene3d_physics_revision = u64::MAX;
             state.scene_view.hide_content(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -6655,6 +6813,9 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_scene_layers(world, state);
             hide_scene2d_camera_marker(world);
             clear_scene2d_markers(world);
+            physics_preview::clear_preview_3d(world);
+            state.scene3d_physics_playing = false;
+            state.scene3d_physics_revision = u64::MAX;
             state.scene_view.clear(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -7288,6 +7449,7 @@ fn pointer_over_transform_overlay(world: &World, pointer: UiPoint) -> bool {
     let id = hit.id.as_str();
     if id == TRANSFORM_TOOLBAR
         || id == ORIENTATION_TOOLBAR
+        || id == PHYSICS_TOOLBAR
         || id == TRANSFORM_HUD
         || id == VIEWPORT_TABS
         || id.starts_with(ORIENTATION_BUTTON_PREFIX)
@@ -7299,6 +7461,7 @@ fn pointer_over_transform_overlay(world: &World, pointer: UiPoint) -> bool {
         OBJECT_SETTINGS,
         TRANSFORM_TOOLBAR,
         ORIENTATION_TOOLBAR,
+        PHYSICS_TOOLBAR,
         TRANSFORM_HUD,
         VIEWPORT_TABS,
     ]
@@ -11381,6 +11544,7 @@ fn pointer_over_scene_viewport(world: &World, pointer: UiPoint) -> bool {
             OBJECT_SETTINGS,
             TRANSFORM_TOOLBAR,
             ORIENTATION_TOOLBAR,
+            PHYSICS_TOOLBAR,
             TRANSFORM_HUD,
             TRANSFORM_TOOLTIP,
             VIEWPORT_TABS,
@@ -12056,6 +12220,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     if !visible {
         set_node_visible(world, TRANSFORM_TOOLBAR, false);
         set_node_visible(world, ORIENTATION_TOOLBAR, false);
+        set_node_visible(world, PHYSICS_TOOLBAR, false);
         set_node_visible(world, TRANSFORM_TOOLTIP, false);
         set_node_visible(world, TRANSFORM_HUD, false);
         set_node_visible(world, OBJECT_SETTINGS, false);
@@ -12067,10 +12232,17 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     else {
         set_node_visible(world, TRANSFORM_TOOLBAR, false);
         set_node_visible(world, ORIENTATION_TOOLBAR, false);
+        set_node_visible(world, PHYSICS_TOOLBAR, false);
         set_node_visible(world, TRANSFORM_TOOLTIP, false);
         set_node_visible(world, TRANSFORM_HUD, false);
         set_node_visible(world, OBJECT_SETTINGS, false);
         return;
+    };
+    let is_2d = active_document_mode(world) == Some(EditorDocumentMode::Scene2d);
+    let orientation_width = if is_2d {
+        ORIENTATION_TOOLBAR_2D_WIDTH
+    } else {
+        ORIENTATION_TOOLBAR_WIDTH
     };
     let floating = world
         .get_resource::<UiDockState>()
@@ -12086,6 +12258,7 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     if let Some(parent) = parent.as_ref() {
         reparent_overlay(world, TRANSFORM_TOOLBAR, parent);
         reparent_overlay(world, ORIENTATION_TOOLBAR, parent);
+        reparent_overlay(world, PHYSICS_TOOLBAR, parent);
         reparent_overlay(world, TRANSFORM_HUD, parent);
         reparent_overlay(world, TRANSFORM_TOOLTIP, parent);
         reparent_overlay(world, OBJECT_SETTINGS, parent);
@@ -12097,8 +12270,11 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
             (x, y)
         }
     };
-    let combined_width =
-        TRANSFORM_TOOLBAR_WIDTH + TRANSFORM_TOOLBAR_GAP + ORIENTATION_TOOLBAR_WIDTH;
+    let combined_width = TRANSFORM_TOOLBAR_WIDTH
+        + TRANSFORM_TOOLBAR_GAP
+        + orientation_width
+        + TRANSFORM_TOOLBAR_GAP
+        + PHYSICS_TOOLBAR_WIDTH;
     let (toolbar_x, toolbar_y) = adjust(
         viewport.x + (viewport.width - combined_width).max(0.0) * 0.5,
         viewport.y + VIEWPORT_TAB_HEIGHT + 8.0,
@@ -12123,12 +12299,29 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         ORIENTATION_TOOLBAR,
         orientation_x,
         orientation_y,
-        ORIENTATION_TOOLBAR_WIDTH,
+        orientation_width,
+        36.0,
+    );
+    let (physics_x, physics_y) = adjust(
+        viewport.x
+            + (viewport.width - combined_width).max(0.0) * 0.5
+            + TRANSFORM_TOOLBAR_WIDTH
+            + TRANSFORM_TOOLBAR_GAP
+            + orientation_width
+            + TRANSFORM_TOOLBAR_GAP,
+        viewport.y + VIEWPORT_TAB_HEIGHT + 8.0,
+    );
+    set_overlay_layout(
+        world,
+        PHYSICS_TOOLBAR,
+        physics_x,
+        physics_y,
+        PHYSICS_TOOLBAR_WIDTH,
         36.0,
     );
     set_node_visible(world, TRANSFORM_TOOLBAR, true);
     set_node_visible(world, ORIENTATION_TOOLBAR, true);
-    let is_2d = active_document_mode(world) == Some(EditorDocumentMode::Scene2d);
+    set_node_visible(world, PHYSICS_TOOLBAR, true);
     let active_tool = if is_2d {
         state.scene2d_view.tool
     } else {
@@ -12154,6 +12347,12 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     ] {
         set_tool_button_active(world, id, active_orientation == orientation);
     }
+    let physics_playing = if is_2d {
+        state.scene2d_physics_playing
+    } else {
+        state.scene3d_physics_playing
+    };
+    set_tool_button_active(world, PHYSICS_TOGGLE, physics_playing);
 
     let hud = if is_2d {
         state.scene2d_view.modal.as_ref().map(|modal| {
@@ -12307,6 +12506,10 @@ fn transform_tooltip_text(id: &str) -> Option<(&'static str, &'static str)> {
         "editor_app_orientation_view" => Some((
             "editor_app_orientation_view",
             "View orientation (6) — Align gizmo handles with the camera's view axes.",
+        )),
+        PHYSICS_TOGGLE => Some((
+            PHYSICS_TOGGLE,
+            "Physics preview — Enable or disable live physics simulation in the viewport without changing the scene document.",
         )),
         _ => None,
     }
@@ -12495,9 +12698,11 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         hide_ui_selection_outline(world);
         hide_scene2d_selection_outline(world);
         hide_scene2d_camera_marker(world);
+        clear_scene2d_markers(world);
         clear_ui_preview(world, state);
         clear_scene2d_preview(world, state);
         clear_scene_layers(world, state);
+        physics_preview::clear_preview_3d(world);
         if state.restore_grab.take().is_some_and(|grabbed| grabbed) {
             set_cursor_grabbed(world, true);
         }
@@ -12697,6 +12902,8 @@ mod tests {
             OBJECT_SETTINGS_LIST,
             "editor_app_preview_isolate_hint",
             ORIENTATION_TOOLBAR,
+            PHYSICS_TOOLBAR,
+            PHYSICS_TOGGLE,
             TRANSFORM_TOOLTIP,
             "editor_app_orientation_world",
             "editor_app_orientation_local",
@@ -17738,14 +17945,20 @@ mod tests {
         assert!(matches!(camera.0, Camera2D::Perspective { .. }));
         assert_eq!(
             node_style_visible(&world, SCENE_2D_CAMERA_MARKER),
-            Some(true)
+            Some(false)
         );
-
-        // Editing the camera property updates the live preview camera.
         world
             .get_resource_mut::<EditorShell>()
             .unwrap()
             .select_one(ignit_scene_document::SCENE_2D_CAMERA_ID);
+        sync_center(&mut world, &mut state);
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_CAMERA_MARKER),
+            Some(false),
+            "the scene camera marker is hidden while viewing through the camera"
+        );
+
+        // Editing the camera property updates the live preview camera.
         world
             .get_resource_mut::<EditorShell>()
             .unwrap()
@@ -17801,8 +18014,32 @@ mod tests {
         handle_scene2d_input(&mut world, &mut state, &input);
 
         // The View menu toggle switches to the editor camera and back.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select_one(ignit_scene_document::SCENE_2D_CAMERA_ID);
         handle_menu_action(&mut world, &mut state, "view.scene2d_camera");
         assert_eq!(state.scene2d_view.camera_mode, Scene2DCameraMode::Editor);
+        sync_center(&mut world, &mut state);
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_CAMERA_MARKER),
+            Some(true),
+            "the selected scene camera is marked in the editor camera view"
+        );
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::none());
+        sync_center(&mut world, &mut state);
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_CAMERA_MARKER),
+            Some(false),
+            "the scene camera marker is hidden when nothing is selected"
+        );
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select_one(ignit_scene_document::SCENE_2D_CAMERA_ID);
         let camera = world
             .get_component_store::<Camera2DComponent>()
             .and_then(|store| {
@@ -17886,6 +18123,223 @@ mod tests {
                 .get_resource::<ignit_scene_editor::SceneScreenLines>()
                 .is_some_and(|lines| lines.segments.is_empty())
         );
+    }
+
+    #[test]
+    fn scene2d_orientation_toolbar_shrinks_and_physics_toggle_is_available() {
+        use ignit_ui::UiText;
+
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(
+            Box::new(Scene2DEditorDocument::new(ignit_2d::Scene2D::default())),
+            None,
+        );
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+
+        let rect = |world: &World, id: &str| {
+            let entity = ui_entity(world, id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .unwrap()
+                .rect
+        };
+        let orientation = rect(&world, ORIENTATION_TOOLBAR);
+        assert!(
+            (orientation.width - ORIENTATION_TOOLBAR_2D_WIDTH).abs() <= 0.5,
+            "2D orientation toolbar should not reserve space for the hidden View button: {orientation:?}"
+        );
+        let physics = rect(&world, PHYSICS_TOOLBAR);
+        assert!(
+            physics.x >= orientation.x + orientation.width + 4.0,
+            "physics toolbar sits after the orientation toolbar: {orientation:?} vs {physics:?}"
+        );
+        assert_eq!(
+            node_style_visible(&world, &format!("{ORIENTATION_BUTTON_PREFIX}view")),
+            Some(false)
+        );
+        let label = ui_entity(&world, &format!("{PHYSICS_TOGGLE}_label")).unwrap();
+        let value = world
+            .get_component_store::<UiText>()
+            .and_then(|store| store.get_component(label.index).map(|t| t.value.clone()))
+            .unwrap();
+        assert_eq!(value, "Physics");
+    }
+
+    #[test]
+    fn hiding_editor_clears_scene2d_overlays_and_preview() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("box".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                physics: Some(ignit_2d::Scene2DPhysics::default()),
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            background: Some([0.1, 0.2, 0.3, 1.0]),
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        shell.select_one("box");
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        assert!(
+            !world
+                .get_resource::<ignit_scene_editor::SceneScreenLines>()
+                .unwrap()
+                .segments
+                .is_empty()
+        );
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_SELECTION_OUTLINE),
+            Some(true)
+        );
+
+        set_editor_visible(&mut world, &mut state, false);
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_SELECTION_OUTLINE),
+            Some(false)
+        );
+        assert_eq!(
+            node_style_visible(&world, SCENE_2D_CAMERA_MARKER),
+            Some(false)
+        );
+        assert!(
+            world
+                .get_resource::<ignit_scene_editor::SceneScreenLines>()
+                .is_some_and(|lines| lines.segments.is_empty())
+        );
+        let batch = world.get_resource::<ignit_2d::Scene2DBatch>().unwrap();
+        assert!(batch.background.is_none());
+        assert!(batch.batch.is_empty());
+    }
+
+    #[cfg(feature = "physics3d")]
+    #[test]
+    fn scene3d_physics_preview_steps_and_restores_without_mutating_document() {
+        use ignit_procgeo::scene::{
+            EntityDescriptor, SceneMaterial, SceneMotion, ScenePhysics, SceneShape, TransformDef,
+        };
+
+        let mut world = test_editor_world();
+        let mut scene = SceneBuilder::new();
+        scene.add_material(
+            "red",
+            SceneMaterial::Color {
+                albedo: [0.8, 0.2, 0.2, 1.0],
+                metallic: 0.0,
+                roughness: 0.7,
+            },
+        );
+        scene.add_entity(EntityDescriptor {
+            physics: Some(ScenePhysics {
+                motion: SceneMotion::Static,
+                ..ScenePhysics::default()
+            }),
+            id: Some("ground".into()),
+            label: Some("Ground".into()),
+            shape: SceneShape::Plane {
+                size: [10.0, 10.0],
+                subdivisions: 1,
+            },
+            material: "red".into(),
+            transform: TransformDef::default(),
+            material_override: None,
+        });
+        scene.add_entity(EntityDescriptor {
+            physics: Some(ScenePhysics {
+                motion: SceneMotion::Dynamic,
+                ..ScenePhysics::default()
+            }),
+            id: Some("falling".into()),
+            label: Some("Falling".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "red".into(),
+            transform: TransformDef {
+                position: [0.0, 3.0, 0.0],
+                ..Default::default()
+            },
+            material_override: None,
+        });
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(Box::new(SceneEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+
+        handle_toolbar(&mut world, &mut state, PHYSICS_TOGGLE);
+        assert!(state.scene3d_physics_playing, "{}", state.status);
+        assert!(state.status.contains("2 bodies"), "{}", state.status);
+
+        for _ in 0..30 {
+            physics_preview::step_preview_3d(
+                &mut world,
+                &mut state.scene_view,
+                state.scene3d_physics_playing,
+                1.0 / 60.0,
+            );
+        }
+        let preview_entity = state
+            .scene_view
+            .preview_model_entity("falling")
+            .expect("preview entity");
+        let position = world
+            .get_component_store::<ignit_ecs_bridge::ModelInstances>()
+            .and_then(|store| {
+                store
+                    .get_component(preview_entity.index)
+                    .and_then(|instances| instances.0.values().next().copied())
+            })
+            .expect("preview instance")
+            .position;
+        assert!(
+            position.y < 2.9,
+            "preview should fall without mutating the document: {position:?}"
+        );
+
+        {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<SceneEditorDocument>()
+                .unwrap();
+            let entity = document
+                .scene()
+                .entities
+                .iter()
+                .find(|entity| entity.id.as_deref() == Some("falling"))
+                .unwrap();
+            assert_eq!(entity.transform.position, [0.0, 3.0, 0.0]);
+        }
+
+        handle_toolbar(&mut world, &mut state, PHYSICS_TOGGLE);
+        assert!(!state.scene3d_physics_playing);
+        sync_center(&mut world, &mut state);
+        let restored = world
+            .get_component_store::<ignit_ecs_bridge::ModelInstances>()
+            .and_then(|store| {
+                store
+                    .get_component(preview_entity.index)
+                    .and_then(|instances| instances.0.values().next().copied())
+            })
+            .expect("preview instance after restore")
+            .position;
+        assert!((restored.y - 3.0).abs() < 1e-4, "{restored:?}");
     }
 
     #[test]
