@@ -53,9 +53,11 @@ snapshots, and structural commands.
 ## Physics
 
 See [Physics overview](../physics/index.html) and [2D physics](../physics/2d.md)
-for bodies, colliders, characters, queries, events, and the `minimal-2d`
-reference. Colliders can be derived from `Shape2D`, so the visual shape and
-physical shape cannot drift.
+for bodies, colliders, characters, queries, and events. The all-in-one
+example's `Assets/Scenes/physics_2d.ron` is a loadable 2D physics scene for the
+editor and preview; `minimal-2d` is the minimal static shapes example.
+Colliders can be derived from `Shape2D`, so the visual shape and physical shape
+cannot drift.
 
 ## Text and labels
 

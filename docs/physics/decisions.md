@@ -30,7 +30,7 @@ This page records the non-code decisions for v1.8.
 - Both features can be enabled together for a mixed 2D/3D game.
 - Rapier is the dominant size cost. Keep backends opt-in; do not add implicit
   defaults for examples beyond the templates that actually use physics
-  (`all-in-one` → 3D, `minimal-2d` → 2D).
+  (`all-in-one` → 3D + loadable 2D physics scene, `minimal-2d` → no physics).
 - Release artifacts report the final binary sizes per target; CI checks the
   feature combinations rather than a fixed byte limit.
 

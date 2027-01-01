@@ -18,7 +18,7 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "staticlib", "lib"]
 
 [dependencies]
-ignit = { path = "../../Crates/ignit", features = ["physics2d"] }
+ignit = { path = "../../Crates/ignit" }
 
 [lints]
 workspace = true

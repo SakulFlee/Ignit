@@ -557,3 +557,38 @@ fn in_memory_closure_source_works() {
     .unwrap();
     assert_eq!(resolved.layers[0].scene.path, "Scenes/leaf.ron");
 }
+
+#[test]
+fn all_in_one_two_d_physics_scene_loads() {
+    let path = asset_path("Examples/all-in-one/Assets/Scenes/physics_2d.ron");
+    let source = std::fs::read_to_string(&path).expect("physics_2d.ron asset");
+    let document =
+        SceneDocument::from_source_for_path(&source, &path).expect("physics_2d.ron parses");
+    document.validate().expect("physics_2d.ron is valid");
+    let scene = document.as_scene_2d().expect("Scene2D content");
+    assert_eq!(scene.shapes.len(), 14);
+    assert!(
+        scene
+            .shapes
+            .iter()
+            .filter(|shape| shape.physics.is_some())
+            .count()
+            == 14
+    );
+    assert_eq!(
+        scene.physics,
+        Some(ignit_2d::Scene2DPhysicsSettings {
+            gravity: [0.0, -9.81],
+            rate_hz: 60.0,
+            pixels_per_meter: 100.0,
+        })
+    );
+    assert!(scene.camera.is_some());
+    let trigger = scene.shape("trigger").expect("sensor trigger");
+    assert!(
+        trigger
+            .physics
+            .as_ref()
+            .is_some_and(|physics| physics.sensor)
+    );
+}
