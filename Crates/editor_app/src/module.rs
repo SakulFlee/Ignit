@@ -1428,6 +1428,8 @@ fn editor_menus() -> Vec<UiMenu> {
             items: vec![
                 UiMenuItem::action("Add Entity", "editor.add"),
                 UiMenuItem::action("Add Group", "editor.add_group"),
+                UiMenuItem::action("Add 2D Camera", "scene.add_2d_camera"),
+                UiMenuItem::action("Add 2D Physics", "scene.add_2d_physics"),
                 UiMenuItem::action("Add Shape…", "scene.add_shape"),
                 UiMenuItem::action("Import Model…", "scene.import_model"),
                 UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
@@ -3857,6 +3859,8 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
         "editor.add_group" => add_scene_group(world, state),
+        "scene.add_2d_camera" => add_2d_scene_component(world, state, true),
+        "scene.add_2d_physics" => add_2d_scene_component(world, state, false),
         "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor.focus" => {
@@ -4667,6 +4671,51 @@ fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCom
         Ok(()) => format!("{command:?}"),
         Err(error) => error,
     };
+}
+
+fn add_2d_scene_component(world: &mut World, state: &mut EditorAppState, camera: bool) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    let scene = document
+                        .as_any_mut()
+                        .downcast_mut::<Scene2DEditorDocument>()
+                        .ok_or_else(|| "active document is not a 2D scene".to_string())?;
+                    if camera {
+                        scene.add_camera();
+                    } else {
+                        scene.add_physics_settings();
+                    }
+                    Ok(())
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending(if camera {
+                    "Add 2D camera"
+                } else {
+                    "Add 2D physics"
+                });
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(()) => {
+            if camera {
+                "Add 2D camera".to_string()
+            } else {
+                "Add 2D physics".to_string()
+            }
+        }
+        Err(error) => error,
+    };
+    state.inspector_signature.clear();
 }
 
 fn add_scene_group(world: &mut World, state: &mut EditorAppState) {
