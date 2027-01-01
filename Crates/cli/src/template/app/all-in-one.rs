@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use ignit::app::input::{GamepadButton, InputAxis, InputButton};
 use ignit::app::{
     App, AppSettings, CursorToggle, LayerRenderer, Module, RenderLayer, RenderOverlayContext,
-    sys_camera_controller, sys_ortho_dolly, touch_controls,
+    UiSystem, sys_camera_controller, sys_ortho_dolly, touch_controls,
 };
 use ignit::audio::{
     AudioBusId, AudioEvent, AudioPlayRequest, AudioSource, AudioZone, AudioZoneAcoustics,
@@ -29,11 +29,13 @@ use ignit::cgmath::{InnerSpace, Point3, Quaternion, Rad, Rotation3, Vector2, Vec
 use ignit::debug_render::DebugModule;
 use ignit::ecs::{Commands, ComponentAccess, Entity, Events, System, World};
 use ignit::ecs_bridge::{
-    ActiveCamera, CameraDescriptor, CloudSettings, CursorGrabConfig, CursorGrabState, DeltaTime,
+    ActiveCamera, ActiveCamera2D, Camera2DComponent, CameraDescriptor, CloudSettings,
+    CursorGrabConfig, CursorGrabState, DeltaTime, EngineEvent, EngineEvents,
     EnvironmentDescriptorResource, ImportQueueResource, InputCapture, InputSnapshot,
     LightDescriptor, LightDirty, LocalTransform, ModelDescriptor, ModelDirty, ModelInstances,
-    PlanarReflectionPlane, PlanarReflectionSettings, Position, Rotation, SkyClock, Slot, Slots,
-    TransformInheritance, VolumetricQuality, VolumetricSettings, attach_to_slot,
+    PlanarReflectionPlane, PlanarReflectionSettings, Position, Rotation, Shape2D, SkyClock, Slot,
+    Slots, Transform2D, TransformInheritance, VolumetricQuality, VolumetricSettings,
+    attach_to_slot,
 };
 use ignit::importer::{ImportTask, gltf::GltfImport};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -44,7 +46,8 @@ use ignit::particles::{
     ParticleBlendMode, ParticleBurst, ParticleCollider, ParticleDimension, ParticleEffect,
     ParticleEmission, ParticleEmitter, ParticleMaterial, ParticleModule,
 };
-use ignit::physics::{CollisionPhase, PhysicsPose3D, QueryFilter};
+use ignit::physics::{CollisionPhase, FixedStep, PhysicsPose3D, QueryFilter};
+use ignit::physics_2d::{Collider2D, PhysicsModule2D, PhysicsWorld2D, RigidBody2D};
 use ignit::physics_3d::{
     CharacterController3D, CharacterState3D, Collider3D, ColliderShape3D, CollisionEvent3D,
     JumpRequest3D, KinematicTarget3D, PhysicsAudioOcclusion, PhysicsDebug3D, PhysicsModule3D,
@@ -59,7 +62,11 @@ use ignit::resources::{
     ShadowCaster, TextureDescriptor, TextureSize, Transform, VertexStageLayout,
 };
 use ignit::text::{DefaultFont, TextConfig};
-use ignit::twod::Vertex2D;
+use ignit::twod::{
+    Camera2D, DEFAULT_SCENE_2D_PIXELS_PER_METER, DEFAULT_SCENE_2D_RATE_HZ, Scene2D, Scene2DBatch,
+    Vertex2D,
+};
+use ignit::ui::{UiFrameInput, UiInputState, UiKey};
 use ignit::wgpu::TextureUsages;
 use ignit::winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -143,6 +150,81 @@ mod tests {
             &mut assets,
         );
         assert!(engine.diagnostics().active_voices >= 1);
+    }
+
+    #[test]
+    fn aio_2d_scene_mode_spawns_simulates_and_cleans_up() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(EngineEvents::default());
+        world.insert_resource(CursorGrabState(true));
+        world.insert_resource(DeltaTime(1.0 / 60.0));
+        let scene = Scene2D {
+            shapes: vec![ignit::twod::Scene2DShape {
+                id: Some("falling".into()),
+                shape: ignit::twod::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                transform: ignit::twod::Scene2DTransform::from_translation([0.0, 3.0]),
+                physics: Some(ignit::twod::Scene2DPhysics {
+                    motion: ignit::twod::Scene2DMotion::Dynamic,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            camera: Some(ignit::twod::Scene2DCamera::orthographic_at(
+                [0.0, 0.0],
+                64.0,
+            )),
+            physics: Some(ignit::twod::Scene2DPhysicsSettings::default()),
+            background: Some([0.08, 0.09, 0.11, 1.0]),
+            ..Default::default()
+        };
+        let mut system = Aio2DSceneSystem::default();
+        system.spawn_scene(&mut world, &scene);
+        assert!(system.active);
+        assert_eq!(system.entities.len(), 1);
+        assert!(system.camera.is_some());
+        assert_eq!(world.get_resource::<CursorGrabState>().unwrap().0, false);
+        assert_eq!(
+            world.get_resource::<Scene2DBatch>().unwrap().background,
+            Some([0.08, 0.09, 0.11, 1.0])
+        );
+
+        let shape_entity = system.entities[0];
+        let start = world
+            .get_component_store::<Transform2D>()
+            .unwrap()
+            .get_component(shape_entity.index)
+            .unwrap()
+            .position;
+        let mut physics = ignit::physics_2d::PhysicsSystem2D::new();
+        for _ in 0..30 {
+            let mut commands = Commands::new();
+            physics.run(&world, &mut commands);
+            commands.flush(&mut world).unwrap();
+        }
+        let end = world
+            .get_component_store::<Transform2D>()
+            .unwrap()
+            .get_component(shape_entity.index)
+            .unwrap()
+            .position;
+        assert!(end.y < start.y - 0.1, "{start:?} -> {end:?}");
+
+        world.insert_resource(UiInputState {
+            keys_pressed: vec![UiKey::Tab],
+            keys_down: vec![UiKey::Tab],
+            ..Default::default()
+        });
+        system.run(&mut world);
+        assert!(!system.active);
+        assert!(system.entities.is_empty());
+        assert!(
+            world
+                .get_resource::<Scene2DBatch>()
+                .is_some_and(|batch| batch.background.is_none() && batch.batch.is_empty())
+        );
+        assert_eq!(world.get_resource::<CursorGrabState>().unwrap().0, true);
     }
 
     #[test]
@@ -2755,6 +2837,180 @@ fn ensure_asset_working_directory() {
     }
 }
 
+/// Path of the loadable 2D physics showcase scene.
+const AIO_2D_SCENE_PATH: &str = "Scenes/physics_2d.ron";
+
+/// Loads the all-in-one 2D physics scene from the asset root.
+fn load_aio_2d_scene() -> Result<Scene2D, String> {
+    let resolved =
+        ignit::scene_document::resolve_scene_document_from_file_manager(AIO_2D_SCENE_PATH)
+            .map_err(|error| error.to_string())?;
+    resolved
+        .document
+        .as_scene_2d()
+        .cloned()
+        .ok_or_else(|| format!("{AIO_2D_SCENE_PATH} is not a 2D scene document"))
+}
+
+/// Toggles the playable 2D physics scene with Tab while the editor is hidden.
+struct Aio2DSceneModule;
+
+impl Module for Aio2DSceneModule {
+    fn setup(
+        &self,
+        _ecs: &mut World,
+        _device: &ignit::wgpu::Device,
+        _queue: &ignit::wgpu::Queue,
+    ) -> Vec<Box<dyn System>> {
+        Vec::new()
+    }
+
+    fn ui_systems(&self, _ecs: &mut World) -> Vec<Box<dyn UiSystem>> {
+        vec![Box::new(Aio2DSceneSystem::default())]
+    }
+}
+
+#[derive(Default)]
+struct Aio2DSceneSystem {
+    active: bool,
+    toggle_was_pressed: bool,
+    entities: Vec<Entity>,
+    camera: Option<Entity>,
+    saved_grab: Option<bool>,
+}
+
+impl Aio2DSceneSystem {
+    fn activate(&mut self, world: &mut World) {
+        let scene = match load_aio_2d_scene() {
+            Ok(scene) => scene,
+            Err(error) => {
+                error!("Failed to load 2D physics scene: {error}");
+                return;
+            }
+        };
+        self.spawn_scene(world, &scene);
+        info!("2D physics scene active — press Tab to return to the 3D gallery");
+    }
+
+    fn spawn_scene(&mut self, world: &mut World, scene: &Scene2D) {
+        let mut physics = PhysicsWorld2D::new();
+        if let Some(settings) = &scene.physics {
+            physics.set_gravity(Vector2::new(settings.gravity[0], settings.gravity[1]));
+            physics.set_pixels_per_meter(settings.pixels_per_meter);
+            *physics.clock_mut() = FixedStep::new(settings.rate_hz);
+        } else {
+            *physics.clock_mut() = FixedStep::new(DEFAULT_SCENE_2D_RATE_HZ);
+            physics.set_pixels_per_meter(DEFAULT_SCENE_2D_PIXELS_PER_METER);
+        }
+        world.insert_resource(physics);
+
+        for shape in &scene.shapes {
+            let entity = world.spawn_entity();
+            let _ = world.attach_component(&entity, Shape2D::from_scene_2d(shape));
+            let transform: Transform2D = scene.shape_world_transform(shape).into();
+            let _ = world.attach_component(&entity, transform);
+            if let Some(decl) = &shape.physics {
+                let _ = world.attach_component(&entity, RigidBody2D::from_scene_2d(decl));
+                let _ = world.attach_component(&entity, Collider2D::from_scene_2d(decl, shape));
+            }
+            self.entities.push(entity);
+        }
+
+        let camera_entity = world.spawn_entity();
+        let camera = scene
+            .camera
+            .as_ref()
+            .map(Camera2DComponent::from_scene_2d)
+            .unwrap_or_else(|| Camera2DComponent(Camera2D::default()));
+        let _ = world.attach_component(&camera_entity, camera);
+        world.insert_resource(ActiveCamera2D(camera_entity));
+        self.camera = Some(camera_entity);
+
+        if let Some(mut batch) = world.get_resource_mut::<Scene2DBatch>() {
+            batch.clear();
+            batch.set_background(scene.background);
+        }
+        if self.saved_grab.is_none() {
+            self.saved_grab = world.get_resource::<CursorGrabState>().map(|state| state.0);
+        }
+        set_cursor_grabbed_aio(world, false);
+        self.active = true;
+    }
+
+    fn deactivate(&mut self, world: &mut World, restore_cursor: bool) {
+        if let Some(camera) = self.camera.take() {
+            world.despawn_entity(&camera);
+        }
+        for entity in self.entities.drain(..) {
+            world.despawn_entity(&entity);
+        }
+        world.insert_resource(PhysicsWorld2D::new());
+        if let Some(mut batch) = world.get_resource_mut::<Scene2DBatch>() {
+            batch.clear();
+            batch.set_background(None);
+        }
+        if let Some(grabbed) = self.saved_grab.take()
+            && restore_cursor
+        {
+            set_cursor_grabbed_aio(world, grabbed);
+        }
+        self.active = false;
+    }
+}
+
+fn set_cursor_grabbed_aio(world: &mut World, grabbed: bool) {
+    if let Some(mut events) = world.get_resource_mut::<EngineEvents>() {
+        events.0.push(EngineEvent::CursorGrabbed(grabbed));
+        events.0.push(EngineEvent::CursorVisible(!grabbed));
+    }
+    if let Some(mut state) = world.get_resource_mut::<CursorGrabState>() {
+        state.0 = grabbed;
+    }
+}
+
+impl UiSystem for Aio2DSceneSystem {
+    fn name(&self) -> &str {
+        "aio_2d_scene_mode"
+    }
+
+    fn run(&mut self, world: &mut World) {
+        let input = world
+            .get_resource::<UiFrameInput>()
+            .map(|input| input.0.clone())
+            .or_else(|| {
+                world
+                    .get_resource::<UiInputState>()
+                    .map(|input| (*input).clone())
+            })
+            .unwrap_or_default();
+        let held = input.key_down(UiKey::Tab);
+        let toggle = input.key_pressed(UiKey::Tab) && !self.toggle_was_pressed;
+        self.toggle_was_pressed = held;
+
+        let editor_visible = world
+            .get_resource::<ignit::editor_app::EditorAppState>()
+            .is_some_and(|state| state.visible);
+        if editor_visible {
+            if self.active {
+                self.deactivate(world, false);
+            }
+            return;
+        }
+        let modal = world
+            .get_resource::<InputCapture>()
+            .is_some_and(|capture| capture.modal);
+        if modal || !toggle {
+            return;
+        }
+        if self.active {
+            self.deactivate(world, true);
+            info!("Returned to the 3D gallery — press Tab for the 2D physics scene");
+        } else {
+            self.activate(world);
+        }
+    }
+}
+
 /// Starts the all-in-one gallery on the current platform.
 #[ignit::main]
 pub fn entrypoint(
@@ -2815,6 +3071,10 @@ pub fn entrypoint(
         // Installs the Rapier 3D world and its frame system. Registering it
         // before the scene module puts physics ahead of the exhibit driver.
         .add_module(PhysicsModule3D::new())
+        // 2D renderer and physics power the playable 2D physics scene toggled
+        // with Tab while the editor overlay is hidden.
+        .add_module(ignit::app::Scene2DModule::new())
+        .add_module(PhysicsModule2D::new())
         // Raycasts listener-to-emitter line of sight for audio occlusion.
         .add_module(PhysicsAudioOcclusion::new())
         .add_module(ProcgeoSceneModule)
@@ -2846,6 +3106,9 @@ pub fn entrypoint(
                 ..Default::default()
             },
         ))
+        // Tab toggles the in-game 2D physics showcase while the editor is
+        // hidden; opening the editor returns to the 3D gallery first.
+        .add_module(Aio2DSceneModule)
         .add_module(ignit::touch_ui::TouchUiModule)
         // Audio last: its system reads the final listener and emitter
         // transforms after gameplay and physics have written them.
