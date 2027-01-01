@@ -91,6 +91,15 @@
 //! # drop(app);
 //! ```
 
+pub(crate) fn ensure_rustls_provider() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        #[allow(deprecated)] // ring is the non-aws-lc provider; rustls notes it lacks PQ support.
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
+    });
+}
+
 pub mod audio_preview;
 pub mod launcher;
 pub mod module;

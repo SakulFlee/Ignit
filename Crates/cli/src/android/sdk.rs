@@ -188,6 +188,7 @@ fn accept_sdk_licenses(sdk_path: &Path) -> Result<()> {
 
 /// Fetch the latest command-line tools URL from Google's repository index
 fn fetch_latest_commandline_tools_url() -> Result<(String, String)> {
+    crate::tooling::ensure_rustls_provider();
     // Determine the platform suffix we're looking for
     let platform_suffix = if cfg!(target_os = "linux") {
         "linux"

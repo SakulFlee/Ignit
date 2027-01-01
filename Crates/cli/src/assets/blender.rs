@@ -344,6 +344,7 @@ fn platform_archive() -> Result<(&'static str, &'static str, ArchiveKind)> {
 }
 
 fn resolve_patch_version(requested: &str, platform: &str, extension: &str) -> Result<String> {
+    crate::tooling::ensure_rustls_provider();
     if requested.split('.').count() >= 3 {
         return Ok(requested.to_string());
     }
@@ -395,6 +396,7 @@ fn resolve_patch_version(requested: &str, platform: &str, extension: &str) -> Re
 }
 
 fn verify_checksum(archive: &Path, download: &ResolvedDownload) -> Result<()> {
+    crate::tooling::ensure_rustls_provider();
     let mut response = ureq::get(&download.checksum_url)
         .call()
         .with_context(|| format!("Failed to fetch {}", download.checksum_url))?;
