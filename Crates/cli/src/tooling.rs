@@ -3,6 +3,16 @@ use indicatif::{ProgressBar, ProgressStyle};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// Installs the rustls ring crypto provider once before HTTPS requests.
+pub(crate) fn ensure_rustls_provider() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        #[allow(deprecated)] // ring is the non-aws-lc provider; rustls notes it lacks PQ support.
+        let provider = rustls::crypto::ring::default_provider();
+        let _ = provider.install_default();
+    });
+}
+
 /// Returns the Ignit cache root directory.
 ///
 /// This mirrors the engine's IBL cache location (`dirs::cache_dir()` + "Ignit"):
@@ -35,6 +45,7 @@ pub fn is_nixos() -> bool {
 /// The download is written directly to `dest`. Callers that need atomicity
 /// (e.g. avoiding partial files) should download to a temp path and rename.
 pub fn download_with_progress(url: &str, dest: &Path, label: &str) -> Result<()> {
+    ensure_rustls_provider();
     let mut response = ureq::get(url)
         .call()
         .map_err(|e| anyhow::anyhow!("HTTP request failed: {}", e))?;

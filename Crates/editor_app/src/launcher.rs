@@ -605,6 +605,7 @@ fn cli_release_asset(version: &str, target: &str) -> String {
 }
 
 fn fetch_release_links(version: &str) -> Result<Vec<(String, String)>, String> {
+    crate::ensure_rustls_provider();
     let url = format!("https://gitlab.com/api/v4/projects/ignit-gfx%2FIgnit/releases/v{version}");
     let mut response = ureq::get(&url)
         .call()
@@ -637,6 +638,7 @@ fn fetch_release_links(version: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    crate::ensure_rustls_provider();
     let mut response = ureq::get(url)
         .call()
         .map_err(|error| format!("Could not download {url}: {error}"))?;

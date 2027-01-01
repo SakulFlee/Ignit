@@ -15,7 +15,8 @@ log = { workspace = true }
 serde = { workspace = true }
 serde_json = "1"
 sha2 = { workspace = true }
-ureq = "3.0"
+ureq = { version = "3.0", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { workspace = true }
 winit = { workspace = true }
 wgpu = { workspace = true }
 

@@ -25,7 +25,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 inquire = "0.9"
 dirs = "7.0"
-ureq = "3.0"
+ureq = { version = "3.0", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { workspace = true }
 zip = "9.0"
 xz2 = { version = "0.1", features = ["static"] }
 tar = "0.4"
