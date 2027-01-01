@@ -5,7 +5,8 @@ use std::path::Path;
 
 use ignit_2d::document::{
     Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DClipRect, Scene2DCollider,
-    Scene2DMotion, Scene2DPhysics, Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
+    Scene2DGroup, Scene2DMotion, Scene2DParent, Scene2DPhysics, Scene2DPhysicsSettings,
+    Scene2DShape, Scene2DShapeKind,
 };
 use ignit_editor::{
     Diagnostic, EditorCommand, EditorDocument, OutlinerItem, PropertyDescriptor, PropertyKind,
@@ -202,6 +203,50 @@ impl Scene2DEditorDocument {
         self.scene().shapes.get(self.selected_shape()?)
     }
 
+    /// Index of the selected group, if a group is selected.
+    pub fn selected_group(&self) -> Option<usize> {
+        let id = self.selection.primary()?;
+        self.scene()
+            .groups
+            .iter()
+            .position(|group| group.id.as_deref() == Some(id))
+    }
+
+    /// The selected group, if a group is selected.
+    pub fn selected_group_entry(&self) -> Option<&Scene2DGroup> {
+        self.scene().groups.get(self.selected_group()?)
+    }
+
+    /// Stable IDs of every selected group, in selection order.
+    pub fn selected_group_ids(&self) -> Vec<String> {
+        self.selection
+            .ids()
+            .iter()
+            .filter(|id| {
+                self.scene()
+                    .groups
+                    .iter()
+                    .any(|group| group.id.as_deref() == Some(id.as_str()))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Appends a transform group, assigning a unique ID when absent and
+    /// selecting it.
+    pub fn add_group(&mut self, mut group: Scene2DGroup) -> String {
+        let id = match group.id.take().filter(|id| !id.trim().is_empty()) {
+            Some(id) if !self.existing_ids().contains(&id) => id,
+            _ => self.unique_id("group"),
+        };
+        group.id = Some(id.clone());
+        self.scene_mut().groups.push(group);
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        id
+    }
+
     /// Stable IDs of every selected shape, in selection order.
     pub fn selected_shape_ids(&self) -> Vec<String> {
         self.selection
@@ -296,6 +341,11 @@ impl Scene2DEditorDocument {
         ids.insert(SCENE_2D_SCENE_ID.to_string());
         ids.insert(SCENE_2D_CAMERA_ID.to_string());
         ids.insert(SCENE_2D_PHYSICS_ID.to_string());
+        for group in &self.scene().groups {
+            if let Some(id) = &group.id {
+                ids.insert(id.clone());
+            }
+        }
         for shape in &self.scene().shapes {
             if let Some(id) = &shape.id {
                 ids.insert(id.clone());
@@ -341,30 +391,72 @@ impl Scene2DEditorDocument {
         let index = self
             .selected_shape()
             .ok_or_else(|| "no shape selected".to_string())?;
+        let old = self.scene().shapes[index].id.clone().unwrap_or_default();
+        self.rename_node(&old, to, false)
+    }
+
+    fn rename_selected_group(&mut self, to: &str) -> Result<(), String> {
+        let index = self
+            .selected_group()
+            .ok_or_else(|| "no group selected".to_string())?;
+        let old = self.scene().groups[index].id.clone().unwrap_or_default();
+        self.rename_node(&old, to, true)
+    }
+
+    fn rename_node(&mut self, old: &str, to: &str, group: bool) -> Result<(), String> {
         let to = to.trim();
         if to.is_empty() {
-            return Err("shape ID cannot be empty".to_string());
+            return Err("scene ID cannot be empty".to_string());
         }
         if to == SCENE_2D_SCENE_ID || to == SCENE_2D_CAMERA_ID || to == SCENE_2D_PHYSICS_ID {
-            return Err(format!("shape ID '{to}' is reserved"));
+            return Err(format!("scene ID '{to}' is reserved"));
         }
-        if self
-            .scene()
-            .shapes
-            .iter()
-            .enumerate()
-            .any(|(candidate, shape)| candidate != index && shape.id.as_deref() == Some(to))
+        if to != old
+            && self
+                .scene()
+                .groups
+                .iter()
+                .any(|entry| entry.id.as_deref() == Some(to))
+            || (to != old
+                && self
+                    .scene()
+                    .shapes
+                    .iter()
+                    .any(|entry| entry.id.as_deref() == Some(to)))
         {
-            return Err(format!("duplicate shape ID '{to}'"));
+            return Err(format!("duplicate scene ID '{to}'"));
         }
-        let old = self.scene().shapes[index].id.clone().unwrap_or_default();
-        self.scene_mut().shapes[index].id = Some(to.to_string());
+        if group {
+            let index = self
+                .scene()
+                .groups
+                .iter()
+                .position(|entry| entry.id.as_deref() == Some(old))
+                .ok_or_else(|| format!("group '{old}' does not exist"))?;
+            self.scene_mut().groups[index].id = Some(to.to_string());
+        } else {
+            let index = self
+                .scene()
+                .shapes
+                .iter()
+                .position(|entry| entry.id.as_deref() == Some(old))
+                .ok_or_else(|| format!("shape '{old}' does not exist"))?;
+            self.scene_mut().shapes[index].id = Some(to.to_string());
+        }
+        for relationship in &mut self.scene_mut().parents {
+            if relationship.child == old {
+                relationship.child = to.to_string();
+            }
+            if relationship.parent == old {
+                relationship.parent = to.to_string();
+            }
+        }
         let ids: Vec<String> = self
             .selection
             .ids()
             .iter()
             .map(|id| {
-                if id == &old {
+                if id == old {
                     to.to_string()
                 } else {
                     id.clone()
@@ -384,12 +476,18 @@ impl Scene2DEditorDocument {
     fn shape_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
         let shape = &self.scene().shapes[index];
         let id = shape.id.clone().unwrap_or_default();
-        out.push(text_property("scene2d.id", "ID", "Identity", id));
+        out.push(text_property("scene2d.id", "ID", "Identity", id.clone()));
         out.push(text_property(
             "scene2d.label",
             "Label",
             "Identity",
             shape.label.clone().unwrap_or_default(),
+        ));
+        out.push(text_property(
+            "scene2d.parent",
+            "Parent",
+            "Hierarchy",
+            self.scene().parent_of(&id).unwrap_or_default().to_string(),
         ));
         out.push(choice_property(
             "scene2d.shape.kind",
@@ -626,6 +724,54 @@ impl Scene2DEditorDocument {
         }
     }
 
+    fn group_properties(&self, index: usize, out: &mut Vec<PropertyDescriptor>) {
+        let group = &self.scene().groups[index];
+        let id = group.id.clone().unwrap_or_default();
+        out.push(text_property("scene2d.id", "ID", "Identity", id.clone()));
+        out.push(text_property(
+            "scene2d.label",
+            "Label",
+            "Identity",
+            group.label.clone().unwrap_or_default(),
+        ));
+        out.push(text_property(
+            "scene2d.parent",
+            "Parent",
+            "Hierarchy",
+            self.scene().parent_of(&id).unwrap_or_default().to_string(),
+        ));
+        out.push(number_property(
+            "scene2d.position.x",
+            "X",
+            "Transform",
+            f64::from(group.transform.position[0]),
+        ));
+        out.push(number_property(
+            "scene2d.position.y",
+            "Y",
+            "Transform",
+            f64::from(group.transform.position[1]),
+        ));
+        out.push(number_property(
+            "scene2d.rotation",
+            "Rotation",
+            "Transform",
+            f64::from(group.transform.rotation_degrees()),
+        ));
+        out.push(number_property(
+            "scene2d.scale.x",
+            "Scale X",
+            "Transform",
+            f64::from(group.transform.scale[0]),
+        ));
+        out.push(number_property(
+            "scene2d.scale.y",
+            "Scale Y",
+            "Transform",
+            f64::from(group.transform.scale[1]),
+        ));
+    }
+
     fn scene_properties(&self, out: &mut Vec<PropertyDescriptor>) {
         let background = self.scene().background;
         out.push(PropertyDescriptor::new(
@@ -797,6 +943,10 @@ impl Scene2DEditorDocument {
             "scene2d.label" => {
                 let text = value.text().unwrap_or_default().to_string();
                 self.scene_mut().shapes[index].label = (!text.is_empty()).then_some(text);
+            }
+            "scene2d.parent" => {
+                let child = self.scene().shapes[index].id.clone().unwrap_or_default();
+                self.set_parent_property(&child, value)?;
             }
             "scene2d.shape.kind" => {
                 let shape = &mut self.scene_mut().shapes[index];
@@ -1023,6 +1173,64 @@ impl Scene2DEditorDocument {
         Ok(true)
     }
 
+    fn set_parent_property(&mut self, child: &str, value: &PropertyValue) -> Result<(), String> {
+        let parent = value.text().unwrap_or_default().trim().to_string();
+        let parent = (!parent.is_empty()).then_some(parent);
+        self.scene_mut().set_parent(child, parent)?;
+        Ok(())
+    }
+
+    fn set_group_property(
+        &mut self,
+        index: usize,
+        id: &str,
+        value: &PropertyValue,
+    ) -> Result<bool, String> {
+        let number = || {
+            value
+                .number()
+                .map(|number| number as f32)
+                .ok_or_else(|| "expected a number".to_string())
+        };
+        match id {
+            "scene2d.id" => {
+                let to = value.text().unwrap_or_default().to_string();
+                let current = self.scene().groups[index].id.clone().unwrap_or_default();
+                if to != current {
+                    self.selection = Selection::single(current);
+                    self.rename_selected_group(&to)?;
+                }
+            }
+            "scene2d.label" => {
+                let text = value.text().unwrap_or_default().to_string();
+                self.scene_mut().groups[index].label = (!text.is_empty()).then_some(text);
+            }
+            "scene2d.parent" => {
+                let child = self.scene().groups[index].id.clone().unwrap_or_default();
+                self.set_parent_property(&child, value)?;
+            }
+            "scene2d.position.x" => {
+                self.scene_mut().groups[index].transform.position[0] = number()?
+            }
+            "scene2d.position.y" => {
+                self.scene_mut().groups[index].transform.position[1] = number()?
+            }
+            "scene2d.rotation" => {
+                let degrees = value
+                    .number()
+                    .ok_or_else(|| "expected a number".to_string())?
+                    as f32;
+                self.scene_mut().groups[index]
+                    .transform
+                    .set_rotation_degrees(degrees);
+            }
+            "scene2d.scale.x" => self.scene_mut().groups[index].transform.scale[0] = number()?,
+            "scene2d.scale.y" => self.scene_mut().groups[index].transform.scale[1] = number()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn set_camera_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
         let number = || {
             value
@@ -1222,10 +1430,46 @@ impl EditorDocument for Scene2DEditorDocument {
 
     fn outliner(&self) -> Vec<OutlinerItem> {
         let mut items = vec![OutlinerItem::new(SCENE_2D_SCENE_ID, "[scene] 2D scene", 0)];
+        let mut visited = HashSet::new();
+        for group in &self.scene().groups {
+            let Some(id) = group.id.as_deref() else {
+                continue;
+            };
+            if self
+                .scene()
+                .parent_of(id)
+                .is_some_and(|parent| self.scene().node_exists(parent))
+            {
+                continue;
+            }
+            push_hierarchy_node(&mut items, self.scene(), id, 1, &mut visited);
+        }
         for shape in &self.scene().shapes {
-            let id = shape.id.as_deref().unwrap_or("shape");
-            let label = shape.label.as_deref().unwrap_or(id);
-            items.push(OutlinerItem::new(id, format!("[shape] {id} · {label}"), 0));
+            let Some(id) = shape.id.as_deref() else {
+                continue;
+            };
+            if self
+                .scene()
+                .parent_of(id)
+                .is_some_and(|parent| self.scene().node_exists(parent))
+            {
+                continue;
+            }
+            push_hierarchy_node(&mut items, self.scene(), id, 1, &mut visited);
+        }
+        for group in &self.scene().groups {
+            if let Some(id) = group.id.as_deref()
+                && !visited.contains(id)
+            {
+                push_hierarchy_node(&mut items, self.scene(), id, 1, &mut visited);
+            }
+        }
+        for shape in &self.scene().shapes {
+            if let Some(id) = shape.id.as_deref()
+                && !visited.contains(id)
+            {
+                push_hierarchy_node(&mut items, self.scene(), id, 1, &mut visited);
+            }
         }
         if self.scene().camera.is_some() {
             items.push(OutlinerItem::new(
@@ -1263,6 +1507,11 @@ impl EditorDocument for Scene2DEditorDocument {
         for id in selection.ids() {
             let valid = layers::is_layer_selected(&self.document.layers, id)
                 || self.scene().shape_index(id).is_some()
+                || self
+                    .scene()
+                    .groups
+                    .iter()
+                    .any(|group| group.id.as_deref() == Some(id.as_str()))
                 || id == SCENE_2D_SCENE_ID
                 || (id == SCENE_2D_CAMERA_ID && self.scene().camera.is_some())
                 || (id == SCENE_2D_PHYSICS_ID && self.scene().physics.is_some());
@@ -1296,6 +1545,8 @@ impl EditorDocument for Scene2DEditorDocument {
             self.camera_properties(&mut properties);
         } else if self.is_physics_selected() {
             self.physics_properties(&mut properties);
+        } else if let Some(index) = self.selected_group() {
+            self.group_properties(index, &mut properties);
         } else if let Some(index) = self.selected_shape() {
             self.shape_properties(index, &mut properties);
         }
@@ -1317,11 +1568,27 @@ impl EditorDocument for Scene2DEditorDocument {
         }
         if is_transform_property(id) {
             let shape_indices = self.selected_shape_indices();
-            if !shape_indices.is_empty() {
+            let group_indices: Vec<usize> = self
+                .selection
+                .ids()
+                .iter()
+                .filter_map(|id| {
+                    self.scene()
+                        .groups
+                        .iter()
+                        .position(|group| group.id.as_deref() == Some(id.as_str()))
+                })
+                .collect();
+            if !shape_indices.is_empty() || !group_indices.is_empty() {
                 let mut candidate = self.clone();
                 let mut handled = false;
                 for index in shape_indices {
                     if candidate.set_shape_property(index, id, &value)? {
+                        handled = true;
+                    }
+                }
+                for index in group_indices {
+                    if candidate.set_group_property(index, id, &value)? {
                         handled = true;
                     }
                 }
@@ -1340,6 +1607,8 @@ impl EditorDocument for Scene2DEditorDocument {
             self.set_camera_property(id, &value)?
         } else if self.is_physics_selected() {
             self.set_physics_property(id, &value)?
+        } else if let Some(index) = self.selected_group() {
+            self.set_group_property(index, id, &value)?
         } else if let Some(index) = self.selected_shape() {
             self.set_shape_property(index, id, &value)?
         } else {
@@ -1369,11 +1638,23 @@ impl EditorDocument for Scene2DEditorDocument {
                 let selected_layers = self.selected_layer_ids();
                 let selected_shapes: HashSet<String> =
                     self.selected_shape_ids().into_iter().collect();
+                let selected_groups: HashSet<String> =
+                    self.selected_group_ids().into_iter().collect();
                 let selected_camera = self.selection.contains(SCENE_2D_CAMERA_ID);
                 let selected_physics = self.selection.contains(SCENE_2D_PHYSICS_ID);
                 let mut removed = false;
                 for layer in &selected_layers {
                     removed |= layers::remove_selected(&mut self.document.layers, layer);
+                }
+                if !selected_groups.is_empty() {
+                    let before = self.scene().groups.len();
+                    self.scene_mut().groups.retain(|group| {
+                        !group
+                            .id
+                            .as_deref()
+                            .is_some_and(|id| selected_groups.contains(id))
+                    });
+                    removed |= self.scene().groups.len() != before;
                 }
                 if !selected_shapes.is_empty() {
                     let before = self.scene().shapes.len();
@@ -1384,6 +1665,17 @@ impl EditorDocument for Scene2DEditorDocument {
                             .is_some_and(|id| selected_shapes.contains(id))
                     });
                     removed |= self.scene().shapes.len() != before;
+                }
+                if !selected_groups.is_empty() || !selected_shapes.is_empty() {
+                    let stale: HashSet<String> = selected_groups
+                        .iter()
+                        .chain(selected_shapes.iter())
+                        .cloned()
+                        .collect();
+                    self.scene_mut().parents.retain(|relationship| {
+                        !stale.contains(&relationship.child)
+                            && !stale.contains(&relationship.parent)
+                    });
                 }
                 if selected_camera && self.scene().camera.is_some() {
                     self.scene_mut().camera = None;
@@ -1400,8 +1692,12 @@ impl EditorDocument for Scene2DEditorDocument {
             }
             EditorCommand::DuplicateSelection => {
                 let selected_layers = self.selected_layer_ids();
+                let selected_group_ids = self.selected_group_ids();
                 let selected_shape_ids = self.selected_shape_ids();
-                if selected_layers.is_empty() && selected_shape_ids.is_empty() {
+                if selected_layers.is_empty()
+                    && selected_group_ids.is_empty()
+                    && selected_shape_ids.is_empty()
+                {
                     return Err("nothing duplicable selected".to_string());
                 }
                 let mut duplicates = Vec::new();
@@ -1435,6 +1731,66 @@ impl EditorDocument for Scene2DEditorDocument {
                     new_ids.reverse();
                     duplicates.extend(new_ids);
                 }
+                let mut group_map: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
+                if !selected_group_ids.is_empty() {
+                    let mut original_indices: Vec<usize> = self
+                        .scene()
+                        .groups
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, group)| {
+                            let id = group.id.as_deref()?;
+                            selected_group_ids
+                                .iter()
+                                .any(|selected| selected == id)
+                                .then_some(index)
+                        })
+                        .collect();
+                    original_indices.sort_unstable();
+                    let originals: Vec<(usize, Scene2DGroup, Option<String>)> = original_indices
+                        .into_iter()
+                        .map(|index| {
+                            let group = self.scene().groups[index].clone();
+                            let parent = group
+                                .id
+                                .as_deref()
+                                .and_then(|id| self.scene().parent_of(id))
+                                .map(str::to_string);
+                            (index, group, parent)
+                        })
+                        .collect();
+                    for (original_index, mut copy, _parent) in originals.into_iter().rev() {
+                        let old_id = copy.id.clone().unwrap_or_default();
+                        let id = self.unique_id("group");
+                        copy.id = Some(id.clone());
+                        self.scene_mut().groups.insert(original_index + 1, copy);
+                        group_map.insert(old_id, id.clone());
+                        duplicates.push(id);
+                    }
+                    // Resolve copies' parent links after all IDs exist so a
+                    // selected parent and child map to their duplicated chain.
+                    let pending: Vec<(String, Option<String>)> = selected_group_ids
+                        .iter()
+                        .filter_map(|old| {
+                            let new = group_map.get(old)?;
+                            let parent = self.scene().parent_of(old).map(|parent| {
+                                group_map
+                                    .get(parent)
+                                    .cloned()
+                                    .unwrap_or_else(|| parent.to_string())
+                            });
+                            Some((new.clone(), parent))
+                        })
+                        .collect();
+                    for (child, parent) in pending {
+                        if let Some(parent) = parent {
+                            self.scene_mut()
+                                .parents
+                                .push(Scene2DParent { child, parent });
+                        }
+                    }
+                }
                 if !selected_shape_ids.is_empty() {
                     let mut original_indices: Vec<usize> = self
                         .scene()
@@ -1450,15 +1806,30 @@ impl EditorDocument for Scene2DEditorDocument {
                         })
                         .collect();
                     original_indices.sort_unstable();
-                    let originals: Vec<(usize, Scene2DShape)> = original_indices
+                    let originals: Vec<(usize, Scene2DShape, Option<String>)> = original_indices
                         .into_iter()
-                        .map(|index| (index, self.scene().shapes[index].clone()))
+                        .map(|index| {
+                            let shape = self.scene().shapes[index].clone();
+                            let parent = shape
+                                .id
+                                .as_deref()
+                                .and_then(|id| self.scene().parent_of(id))
+                                .map(str::to_string);
+                            (index, shape, parent)
+                        })
                         .collect();
                     let mut new_ids = Vec::new();
-                    for (original_index, mut copy) in originals.into_iter().rev() {
+                    for (original_index, mut copy, parent) in originals.into_iter().rev() {
                         let id = self.unique_id("shape");
                         copy.id = Some(id.clone());
                         self.scene_mut().shapes.insert(original_index + 1, copy);
+                        if let Some(parent) = parent {
+                            let parent = group_map.get(&parent).cloned().unwrap_or(parent);
+                            self.scene_mut().parents.push(Scene2DParent {
+                                child: id.clone(),
+                                parent,
+                            });
+                        }
                         new_ids.push(id);
                     }
                     new_ids.reverse();
@@ -1486,7 +1857,21 @@ impl EditorDocument for Scene2DEditorDocument {
                     move_shapes(&mut self.scene_mut().shapes, &selected_shapes, delta);
                 }
             }
-            EditorCommand::ReparentOut => {}
+            EditorCommand::ReparentOut => {
+                let selected = self.selection.ids().to_vec();
+                let mut changed = false;
+                for id in selected {
+                    let Some(parent) = self.scene().parent_of(&id).map(str::to_string) else {
+                        continue;
+                    };
+                    let grandparent = self.scene().parent_of(&parent).map(str::to_string);
+                    self.scene_mut().set_parent(&id, grandparent)?;
+                    changed = true;
+                }
+                if !changed {
+                    return Ok(());
+                }
+            }
         }
         self.touch();
         self.refresh_diagnostics();
@@ -1495,6 +1880,48 @@ impl EditorDocument for Scene2DEditorDocument {
 
     fn diagnostics(&self) -> Vec<Diagnostic> {
         self.diagnostics.clone()
+    }
+}
+
+fn push_hierarchy_node(
+    items: &mut Vec<OutlinerItem>,
+    scene: &Scene2D,
+    id: &str,
+    depth: usize,
+    visited: &mut HashSet<String>,
+) {
+    if !visited.insert(id.to_string()) {
+        return;
+    }
+    let text = if let Some(group) = scene
+        .groups
+        .iter()
+        .find(|group| group.id.as_deref() == Some(id))
+    {
+        let label = group
+            .label
+            .as_deref()
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id);
+        format!("[group] {id} · {label}")
+    } else if let Some(shape) = scene.shape(id) {
+        let label = shape
+            .label
+            .as_deref()
+            .filter(|label| !label.is_empty())
+            .unwrap_or(id);
+        format!("[shape] {id} · {label}")
+    } else {
+        return;
+    };
+    items.push(OutlinerItem::new(id, text, depth));
+    let children: Vec<String> = scene
+        .children_of(id)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for child in children {
+        push_hierarchy_node(items, scene, &child, depth + 1, visited);
     }
 }
 
@@ -1658,6 +2085,21 @@ fn ensure_ids(scene: &mut Scene2D) {
     ids.insert(SCENE_2D_SCENE_ID.to_string());
     ids.insert(SCENE_2D_CAMERA_ID.to_string());
     ids.insert(SCENE_2D_PHYSICS_ID.to_string());
+    for index in 0..scene.groups.len() {
+        let current = scene.groups[index].id.clone();
+        let needs_id = match &current {
+            Some(id) if !id.trim().is_empty() && !ids.contains(id) => {
+                ids.insert(id.clone());
+                false
+            }
+            _ => true,
+        };
+        if needs_id {
+            let base = format!("group_{index}");
+            let id = unique_with(&mut ids, &base);
+            scene.groups[index].id = Some(id);
+        }
+    }
     for index in 0..scene.shapes.len() {
         let current = scene.shapes[index].id.clone();
         let needs_id = match &current {

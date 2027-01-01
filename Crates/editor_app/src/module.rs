@@ -4727,10 +4727,21 @@ fn add_scene_group(world: &mut World, state: &mut EditorAppState) {
                 .active_document_mut()
                 .ok_or_else(|| "no active document".to_string())
                 .and_then(|document| {
+                    if let Some(scene) = document
+                        .as_any_mut()
+                        .downcast_mut::<Scene2DEditorDocument>()
+                    {
+                        scene.add_group(ignit_2d::Scene2DGroup {
+                            id: None,
+                            label: Some("Group".to_string()),
+                            transform: ignit_2d::Scene2DTransform::identity(),
+                        });
+                        return Ok(());
+                    }
                     let scene = document
                         .as_any_mut()
                         .downcast_mut::<SceneEditorDocument>()
-                        .ok_or_else(|| "active document is not a 3D scene".to_string())?;
+                        .ok_or_else(|| "active document is not a scene".to_string())?;
                     scene.add_group(ignit_procgeo::scene::SceneGroup {
                         id: None,
                         label: Some("Group".to_string()),
@@ -5094,7 +5105,7 @@ fn sync_scene2d_preview(
     for shape in &scene.shapes {
         let entity = world.spawn_entity();
         let runtime = Shape2D::from_scene_2d(shape);
-        let transform = Transform2D::from(shape.transform);
+        let transform = Transform2D::from(scene.shape_world_transform(shape));
         let _ = world.attach_component(&entity, runtime);
         let _ = world.attach_component(&entity, transform);
         state.scene2d_preview_entities.push(entity);
@@ -5150,7 +5161,11 @@ fn point_in_polygon(point: cgmath::Point2<f32>, vertices: &[cgmath::Vector2<f32>
     inside
 }
 
-fn scene2d_shape_contains(shape: &Scene2DShape, point: cgmath::Point2<f32>) -> bool {
+fn scene2d_shape_contains(
+    shape: &Scene2DShape,
+    world_transform: ignit_2d::Scene2DTransform,
+    point: cgmath::Point2<f32>,
+) -> bool {
     if !shape.visible {
         return false;
     }
@@ -5163,7 +5178,7 @@ fn scene2d_shape_contains(shape: &Scene2DShape, point: cgmath::Point2<f32>) -> b
         return false;
     }
     let runtime = Shape2D::from_scene_2d(shape);
-    let transform = Transform2D::from(shape.transform);
+    let transform = Transform2D::from(world_transform);
     let vertices: Vec<cgmath::Vector2<f32>> = runtime
         .vertices()
         .iter()
@@ -5182,7 +5197,9 @@ fn pick_scene2d_shape(
     shapes.sort_by(|a, b| b.z.total_cmp(&a.z));
     shapes
         .into_iter()
-        .filter(|shape| scene2d_shape_contains(shape, point))
+        .filter(|shape| {
+            scene2d_shape_contains(shape, document.scene().shape_world_transform(shape), point)
+        })
         .find_map(|shape| shape.id.clone())
 }
 
@@ -5211,7 +5228,19 @@ fn update_scene2d_selection_outline(world: &mut World, state: &EditorAppState) {
         return;
     };
     let runtime = Shape2D::from_scene_2d(&shape);
-    let transform = Transform2D::from(shape.transform);
+    let world_transform = {
+        let shell = world.get_resource::<EditorShell>();
+        shell
+            .as_ref()
+            .and_then(|shell| {
+                shell
+                    .active_document()
+                    .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>())
+                    .map(|document| document.scene().shape_world_transform(&shape))
+            })
+            .unwrap_or(shape.transform)
+    };
+    let transform = Transform2D::from(world_transform);
     let camera = scene2d_camera(&state.scene2d_view);
     let (width, height) = scene2d_viewport_size(viewport);
     let mut min_x = f32::INFINITY;
@@ -5620,7 +5649,7 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
                 .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>());
             document.and_then(|document| {
                 let id = pick_scene2d_shape(document, point)?;
-                let base = document.scene().shape(&id)?.transform.position;
+                let base = document.scene().world_transform(&id)?.position;
                 Some((id, base))
             })
         };
@@ -5655,15 +5684,26 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
             .get_resource::<EditorShell>()
             .and_then(|shell| shell.selection().primary().map(str::to_string));
         if active_id.as_deref() == Some(drag.id.as_str()) {
+            let local = world
+                .get_resource::<EditorShell>()
+                .and_then(|shell| {
+                    let document = shell.active_document()?;
+                    let document = document.as_any().downcast_ref::<Scene2DEditorDocument>()?;
+                    Some(document.scene().local_position_for_world_point(
+                        &drag.id,
+                        [drag.base[0] + dx, drag.base[1] + dy],
+                    ))
+                })
+                .unwrap_or([drag.base[0] + dx, drag.base[1] + dy]);
             let mut shell_guard = world.get_resource_mut::<EditorShell>();
             if let Some(shell) = shell_guard.as_mut() {
                 let _ = shell.set_property_live(
                     "scene2d.position.x",
-                    ignit_editor::PropertyValue::Number((drag.base[0] + dx) as f64),
+                    ignit_editor::PropertyValue::Number(f64::from(local[0])),
                 );
                 let _ = shell.set_property_live(
                     "scene2d.position.y",
-                    ignit_editor::PropertyValue::Number((drag.base[1] + dy) as f64),
+                    ignit_editor::PropertyValue::Number(f64::from(local[1])),
                 );
             }
         }
@@ -15659,6 +15699,91 @@ mod tests {
         assert_eq!(
             node_style_visible(&world, SCENE_2D_SELECTION_OUTLINE),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn scene2d_parented_shapes_preview_and_drag_in_world_space() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            groups: vec![ignit_2d::Scene2DGroup {
+                id: Some("group".into()),
+                label: Some("Rig".into()),
+                transform: ignit_2d::Scene2DTransform::from_translation([5.0, 0.0]),
+            }],
+            parents: vec![ignit_2d::Scene2DParent {
+                child: "child".into(),
+                parent: "group".into(),
+            }],
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("child".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                transform: ignit_2d::Scene2DTransform::from_translation([1.0, 0.0]),
+                color: [1.0, 0.0, 0.0, 1.0],
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        let entity = state.scene2d_preview_entities[0];
+        let transform = {
+            let store = world.get_component_store::<Transform2D>().unwrap();
+            store
+                .get_component(entity.index)
+                .cloned()
+                .expect("preview transform")
+        };
+        assert!((transform.position.x - 6.0).abs() < 1e-4);
+        assert!(transform.position.y.abs() < 1e-4);
+
+        let viewport = viewport_rect(&world).expect("viewport");
+        let (width, height) = scene2d_viewport_size(viewport);
+        let center_screen = scene2d_camera(&state.scene2d_view).world_to_screen(
+            cgmath::Point2::new(6.0, 0.0),
+            width,
+            height,
+        );
+        let pointer = UiPoint::new(viewport.x + center_screen.x, viewport.y + center_screen.y);
+        let mut input = UiInputState {
+            pointer,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        handle_scene2d_input(&mut world, &mut state, &input);
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary(),
+            Some("child")
+        );
+        assert!(state.scene2d_view.drag.is_some());
+        input.pointer = UiPoint::new(pointer.x + 100.0, pointer.y);
+        input.primary_pressed = false;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        input.primary_down = false;
+        input.primary_released = true;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        let local = document.scene().shape("child").unwrap().transform.position;
+        assert!((local[0] - 2.0).abs() < 1e-4, "{local:?}");
+        assert!((local[1]).abs() < 1e-4, "{local:?}");
+        assert!(
+            (document.scene().world_transform("child").unwrap().position[0] - 7.0).abs() < 1e-4
         );
     }
 

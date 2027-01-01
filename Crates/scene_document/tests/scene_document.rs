@@ -67,6 +67,8 @@ fn sample_3d() -> SceneBuilder {
 
 fn sample_2d() -> Scene2D {
     Scene2D {
+        groups: Vec::new(),
+        parents: Vec::new(),
         shapes: vec![
             Scene2DShape {
                 id: Some("floor".into()),

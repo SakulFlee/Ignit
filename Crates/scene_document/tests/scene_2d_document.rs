@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use ignit_2d::document::{
-    Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DCollider, Scene2DMotion,
-    Scene2DPhysics, Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
+    Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DCollider, Scene2DGroup, Scene2DMotion,
+    Scene2DPhysics, Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind, Scene2DTransform,
 };
 use ignit_editor::{
     EditorCommand, EditorDocument, EditorShell, PropertyKind, PropertyValue, Selection,
@@ -31,6 +31,8 @@ fn temp_dir(name: &str) -> PathBuf {
 
 fn sample_scene() -> Scene2D {
     Scene2D {
+        groups: Vec::new(),
+        parents: Vec::new(),
         shapes: vec![
             Scene2DShape {
                 id: Some("floor".into()),
@@ -894,4 +896,99 @@ fn camera_physics_and_scene_creation_actions_are_undoable() {
     let state_revision = document.state_revision();
     assert_eq!(document.add_camera(), SCENE_2D_CAMERA_ID);
     assert_eq!(document.state_revision(), state_revision);
+}
+
+#[test]
+fn groups_nest_outliner_rows_resolve_world_transforms_and_edit_parents() {
+    let mut document = Scene2DEditorDocument::new(Scene2D::default());
+    let group = document.add_group(Scene2DGroup {
+        id: Some("group".into()),
+        label: Some("Rig".into()),
+        transform: Scene2DTransform::from_translation([5.0, 0.0]),
+    });
+    assert_eq!(group, "group");
+    let child = document.add_shape(Scene2DShape {
+        id: Some("child".into()),
+        label: Some("Child".into()),
+        transform: Scene2DTransform::from_translation([1.0, 0.0]),
+        ..Scene2DShape::default()
+    });
+    assert_eq!(child, "child");
+
+    document.set_selection(Selection::single("child"));
+    document
+        .set_property("scene2d.parent", PropertyValue::Text("group".into()))
+        .unwrap();
+    assert_eq!(document.scene().parent_of("child"), Some("group"));
+    assert_eq!(
+        document.scene().world_transform("child").unwrap().position,
+        [6.0, 0.0]
+    );
+    assert!(
+        document
+            .set_property("scene2d.parent", PropertyValue::Text("child".into()))
+            .is_err(),
+        "self-parenting must fail"
+    );
+    assert!(
+        document
+            .set_property("scene2d.parent", PropertyValue::Text("missing".into()))
+            .is_err()
+    );
+
+    let rows = document.outliner();
+    let group_row = rows.iter().find(|row| row.id == "group").unwrap();
+    let child_row = rows.iter().find(|row| row.id == "child").unwrap();
+    assert_eq!(group_row.depth, 1);
+    assert_eq!(child_row.depth, 2);
+    assert!(
+        rows.iter().position(|row| row.id == "group").unwrap()
+            < rows.iter().position(|row| row.id == "child").unwrap()
+    );
+    assert!(
+        rows.iter()
+            .position(|row| row.id == SCENE_2D_SCENE_ID)
+            .unwrap()
+            < rows.iter().position(|row| row.id == "group").unwrap()
+    );
+
+    // ReparentOut moves the child to its grandparent (root here).
+    document.set_selection(Selection::single("child"));
+    document.command(EditorCommand::ReparentOut).unwrap();
+    assert_eq!(document.scene().parent_of("child"), None);
+
+    // Group transform edits propagate to children.
+    document.set_selection(Selection::single("child"));
+    document
+        .set_property("scene2d.parent", PropertyValue::Text("group".into()))
+        .unwrap();
+    document.set_selection(Selection::single("group"));
+    for (property, value) in [
+        ("scene2d.position.x", 8.0),
+        ("scene2d.rotation", 0.0),
+        ("scene2d.scale.x", 1.0),
+        ("scene2d.label", 0.0),
+    ] {
+        if property == "scene2d.label" {
+            document
+                .set_property(property, PropertyValue::Text("Renamed".into()))
+                .unwrap();
+        } else {
+            document
+                .set_property(property, PropertyValue::Number(value))
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        document.scene().world_transform("child").unwrap().position,
+        [9.0, 0.0]
+    );
+    assert_eq!(document.scene().groups[0].label.as_deref(), Some("Renamed"));
+
+    // Deleting a group cleans parent relationships; children stay at root.
+    document.set_selection(Selection::single("group"));
+    document.command(EditorCommand::RemoveSelection).unwrap();
+    assert!(document.scene().groups.is_empty());
+    assert!(document.scene().parents.is_empty());
+    assert!(document.scene().shape("child").is_some());
 }
