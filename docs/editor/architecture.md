@@ -436,7 +436,7 @@ does not duplicate extraction). Each rendered shape spawns preview `Shape2D` and
 switching tabs or hiding the editor clears them and the extracted batch. Shapes
 and groups support multi-selection, nested parent hierarchies with resolved world
 transforms, pivot/clip/collider/contact-threshold properties, a scene background,
-and undoable Add 2D Shape / camera / physics / group actions. The 2D viewport
+and undoable Add 2D Shape / camera / physics / group actions exposed from the Scene window's Add Group button and the Add 2D Shape dialog's 2D scene buttons. The 2D viewport
 draws Move/Rotate/Scale gizmo handles with World/Local orientation, full shape
 outlines, direct drag transforms, Ctrl snapping, modal `G`/`R`/`S` transforms
 with HUD/axis/numeric input, `F` framing, and `P` isolation. The editor and

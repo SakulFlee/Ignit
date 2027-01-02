@@ -82,7 +82,7 @@ Settings** panel.
 - **2D editing** — unified 2D scene tabs preview shapes with the existing 2D
   renderer through the editor-managed viewport, with multi-selection, full
   property/collider/pivot/clip/background editing, groups, an Add 2D Shape dialog,
-  camera/physics creation, Move/Rotate/Scale gizmo handles, direct drags, modal
+  camera/physics/group creation from both the Scene window and the Add 2D Shape dialog, Move/Rotate/Scale gizmo handles, direct drags, modal
   `G`/`R`/`S` transforms, snapping, `F` framing, `P` isolation, and live
   Editor/Scene camera preview (orthographic and perspective). Authored collider
   markers are always shown; an optional `physics2d` preview provides isolated
