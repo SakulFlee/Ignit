@@ -82,7 +82,10 @@ the selected project folder in the list. Projects are stored in
 `<config dir>/Ignit/editor_projects.ron` with pinned entries sorted above
 unpinned entries and then by most recent use.
 
-Project folders must contain `Ignit.toml` and `Cargo.toml`. The launcher
+Project names entered in the creator may contain spaces: the folder keeps the
+typed name, and `ignit init` derives valid Cargo, crate, binary, and default
+platform package identifiers from it. Project folders must contain `Ignit.toml`
+and `Cargo.toml`. The launcher
 resolves the `ignit` CLI from `IGNIT_CLI`, a version-matched cached local
 install (`<cache>/Ignit/bin`), then the newest executable among sibling
 binaries and `PATH` entries. If none exists it downloads the matching

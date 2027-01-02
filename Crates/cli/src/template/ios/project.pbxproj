@@ -49,7 +49,7 @@
 				AA000006 /* LaunchScreen.storyboard */,
 				AA000009 /* Info.plist */,
 			);
-			path = @@@APP_NAME@@@;
+			path = "@@@APP_NAME@@@";
 			sourceTree = "<group>";
 		};
 		AA000014 /* Products */ = {

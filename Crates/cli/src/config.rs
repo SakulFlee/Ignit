@@ -360,7 +360,7 @@ pub fn ensure_ios_config(interactive: bool) -> Result<IosConfig> {
 /// Default platform package/bundle identifier derived from the Cargo package.
 fn default_platform_package(project_root: &Path) -> String {
     let name = read_cargo_package_name(project_root).unwrap_or_else(|| "ignit_game".to_string());
-    format!("com.example.{}", name.replace('-', "_"))
+    crate::init::naming::platform_package_name(&name)
 }
 
 /// Reads the `[package] name` from a project's Cargo.toml.

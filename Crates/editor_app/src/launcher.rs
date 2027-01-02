@@ -1799,6 +1799,45 @@ mod tests {
     }
 
     #[test]
+    fn project_creator_preserves_spaces_in_names_and_paths() {
+        let parent = PathBuf::from("/tmp/My Projects");
+        let cwd = PathBuf::from("/tmp/current");
+        let command = init_project_command(
+            Path::new("ignit"),
+            "My Game",
+            &parent,
+            "minimal-3d",
+            true,
+            None,
+            &cwd,
+        );
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "init",
+                "My Game",
+                "--yes",
+                "--parent-path",
+                "/tmp/My Projects",
+                "--template",
+                "minimal-3d"
+            ]
+        );
+
+        let mut state = LauncherState::new(&EditorLauncherSettings::default());
+        state.new_name = "My Game".to_string();
+        state.new_location = "/tmp/My Projects".to_string();
+        assert_eq!(
+            state.path_preview(),
+            "Project folder: /tmp/My Projects/My Game"
+        );
+    }
+
+    #[test]
     fn init_project_command_maps_form_fields() {
         let parent = PathBuf::from("/tmp/projects");
         let cwd = PathBuf::from("/tmp/current");

@@ -3,6 +3,7 @@ use inquire::{Select, Text};
 use std::path::Path;
 
 use crate::config;
+use crate::init::naming;
 
 const GITLAB_REPO: &str = "https://gitlab.com/ignit-gfx/Ignit.git";
 const GITHUB_REPO: &str = "https://github.com/SakulFlee/Ignit.git";
@@ -154,9 +155,10 @@ pub fn interactive(
         Some(n) => n,
         None => Text::new("Project name:").prompt()?,
     };
+    let project_name = naming::validate_project_name(&project_name)?;
 
     // 2. Package name. This is also the Android package and iOS bundle ID.
-    let default_package = format!("com.example.{}", project_name.replace('-', "_"));
+    let default_package = naming::platform_package_name(&naming::cargo_package_name(&project_name));
     let package_name = match package {
         Some(p) => p,
         None => Text::new("Package name:")
@@ -228,9 +230,11 @@ pub fn non_interactive(
             "Project name is required in non-interactive mode. Usage: ignit init <name>"
         )
     })?;
+    let project_name = naming::validate_project_name(&project_name)?;
 
-    let package_name =
-        package.unwrap_or_else(|| format!("com.example.{}", project_name.replace('-', "_")));
+    let package_name = package.unwrap_or_else(|| {
+        naming::platform_package_name(&naming::cargo_package_name(&project_name))
+    });
 
     let template_name = template.unwrap_or_else(|| "minimal-3d".to_string());
 

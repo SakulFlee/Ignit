@@ -16,7 +16,11 @@
 
 Accepts:
 
-- `[NAME]` — project name; prompts when omitted.
+- `[NAME]` — project name; prompts when omitted. The project folder keeps the
+  name as typed (spaces are allowed), while Cargo, crate/library, binary, and
+  default Android/iOS package identifiers are derived from it automatically
+  (for example `My Game` becomes package `My-Game`, library `my_game`, and
+  `com.example.my_game`). Path separators and control characters are rejected.
 - `--parent-path <PARENT_PATH>` — parent directory that gets a subdirectory
   named after the project.
 - `--project-path <PROJECT_PATH>` — exact project directory; mutually exclusive

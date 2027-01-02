@@ -1,3 +1,4 @@
+pub(crate) mod naming;
 mod prompt;
 mod template;
 
