@@ -228,6 +228,57 @@ mod tests {
     }
 
     #[test]
+    fn aio_2d_scene_mode_enters_active_editor_scene_when_hiding_editor() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(EngineEvents::default());
+        world.insert_resource(CursorGrabState(true));
+        let scene = Scene2D {
+            shapes: vec![ignit::twod::Scene2DShape {
+                id: Some("box".into()),
+                shape: ignit::twod::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                ..Default::default()
+            }],
+            background: Some([0.2, 0.3, 0.4, 1.0]),
+            ..Default::default()
+        };
+        let mut shell = ignit::editor::EditorShell::new();
+        shell.open_document(
+            Box::new(ignit::scene_document::Scene2DEditorDocument::new(scene)),
+            None,
+        );
+        world.insert_resource(shell);
+        let mut editor_state = ignit::editor_app::EditorAppState::default();
+        editor_state.visible = false;
+        world.insert_resource(editor_state);
+        let mut system = Aio2DSceneSystem {
+            was_editor_visible: true,
+            ..Default::default()
+        };
+        system.run(&mut world);
+        assert!(system.active);
+        assert_eq!(system.entities.len(), 1);
+        assert_eq!(
+            world.get_resource::<Scene2DBatch>().unwrap().background,
+            Some([0.2, 0.3, 0.4, 1.0])
+        );
+
+        world
+            .get_resource_mut::<ignit::editor_app::EditorAppState>()
+            .unwrap()
+            .visible = true;
+        system.run(&mut world);
+        assert!(!system.active);
+        assert!(system.entities.is_empty());
+        assert!(
+            world
+                .get_resource::<Scene2DBatch>()
+                .is_some_and(|batch| batch.background.is_none())
+        );
+    }
+
+    #[test]
     fn bundled_scene_places_gltf_models() {
         let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
             .expect("bundled all-in-one scene must parse");
@@ -2852,6 +2903,16 @@ fn load_aio_2d_scene() -> Result<Scene2D, String> {
         .ok_or_else(|| format!("{AIO_2D_SCENE_PATH} is not a 2D scene document"))
 }
 
+/// Returns the active editor document when it is a 2D scene.
+fn active_editor_scene_2d(world: &World) -> Option<Scene2D> {
+    let shell = world.get_resource::<ignit::editor::EditorShell>()?;
+    let document = shell.active_document()?;
+    let scene = document
+        .as_any()
+        .downcast_ref::<ignit::scene_document::Scene2DEditorDocument>()?;
+    Some(scene.scene().clone())
+}
+
 /// Toggles the playable 2D physics scene with Tab while the editor is hidden.
 struct Aio2DSceneModule;
 
@@ -2874,6 +2935,7 @@ impl Module for Aio2DSceneModule {
 struct Aio2DSceneSystem {
     active: bool,
     toggle_was_pressed: bool,
+    was_editor_visible: bool,
     entities: Vec<Entity>,
     camera: Option<Entity>,
     saved_grab: Option<bool>,
@@ -2994,7 +3056,16 @@ impl UiSystem for Aio2DSceneSystem {
             if self.active {
                 self.deactivate(world, false);
             }
+            self.was_editor_visible = true;
             return;
+        }
+        if self.was_editor_visible {
+            self.was_editor_visible = false;
+            if let Some(scene) = active_editor_scene_2d(world) {
+                self.spawn_scene(world, &scene);
+                info!("2D editor scene active in-game — press Tab to return to the 3D gallery");
+                return;
+            }
         }
         let modal = world
             .get_resource::<InputCapture>()

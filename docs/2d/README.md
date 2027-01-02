@@ -55,8 +55,9 @@ snapshots, and structural commands.
 See [Physics overview](../physics/index.html) and [2D physics](../physics/2d.md)
 for bodies, colliders, characters, queries, and events. The all-in-one
 example's `Assets/Scenes/physics_2d.ron` is a loadable 2D physics scene for the
-editor and preview; press `Tab` in the all-in-one example (with the editor
-hidden) to play it in-game and `Tab` again to return to the 3D gallery.
+editor and preview; hide the editor while the scene is active to play it
+in-game, or press `Tab` from the 3D game to load the showcase. `Tab` returns to
+the 3D gallery.
 `minimal-2d` is the minimal static shapes example.
 Colliders can be derived from `Shape2D`, so the visual shape and physical shape
 cannot drift.

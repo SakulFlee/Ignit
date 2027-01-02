@@ -132,6 +132,9 @@ const ADD_SHAPE_2D_HEIGHT: &str = "editor_app_add_shape_2d_height";
 const ADD_SHAPE_2D_COLOR: &str = "editor_app_add_shape_2d_color";
 const ADD_SHAPE_2D_LABEL: &str = "editor_app_add_shape_2d_label";
 const ADD_SHAPE_2D_BUTTON: &str = "editor_app_add_shape_2d_add";
+const ADD_SHAPE_2D_GROUP_BUTTON: &str = "editor_app_add_shape_2d_group";
+const ADD_SHAPE_2D_CAMERA_BUTTON: &str = "editor_app_add_shape_2d_camera";
+const ADD_SHAPE_2D_PHYSICS_BUTTON: &str = "editor_app_add_shape_2d_physics";
 const ADD_SHAPE_2D_OPTIONS: [(&str, &str); 4] = [
     ("Rect", "Rect"),
     ("Triangle", "Triangle"),
@@ -151,6 +154,7 @@ const ADD_SHAPE_BUTTON: &str = "editor_app_add_import_add_shape";
 const ADD_IMPORT_BUTTON: &str = "editor_app_add_import_import";
 const ADD_IMPORT_REFRESH_BUTTON: &str = "editor_app_add_import_refresh";
 const OUTLINER_ADD_BUTTON: &str = "editor_app_open_add_import";
+const OUTLINER_GROUP_BUTTON: &str = "editor_app_add_group";
 const OUTLINER_IMPORT_BUTTON: &str = "editor_app_open_import_model";
 const OBJECT_SETTINGS_DESELECT_BUTTON: &str = "editor_app_object_settings_deselect";
 const OUTLINER_OUTER_SCROLL: &str = "editor_app_outliner_scroll";
@@ -1959,6 +1963,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                                 .shrink(0.0),
                         )
                         .child(chrome::button(OUTLINER_ADD_BUTTON, "Add"))
+                        .child(chrome::button(OUTLINER_GROUP_BUTTON, "Add Group"))
                         .child(chrome::button(OUTLINER_IMPORT_BUTTON, "Import Model"))
                         .child(chrome::button("editor_app_open_model_preview", "Preview"))
                         .child(project_compact_button(GLOBAL_SAVE_BUTTON, "Save"))
@@ -3635,6 +3640,27 @@ fn build_add_shape_2d_content() -> UiDocumentNode {
                     ..Default::default()
                 })),
         )
+        .child(
+            chrome::section("2D scene", "editor_app_add_shape_2d_scene_header")
+                .style(UiStyle::default()),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_add_shape_2d_scene_actions")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(30.0)
+                        .gap(4.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(chrome::button(ADD_SHAPE_2D_GROUP_BUTTON, "Add Group"))
+                .child(chrome::button(ADD_SHAPE_2D_CAMERA_BUTTON, "Add Camera"))
+                .child(chrome::button(
+                    ADD_SHAPE_2D_PHYSICS_BUTTON,
+                    "Add Physics",
+                )),
+        )
         .child(chrome::button(ADD_SHAPE_2D_BUTTON, "Add 2D Shape"))
 }
 
@@ -3743,7 +3769,7 @@ fn build_add_shape_2d_panel() -> UiDocumentNode {
         "Add 2D Shape",
         ADD_SHAPE_2D_CONTENT,
         build_add_shape_2d_content(),
-        UiRect::new(160.0, 80.0, 380.0, 330.0),
+        UiRect::new(160.0, 64.0, 380.0, 430.0),
     )
 }
 
@@ -4823,9 +4849,16 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
                 show_add_shape_window(world, state);
             }
         }
+        OUTLINER_GROUP_BUTTON => add_scene_group(world, state),
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
         ADD_SHAPE_2D_BUTTON => add_shape_2d_from_dialog(world, state),
+        ADD_SHAPE_2D_GROUP_BUTTON => {
+            add_scene_group(world, state);
+            state.status = "Add 2D group".to_string();
+        }
+        ADD_SHAPE_2D_CAMERA_BUTTON => add_2d_scene_component(world, state, true),
+        ADD_SHAPE_2D_PHYSICS_BUTTON => add_2d_scene_component(world, state, false),
         ADD_IMPORT_BUTTON => import_model_from_preview(world, state),
         ADD_IMPORT_BROWSE_BUTTON => start_model_picker(world, state),
         ADD_IMPORT_REFRESH_BUTTON => {
@@ -7906,6 +7939,7 @@ fn sync_preview_embedded_textures(world: &mut World, data: Option<&ModelPreviewD
         for (key, texture) in &existing.0 {
             if key.starts_with(PROJECT_THUMBNAIL_EMBED_PREFIX)
                 || key == color_picker::WHEEL_TEXTURE_KEY
+                || key == PHYSICS_ICON_TEXTURE_KEY
             {
                 textures.insert(key.clone(), texture.clone());
             }
@@ -16854,14 +16888,22 @@ mod tests {
             paint_order.is_some_and(|order| order > 1_000_000_000),
             "the color picker must paint above scene/editor windows"
         );
+        ensure_physics_icon_texture(&mut world);
         sync_preview_embedded_textures(&mut world, None);
+        let has_wheel;
+        let has_physics_icon;
+        {
+            let textures = world.get_resource::<UiEmbeddedTextures>().unwrap();
+            has_wheel = textures.0.contains_key(color_picker::WHEEL_TEXTURE_KEY);
+            has_physics_icon = textures.0.contains_key(PHYSICS_ICON_TEXTURE_KEY);
+        }
         assert!(
-            world
-                .get_resource::<UiEmbeddedTextures>()
-                .unwrap()
-                .0
-                .contains_key(color_picker::WHEEL_TEXTURE_KEY),
+            has_wheel,
             "preview texture refreshes must keep the color wheel texture"
+        );
+        assert!(
+            has_physics_icon,
+            "preview texture refreshes must keep the physics icon texture"
         );
 
         handle_events(
@@ -18110,6 +18152,21 @@ mod tests {
             .unwrap();
         assert!(document.scene().physics.is_some());
         assert_eq!(document.scene().groups.len(), 1);
+        drop(shell);
+        handle_toolbar(&mut world, &mut state, OUTLINER_GROUP_BUTTON);
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_GROUP_BUTTON);
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_CAMERA_BUTTON);
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_PHYSICS_BUTTON);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert_eq!(document.scene().groups.len(), 3);
+        assert!(document.scene().camera.is_some());
+        assert!(document.scene().physics.is_some());
     }
 
     #[test]
