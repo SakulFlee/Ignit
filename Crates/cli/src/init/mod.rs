@@ -59,18 +59,20 @@ pub fn run(
 
     println!("\nGenerating project...");
 
-    // Create project directory
+    // Create project directory. The folder name is decoupled from the project
+    // name so display names can contain spaces while the folder stays a safe slug.
+    let folder_name = naming::project_folder_name(&config.project_name);
     let project_dir = if let Some(parent) = parent_path {
-        parent.join(&config.project_name)
+        parent.join(&folder_name)
     } else if let Some(project) = project_path {
         project
     } else {
-        std::env::current_dir()?.join(&config.project_name)
+        std::env::current_dir()?.join(&folder_name)
     };
     if project_dir.exists() {
         anyhow::bail!(
-            "Directory '{}' already exists. Please choose a different name.",
-            config.project_name
+            "Directory '{}' already exists. Please choose a different name or folder.",
+            project_dir.display()
         );
     }
 
@@ -85,7 +87,11 @@ pub fn run(
         template::init_git(&project_dir)?;
     }
 
-    println!("\nProject '{}' created successfully!", config.project_name);
+    println!(
+        "\nProject '{}' created successfully in {}!",
+        config.project_name,
+        project_dir.display()
+    );
 
     generate_platform_projects(&project_dir, &config, !yes)?;
 

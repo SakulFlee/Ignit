@@ -42,6 +42,14 @@ pub(crate) fn cargo_package_name(project_name: &str) -> String {
     result.trim_end_matches('-').to_string()
 }
 
+/// Derives the default project folder name from the project name.
+///
+/// The folder is a lowercase, separator-safe slug; callers that need a
+/// different location can pass `--project-path` or edit the launcher field.
+pub(crate) fn project_folder_name(project_name: &str) -> String {
+    cargo_package_name(project_name).to_ascii_lowercase()
+}
+
 /// Derives the Rust crate/lib identifier from a Cargo package name.
 pub(crate) fn lib_name(cargo_name: &str) -> String {
     let mut result: String = cargo_name
@@ -110,6 +118,11 @@ mod tests {
         assert_eq!(cargo_package_name("My Game!"), "My-Game");
         assert_eq!(cargo_package_name("my-game"), "my-game");
         assert_eq!(cargo_package_name("my_game"), "my_game");
+
+        assert_eq!(project_folder_name("My Game"), "my-game");
+        assert_eq!(project_folder_name("My   Game!"), "my-game");
+        assert_eq!(project_folder_name("my-game"), "my-game");
+        assert_eq!(project_folder_name("My_Game"), "my_game");
 
         assert_eq!(lib_name("My-Game"), "my_game");
         assert_eq!(lib_name("my-game"), "my_game");

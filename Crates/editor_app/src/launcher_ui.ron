@@ -256,7 +256,7 @@
                         display: Flex,
                         direction: Column,
                         width: Length(480.0),
-                        height: Length(360.0),
+                        height: Length(430.0),
                         padding: (
                             left: Length(20.0),
                             right: Length(20.0),
@@ -313,6 +313,36 @@
                             ))),
                         ),
                         (
+                            id: "launcher_new_folder_label",
+                            layout: (display: Flex, direction: Row, height: Length(20.0)),
+                            text: Some((value: "Folder name (created inside the parent folder)")),
+                            style: (classes: ["muted"]),
+                        ),
+                        (
+                            id: "launcher_new_folder",
+                            layout: (display: Flex, direction: Row, height: Length(32.0)),
+                            widget: Some(TextBox(
+                                value: "",
+                                placeholder: "my-game",
+                                multiline: false,
+                                numeric: false,
+                                drag_step: None,
+                                drag_min: None,
+                                drag_max: None,
+                                drag_integer: false,
+                            )),
+                            focusable: Some((tab_index: 11, focus_ring: true, disabled: false)),
+                            style: (classes: ["input"], text: Some((
+                                size: 14.0,
+                                line_height: None,
+                                color: Token("text"),
+                                family: None,
+                                weight: 400,
+                                wrap: NoWrap,
+                                ellipsis: false,
+                            ))),
+                        ),
+                        (
                             id: "launcher_new_location_label",
                             layout: (display: Flex, direction: Row, height: Length(20.0)),
                             text: Some((value: "Parent folder (the project is created inside this folder)")),
@@ -335,7 +365,7 @@
                                         drag_max: None,
                                         drag_integer: false,
                                     )),
-                                    focusable: Some((tab_index: 11, focus_ring: true, disabled: false)),
+                                    focusable: Some((tab_index: 12, focus_ring: true, disabled: false)),
                                     style: (classes: ["input"], text: Some((
                                         size: 14.0,
                                         line_height: None,
@@ -350,7 +380,7 @@
                                     id: "launcher_new_location_browse",
                                     layout: (display: Flex, direction: Row, width: Length(84.0), height: Length(32.0), justify_content: Center, align_items: Center),
                                     text: Some((value: "Browse…")),
-                                    focusable: Some((tab_index: 16, focus_ring: true, disabled: false)),
+                                    focusable: Some((tab_index: 13, focus_ring: true, disabled: false)),
                                     style: (classes: ["button"], text: Some((
                                         size: 14.0,
                                         line_height: None,
@@ -383,7 +413,7 @@
                                 selected: 0,
                                 open: false,
                             )),
-                            focusable: Some((tab_index: 12, focus_ring: true, disabled: false)),
+                            focusable: Some((tab_index: 14, focus_ring: true, disabled: false)),
                             style: (classes: ["input"], text: Some((
                                 size: 14.0,
                                 line_height: None,
@@ -402,7 +432,7 @@
                                     id: "launcher_new_git_checkbox",
                                     layout: (display: Flex, direction: Row, width: Length(24.0), height: Length(24.0)),
                                     widget: Some(Checkbox(checked: true)),
-                                    focusable: Some((tab_index: 13, focus_ring: true, disabled: false)),
+                                    focusable: Some((tab_index: 15, focus_ring: true, disabled: false)),
                                 ),
                                 (
                                     id: "launcher_new_git_label",
@@ -419,7 +449,7 @@
                                     id: "launcher_new_cancel",
                                     layout: (display: Flex, direction: Row, width: Length(88.0), height: Length(32.0), justify_content: Center, align_items: Center),
                                     text: Some((value: "Cancel")),
-                                    focusable: Some((tab_index: 14, focus_ring: true, disabled: false)),
+                                    focusable: Some((tab_index: 16, focus_ring: true, disabled: false)),
                                     style: (classes: ["button"], text: Some((
                                         size: 14.0,
                                         line_height: None,
@@ -434,7 +464,7 @@
                                     id: "launcher_new_create",
                                     layout: (display: Flex, direction: Row, width: Length(112.0), height: Length(32.0), justify_content: Center, align_items: Center),
                                     text: Some((value: "Create Project")),
-                                    focusable: Some((tab_index: 15, focus_ring: true, disabled: false)),
+                                    focusable: Some((tab_index: 17, focus_ring: true, disabled: false)),
                                     style: (classes: ["button_primary"], text: Some((
                                         size: 14.0,
                                         line_height: None,

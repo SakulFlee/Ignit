@@ -16,11 +16,13 @@
 
 Accepts:
 
-- `[NAME]` — project name; prompts when omitted. The project folder keeps the
-  name as typed (spaces are allowed), while Cargo, crate/library, binary, and
-  default Android/iOS package identifiers are derived from it automatically
-  (for example `My Game` becomes package `My-Game`, library `my_game`, and
-  `com.example.my_game`). Path separators and control characters are rejected.
+- `[NAME]` — project name; prompts when omitted. The project name is decoupled
+  from the folder: `--parent-path` and plain `ignit init` derive a lowercase
+  slug folder (for example `My Game` becomes `my-game`), while `--project-path`
+  sets the folder explicitly. Cargo, crate/library, binary, and default
+  Android/iOS package identifiers are also derived from the name (`My-Game`,
+  `my_game`, and `com.example.my_game`). Path separators and control characters
+  are rejected.
 - `--parent-path <PARENT_PATH>` — parent directory that gets a subdirectory
   named after the project.
 - `--project-path <PROJECT_PATH>` — exact project directory; mutually exclusive

@@ -59,6 +59,7 @@ const ADD_PROJECT_BUTTON: &str = "launcher_add_button";
 const NEW_PROJECT_BUTTON: &str = "launcher_new_button";
 const NEW_DIALOG: &str = "launcher_new_dialog";
 const NEW_NAME_FIELD: &str = "launcher_new_name";
+const NEW_FOLDER_FIELD: &str = "launcher_new_folder";
 const NEW_LOCATION_FIELD: &str = "launcher_new_location";
 const NEW_PATH_PREVIEW: &str = "launcher_new_path_preview";
 const NEW_TEMPLATE_DROPDOWN: &str = "launcher_new_template";
@@ -253,6 +254,8 @@ struct LauncherState {
     template_index: usize,
     init_git: bool,
     new_name: String,
+    new_folder: String,
+    folder_edited: bool,
     new_location: String,
     new_dialog_open: bool,
     log_dialog_open: bool,
@@ -275,6 +278,8 @@ impl LauncherState {
             template_index: 0,
             init_git: true,
             new_name: String::new(),
+            new_folder: String::new(),
+            folder_edited: false,
             new_location: default_projects_dir().display().to_string(),
             new_dialog_open: false,
             log_dialog_open: false,
@@ -375,16 +380,47 @@ impl LauncherState {
 
     fn path_preview(&self) -> String {
         let name = self.new_name.trim();
+        let folder = if self.new_folder.trim().is_empty() {
+            project_folder_slug(name)
+        } else {
+            self.new_folder.trim().to_string()
+        };
+        let folder = if folder.is_empty() {
+            return "Project folder: —".to_string();
+        } else {
+            folder
+        };
         let location = self.new_location.trim();
-        match (name.is_empty(), location.is_empty()) {
-            (true, _) => "Project folder: —".to_string(),
-            (false, true) => format!("Project folder: <parent>/{name}"),
-            (false, false) => match resolve_user_path(location) {
-                Ok(parent) => format!("Project folder: {}", parent.join(name).display()),
-                Err(_) => format!("Project folder: {location}/{name}"),
-            },
+        if location.is_empty() {
+            format!("Project folder: <parent>/{folder}")
+        } else {
+            match resolve_user_path(location) {
+                Ok(parent) => format!("Project folder: {}", parent.join(&folder).display()),
+                Err(_) => format!("Project folder: {location}/{folder}"),
+            }
         }
     }
+}
+
+fn project_folder_slug(name: &str) -> String {
+    let mut result = String::new();
+    let mut pending_separator = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            if pending_separator && !result.is_empty() {
+                result.push('-');
+            }
+            pending_separator = false;
+            result.push(ch.to_ascii_lowercase());
+        } else if ch == '-' {
+            if !result.is_empty() && !result.ends_with('-') {
+                result.push('-');
+            }
+        } else if !result.is_empty() {
+            pending_separator = true;
+        }
+    }
+    result.trim_end_matches('-').to_string()
 }
 
 fn default_recent_store_path() -> PathBuf {
@@ -812,7 +848,7 @@ fn tail_log(log: &str) -> String {
 fn init_project_command(
     cli: &Path,
     name: &str,
-    parent: &Path,
+    project_path: &Path,
     template: &str,
     init_git: bool,
     engine_path: Option<&Path>,
@@ -823,8 +859,8 @@ fn init_project_command(
         .arg("init")
         .arg(name)
         .arg("--yes")
-        .arg("--parent-path")
-        .arg(parent)
+        .arg("--project-path")
+        .arg(project_path)
         .arg("--template")
         .arg(template)
         .current_dir(current_dir)
@@ -952,7 +988,17 @@ impl EditorLauncherSystem {
             UiEvent::Click { id, .. } => self.handle_click(world, id.as_str()),
             UiEvent::ValueChanged { id, value, .. } => match id.as_str() {
                 SEARCH_FIELD => self.state.search = value,
-                NEW_NAME_FIELD => self.state.new_name = value,
+                NEW_NAME_FIELD => {
+                    self.state.new_name = value;
+                    if !self.state.folder_edited {
+                        self.state.new_folder = project_folder_slug(&self.state.new_name);
+                        set_text_field_value(world, NEW_FOLDER_FIELD, &self.state.new_folder);
+                    }
+                }
+                NEW_FOLDER_FIELD => {
+                    self.state.new_folder = value;
+                    self.state.folder_edited = true;
+                }
                 NEW_LOCATION_FIELD => self.state.new_location = value,
                 NEW_TEMPLATE_DROPDOWN => {
                     if let Ok(index) = value.parse::<usize>()
@@ -1036,8 +1082,11 @@ impl EditorLauncherSystem {
         self.state.template_index = 0;
         self.state.init_git = true;
         self.state.new_name.clear();
+        self.state.new_folder.clear();
+        self.state.folder_edited = false;
         self.state.new_location = default_projects_dir().display().to_string();
         set_text_field_value(world, NEW_NAME_FIELD, "");
+        set_text_field_value(world, NEW_FOLDER_FIELD, "");
         set_text_field_value(world, NEW_LOCATION_FIELD, &self.state.new_location);
         set_dropdown_selected(world, NEW_TEMPLATE_DROPDOWN, 0);
         set_checkbox_checked(world, NEW_GIT_CHECKBOX, true);
@@ -1270,6 +1319,19 @@ impl EditorLauncherSystem {
             self.state.status = "Project name must not contain path separators".to_string();
             return;
         }
+        let folder = text_field_value(world, NEW_FOLDER_FIELD).trim().to_string();
+        if folder.is_empty() {
+            self.state.status = "Enter a project folder name".to_string();
+            return;
+        }
+        if folder == "." || folder == ".." || folder.contains('/') || folder.contains('\\') {
+            self.state.status = "Project folder must not contain path separators".to_string();
+            return;
+        }
+        if folder.chars().any(char::is_control) {
+            self.state.status = "Project folder must not contain control characters".to_string();
+            return;
+        }
         let location_text = text_field_value(world, NEW_LOCATION_FIELD);
         let parent = if location_text.trim().is_empty() {
             default_projects_dir()
@@ -1282,7 +1344,7 @@ impl EditorLauncherSystem {
                 }
             }
         };
-        let root = parent.join(&name);
+        let root = parent.join(&folder);
         if root.exists() {
             self.state.status = format!("Destination already exists: {}", root.display());
             return;
@@ -1303,7 +1365,7 @@ impl EditorLauncherSystem {
         let mut command = init_project_command(
             &cli,
             &name,
-            &parent,
+            &root,
             template,
             self.state.init_git,
             engine_path.as_deref(),
@@ -1618,6 +1680,7 @@ mod tests {
             NEW_PROJECT_BUTTON,
             NEW_DIALOG,
             NEW_NAME_FIELD,
+            NEW_FOLDER_FIELD,
             NEW_LOCATION_FIELD,
             NEW_PATH_PREVIEW,
             NEW_TEMPLATE_DROPDOWN,
@@ -1799,13 +1862,13 @@ mod tests {
     }
 
     #[test]
-    fn project_creator_preserves_spaces_in_names_and_paths() {
-        let parent = PathBuf::from("/tmp/My Projects");
+    fn project_creator_decouples_folder_from_name() {
+        let project_path = PathBuf::from("/tmp/My Projects/my-game");
         let cwd = PathBuf::from("/tmp/current");
         let command = init_project_command(
             Path::new("ignit"),
             "My Game",
-            &parent,
+            &project_path,
             "minimal-3d",
             true,
             None,
@@ -1821,8 +1884,8 @@ mod tests {
                 "init",
                 "My Game",
                 "--yes",
-                "--parent-path",
-                "/tmp/My Projects",
+                "--project-path",
+                "/tmp/My Projects/my-game",
                 "--template",
                 "minimal-3d"
             ]
@@ -1833,18 +1896,25 @@ mod tests {
         state.new_location = "/tmp/My Projects".to_string();
         assert_eq!(
             state.path_preview(),
-            "Project folder: /tmp/My Projects/My Game"
+            "Project folder: /tmp/My Projects/my-game"
         );
+        state.new_folder = "my-custom-folder".to_string();
+        assert_eq!(
+            state.path_preview(),
+            "Project folder: /tmp/My Projects/my-custom-folder"
+        );
+        assert_eq!(project_folder_slug("My   Game!"), "my-game");
+        assert_eq!(project_folder_slug("my-game"), "my-game");
     }
 
     #[test]
     fn init_project_command_maps_form_fields() {
-        let parent = PathBuf::from("/tmp/projects");
+        let project_path = PathBuf::from("/tmp/projects/my-game");
         let cwd = PathBuf::from("/tmp/current");
         let command = init_project_command(
             Path::new("ignit"),
             "my-game",
-            &parent,
+            &project_path,
             "minimal-3d",
             false,
             Some(Path::new("/tmp/engine")),
@@ -1860,8 +1930,8 @@ mod tests {
                 "init",
                 "my-game",
                 "--yes",
-                "--parent-path",
-                "/tmp/projects",
+                "--project-path",
+                "/tmp/projects/my-game",
                 "--template",
                 "minimal-3d",
                 "--no-git",
