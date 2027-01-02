@@ -64,7 +64,7 @@ use ignit::resources::{
 use ignit::text::{DefaultFont, TextConfig};
 use ignit::twod::{
     Camera2D, DEFAULT_SCENE_2D_PIXELS_PER_METER, DEFAULT_SCENE_2D_RATE_HZ, Scene2D, Scene2DBatch,
-    Vertex2D,
+    Scene2DViewport, Vertex2D,
 };
 use ignit::ui::{UiFrameInput, UiInputState, UiKey};
 use ignit::wgpu::TextureUsages;
@@ -78,10 +78,19 @@ mod tests {
     use super::*;
     use ignit::physics_3d::PhysicsSystem3D;
 
+    fn bundled_scene() -> SceneBuilder {
+        ignit::scene_document::SceneDocument::from_ron(include_str!(
+            "../Assets/Scenes/procgeo_demo.ron"
+        ))
+        .expect("bundled all-in-one scene must parse")
+        .as_scene_3d()
+        .cloned()
+        .expect("bundled all-in-one scene must be a 3D scene")
+    }
+
     #[test]
     fn procgeo_scene_parses() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("all-in-one scene must parse");
+        let scene = bundled_scene();
 
         for label in ["Red Sphere", "R6 Pane Red", "Stair 01", "Pedestal"] {
             assert!(
@@ -92,6 +101,21 @@ mod tests {
                 "scene is missing {label}"
             );
         }
+    }
+
+    #[test]
+    fn bundled_scene_nests_the_2d_physics_showcase() {
+        let document = ignit::scene_document::SceneDocument::from_ron(include_str!(
+            "../Assets/Scenes/procgeo_demo.ron"
+        ))
+        .expect("bundled all-in-one scene must parse");
+        let layer = document
+            .layers
+            .iter()
+            .find(|layer| layer.path == "Scenes/physics_2d.ron")
+            .expect("all-in-one 3D scene must nest the 2D physics scene");
+        assert_eq!(layer.id, "physics_2d");
+        assert!(layer.visible);
     }
 
     #[test]
@@ -184,7 +208,7 @@ mod tests {
         assert!(system.active);
         assert_eq!(system.entities.len(), 1);
         assert!(system.camera.is_some());
-        assert_eq!(world.get_resource::<CursorGrabState>().unwrap().0, false);
+        assert!(!world.get_resource::<CursorGrabState>().unwrap().0);
         assert_eq!(
             world.get_resource::<Scene2DBatch>().unwrap().background,
             Some([0.08, 0.09, 0.11, 1.0])
@@ -224,7 +248,77 @@ mod tests {
                 .get_resource::<Scene2DBatch>()
                 .is_some_and(|batch| batch.background.is_none() && batch.batch.is_empty())
         );
-        assert_eq!(world.get_resource::<CursorGrabState>().unwrap().0, true);
+        assert!(world.get_resource::<CursorGrabState>().unwrap().0);
+    }
+
+    #[test]
+    fn aio_nested_2d_preview_uses_a_corner_viewport_and_restores_after_fullscreen() {
+        let mut world = World::new();
+        world.insert_resource(Scene2DBatch::default());
+        world.insert_resource(EngineEvents::default());
+        world.insert_resource(CursorGrabState(true));
+        world.insert_resource(ignit::ecs_bridge::WindowSize(Vector2::new(1600, 900)));
+        world.insert_resource(UiInputState::default());
+        let scene = Scene2D {
+            shapes: vec![ignit::twod::Scene2DShape {
+                id: Some("nested".into()),
+                shape: ignit::twod::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                ..Default::default()
+            }],
+            camera: Some(ignit::twod::Scene2DCamera::orthographic_at(
+                [0.0, 0.0],
+                64.0,
+            )),
+            background: Some([0.12, 0.16, 0.2, 1.0]),
+            ..Default::default()
+        };
+        let mut system = Aio2DSceneSystem {
+            nested_loaded: true,
+            nested_scene: Some(scene),
+            ..Default::default()
+        };
+        system.run(&mut world);
+        assert!(system.nested_active);
+        assert!(!system.active);
+        assert!(world.get_resource::<CursorGrabState>().unwrap().0);
+        let viewport = *world.get_resource::<Scene2DViewport>().unwrap();
+        assert!(!viewport.is_full());
+        let [x, y, width, height] = viewport.resolve([0.0, 0.0, 1600.0, 900.0]);
+        assert!(x > 800.0 && y > 400.0, "{x} {y}");
+        assert!(width > 0.0 && height > 0.0);
+        assert_eq!(
+            world.get_resource::<Scene2DBatch>().unwrap().background,
+            Some([0.12, 0.16, 0.2, 1.0])
+        );
+
+        // Tab expands the nested preview to fullscreen, and Tab again restores
+        // the small corner preview in the 3D gallery.
+        world.insert_resource(UiInputState {
+            keys_pressed: vec![UiKey::Tab],
+            keys_down: vec![UiKey::Tab],
+            ..Default::default()
+        });
+        system.run(&mut world);
+        assert!(system.active);
+        assert!(!system.nested_active);
+        assert!(world.get_resource::<Scene2DViewport>().unwrap().is_full());
+
+        world.insert_resource(UiInputState::default());
+        system.run(&mut world);
+        world.insert_resource(UiInputState {
+            keys_pressed: vec![UiKey::Tab],
+            keys_down: vec![UiKey::Tab],
+            ..Default::default()
+        });
+        system.run(&mut world);
+        assert!(!system.active);
+        assert!(system.nested_active);
+        assert!(!world.get_resource::<Scene2DViewport>().unwrap().is_full());
+        assert_eq!(
+            world.get_resource::<Scene2DBatch>().unwrap().background,
+            Some([0.12, 0.16, 0.2, 1.0])
+        );
     }
 
     #[test]
@@ -281,8 +375,7 @@ mod tests {
 
     #[test]
     fn bundled_scene_places_gltf_models() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
 
         let imports = scene.model_imports();
         let helmet = imports
@@ -309,8 +402,7 @@ mod tests {
 
     #[test]
     fn transparency_panes_form_a_fan() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("all-in-one scene must parse");
+        let scene = bundled_scene();
         let pane = |name: &str| {
             scene
                 .entities
@@ -336,8 +428,7 @@ mod tests {
 
     #[test]
     fn bundled_scene_places_the_aa_stairs_in_room_seven() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
         let stairs: Vec<_> = scene
             .entities
             .iter()
@@ -394,8 +485,7 @@ mod tests {
 
     #[test]
     fn bundled_scene_has_one_gallery_floor() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
 
         let floors: Vec<_> = scene
             .entities
@@ -502,8 +592,7 @@ mod tests {
 
     #[test]
     fn bundled_scene_includes_the_groups_room_shells() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
         assert_eq!(scene.groups.len(), 2);
         assert_eq!(scene.children_of("groups_orbit").len(), 2);
         assert_eq!(scene.children_of("groups_carrier").len(), 3);
@@ -541,8 +630,7 @@ mod tests {
 
     #[test]
     fn groups_showcase_propagates_hierarchy_and_slot_attachments() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
         let mut world = World::new();
         let nodes = spawn_scene_document(&mut world, &scene);
         let showcase = configure_groups_showcase(&mut world, &nodes);
@@ -594,8 +682,7 @@ mod tests {
 
     #[test]
     fn bundled_scene_includes_the_physics_room_shells() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
 
         for label in ["Physics Back", "Physics Right"] {
             assert!(
@@ -616,8 +703,7 @@ mod tests {
                 && position.z == 14.75
                 && *mode == BillboardMode::YAxis
         }));
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
         for label in [
             "Particles Back",
             "Particles Right",
@@ -685,8 +771,7 @@ mod tests {
 
     #[test]
     fn empty_room_closes_the_first_row_end() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
 
         for (label, position) in [
             ("R11 Back", [30.0, 5.0, -5.0]),
@@ -722,8 +807,7 @@ mod tests {
     }
 
     fn physics_gallery_world() -> (World, PhysicsGallery) {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
         let mut world = World::new();
         world.insert_resource(ignit::physics_3d::PhysicsWorld3D::new());
         world.insert_resource(DeltaTime(1.0 / 60.0));
@@ -1056,8 +1140,7 @@ mod tests {
     fn aio_controller_gamepad_left_stick_moves_player_in_physics() {
         use ignit::app::input::{GamepadAxisComponent, InputEvent, InputState};
 
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
         let mut world = World::new();
         world.insert_resource(PhysicsWorld3D::new());
         world.insert_resource(DeltaTime(1.0 / 60.0));
@@ -1218,8 +1301,7 @@ mod tests {
 
     #[test]
     fn gallery_colliders_block_the_player_at_the_hall_end_wall() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
         let mut world = World::new();
         world.insert_resource(PhysicsWorld3D::new());
         world.insert_resource(DeltaTime(1.0 / 60.0));
@@ -1259,8 +1341,7 @@ mod tests {
 
     #[test]
     fn bundled_scene_includes_the_transparency_panes() {
-        let scene = SceneBuilder::from_ron(include_str!("../Assets/Scenes/procgeo_demo.ron"))
-            .expect("bundled all-in-one scene must parse");
+        let scene = bundled_scene();
 
         for (label, material) in [
             ("R6 Pane Red", "pane_red"),
@@ -2904,6 +2985,14 @@ fn load_aio_2d_scene() -> Result<Scene2D, String> {
         .ok_or_else(|| format!("{AIO_2D_SCENE_PATH} is not a 2D scene document"))
 }
 
+/// Loads the nested 2D layer from the root 3D scene, when present.
+fn load_aio_nested_2d_scene() -> Option<Scene2D> {
+    let resolved =
+        ignit::scene_document::resolve_scene_document_from_file_manager("Scenes/procgeo_demo.ron")
+            .ok()?;
+    ignit::scene_document::compose_resolved_scene(&resolved).scene_2d
+}
+
 /// Returns the active editor document when it is a 2D scene.
 fn active_editor_scene_2d(world: &World) -> Option<Scene2D> {
     let shell = world.get_resource::<ignit::editor::EditorShell>()?;
@@ -2935,6 +3024,10 @@ impl Module for Aio2DSceneModule {
 #[derive(Default)]
 struct Aio2DSceneSystem {
     active: bool,
+    nested_active: bool,
+    nested_loaded: bool,
+    nested_scene: Option<Scene2D>,
+    restore_nested: bool,
     toggle_was_pressed: bool,
     was_editor_visible: bool,
     entities: Vec<Entity>,
@@ -2956,6 +3049,26 @@ impl Aio2DSceneSystem {
     }
 
     fn spawn_scene(&mut self, world: &mut World, scene: &Scene2D) {
+        self.spawn_entities(world, scene, None, true);
+        self.active = true;
+        self.nested_active = false;
+        self.restore_nested = false;
+    }
+
+    fn spawn_nested_scene(&mut self, world: &mut World, scene: &Scene2D) {
+        self.spawn_entities(world, scene, Some(Scene2DViewport::default()), false);
+        self.active = false;
+        self.nested_active = true;
+        update_nested_2d_viewport(world);
+    }
+
+    fn spawn_entities(
+        &mut self,
+        world: &mut World,
+        scene: &Scene2D,
+        viewport: Option<Scene2DViewport>,
+        capture_cursor: bool,
+    ) {
         let mut physics = PhysicsWorld2D::new();
         if let Some(settings) = &scene.physics {
             physics.set_gravity(Vector2::new(settings.gravity[0], settings.gravity[1]));
@@ -2993,11 +3106,24 @@ impl Aio2DSceneSystem {
             batch.clear();
             batch.set_background(scene.background);
         }
-        if self.saved_grab.is_none() {
-            self.saved_grab = world.get_resource::<CursorGrabState>().map(|state| state.0);
+        world.insert_resource(viewport.unwrap_or_default());
+        if capture_cursor {
+            if self.saved_grab.is_none() {
+                self.saved_grab = world.get_resource::<CursorGrabState>().map(|state| state.0);
+            }
+            set_cursor_grabbed_aio(world, false);
         }
-        set_cursor_grabbed_aio(world, false);
-        self.active = true;
+    }
+
+    fn try_spawn_nested(&mut self, world: &mut World) {
+        if !self.nested_loaded {
+            self.nested_loaded = true;
+            self.nested_scene = load_aio_nested_2d_scene();
+        }
+        let Some(scene) = self.nested_scene.clone() else {
+            return;
+        };
+        self.spawn_nested_scene(world, &scene);
     }
 
     fn deactivate(&mut self, world: &mut World, restore_cursor: bool, clear_batch: bool) {
@@ -3008,6 +3134,7 @@ impl Aio2DSceneSystem {
             world.despawn_entity(&entity);
         }
         world.insert_resource(PhysicsWorld2D::new());
+        world.insert_resource(Scene2DViewport::default());
         if clear_batch && let Some(mut batch) = world.get_resource_mut::<Scene2DBatch>() {
             batch.clear();
             batch.set_background(None);
@@ -3018,7 +3145,29 @@ impl Aio2DSceneSystem {
             set_cursor_grabbed_aio(world, grabbed);
         }
         self.active = false;
+        self.nested_active = false;
+        self.restore_nested = false;
     }
+}
+
+fn update_nested_2d_viewport(world: &mut World) {
+    let base_aspect = world
+        .get_resource::<ignit::ecs_bridge::SceneViewport>()
+        .filter(|viewport| viewport.valid && viewport.width > 0.0 && viewport.height > 0.0)
+        .map(|viewport| viewport.width / viewport.height)
+        .or_else(|| {
+            world
+                .get_resource::<ignit::ecs_bridge::WindowSize>()
+                .filter(|window| window.0.x > 0 && window.0.y > 0)
+                .map(|window| window.0.x as f32 / window.0.y as f32)
+        })
+        .unwrap_or(16.0 / 9.0);
+    world.insert_resource(Scene2DViewport::bottom_right(
+        base_aspect,
+        16.0 / 9.0,
+        0.32,
+        0.02,
+    ));
 }
 
 fn set_cursor_grabbed_aio(world: &mut World, grabbed: bool) {
@@ -3054,7 +3203,7 @@ impl UiSystem for Aio2DSceneSystem {
             .get_resource::<ignit::editor_app::EditorAppState>()
             .is_some_and(|state| state.visible);
         if editor_visible {
-            if self.active {
+            if self.active || self.nested_active {
                 let editor_is_2d = active_editor_scene_2d(world).is_some();
                 self.deactivate(world, false, !editor_is_2d);
             }
@@ -3068,6 +3217,14 @@ impl UiSystem for Aio2DSceneSystem {
                 info!("2D editor scene active in-game — press Tab to return to the 3D gallery");
                 return;
             }
+            self.try_spawn_nested(world);
+            return;
+        }
+        if !self.active && !self.nested_active {
+            self.try_spawn_nested(world);
+        }
+        if self.nested_active {
+            update_nested_2d_viewport(world);
         }
         let modal = world
             .get_resource::<InputCapture>()
@@ -3076,10 +3233,23 @@ impl UiSystem for Aio2DSceneSystem {
             return;
         }
         if self.active {
+            let restore_nested = self.restore_nested;
+            self.restore_nested = false;
             self.deactivate(world, true, true);
-            info!("Returned to the 3D gallery — press Tab for the 2D physics scene");
+            info!("Returned to the 3D gallery — press Tab to expand the 2D scene");
+            if restore_nested {
+                self.try_spawn_nested(world);
+                if self.nested_active {
+                    update_nested_2d_viewport(world);
+                }
+            }
         } else {
+            let restore_nested = self.nested_active;
+            if restore_nested {
+                self.deactivate(world, false, true);
+            }
             self.activate(world);
+            self.restore_nested = restore_nested && self.active;
         }
     }
 }

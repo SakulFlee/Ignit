@@ -1,7 +1,7 @@
 //! Retained 2D scene extraction and the world-2D layer renderer.
 
 use cgmath::{Point2, Vector2};
-use ignit_2d::{Camera2D, ClipRect, Scene2DBatch};
+use ignit_2d::{Camera2D, ClipRect, Scene2DBatch, Scene2DViewport};
 use ignit_ecs::{Commands, ComponentAccess, System, World};
 use ignit_ecs_bridge::{
     ActiveCamera2D, Camera2DComponent, CursorPosition, CursorWorld2D, DeviceResource, InputCapture,
@@ -481,16 +481,45 @@ impl LayerRenderer for World2DLayer {
             return;
         }
 
-        let viewport = ctx.scene_viewport.filter(|viewport| !viewport.is_empty());
-        let (origin_x, origin_y, width, height) = match viewport {
-            Some(viewport) => (
-                viewport.x,
-                viewport.y,
-                viewport.width as f32,
-                viewport.height as f32,
+        let base = ctx
+            .scene_viewport
+            .filter(|viewport| !viewport.is_empty())
+            .map(|viewport| {
+                [
+                    viewport.x as f32,
+                    viewport.y as f32,
+                    viewport.width as f32,
+                    viewport.height as f32,
+                ]
+            })
+            .unwrap_or([0.0, 0.0, ctx.screen_size.0, ctx.screen_size.1]);
+        let inset = ctx
+            .ecs
+            .get_resource::<Scene2DViewport>()
+            .map(|viewport| *viewport)
+            .filter(|viewport| !viewport.is_full());
+        let (origin_x, origin_y, width, height) = match inset {
+            Some(inset) => {
+                let [x, y, w, h] = inset.resolve(base);
+                let origin_x = x.round().max(0.0) as u32;
+                let origin_y = y.round().max(0.0) as u32;
+                let width = w.round().max(1.0) as u32;
+                let height = h.round().max(1.0) as u32;
+                (origin_x, origin_y, width as f32, height as f32)
+            }
+            None => (
+                base[0].round() as u32,
+                base[1].round() as u32,
+                base[2],
+                base[3],
             ),
-            None => (0, 0, ctx.screen_size.0, ctx.screen_size.1),
         };
+        let viewport = Some(ignit_renderer::SceneViewportRect::new(
+            origin_x,
+            origin_y,
+            width.round().max(1.0) as u32,
+            height.round().max(1.0) as u32,
+        ));
         let camera = active_camera(ctx.ecs);
         let view_projection = camera.build_view_projection_matrix(width, height);
         let view_projection: [[f32; 4]; 4] = view_projection.into();
@@ -531,15 +560,12 @@ impl LayerRenderer for World2DLayer {
         });
 
         RenderOverlayContext::apply_viewport(&mut render_pass, viewport);
-        let full = match viewport {
-            Some(_) => [
-                origin_x,
-                origin_y,
-                width.ceil() as u32,
-                height.ceil() as u32,
-            ],
-            None => ignit_2d::full_scissor(width, height),
-        };
+        let full = [
+            origin_x,
+            origin_y,
+            width.ceil() as u32,
+            height.ceil() as u32,
+        ];
         if scene.background.is_some() {
             render_pass.set_pipeline(&self.background_pipeline);
             render_pass.set_bind_group(0, &self.background_bind_group, &[]);

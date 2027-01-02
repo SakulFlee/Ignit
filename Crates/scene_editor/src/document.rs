@@ -13,7 +13,7 @@ use ignit_procgeo::scene::{
     EntityDescriptor, SceneAudioAcoustics, SceneAudioAttenuation, SceneAudioBus,
     SceneAudioHrtfQuality, SceneAudioSource, SceneAudioTrigger, SceneAudioTriggerMode,
     SceneAudioZone, SceneAudioZoneShape, SceneBuilder, SceneGroup, SceneLightKind, SceneMaterial,
-    SceneShape, TransformDef,
+    SceneModel, SceneShape, TransformDef,
 };
 use ignit_scene_document::{SceneDocument, SceneKind, SceneLayer, layers};
 use ignit_serialization::DocumentFormat;
@@ -222,6 +222,202 @@ impl SceneEditorDocument {
         self.touch();
         self.refresh_diagnostics();
         id
+    }
+
+    /// Returns the group new items should be parented to.
+    ///
+    /// A selected group is the insertion target; when a child is selected the
+    /// child's parent group is used so repeated adds stay inside the same
+    /// group.
+    pub fn insertion_parent(&self) -> Option<String> {
+        let primary = self.selection.primary()?;
+        if self
+            .scene
+            .groups
+            .iter()
+            .any(|group| group.id.as_deref() == Some(primary))
+        {
+            return Some(primary.to_string());
+        }
+        self.scene.parent_of(primary).map(str::to_string)
+    }
+
+    /// Parent groups the current selection can be moved into.
+    ///
+    /// Selected groups and their descendants are excluded so a move cannot
+    /// create a hierarchy cycle.
+    pub fn parent_group_candidates(&self) -> Vec<(String, String)> {
+        let selected: HashSet<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| hierarchy_node_exists(&self.scene, id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return Vec::new();
+        }
+        let mut candidates = Vec::new();
+        for group in &self.scene.groups {
+            let Some(id) = group.id.as_deref() else {
+                continue;
+            };
+            if selected.contains(id) || has_ancestor_in(&self.scene, id, &selected) {
+                continue;
+            }
+            let label = group
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .unwrap_or(id);
+            candidates.push((id.to_string(), label.to_string()));
+        }
+        candidates
+    }
+
+    /// Reparents selected groups, entities, and models under `parent`.
+    ///
+    /// Passing `None` moves them to the scene root. World transforms are
+    /// preserved, and all changes are applied as one undoable revision.
+    pub fn reparent_selection(&mut self, parent: Option<&str>) -> Result<usize, String> {
+        let selected: Vec<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| hierarchy_node_exists(&self.scene, id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return Err("select a group, entity, or model to move".to_string());
+        }
+        if let Some(parent) = parent {
+            if !self
+                .scene
+                .groups
+                .iter()
+                .any(|group| group.id.as_deref() == Some(parent))
+            {
+                return Err(format!("parent group '{parent}' does not exist"));
+            }
+            if selected.iter().any(|id| id == parent) {
+                return Err("a group cannot be moved into itself".to_string());
+            }
+        }
+        let mut candidate = self.scene.clone();
+        let parent_world = parent.and_then(|parent| self.scene.world_transform(parent));
+        for id in &selected {
+            let world = node_world_transform(&self.scene, id)
+                .ok_or_else(|| format!("scene node '{id}' does not exist"))?;
+            let local = parent_world
+                .as_ref()
+                .map(|parent_world| local_transform_between(parent_world, &world))
+                .unwrap_or_else(|| world.clone());
+            set_node_effective_local(&mut candidate, id, &local)?;
+            candidate.set_parent(id.clone(), parent.map(str::to_string))?;
+        }
+        self.scene = candidate;
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(selected.len())
+    }
+
+    /// Wraps the selected groups, entities, and models in a new parent group.
+    ///
+    /// World transforms are preserved and the new group becomes the selection.
+    pub fn group_selection(&mut self) -> Result<String, String> {
+        let selected: HashSet<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| hierarchy_node_exists(&self.scene, id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return Err("select a group, entity, or model to group".to_string());
+        }
+        let top: Vec<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| selected.contains(*id))
+            .filter(|id| !has_ancestor_in(&self.scene, id, &selected))
+            .cloned()
+            .collect();
+        let id = self.unique_id("group");
+        let mut candidate = self.scene.clone();
+        candidate.groups.push(SceneGroup {
+            id: Some(id.clone()),
+            label: Some("Group".to_string()),
+            transform: TransformDef::default(),
+        });
+        for node in &top {
+            let world = node_world_transform(&self.scene, node)
+                .ok_or_else(|| format!("scene node '{node}' does not exist"))?;
+            set_node_effective_local(&mut candidate, node, &world)?;
+            candidate.set_parent(node.clone(), Some(id.clone()))?;
+        }
+        self.scene = candidate;
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(id)
+    }
+
+    /// Removes selected groups and promotes their children to the parent.
+    ///
+    /// Children keep their world transforms. Returns the number of removed
+    /// groups.
+    pub fn ungroup_selection(&mut self) -> Result<usize, String> {
+        let mut groups: Vec<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| {
+                self.scene
+                    .groups
+                    .iter()
+                    .any(|group| group.id.as_deref() == Some(id.as_str()))
+            })
+            .cloned()
+            .collect();
+        if groups.is_empty() {
+            return Err("select a group to ungroup".to_string());
+        }
+        groups.sort_by_key(|id| std::cmp::Reverse(hierarchy_depth(&self.scene, id)));
+        let mut candidate = self.scene.clone();
+        for group_id in &groups {
+            let parent = self.scene.parent_of(group_id).map(str::to_string);
+            let children: Vec<String> = candidate
+                .children_of(group_id)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            let parent_world = parent
+                .as_deref()
+                .and_then(|id| self.scene.world_transform(id));
+            for child in children {
+                let world = node_world_transform(&self.scene, &child)
+                    .ok_or_else(|| format!("scene node '{child}' does not exist"))?;
+                let local = parent_world
+                    .as_ref()
+                    .map(|parent_world| local_transform_between(parent_world, &world))
+                    .unwrap_or_else(|| world.clone());
+                set_node_effective_local(&mut candidate, &child, &local)?;
+                candidate.set_parent(child.clone(), parent.clone())?;
+            }
+            candidate
+                .groups
+                .retain(|group| group.id.as_deref() != Some(group_id.as_str()));
+            candidate.parents.retain(|relationship| {
+                relationship.child != *group_id && relationship.parent != *group_id
+            });
+        }
+        let removed = groups.len();
+        self.scene = candidate;
+        self.selection = Selection::none();
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(removed)
     }
 
     /// Index of the selected light in [`scene`](Self::scene)'s light list.
@@ -648,6 +844,38 @@ impl SceneEditorDocument {
         id
     }
 
+    /// Adds a procedural shape entity at a world transform, optionally
+    /// parented under an existing group.
+    pub fn add_procedural_entity_in_parent(
+        &mut self,
+        label: impl Into<String>,
+        shape: SceneShape,
+        material: SceneMaterial,
+        material_override: Option<ignit_shader_pbr::PbrMaterialOverride>,
+        world_transform: TransformDef,
+        parent: Option<&str>,
+    ) -> Result<String, String> {
+        if let Some(parent) = parent
+            && !self
+                .scene
+                .groups
+                .iter()
+                .any(|group| group.id.as_deref() == Some(parent))
+        {
+            return Err(format!("parent group '{parent}' does not exist"));
+        }
+        let local = parent
+            .and_then(|parent| self.scene.world_transform(parent))
+            .map(|parent_world| local_transform_between(&parent_world, &world_transform))
+            .unwrap_or(world_transform);
+        let id = self.add_procedural_entity(label, shape, material, material_override, local);
+        if let Some(parent) = parent {
+            self.scene.set_parent(&id, Some(parent))?;
+            self.refresh_diagnostics();
+        }
+        Ok(id)
+    }
+
     fn unique_material_name(&self, base: &str) -> String {
         if !self.scene.materials.contains_key(base) {
             return base.to_string();
@@ -766,6 +994,118 @@ impl SceneEditorDocument {
         }
         unreachable!()
     }
+}
+
+fn hierarchy_node_exists(scene: &SceneBuilder, id: &str) -> bool {
+    scene
+        .groups
+        .iter()
+        .any(|group| group.id.as_deref() == Some(id))
+        || scene
+            .entities
+            .iter()
+            .any(|entity| entity.id.as_deref() == Some(id))
+        || scene
+            .models
+            .iter()
+            .any(|model| model.id.as_deref() == Some(id))
+}
+
+fn node_world_transform(scene: &SceneBuilder, id: &str) -> Option<TransformDef> {
+    if scene
+        .groups
+        .iter()
+        .any(|group| group.id.as_deref() == Some(id))
+        || scene
+            .entities
+            .iter()
+            .any(|entity| entity.id.as_deref() == Some(id))
+    {
+        return scene.world_transform(id);
+    }
+    scene
+        .models
+        .iter()
+        .find(|model| model.id.as_deref() == Some(id))
+        .map(|model| scene.model_world_transform(model))
+}
+
+fn local_transform_between(parent: &TransformDef, world: &TransformDef) -> TransformDef {
+    let parent_matrix: Matrix4<f32> = Transform::from(parent.clone()).to_matrix();
+    let Some(inverse) = parent_matrix.invert() else {
+        return world.clone();
+    };
+    let world_matrix: Matrix4<f32> = Transform::from(world.clone()).to_matrix();
+    Transform::from_matrix(inverse * world_matrix).into()
+}
+
+fn model_stored_from_effective(model: &SceneModel, effective: &TransformDef) -> TransformDef {
+    if model.import_adjustments.is_identity() {
+        return effective.clone();
+    }
+    let adjustments: Matrix4<f32> = Transform::from(model.import_adjustments.clone()).to_matrix();
+    let Some(inverse) = adjustments.invert() else {
+        return effective.clone();
+    };
+    let local: Matrix4<f32> = Transform::from(effective.clone()).to_matrix();
+    Transform::from_matrix(local * inverse).into()
+}
+
+fn set_node_effective_local(
+    scene: &mut SceneBuilder,
+    id: &str,
+    local: &TransformDef,
+) -> Result<(), String> {
+    if let Some(group) = scene
+        .groups
+        .iter_mut()
+        .find(|group| group.id.as_deref() == Some(id))
+    {
+        group.transform = local.clone();
+        return Ok(());
+    }
+    if let Some(entity) = scene
+        .entities
+        .iter_mut()
+        .find(|entity| entity.id.as_deref() == Some(id))
+    {
+        entity.transform = local.clone();
+        return Ok(());
+    }
+    if let Some(model) = scene
+        .models
+        .iter_mut()
+        .find(|model| model.id.as_deref() == Some(id))
+    {
+        let stored = model_stored_from_effective(model, local);
+        model.transform = stored;
+        return Ok(());
+    }
+    Err(format!("scene node '{id}' does not exist"))
+}
+
+fn has_ancestor_in(scene: &SceneBuilder, id: &str, selected: &HashSet<String>) -> bool {
+    let mut current = scene.parent_of(id).map(str::to_string);
+    while let Some(parent) = current {
+        if selected.contains(&parent) {
+            return true;
+        }
+        current = scene.parent_of(&parent).map(str::to_string);
+    }
+    false
+}
+
+fn hierarchy_depth(scene: &SceneBuilder, id: &str) -> usize {
+    let mut depth = 0;
+    let mut current = scene.parent_of(id).map(str::to_string);
+    while let Some(parent) = current {
+        depth += 1;
+        current = scene.parent_of(&parent).map(str::to_string);
+        if depth > scene.groups.len() + scene.entities.len() + scene.models.len() {
+            break;
+        }
+    }
+    depth
 }
 
 fn push_hierarchy_node(
@@ -4445,6 +4785,111 @@ mod tests {
         document
             .set_property("scene.parent", PropertyValue::Text("child".into()))
             .unwrap_err();
+    }
+
+    #[test]
+    fn grouping_reparenting_and_parented_adds_preserve_world_transforms() {
+        let mut scene = SceneBuilder::new();
+        scene.materials.insert(
+            "m".into(),
+            SceneMaterial::Color {
+                albedo: [1.0; 4],
+                metallic: 0.0,
+                roughness: 0.5,
+            },
+        );
+        scene.groups.push(SceneGroup {
+            id: Some("rig".into()),
+            label: Some("Rig".into()),
+            transform: TransformDef {
+                position: [5.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        });
+        scene.entities.push(EntityDescriptor {
+            physics: None,
+            id: Some("child".into()),
+            label: Some("Child".into()),
+            shape: SceneShape::Box {
+                size: [1.0, 1.0, 1.0],
+            },
+            material: "m".into(),
+            transform: TransformDef {
+                position: [1.0, 0.0, 0.0],
+                ..Default::default()
+            },
+            material_override: None,
+        });
+        scene.set_parent("child", Some("rig")).unwrap();
+
+        let mut document = SceneEditorDocument::new(scene);
+        document.set_selection(Selection::single("rig"));
+        assert_eq!(document.insertion_parent().as_deref(), Some("rig"));
+        assert!(
+            !document
+                .parent_group_candidates()
+                .iter()
+                .any(|(id, _)| id == "rig"),
+            "a selected group is not its own move target"
+        );
+
+        let added = document
+            .add_procedural_entity_in_parent(
+                "Added",
+                SceneShape::Box {
+                    size: [1.0, 1.0, 1.0],
+                },
+                SceneMaterial::Color {
+                    albedo: [0.5; 4],
+                    metallic: 0.0,
+                    roughness: 0.5,
+                },
+                None,
+                TransformDef {
+                    position: [8.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+                Some("rig"),
+            )
+            .unwrap();
+        assert_eq!(
+            document.transform_for_id(&added).unwrap().position,
+            [8.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            document.scene().entities[1].transform.position,
+            [3.0, 0.0, 0.0]
+        );
+        assert_eq!(document.insertion_parent().as_deref(), Some("rig"));
+
+        document.set_selection(Selection::multiple(["child", added.as_str()]));
+        let group = document.group_selection().unwrap();
+        assert_eq!(document.scene().parent_of("child"), Some(group.as_str()));
+        assert_eq!(document.scene().parent_of(&added), Some(group.as_str()));
+        assert_eq!(
+            document.transform_for_id("child").unwrap().position,
+            [6.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            document.transform_for_id(&added).unwrap().position,
+            [8.0, 0.0, 0.0]
+        );
+
+        document.set_selection(Selection::single("child"));
+        assert_eq!(document.reparent_selection(Some("rig")).unwrap(), 1);
+        assert_eq!(document.scene().parent_of("child"), Some("rig"));
+        assert_eq!(
+            document.transform_for_id("child").unwrap().position,
+            [6.0, 0.0, 0.0]
+        );
+
+        document.set_selection(Selection::single(group.as_str()));
+        assert_eq!(document.ungroup_selection().unwrap(), 1);
+        assert!(!document.scene().node_exists(&group));
+        assert_eq!(
+            document.transform_for_id(&added).unwrap().position,
+            [8.0, 0.0, 0.0]
+        );
     }
 
     #[test]

@@ -87,6 +87,7 @@ const UI_SELECTION_OUTLINE: &str = "editor_app_ui_selection_outline";
 const UI_SELECTION_OUTLINE_PAINT_ORDER: i32 = 1_520_000_000;
 const SCENE_2D_SELECTION_OUTLINE: &str = "editor_app_scene_2d_selection_outline";
 const SCENE_2D_CAMERA_MARKER: &str = "editor_app_scene_2d_camera_marker";
+const SCENE_LAYER_2D_OUTLINE: &str = "editor_app_scene_layer_2d_outline";
 const SCENE_UI_LAYERS: &str = "editor_app_scene_ui_layers";
 const SCENE_UI_LAYER_PREFIX: &str = "editor_app_scene_layer_";
 const SCENE_UI_LAYER_ORDER: i32 = -1;
@@ -96,6 +97,17 @@ const HELP_SHORTCUTS: &str = "editor_app_help_shortcuts";
 const HELP_ABOUT: &str = "editor_app_help_about";
 const OUTLINER_PREFIX: &str = "editor_app_outliner_";
 const OUTLINER_TOGGLE_PREFIX: &str = "editor_app_outliner_toggle_";
+const OUTLINER_CONTEXT_MENU: &str = "editor_app_outliner_context_menu";
+const OUTLINER_CONTEXT_ADD: &str = "editor_app_outliner_context_add";
+const OUTLINER_CONTEXT_ADD_GROUP: &str = "editor_app_outliner_context_add_group";
+const OUTLINER_CONTEXT_GROUP: &str = "editor_app_outliner_context_group";
+const OUTLINER_CONTEXT_UNGROUP: &str = "editor_app_outliner_context_ungroup";
+const OUTLINER_CONTEXT_MOVE_ROOT: &str = "editor_app_outliner_context_move_root";
+const OUTLINER_CONTEXT_MOVE_GROUP_PREFIX: &str = "editor_app_outliner_context_move_group:";
+const OUTLINER_CONTEXT_DUPLICATE: &str = "editor_app_outliner_context_duplicate";
+const OUTLINER_CONTEXT_DELETE: &str = "editor_app_outliner_context_delete";
+const OUTLINER_CONTEXT_MIN_WIDTH: f32 = 132.0;
+const OUTLINER_CONTEXT_MAX_WIDTH: f32 = 360.0;
 const INSPECTOR_PREFIX: &str = "editor_app_inspector_";
 const COLOR_PICKER_PREFIX: &str = "editor_app_color_picker";
 const UI_PREVIEW: &str = "editor_app_ui_preview";
@@ -585,6 +597,7 @@ pub struct EditorAppState {
     project_hover_started: Option<Instant>,
     project_hover_frame: Option<usize>,
     project_context_menu: Option<ProjectContextMenu>,
+    outliner_context_menu: Option<OutlinerContextMenu>,
     project_items_signature: String,
     project_breadcrumbs_signature: String,
     project_picker: Option<ExplorerPicker>,
@@ -651,6 +664,11 @@ struct ProjectAnimationCache {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProjectContextMenu {
     folder: String,
+    target: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OutlinerContextMenu {
     target: Option<String>,
 }
 
@@ -747,6 +765,7 @@ impl Default for EditorAppState {
             project_hover_started: None,
             project_hover_frame: None,
             project_context_menu: None,
+            outliner_context_menu: None,
             project_items_signature: String::new(),
             project_breadcrumbs_signature: String::new(),
             project_picker: None,
@@ -1025,6 +1044,8 @@ impl UiSystem for EditorAppSystem {
                 hide_scene2d_camera_marker(world);
                 clear_scene2d_markers(world);
                 clear_scene2d_preview(world, &mut state);
+                clear_scene2d_overlay_viewport(world);
+                hide_scene_layer_2d_outline(world);
                 physics_preview::clear_preview_3d(world);
                 physics_preview::set_host_paused_3d(world, false);
                 set_node_visible(world, PREVIEW_CHANNEL_ZOOM, false);
@@ -1058,6 +1079,7 @@ impl UiSystem for EditorAppSystem {
             }
         } else {
             update_project_context_menu(world, &mut state, &input);
+            update_outliner_context_menu(world, &mut state, &input);
             handle_explorer_press(&mut state, &events, &input);
             dragging_asset = state.project_drag.as_ref().is_some_and(|drag| drag.active);
             if dragging_asset {
@@ -1085,6 +1107,8 @@ impl UiSystem for EditorAppSystem {
                 set_modal_visible(world, HELP_ABOUT, false);
                 if state.project_context_menu.is_some() {
                     close_project_context_menu(world, &mut state);
+                } else if state.outliner_context_menu.is_some() {
+                    close_outliner_context_menu(world, &mut state);
                 } else if state.project_rename.is_some() {
                     cancel_project_rename(world, &mut state);
                     state.status = "Rename cancelled".to_string();
@@ -2041,6 +2065,16 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             }),
             ..Default::default()
         });
+    let scene_layer_2d_outline = UiDocumentNode::new(SCENE_LAYER_2D_OUTLINE)
+        .layout(UiLayout::default().absolute().size(0.0, 0.0))
+        .style(UiStyle {
+            visible: Some(false),
+            border: Some(ignit_ui::UiBorder {
+                width: 2.0,
+                color: UiColor::token("accent"),
+            }),
+            ..Default::default()
+        });
 
     let transform_toolbar = UiDocumentNode::new(TRANSFORM_TOOLBAR)
         .layout(
@@ -2243,6 +2277,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         .child(topbar)
         .child(scene_2d_outline)
         .child(scene_2d_camera_marker)
+        .child(scene_layer_2d_outline)
         .child(viewport_tabs)
         .child(
             UiDocumentNode::new(OUTLINER)
@@ -2282,6 +2317,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .child(build_project_explorer_panel())
         .child(project_context_menu_node())
+        .child(outliner_context_menu_node())
         .child(chrome::panel(
             MODEL_PREVIEW,
             "Model Preview",
@@ -2844,7 +2880,28 @@ fn project_context_menu_node() -> UiDocumentNode {
         .style(UiStyle::default().class("panel").radius(6.0).visible(false))
 }
 
+fn outliner_context_menu_node() -> UiDocumentNode {
+    UiDocumentNode::new(OUTLINER_CONTEXT_MENU)
+        .layout(
+            UiLayout::column()
+                .absolute()
+                .size(
+                    OUTLINER_CONTEXT_MIN_WIDTH,
+                    PROJECT_EXPLORER_CONTEXT_PADDING * 2.0 + PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT,
+                )
+                .padding(PROJECT_EXPLORER_CONTEXT_PADDING)
+                .gap(PROJECT_EXPLORER_CONTEXT_GAP)
+                .shrink(0.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Popup { open: true })
+        .style(UiStyle::default().class("panel").radius(6.0).visible(false))
+}
+
 fn project_context_menu_item(id: &str, label: &str) -> UiDocumentNode {
+    context_menu_item(id, label)
+}
+
+fn context_menu_item(id: &str, label: &str) -> UiDocumentNode {
     UiDocumentNode::new(id)
         .layout(
             UiLayout::row()
@@ -4794,6 +4851,12 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         ignit_ui::blur(world);
         return;
     }
+    if let Some(parent) = id.strip_prefix(OUTLINER_CONTEXT_MOVE_GROUP_PREFIX) {
+        let parent = parent.to_string();
+        close_outliner_context_menu(world, state);
+        move_scene_selection_to_parent(world, state, Some(parent));
+        return;
+    }
     if let Some(index) = id.strip_prefix("editor_app_preview_slot_")
         && let Ok(index) = index.parse::<usize>()
     {
@@ -4850,6 +4913,38 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
             }
         }
         OUTLINER_GROUP_BUTTON => add_scene_group(world, state),
+        OUTLINER_CONTEXT_ADD => {
+            close_outliner_context_menu(world, state);
+            if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+                show_add_shape_2d_window(world, state);
+            } else {
+                show_add_shape_window(world, state);
+            }
+        }
+        OUTLINER_CONTEXT_ADD_GROUP => {
+            close_outliner_context_menu(world, state);
+            add_scene_group(world, state);
+        }
+        OUTLINER_CONTEXT_GROUP => {
+            close_outliner_context_menu(world, state);
+            group_scene_selection(world, state);
+        }
+        OUTLINER_CONTEXT_UNGROUP => {
+            close_outliner_context_menu(world, state);
+            ungroup_scene_selection(world, state);
+        }
+        OUTLINER_CONTEXT_MOVE_ROOT => {
+            close_outliner_context_menu(world, state);
+            move_scene_selection_to_parent(world, state, None);
+        }
+        OUTLINER_CONTEXT_DUPLICATE => {
+            close_outliner_context_menu(world, state);
+            run_command(world, state, EditorCommand::DuplicateSelection);
+        }
+        OUTLINER_CONTEXT_DELETE => {
+            close_outliner_context_menu(world, state);
+            run_command(world, state, EditorCommand::RemoveSelection);
+        }
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
         ADD_SHAPE_2D_BUTTON => add_shape_2d_from_dialog(world, state),
@@ -5632,6 +5727,128 @@ fn add_scene_group(world: &mut World, state: &mut EditorAppState) {
     state.inspector_signature.clear();
 }
 
+fn group_scene_selection(world: &mut World, state: &mut EditorAppState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    if let Some(scene) = document
+                        .as_any_mut()
+                        .downcast_mut::<Scene2DEditorDocument>()
+                    {
+                        scene.group_selection().map(|_| ())
+                    } else if let Some(scene) =
+                        document.as_any_mut().downcast_mut::<SceneEditorDocument>()
+                    {
+                        scene.group_selection().map(|_| ())
+                    } else {
+                        Err("active document is not a scene".to_string())
+                    }
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending("Group selection");
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(()) => "Grouped selection".to_string(),
+        Err(error) => error,
+    };
+    state.inspector_signature.clear();
+}
+
+fn ungroup_scene_selection(world: &mut World, state: &mut EditorAppState) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    if let Some(scene) = document
+                        .as_any_mut()
+                        .downcast_mut::<Scene2DEditorDocument>()
+                    {
+                        scene.ungroup_selection()
+                    } else if let Some(scene) =
+                        document.as_any_mut().downcast_mut::<SceneEditorDocument>()
+                    {
+                        scene.ungroup_selection()
+                    } else {
+                        Err("active document is not a scene".to_string())
+                    }
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending("Ungroup");
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(count) => format!("Ungrouped {count} group(s)"),
+        Err(error) => error,
+    };
+    state.inspector_signature.clear();
+}
+
+fn move_scene_selection_to_parent(
+    world: &mut World,
+    state: &mut EditorAppState,
+    parent: Option<String>,
+) {
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    if let Some(scene) = document
+                        .as_any_mut()
+                        .downcast_mut::<Scene2DEditorDocument>()
+                    {
+                        scene.reparent_selection(parent.as_deref())
+                    } else if let Some(scene) =
+                        document.as_any_mut().downcast_mut::<SceneEditorDocument>()
+                    {
+                        scene.reparent_selection(parent.as_deref())
+                    } else {
+                        Err("active document is not a scene".to_string())
+                    }
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending(if parent.is_some() {
+                    "Move into group"
+                } else {
+                    "Move to root"
+                });
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    state.status = match result {
+        Ok(count) => match &parent {
+            Some(parent) => format!("Moved {count} object(s) into group '{parent}'"),
+            None => format!("Moved {count} object(s) to scene root"),
+        },
+        Err(error) => error,
+    };
+    state.inspector_signature.clear();
+}
+
 fn toggle_debug_panels(world: &mut World, state: &mut EditorAppState) {
     if state.debug_docked {
         show_debug_panel(world, state, 0);
@@ -5827,6 +6044,71 @@ fn clear_scene2d_preview(world: &mut World, state: &mut EditorAppState) {
         batch.clear();
         batch.set_background(None);
     }
+}
+
+fn clear_scene2d_overlay_viewport(world: &mut World) {
+    let current = world
+        .get_resource::<ignit_2d::Scene2DViewport>()
+        .map(|viewport| *viewport);
+    if current != Some(ignit_2d::Scene2DViewport::default()) {
+        world.insert_resource(ignit_2d::Scene2DViewport::default());
+    }
+}
+
+fn hide_scene_layer_2d_outline(world: &mut World) {
+    set_node_visible(world, SCENE_LAYER_2D_OUTLINE, false);
+}
+
+fn update_scene_layer_2d_overlay(world: &mut World) {
+    let Some(viewport) = viewport_rect(world) else {
+        clear_scene2d_overlay_viewport(world);
+        hide_scene_layer_2d_outline(world);
+        return;
+    };
+    let base_aspect = (viewport.width / viewport.height.max(1.0)).max(0.01);
+    let overlay = ignit_2d::Scene2DViewport::bottom_right(base_aspect, 16.0 / 9.0, 0.32, 0.02);
+    let [x, y, width, height] =
+        overlay.resolve([viewport.x, viewport.y, viewport.width, viewport.height]);
+    world.insert_resource(overlay);
+    set_overlay_layout(world, SCENE_LAYER_2D_OUTLINE, x, y, width, height);
+    set_node_visible(world, SCENE_LAYER_2D_OUTLINE, true);
+}
+
+fn sync_scene_layer_2d_preview(
+    world: &mut World,
+    state: &mut EditorAppState,
+    scene: &ignit_2d::Scene2D,
+    revision: u64,
+) {
+    clear_scene2d_preview(world, state);
+    if world.get_resource::<ignit_2d::Scene2DBatch>().is_none() {
+        world.insert_resource(ignit_2d::Scene2DBatch::default());
+    }
+    if let Some(mut batch) = world.get_resource_mut::<ignit_2d::Scene2DBatch>() {
+        batch.set_background(scene.background);
+    }
+    for shape in &scene.shapes {
+        let entity = world.spawn_entity();
+        let runtime = Shape2D::from_scene_2d(shape);
+        let transform = Transform2D::from(scene.shape_world_transform(shape));
+        let _ = world.attach_component(&entity, runtime);
+        let _ = world.attach_component(&entity, transform);
+        state.scene2d_preview_entities.push(entity);
+    }
+    let camera_entity = world.spawn_entity();
+    let camera = scene
+        .camera
+        .as_ref()
+        .map(Camera2DComponent::from_scene_2d)
+        .unwrap_or_else(|| Camera2DComponent(Camera2D::default()));
+    let _ = world.attach_component(&camera_entity, camera);
+    world.insert_resource(ActiveCamera2D(camera_entity));
+    state.scene2d_camera = Some(camera_entity);
+    state.scene2d_revision = revision;
+    let mut extract = ignit_app::Extract2DSystem::new();
+    let mut commands = ignit_ecs::Commands::new();
+    ignit_ecs::System::run(&mut extract, world, &mut commands);
+    let _ = commands.flush(world);
 }
 
 fn clear_scene_layers(world: &mut World, state: &mut EditorAppState) {
@@ -6912,7 +7194,6 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
         CenterDocument::Scene { revision } => {
             set_floating_scene_visible(world, true);
             clear_ui_preview(world, state);
-            clear_scene2d_preview(world, state);
             hide_scene2d_selection_outline(world);
             hide_scene2d_camera_marker(world);
             clear_scene2d_markers(world);
@@ -6920,6 +7201,20 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
                 sync_scene_layers(world, state, &document, path.as_deref());
             }
             let preview_revision = revision.rotate_left(20) ^ state.scene_layer_revision;
+            let nested_2d = state
+                .scene_layer_composed
+                .as_ref()
+                .and_then(|composed| composed.scene_2d.clone());
+            if let Some(scene) = nested_2d {
+                if preview_revision != state.scene2d_revision {
+                    sync_scene_layer_2d_preview(world, state, &scene, preview_revision);
+                }
+                update_scene_layer_2d_overlay(world);
+            } else {
+                clear_scene2d_preview(world, state);
+                clear_scene2d_overlay_viewport(world);
+                hide_scene_layer_2d_outline(world);
+            }
             if state.scene_view.revision() != preview_revision
                 && let Some(scene) = state
                     .scene_layer_composed
@@ -6943,6 +7238,8 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
         CenterDocument::Scene2d { revision } => {
             set_floating_scene_visible(world, true);
             clear_ui_preview(world, state);
+            clear_scene2d_overlay_viewport(world);
+            hide_scene_layer_2d_outline(world);
             physics_preview::clear_preview_3d(world);
             state.scene3d_physics_playing = false;
             state.scene3d_physics_revision = u64::MAX;
@@ -6976,6 +7273,8 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
         CenterDocument::Ui { revision } => {
             set_floating_scene_visible(world, false);
             clear_scene2d_preview(world, state);
+            clear_scene2d_overlay_viewport(world);
+            hide_scene_layer_2d_outline(world);
             clear_scene_layers(world, state);
             hide_scene2d_selection_outline(world);
             hide_scene2d_camera_marker(world);
@@ -7001,6 +7300,8 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             set_floating_scene_visible(world, false);
             clear_ui_preview(world, state);
             clear_scene2d_preview(world, state);
+            clear_scene2d_overlay_viewport(world);
+            hide_scene_layer_2d_outline(world);
             clear_scene_layers(world, state);
             hide_scene2d_camera_marker(world);
             clear_scene2d_markers(world);
@@ -9707,10 +10008,55 @@ fn show_floating_dialog(world: &mut World, state: &mut EditorAppState, id: &str,
 
 fn show_add_shape_window(world: &mut World, state: &mut EditorAppState) {
     show_floating_dialog(world, state, ADD_SHAPE_WINDOW, "Add Shape");
+    position_shape_dialog_above_settings(world, ADD_SHAPE_WINDOW, 360.0, 190.0);
 }
 
 fn show_add_shape_2d_window(world: &mut World, state: &mut EditorAppState) {
     show_floating_dialog(world, state, ADD_SHAPE_2D_WINDOW, "Add 2D Shape");
+    position_shape_dialog_above_settings(world, ADD_SHAPE_2D_WINDOW, 380.0, 430.0);
+}
+
+fn position_shape_dialog_above_settings(world: &mut World, id: &str, width: f32, height: f32) {
+    let Some(viewport) = viewport_rect(world) else {
+        return;
+    };
+    let settings = ui_entity(world, OBJECT_SETTINGS).and_then(|entity| {
+        world
+            .get_component_store::<ignit_ui::UiComputed>()
+            .and_then(|store| store.get_component(entity.index).copied())
+            .filter(|computed| {
+                computed.visible && computed.rect.width > 0.0 && computed.rect.height > 0.0
+            })
+            .map(|computed| computed.rect)
+    });
+    let width = width.min((viewport.width - 16.0).max(160.0));
+    let height = height.min((viewport.height - 16.0).max(120.0));
+    let settings_x = settings.map(|rect| rect.x).unwrap_or(viewport.x + 10.0);
+    let min_y = viewport.y + VIEWPORT_TAB_HEIGHT + 54.0;
+    let max_y = (viewport.y + viewport.height - height - 4.0).max(min_y);
+    let bottom = settings
+        .map(|rect| rect.y - 8.0)
+        .unwrap_or(viewport.y + viewport.height - 10.0);
+    let above_y = bottom - height;
+    let (mut x, y) = if above_y >= min_y {
+        (settings_x, above_y.min(max_y))
+    } else if let Some(settings_rect) = settings {
+        let right_x = settings_rect.x + settings_rect.width + 12.0;
+        if right_x + width <= viewport.x + viewport.width - 4.0 {
+            let aligned_y =
+                (settings_rect.y + settings_rect.height - height).clamp(min_y, max_y.max(min_y));
+            (right_x, aligned_y)
+        } else {
+            (settings_x, above_y.max(min_y).min(max_y))
+        }
+    } else {
+        (settings_x, above_y.max(min_y).min(max_y))
+    };
+    x = x.clamp(
+        viewport.x + 4.0,
+        (viewport.x + viewport.width - width - 4.0).max(viewport.x + 4.0),
+    );
+    set_overlay_layout(world, id, x, y, width, height);
 }
 
 fn add_shape_2d_from_dialog(world: &mut World, state: &mut EditorAppState) {
@@ -9764,21 +10110,19 @@ fn add_shape_2d_from_dialog(world: &mut World, state: &mut EditorAppState) {
                         .as_any_mut()
                         .downcast_mut::<Scene2DEditorDocument>()
                         .ok_or_else(|| "active document is not a 2D scene".to_string())?;
-                    let parent = scene
-                        .selected_group_entry()
-                        .and_then(|group| group.id.clone());
-                    let id = scene.add_shape(ignit_2d::Scene2DShape {
-                        id: None,
-                        label: Some(label.clone()),
-                        shape: shape_kind,
-                        size: [width, height],
-                        transform: ignit_2d::Scene2DTransform::from_translation(position),
-                        color,
-                        ..ignit_2d::Scene2DShape::default()
-                    });
-                    if let Some(parent) = parent {
-                        scene.scene_mut().set_parent(&id, Some(parent))?;
-                    }
+                    let parent = scene.insertion_parent();
+                    scene.add_shape_in_parent(
+                        ignit_2d::Scene2DShape {
+                            id: None,
+                            label: Some(label.clone()),
+                            shape: shape_kind,
+                            size: [width, height],
+                            transform: ignit_2d::Scene2DTransform::from_translation(position),
+                            color,
+                            ..ignit_2d::Scene2DShape::default()
+                        },
+                        parent.as_deref(),
+                    )?;
                     Ok(())
                 });
             if result.is_err() {
@@ -9817,7 +10161,15 @@ fn add_shape_from_dialog(world: &mut World, state: &mut EditorAppState) {
         roughness: 0.5,
     };
     match edit_scene_document(world, "Add shape", |document| {
-        document.add_procedural_entity(label, shape, material, None, transform);
+        let parent = document.insertion_parent();
+        document.add_procedural_entity_in_parent(
+            label,
+            shape,
+            material,
+            None,
+            transform,
+            parent.as_deref(),
+        )?;
         Ok(())
     }) {
         Ok(()) => {
@@ -10818,6 +11170,264 @@ fn project_folder_index_from_id(id: &str) -> Option<usize> {
 fn close_project_context_menu(world: &mut World, state: &mut EditorAppState) {
     state.project_context_menu = None;
     set_node_visible(world, PROJECT_EXPLORER_CONTEXT_MENU, false);
+}
+
+fn close_outliner_context_menu(world: &mut World, state: &mut EditorAppState) {
+    state.outliner_context_menu = None;
+    set_node_visible(world, OUTLINER_CONTEXT_MENU, false);
+}
+
+fn outliner_context_menu_contains(world: &World, pointer: UiPoint) -> bool {
+    let Some(entity) = ui_entity(world, OUTLINER_CONTEXT_MENU) else {
+        return false;
+    };
+    world
+        .get_component_store::<UiComputed>()
+        .and_then(|store| store.get_component(entity.index).copied())
+        .is_some_and(|computed| computed.visible && computed.rect.contains(pointer))
+}
+
+struct OutlinerMenuInfo {
+    is_2d: bool,
+    has_selection: bool,
+    movable_count: usize,
+    can_ungroup: bool,
+    can_move_root: bool,
+    group_candidates: Vec<(String, String)>,
+}
+
+fn outliner_menu_info(world: &World) -> Option<OutlinerMenuInfo> {
+    let shell = world.get_resource::<EditorShell>()?;
+    let document = shell.active_document()?;
+    let selection = shell.selection();
+    let selected = selection.ids();
+    if let Some(document) = document.as_any().downcast_ref::<Scene2DEditorDocument>() {
+        let scene = document.scene();
+        let is_group = |id: &str| {
+            scene
+                .groups
+                .iter()
+                .any(|group| group.id.as_deref() == Some(id))
+        };
+        let is_shape = |id: &str| scene.shape(id).is_some();
+        let movable_count = selected
+            .iter()
+            .filter(|id| is_group(id) || is_shape(id))
+            .count();
+        let can_ungroup = selected.iter().any(|id| is_group(id));
+        let can_move_root = selected
+            .iter()
+            .filter(|id| is_group(id) || is_shape(id))
+            .any(|id| scene.parent_of(id).is_some());
+        return Some(OutlinerMenuInfo {
+            is_2d: true,
+            has_selection: !selected.is_empty(),
+            movable_count,
+            can_ungroup,
+            can_move_root,
+            group_candidates: document.parent_group_candidates(),
+        });
+    }
+    let document = document.as_any().downcast_ref::<SceneEditorDocument>()?;
+    let scene = document.scene();
+    let is_group = |id: &str| {
+        scene
+            .groups
+            .iter()
+            .any(|group| group.id.as_deref() == Some(id))
+    };
+    let is_entity = |id: &str| {
+        scene
+            .entities
+            .iter()
+            .any(|entity| entity.id.as_deref() == Some(id))
+    };
+    let is_model = |id: &str| {
+        scene
+            .models
+            .iter()
+            .any(|model| model.id.as_deref() == Some(id))
+    };
+    let movable_count = selected
+        .iter()
+        .filter(|id| is_group(id) || is_entity(id) || is_model(id))
+        .count();
+    let can_ungroup = selected.iter().any(|id| is_group(id));
+    let can_move_root = selected
+        .iter()
+        .filter(|id| is_group(id) || is_entity(id) || is_model(id))
+        .any(|id| scene.parent_of(id).is_some());
+    Some(OutlinerMenuInfo {
+        is_2d: false,
+        has_selection: !selected.is_empty(),
+        movable_count,
+        can_ungroup,
+        can_move_root,
+        group_candidates: document.parent_group_candidates(),
+    })
+}
+
+fn render_outliner_context_menu(world: &mut World, state: &EditorAppState, pointer: UiPoint) {
+    if state.outliner_context_menu.is_none() {
+        return;
+    }
+    let Some(menu_entity) = ui_entity(world, OUTLINER_CONTEXT_MENU) else {
+        return;
+    };
+    clear_children(world, menu_entity);
+    let info = outliner_menu_info(world);
+    let is_2d = info.as_ref().is_some_and(|info| info.is_2d);
+    let mut rows: Vec<(String, String)> = Vec::new();
+    rows.push((
+        OUTLINER_CONTEXT_ADD.to_string(),
+        if is_2d {
+            "Add 2D Shape…".to_string()
+        } else {
+            "Add Shape…".to_string()
+        },
+    ));
+    rows.push((
+        OUTLINER_CONTEXT_ADD_GROUP.to_string(),
+        "Add Group".to_string(),
+    ));
+    if let Some(info) = &info {
+        if info.movable_count > 0 {
+            rows.push((
+                OUTLINER_CONTEXT_GROUP.to_string(),
+                if info.movable_count > 1 {
+                    "Group Together".to_string()
+                } else {
+                    "Group Selection".to_string()
+                },
+            ));
+        }
+        if info.can_ungroup {
+            rows.push((OUTLINER_CONTEXT_UNGROUP.to_string(), "Ungroup".to_string()));
+        }
+        if info.can_move_root {
+            rows.push((
+                OUTLINER_CONTEXT_MOVE_ROOT.to_string(),
+                "Move to Root".to_string(),
+            ));
+        }
+        for (id, label) in &info.group_candidates {
+            let text = if label == id {
+                format!("Move into {id}")
+            } else {
+                format!("Move into {id} · {label}")
+            };
+            rows.push((format!("{OUTLINER_CONTEXT_MOVE_GROUP_PREFIX}{id}"), text));
+        }
+        if info.has_selection {
+            rows.push((
+                OUTLINER_CONTEXT_DUPLICATE.to_string(),
+                "Duplicate".to_string(),
+            ));
+            rows.push((OUTLINER_CONTEXT_DELETE.to_string(), "Delete".to_string()));
+        }
+    }
+    let width = rows
+        .iter()
+        .map(|(_, label)| {
+            label.chars().count() as f32 * PROJECT_EXPLORER_CONTEXT_CHAR_WIDTH
+                + PROJECT_EXPLORER_CONTEXT_CHROME_WIDTH
+        })
+        .fold(OUTLINER_CONTEXT_MIN_WIDTH, f32::max)
+        .min(OUTLINER_CONTEXT_MAX_WIDTH);
+    let height = PROJECT_EXPLORER_CONTEXT_PADDING * 2.0
+        + rows.len() as f32 * PROJECT_EXPLORER_CONTEXT_ITEM_HEIGHT
+        + rows.len().saturating_sub(1) as f32 * PROJECT_EXPLORER_CONTEXT_GAP;
+    for (id, label) in rows {
+        let row = context_menu_item(&id, &label);
+        ignit_ui::spawn_subtree(world, &row, menu_entity);
+    }
+    let view_size = ui_entity(world, ROOT)
+        .and_then(|entity| {
+            let store = world.get_component_store::<UiComputed>()?;
+            let computed = store.get_component(entity.index)?;
+            Some((
+                computed.rect.x,
+                computed.rect.y,
+                computed.rect.width,
+                computed.rect.height,
+            ))
+        })
+        .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+    let x = (pointer.x - view_size.0)
+        .min((view_size.2 - width - 4.0).max(4.0))
+        .max(4.0)
+        + view_size.0;
+    let y = (pointer.y - view_size.1)
+        .min((view_size.3 - height - 4.0).max(4.0))
+        .max(4.0)
+        + view_size.1;
+    set_overlay_layout(world, OUTLINER_CONTEXT_MENU, x, y, width, height);
+    set_node_visible(world, OUTLINER_CONTEXT_MENU, true);
+}
+
+fn update_outliner_context_menu(
+    world: &mut World,
+    state: &mut EditorAppState,
+    input: &UiInputState,
+) {
+    let pointer = input.pointer;
+    if input.secondary_pressed {
+        if outliner_context_menu_contains(world, pointer) {
+            close_outliner_context_menu(world, state);
+            return;
+        }
+        let hit = ignit_ui::hit_test(world, pointer);
+        let mut target = None;
+        let mut inside = false;
+        if let Some(hit) = &hit {
+            let row_from_id = |id: &str| {
+                id.strip_prefix(OUTLINER_PREFIX)
+                    .and_then(|raw| raw.parse::<usize>().ok())
+                    .or_else(|| {
+                        id.strip_prefix(OUTLINER_TOGGLE_PREFIX)
+                            .and_then(|raw| raw.parse::<usize>().ok())
+                    })
+                    .and_then(|index| state.outliner_map.get(index).cloned())
+            };
+            if let Some(node) = row_from_id(hit.id.as_str()) {
+                let already_selected = world
+                    .get_resource::<EditorShell>()
+                    .is_some_and(|shell| shell.selection().contains(&node));
+                if !already_selected {
+                    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                        shell.commit_pending("Select");
+                        shell.select(Selection::single(node.clone()));
+                    }
+                    state.outliner_anchor = Some(node.clone());
+                    state.outliner_selection = Selection::none();
+                    state.inspector_signature.clear();
+                    state.status = format!("Selected {node}");
+                }
+                target = Some(node);
+                inside = true;
+            } else if matches!(
+                hit.id.as_str(),
+                OUTLINER | OUTLINER_FRAME | OUTLINER_BODY | OUTLINER_LIST | OUTLINER_OUTER_SCROLL
+            ) && ui_entity(world, OUTLINER)
+                .is_some_and(|panel| ui_ancestor_or_self(world, panel, hit.entity))
+            {
+                inside = true;
+            }
+        }
+        if inside {
+            state.outliner_context_menu = Some(OutlinerContextMenu { target });
+            render_outliner_context_menu(world, state, pointer);
+        } else {
+            close_outliner_context_menu(world, state);
+        }
+        return;
+    }
+    if state.outliner_context_menu.is_some()
+        && input.primary_pressed
+        && !outliner_context_menu_contains(world, pointer)
+    {
+        close_outliner_context_menu(world, state);
+    }
 }
 
 fn project_context_menu_contains(world: &World, pointer: UiPoint) -> bool {
@@ -11880,9 +12490,15 @@ fn add_scene_layer_from_path(
         SceneKind::Scene3D => {
             return Err(format!("'{path}' is a 3D scene; add it to a 3D scene tab"));
         }
-        SceneKind::Scene2D if active_mode == Some(EditorDocumentMode::Scene2d) => {}
+        SceneKind::Scene2D
+            if matches!(
+                active_mode,
+                Some(EditorDocumentMode::Scene2d | EditorDocumentMode::Scene3d)
+            ) => {}
         SceneKind::Scene2D => {
-            return Err(format!("'{path}' is a 2D scene; add it to a 2D scene tab"));
+            return Err(format!(
+                "'{path}' is a 2D scene; add it to a 2D or 3D scene tab"
+            ));
         }
     }
     let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
@@ -12896,6 +13512,8 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         clear_scene2d_markers(world);
         clear_ui_preview(world, state);
         clear_scene2d_preview(world, state);
+        clear_scene2d_overlay_viewport(world);
+        hide_scene_layer_2d_outline(world);
         clear_scene_layers(world, state);
         physics_preview::clear_preview_3d(world);
         physics_preview::set_host_paused_3d(world, false);
@@ -12909,6 +13527,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
             settings.adaptive_render_scale = adaptive;
         }
         world.insert_resource(UiViewportRect::default());
+        close_outliner_context_menu(world, state);
         set_modal_visible(world, HELP_SHORTCUTS, false);
         set_modal_visible(world, HELP_ABOUT, false);
         if let Some(mut bar) = world.get_resource_mut::<UiMenuBar>() {
@@ -14406,9 +15025,11 @@ mod tests {
         shell.open_document(Box::new(starter_scene()), None);
         shell.select(Selection::multiple(["floor", "cube"]));
         world.insert_resource(shell);
-        let mut state = EditorAppState::default();
-        state.outliner_anchor = Some("cube".into());
-        state.inspector_signature = "cached".into();
+        let mut state = EditorAppState {
+            outliner_anchor: Some("cube".into()),
+            inspector_signature: "cached".into(),
+            ..Default::default()
+        };
 
         set_editor_visible(&mut world, &mut state, false);
 
@@ -17580,7 +18201,7 @@ mod tests {
 
         request_exit(&mut world, &mut state);
         assert!(state.unsaved_prompt.is_some());
-        assert_eq!(world.get_resource::<CursorGrabState>().unwrap().0, false);
+        assert!(!world.get_resource::<CursorGrabState>().unwrap().0);
         let events = &world.get_resource::<EngineEvents>().unwrap().0;
         assert!(
             events
@@ -18041,14 +18662,16 @@ mod tests {
         assert!(shell.activate(id));
         shell.select_one("group");
         world.insert_resource(shell);
-        let mut state = EditorAppState::default();
-        state.add_shape_2d = AddShape2DState {
-            kind: 3,
-            edges: "8".into(),
-            width: "2.5".into(),
-            height: "1.5".into(),
-            color: "#FF0000FF".into(),
-            label: "Octagon".into(),
+        let mut state = EditorAppState {
+            add_shape_2d: AddShape2DState {
+                kind: 3,
+                edges: "8".into(),
+                width: "2.5".into(),
+                height: "1.5".into(),
+                color: "#FF0000FF".into(),
+                label: "Octagon".into(),
+            },
+            ..Default::default()
         };
         handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_BUTTON);
         assert!(
@@ -18072,8 +18695,13 @@ mod tests {
         );
         assert_eq!(shape.size, [2.5, 1.5]);
         assert_eq!(shape.color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(shape.transform.position, [-4.0, -2.0]);
         assert_eq!(
-            shape.transform.position,
+            document
+                .scene()
+                .world_transform(shape.id.as_deref().unwrap())
+                .unwrap()
+                .position,
             [state.scene2d_view.eye[0], state.scene2d_view.eye[1]]
         );
         let shape_id = shape.id.unwrap();
@@ -18112,6 +18740,359 @@ mod tests {
                 .scene()
                 .shapes
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn repeated_2d_and_3d_shape_adds_stay_in_the_selected_group() {
+        // 2D: the first add selects the new shape; the next add should treat
+        // the shape's parent group as the insertion target.
+        let mut world = World::new();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            groups: vec![ignit_2d::Scene2DGroup {
+                id: Some("group".into()),
+                label: Some("Rig".into()),
+                transform: ignit_2d::Scene2DTransform::from_translation([4.0, 2.0]),
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        shell.select_one("group");
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_BUTTON);
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_BUTTON);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert_eq!(document.scene().shapes.len(), 2);
+        for shape in &document.scene().shapes {
+            let shape_id = shape.id.as_deref().unwrap();
+            assert_eq!(document.scene().parent_of(shape_id), Some("group"));
+            let world_position = document.scene().world_transform(shape_id).unwrap().position;
+            assert!(world_position[0].abs() < 1e-4, "{world_position:?}");
+            assert!(world_position[1].abs() < 1e-4, "{world_position:?}");
+        }
+
+        // 3D: adding while a group is selected parents the entity and keeps
+        // the authored world placement.
+        let mut world = World::new();
+        let mut document = starter_scene();
+        document.add_group(ignit_procgeo::scene::SceneGroup {
+            id: Some("rig".into()),
+            label: Some("Rig".into()),
+            transform: ignit_procgeo::scene::TransformDef {
+                position: [5.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        });
+        document.set_selection(Selection::single("rig"));
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(Box::new(document), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState {
+            add_shape: default_add_shape("Cube"),
+            ..Default::default()
+        };
+        let target = state.scene_view.placement_target();
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_BUTTON);
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_BUTTON);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        let added: Vec<_> = document
+            .scene()
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("shape"))
+            })
+            .collect();
+        assert_eq!(added.len(), 2);
+        for entity in added {
+            let id = entity.id.as_deref().unwrap();
+            assert_eq!(document.scene().parent_of(id), Some("rig"));
+            let world_position = document.scene().world_transform(id).unwrap().position;
+            assert!((world_position[0] - target.x).abs() < 1e-4);
+            assert!((world_position[1] - target.y).abs() < 1e-4);
+            assert!((world_position[2] - target.z).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn outliner_context_menu_opens_and_groups_moves_and_deletes() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            groups: vec![ignit_2d::Scene2DGroup {
+                id: Some("rig".into()),
+                label: Some("Rig".into()),
+                transform: ignit_2d::Scene2DTransform::from_translation([4.0, 2.0]),
+            }],
+            shapes: vec![
+                ignit_2d::Scene2DShape {
+                    id: Some("child".into()),
+                    label: Some("Child".into()),
+                    transform: ignit_2d::Scene2DTransform::from_translation([0.0, 0.0]),
+                    ..ignit_2d::Scene2DShape::default()
+                },
+                ignit_2d::Scene2DShape {
+                    id: Some("other".into()),
+                    label: Some("Other".into()),
+                    transform: ignit_2d::Scene2DTransform::from_translation([2.0, 0.0]),
+                    ..ignit_2d::Scene2DShape::default()
+                },
+            ],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        rebuild_outliner(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+
+        set_node_visible(&mut world, MODEL_PREVIEW, false);
+        ignit_ui::update(&mut world, &mut text);
+        let child_index = state
+            .outliner_map
+            .iter()
+            .position(|id| id == "child")
+            .expect("child row");
+        let child_row = ui_entity(&world, &format!("{OUTLINER_PREFIX}{child_index}")).unwrap();
+        let child_rect = world
+            .get_component_store::<UiComputed>()
+            .and_then(|store| store.get_component(child_row.index).copied())
+            .expect("row rect")
+            .rect;
+        let pointer = UiPoint::new(
+            child_rect.x + child_rect.width * 0.5,
+            child_rect.y + child_rect.height * 0.5,
+        );
+        update_outliner_context_menu(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer,
+                secondary_pressed: true,
+                secondary_down: true,
+                ..Default::default()
+            },
+        );
+        assert!(state.outliner_context_menu.is_some());
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary(),
+            Some("child")
+        );
+        assert_eq!(
+            node_style_visible(&world, OUTLINER_CONTEXT_MENU),
+            Some(true)
+        );
+        for action in [
+            OUTLINER_CONTEXT_ADD,
+            OUTLINER_CONTEXT_ADD_GROUP,
+            OUTLINER_CONTEXT_GROUP,
+            OUTLINER_CONTEXT_DELETE,
+        ] {
+            assert!(ui_entity(&world, action).is_some(), "missing {action}");
+        }
+        assert!(ui_entity(&world, &format!("{OUTLINER_CONTEXT_MOVE_GROUP_PREFIX}rig")).is_some());
+
+        // Right-clicking an already selected row preserves a multi-selection,
+        // which lets the context action group them together.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::multiple(["child", "other"]));
+        state.outliner_selection = Selection::none();
+        update_outliner_context_menu(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer,
+                secondary_pressed: true,
+                secondary_down: true,
+                ..Default::default()
+            },
+        );
+        handle_toolbar(&mut world, &mut state, OUTLINER_CONTEXT_GROUP);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert_eq!(document.scene().groups.len(), 2);
+        let new_group = document.scene().groups[1].id.clone().unwrap();
+        assert_eq!(
+            document.scene().parent_of("child"),
+            Some(new_group.as_str())
+        );
+        assert_eq!(
+            document.scene().parent_of("other"),
+            Some(new_group.as_str())
+        );
+        assert_eq!(
+            document.scene().world_transform("other").unwrap().position,
+            [2.0, 0.0]
+        );
+        drop(shell);
+
+        // Move into a group and delete use the same context actions.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::single("child"));
+        handle_toolbar(
+            &mut world,
+            &mut state,
+            &format!("{OUTLINER_CONTEXT_MOVE_GROUP_PREFIX}rig"),
+        );
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert_eq!(document.scene().parent_of("child"), Some("rig"));
+        assert_eq!(
+            document.scene().world_transform("child").unwrap().position,
+            [0.0, 0.0]
+        );
+        drop(shell);
+
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::single("other"));
+        handle_toolbar(&mut world, &mut state, OUTLINER_CONTEXT_DELETE);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert!(document.scene().shape("other").is_none());
+        drop(shell);
+
+        let groups_before = world
+            .get_resource::<EditorShell>()
+            .unwrap()
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .scene()
+            .groups
+            .len();
+        handle_toolbar(&mut world, &mut state, OUTLINER_CONTEXT_ADD_GROUP);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let groups_after = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .scene()
+            .groups
+            .len();
+        assert_eq!(groups_after, groups_before + 1);
+    }
+
+    #[test]
+    fn shape_dialogs_open_above_object_settings_inside_the_viewport() {
+        let mut world = test_editor_world();
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        ignit_ui::update(&mut world, &mut text);
+        let viewport = viewport_rect(&world).expect("viewport");
+        set_overlay_layout(
+            &mut world,
+            OBJECT_SETTINGS,
+            viewport.x + 10.0,
+            viewport.y + viewport.height - 150.0,
+            372.0,
+            130.0,
+        );
+        set_node_visible(&mut world, OBJECT_SETTINGS, true);
+        ignit_ui::update(&mut world, &mut text);
+        let settings = ui_entity(&world, OBJECT_SETTINGS)
+            .and_then(|entity| {
+                world
+                    .get_component_store::<UiComputed>()
+                    .and_then(|store| store.get_component(entity.index).copied())
+            })
+            .expect("object settings rect")
+            .rect;
+        let mut state = EditorAppState::default();
+
+        show_add_shape_window(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let rect = ui_entity(&world, ADD_SHAPE_WINDOW)
+            .and_then(|entity| {
+                world
+                    .get_component_store::<UiComputed>()
+                    .and_then(|store| store.get_component(entity.index).copied())
+            })
+            .expect("add shape rect")
+            .rect;
+        assert!(
+            rect.x > 420.0,
+            "dialog must not hide behind the Scene panel"
+        );
+        assert!(rect.x >= viewport.x && rect.x + rect.width <= viewport.x + viewport.width + 0.5);
+        assert!(rect.y >= viewport.y && rect.y + rect.height <= viewport.y + viewport.height + 0.5);
+        assert!(
+            rect.y + rect.height <= settings.y - 8.0 + 0.5,
+            "3D dialog should fit above Object Settings: {rect:?} vs {settings:?}"
+        );
+
+        show_add_shape_2d_window(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let rect = ui_entity(&world, ADD_SHAPE_2D_WINDOW)
+            .and_then(|entity| {
+                world
+                    .get_component_store::<UiComputed>()
+                    .and_then(|store| store.get_component(entity.index).copied())
+            })
+            .expect("add 2d shape rect")
+            .rect;
+        assert!(
+            rect.x > 420.0,
+            "dialog must not hide behind the Scene panel"
+        );
+        assert!(rect.x >= viewport.x && rect.x + rect.width <= viewport.x + viewport.width + 0.5);
+        assert!(rect.y >= viewport.y && rect.y + rect.height <= viewport.y + viewport.height + 0.5);
+        let overlaps_settings = rect.x < settings.x + settings.width
+            && rect.x + rect.width > settings.x
+            && rect.y < settings.y + settings.height
+            && rect.y + rect.height > settings.y;
+        assert!(
+            !overlaps_settings,
+            "2D dialog should move beside Object Settings when it cannot fit above: {rect:?} vs {settings:?}"
         );
     }
 
@@ -18170,6 +19151,69 @@ mod tests {
     }
 
     #[test]
+    fn scene3d_preview_shows_a_nested_2d_layer_in_a_corner_viewport() {
+        let directory = temp_editor_dir("nested-2d-preview");
+        let root_path = directory.join("root.ron");
+        let child_path = directory.join("child2d.ron");
+        let child = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("panel".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            camera: Some(ignit_2d::Scene2DCamera::orthographic_at([0.0, 0.0], 64.0)),
+            background: Some([0.2, 0.25, 0.3, 1.0]),
+            ..ignit_2d::Scene2D::default()
+        };
+        std::fs::write(
+            &child_path,
+            SceneDocument::scene_2d(child).to_ron().unwrap(),
+        )
+        .unwrap();
+        let root = SceneDocument::scene_3d(starter_scene().scene().clone()).with_layer(
+            ignit_scene_document::SceneLayer::new("preview2d", "child2d.ron"),
+        );
+        std::fs::write(&root_path, root.to_ron().unwrap()).unwrap();
+
+        let mut world = test_editor_world();
+        let mut document = SceneEditorDocument::from_scene_document(root).unwrap();
+        document.set_path(root_path.to_string_lossy().into_owned());
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(
+            Box::new(document),
+            Some(root_path.to_string_lossy().into_owned()),
+        );
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        let composed = state
+            .scene_layer_composed
+            .as_ref()
+            .expect("composed layer scene");
+        let overlay = composed.scene_2d.as_ref().expect("nested 2D overlay");
+        assert_eq!(overlay.shapes.len(), 1);
+        assert_eq!(state.scene2d_preview_entities.len(), 1);
+        assert_eq!(
+            world
+                .get_resource::<ignit_2d::Scene2DBatch>()
+                .unwrap()
+                .background,
+            Some([0.2, 0.25, 0.3, 1.0])
+        );
+        let viewport = *world
+            .get_resource::<ignit_2d::Scene2DViewport>()
+            .expect("2D overlay viewport");
+        assert!(!viewport.is_full());
+        assert_eq!(
+            node_style_visible(&world, SCENE_LAYER_2D_OUTLINE),
+            Some(true)
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn scene_layer_drop_requires_matching_scene_kind() {
         let directory = temp_editor_dir("layer-kind");
         let root_path = directory.join("root.ron");
@@ -18218,6 +19262,32 @@ mod tests {
             .downcast_ref::<Scene2DEditorDocument>()
             .unwrap();
         assert_eq!(document.layers().len(), 1);
+        drop(shell);
+
+        // A 2D layer is also accepted under a 3D root so the showcase can be
+        // nested as a corner preview.
+        let root_3d_path = directory.join("root3d.ron");
+        let root_3d = SceneDocument::scene_3d(starter_scene().scene().clone());
+        std::fs::write(&root_3d_path, root_3d.to_ron().unwrap()).unwrap();
+        let mut document = SceneEditorDocument::from_scene_document(root_3d).unwrap();
+        document.set_path(root_3d_path.to_string_lossy().into_owned());
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(
+            Box::new(document),
+            Some(root_3d_path.to_string_lossy().into_owned()),
+        );
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        add_scene_layer_from_path(&mut world, &mut state, "child2d.ron").unwrap();
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<SceneEditorDocument>()
+            .unwrap();
+        assert_eq!(document.layers().len(), 1);
+        drop(shell);
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -18511,7 +19581,12 @@ mod tests {
             .expect("embedded physics icon texture");
         assert_eq!((embedded.width, embedded.height), (48, 48));
         assert!(
-            embedded.pixels.chunks_exact(4).any(|pixel| pixel[3] > 200),
+            embedded
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| pixel[3] > 200),
             "physics icon texture must contain visible ink"
         );
         assert_eq!(

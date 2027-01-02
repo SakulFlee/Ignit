@@ -127,7 +127,7 @@ mod render_settings;
 pub use render_settings::*;
 
 mod scene_2d;
-pub use ignit_2d::{Scene2DBatch, Scene2DStats};
+pub use ignit_2d::{Scene2DBatch, Scene2DStats, Scene2DViewport};
 pub use scene_2d::{Extract2DSystem, Scene2DModule};
 
 mod settings;

@@ -34,7 +34,14 @@ fn cube_scene(id: &str, material: &str) -> SceneBuilder {
 
 #[test]
 fn composes_visible_3d_layers_with_scoped_ids_and_source_map() {
-    let incompatible = SceneDocument::scene_2d(Scene2D::default());
+    let mut nested_2d = Scene2D::default();
+    nested_2d.shapes.push(Scene2DShape {
+        id: Some("box".into()),
+        ..Scene2DShape::default()
+    });
+    nested_2d.camera = Some(ignit_2d::Scene2DCamera::orthographic(32.0));
+    nested_2d.background = Some([0.1, 0.2, 0.3, 1.0]);
+    let incompatible = SceneDocument::scene_2d(nested_2d);
     let root_scene = SceneDocument::scene_3d(cube_scene("root", "m"))
         .with_layer(SceneLayer::new("child", "Scenes/child.ron"))
         .with_layer(SceneLayer::new("hidden", "Scenes/hidden.ron").with_visible(false))
@@ -74,7 +81,52 @@ fn composes_visible_3d_layers_with_scoped_ids_and_source_map() {
         "__scene_layer:child"
     );
     assert!(composed.source_for("root").is_none());
-    assert!(composed.diagnostics_text().contains("cannot be composited"));
+
+    let overlay = composed.scene_2d.as_ref().expect("2D overlay");
+    assert_eq!(overlay.shapes.len(), 1);
+    assert_eq!(overlay.shapes[0].id.as_deref(), Some("mixed::box"));
+    assert_eq!(overlay.background, Some([0.1, 0.2, 0.3, 1.0]));
+    assert_eq!(
+        overlay.camera,
+        Some(ignit_2d::Scene2DCamera::orthographic(32.0))
+    );
+    let overlay_source = composed.source_for("mixed::box").unwrap();
+    assert_eq!(overlay_source.layer_selection_id, "__scene_layer:mixed");
+    assert_eq!(overlay_source.path, "Scenes/mixed.ron");
+    assert!(
+        composed.diagnostics.is_empty(),
+        "{:?}",
+        composed.diagnostics
+    );
+}
+
+#[test]
+fn rejects_3d_layers_under_a_2d_root() {
+    let root = SceneDocument::scene_2d(Scene2D::default())
+        .with_layer(SceneLayer::new("child3d", "Scenes/child3d.ron"));
+    let source = MemorySceneSource::new()
+        .insert_scene("Scenes/root.ron", &root)
+        .unwrap()
+        .insert_scene(
+            "Scenes/child3d.ron",
+            &SceneDocument::scene_3d(cube_scene("cube", "m")),
+        )
+        .unwrap();
+    let resolved = resolve_scene_document("Scenes/root.ron", &source).unwrap();
+    let composed = compose_resolved_scene(&resolved);
+    assert!(
+        composed
+            .diagnostics_text()
+            .contains("cannot be composited into a 2D scene"),
+        "{}",
+        composed.diagnostics_text()
+    );
+    assert!(
+        composed
+            .scene_2d
+            .as_ref()
+            .is_some_and(|scene| scene.shapes.is_empty())
+    );
 }
 
 fn make_source(root: &SceneDocument, mixed: &SceneDocument) -> MemorySceneSource {

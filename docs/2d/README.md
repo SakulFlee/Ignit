@@ -40,9 +40,11 @@ groups and parent relationships, an optional camera, optional physics
 declarations (`Static`, `Dynamic`, or `Kinematic` bodies with automatic or
 explicit colliders), and an optional linear background color. It round-trips
 through `ignit_scene_document::SceneDocument` in RON, JSON, TOML, or YAML and
-supports matching-kind 3D/2D layers and UI overlays referenced by asset-root
-logical path. `compose_resolved_scene` flattens nested layers with scoped IDs
-and a source map.
+supports matching-kind 2D layers and UI overlays referenced by asset-root
+logical path, plus a 2D layer nested under a 3D scene. `compose_resolved_scene`
+flattens nested layers with scoped IDs and a source map; a nested 2D layer
+under a 3D root becomes `ComposedScene::scene_2d`, and `Scene2DViewport` draws
+it as a normalized corner inset while the 3D scene keeps the full viewport.
 `ignit_ecs_bridge::scene_2d` converts document shapes and cameras to and from
 `Shape2D` and `Camera2DComponent`; `ignit_physics_2d::scene_2d` converts
 physics declarations to `RigidBody2D`, `Collider2D`, and `PhysicsModule2D`
@@ -55,9 +57,11 @@ snapshots, and structural commands.
 See [Physics overview](../physics/index.html) and [2D physics](../physics/2d.md)
 for bodies, colliders, characters, queries, and events. The all-in-one
 example's `Assets/Scenes/physics_2d.ron` is a loadable 2D physics scene for the
-editor and preview; hide the editor while the scene is active to play it
-in-game, or press `Tab` from the 3D game to load the showcase. `Tab` returns to
-the 3D gallery.
+editor and preview and is nested into the all-in-one 3D gallery as the
+`physics_2d` layer. In-game, the 3D gallery shows the nested 2D scene in a
+bottom-right corner inset; `Tab` expands it to fullscreen and returns to the
+corner preview. Hide the editor while a 2D scene is active to play that scene
+in-game directly.
 `minimal-2d` is the minimal static shapes example.
 Colliders can be derived from `Shape2D`, so the visual shape and physical shape
 cannot drift.

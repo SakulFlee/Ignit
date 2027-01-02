@@ -87,20 +87,35 @@ Settings** panel.
   Editor/Scene camera preview (orthographic and perspective). Authored collider
   markers are always shown; an optional `physics2d` preview provides isolated
   simulation through the viewport physics preview icon or Scene → 2D Physics Preview
-  Play/Pause/Reset/Step controls without mutating the document. The 2D
-  orientation toolbar shows only World/Local, and the scene camera marker is
-  drawn only when the camera is selected in the editor camera view.
+  Play/Pause/Reset/Step controls without mutating the document. The Add 2D/3D
+  Shape dialogs open inside the active viewport above Object Settings (or beside
+  it when the dialog is taller than the remaining space) instead of behind the
+  Scene panel. The 2D orientation toolbar shows only World/Local, and the scene
+  camera marker is drawn only when the camera is selected in the editor camera
+  view.
+- **Hierarchy and context actions** — right-clicking a Scene outliner row or
+  empty area opens a context menu with Add Shape, Add Group, Group Selection /
+  Group Together, Ungroup, Move to Root, Move into `<group>` entries for every
+  valid parent group, Duplicate, and Delete. The same grouping and parent
+  actions work in 2D and 3D. Adding a shape while a group is selected parents it
+  into that group, and adding another while its child is selected keeps the same
+  parent group so repeated adds stay in the group. Grouping wraps the selection
+  in a new group while preserving world transforms; moving between groups and
+  ungrouping also preserve world transforms.
 - **Scene layers** — a 3D or 2D scene can reference other scene documents as
   ordered `layers`. Dragging a UI scene from Project Explorer onto the active
   scene viewport adds a layer; its outliner row exposes label, path, visibility,
   and ID properties plus duplicate/reorder/delete commands. Visible UI layers
   are resolved and spawned with namespaced node IDs, fitted into the active
-  viewport above the 3D/2D scene and below editor panels; matching-kind 3D/2D
+  viewport above the 3D/2D scene and below editor panels; matching-kind 3D
   layers are composited read-only with scoped IDs, with nested picks mapping to
-  the owning layer row and double-click opening the child scene. Scene → Reload
-  Layers re-resolves layer changes; hiding, removing, or switching tabs tears
-  preview roots down. The same resolver/composer and UI-layer helpers are
-  available to runtime games.
+  the owning layer row and double-click opening the child scene. A 2D layer
+  nested under a 3D scene is composed into a separate 2D overlay and rendered in
+  a bottom-right corner inset with its own camera, background, and physics
+  settings; a 3D layer under a 2D scene is rejected. Scene → Reload Layers
+  re-resolves layer changes; hiding, removing, or switching tabs tears preview
+  roots down. The same resolver/composer and UI-layer helpers are available to
+  runtime games.
 - **Project Explorer** — bottom-docked split browser with double-click/Open
   for scene and UI documents, with a collapsible,
   indented folder hierarchy tree and direct-child asset-card grid (texture image
@@ -127,8 +142,9 @@ Settings** panel.
   items; layouts persist in the document's format of choice.
 - **Overlay mode** — when the editor is an in-game overlay, hiding it restores
   the game's camera, aspect, cursor grab, adaptive render scale, and full-window
-  viewport. On Android and iOS a touch button toggles it where no function key
-  exists.
+  viewport; if the active document is a 2D scene, that scene is shown in-game
+  immediately. On Android and iOS a touch button toggles it where no function
+  key exists.
 - **Menus and shortcuts** — File, Edit, Scene, View, and Help menus in the
   editor top bar; viewport float/close/reopen; camera orbit and
   free-flight controls; mode-specific 3D viewport toolbars/Object Settings and
