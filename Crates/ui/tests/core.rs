@@ -446,6 +446,84 @@ fn scroll_container_clips_hit_testing() {
 }
 
 #[test]
+fn scroll_containers_paint_a_vertical_scrollbar_thumb() {
+    let mut world = World::new();
+    init(&mut world);
+    let mut root = UiDocumentNode::new("scrollbar_root")
+        .layout(UiLayout::column().size(300.0, 200.0))
+        .child(
+            UiDocumentNode::new("scrollbar_area")
+                .layout(UiLayout::default().width(200.0).height(100.0))
+                .scroll()
+                .child(
+                    UiDocumentNode::new("scrollbar_content")
+                        .layout(UiLayout::column().height(400.0).shrink(0.0)),
+                ),
+        );
+    root.view = Some(UiView::new(300.0, 200.0));
+    UiBuilder::new().root(root).build(&mut world).unwrap();
+    let mut measure = UiFallbackTextMeasure;
+    update(&mut world, &mut measure);
+    update(&mut world, &mut measure);
+    let scroll = computed(&world, "scrollbar_area");
+    let scrollbar_rects = |world: &World| -> Vec<UiRect> {
+        world
+            .get_resource::<ignit_ui::UiDrawList>()
+            .unwrap()
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                ignit_ui::UiDrawCommand::Rect { rect, clip, .. }
+                    if (rect.width - 6.0).abs() < 0.1
+                        && clip.is_some_and(|clip| {
+                            clip.intersect(*rect).is_some_and(|visible| {
+                                (visible.width - rect.width).abs() < 0.1
+                                    && (visible.height - rect.height).abs() < 0.1
+                            })
+                        }) =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let bars = scrollbar_rects(&world);
+    assert_eq!(bars.len(), 2, "expected track and thumb: {bars:?}");
+    let track = bars
+        .iter()
+        .max_by(|a, b| a.height.total_cmp(&b.height))
+        .copied()
+        .unwrap();
+    let thumb = bars
+        .iter()
+        .min_by(|a, b| a.height.total_cmp(&b.height))
+        .copied()
+        .unwrap();
+    assert!(thumb.height < track.height, "{thumb:?} vs {track:?}");
+    assert!(thumb.y >= track.y && thumb.y + thumb.height <= track.y + track.height);
+
+    world.insert_resource(UiInputState {
+        pointer: UiPoint::new(
+            scroll.rect.x + scroll.rect.width * 0.5,
+            scroll.rect.y + scroll.rect.height * 0.5,
+        ),
+        wheel: UiPoint::new(0.0, 120.0),
+        ..Default::default()
+    });
+    update(&mut world, &mut measure);
+    update(&mut world, &mut measure);
+    let moved = scrollbar_rects(&world)
+        .into_iter()
+        .min_by(|a, b| a.height.total_cmp(&b.height))
+        .unwrap();
+    assert!(
+        moved.y > thumb.y,
+        "thumb did not move: {thumb:?} -> {moved:?}"
+    );
+}
+
+#[test]
 fn style_classes_apply_state_overrides() {
     let mut theme = UiTheme::dark();
     theme.set_class(

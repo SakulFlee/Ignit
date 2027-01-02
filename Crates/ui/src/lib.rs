@@ -376,6 +376,7 @@ pub fn update(world: &mut World, measure: &mut dyn UiTextMeasure) -> UiStats {
         .unwrap_or_default();
     draw::build_draw_list(world, &mut draw);
     widgets::append_widget_commands(world, &mut draw);
+    draw::append_scrollbar_commands(world, &mut draw);
     draw.sort_by_z(world);
     // Screen-space toasts paint above every root, so they are appended after
     // the z sort instead of taking part in it.

@@ -1763,8 +1763,18 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         )
         .style(UiStyle::default().class("panel").radius(6.0).visible(false));
 
-    let outliner_children = UiDocumentNode::new(OUTLINER_LIST)
-        .layout(UiLayout::column().width_full().gap(0.0).shrink(0.0));
+    let outliner_children = UiDocumentNode::new(OUTLINER_LIST).layout(
+        UiLayout::column()
+            .width_full()
+            .gap(0.0)
+            .shrink(0.0)
+            .padding_edges(UiEdges {
+                left: UiLengthPercentage::Zero,
+                right: UiLengthPercentage::Length(10.0),
+                top: UiLengthPercentage::Zero,
+                bottom: UiLengthPercentage::Zero,
+            }),
+    );
     let inspector_children = UiDocumentNode::new(INSPECTOR_LIST)
         .layout(UiLayout::column().width_full().gap(1.0).shrink(0.0));
     let outliner_body = UiDocumentNode::new(OUTLINER_BODY)
@@ -13895,10 +13905,20 @@ mod tests {
         close_orphaned_windows(&mut world, false);
         ignit_ui::update(&mut world, &mut text);
         rebuild_outliner(&mut world, &mut state);
+        rebuild_inspector(&mut world, &mut state);
         assert_eq!(state.outliner_map.last(), Some(&model_id));
         ignit_ui::update(&mut world, &mut text);
         ignit_ui::update(&mut world, &mut text);
         let scroll_entity = ui_entity(&world, OUTLINER_OUTER_SCROLL).unwrap();
+        let outer = ui_entity(&world, OUTLINER).unwrap();
+        let outer_rect = world
+            .get_component_store::<UiComputed>()
+            .and_then(|store| {
+                store
+                    .get_component(outer.index)
+                    .map(|computed| computed.rect)
+            })
+            .unwrap();
         let computed = world
             .get_component_store::<UiComputed>()
             .and_then(|store| store.get_component(scroll_entity.index).copied())
@@ -13929,6 +13949,47 @@ mod tests {
         assert!(
             scroll.offset.y > 0.0,
             "wheel scrolling over the Scene list should advance it"
+        );
+        let bars: Vec<UiRect> = world
+            .get_resource::<ignit_ui::UiDrawList>()
+            .unwrap()
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                ignit_ui::UiDrawCommand::Rect { rect, clip, .. }
+                    if (rect.width - 6.0).abs() < 0.1
+                        && rect.y >= computed.rect.y
+                        && rect.y + rect.height <= computed.rect.y + computed.rect.height + 0.5
+                        && clip.is_some_and(|clip| {
+                            clip.intersect(*rect).is_some_and(|visible| {
+                                (visible.width - rect.width).abs() < 0.1
+                                    && (visible.height - rect.height).abs() < 0.1
+                            })
+                        }) =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            bars.len(),
+            2,
+            "the Scene list should paint a scrollbar track and thumb: {bars:?}"
+        );
+        let track = bars
+            .iter()
+            .max_by(|a, b| a.height.total_cmp(&b.height))
+            .copied()
+            .unwrap();
+        let outer_right = outer_rect.x + outer_rect.width;
+        assert!(
+            track.x + track.width <= outer_right,
+            "scrollbar must stay inside the Scene window: {track:?} vs {outer_rect:?}"
+        );
+        assert!(
+            outer_right - (track.x + track.width) <= 12.0,
+            "scrollbar should sit near the Scene window frame: {track:?} vs {outer_rect:?}"
         );
     }
 

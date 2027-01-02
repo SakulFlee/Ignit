@@ -5,7 +5,7 @@ use ignit_ecs::{Entity, World};
 use crate::focus::UiFocusState;
 use crate::geometry::{UiPoint, UiRect};
 use crate::layout::{UiAlign, UiFlexDirection, UiJustify, UiLayout};
-use crate::node::{UiComputed, UiNode};
+use crate::node::{UiComputed, UiNode, UiScroll};
 use crate::style::{UiImage, UiResolvedStyle, UiResolvedTextStyle, UiText, UiTextAlign};
 use crate::widgets::{UiWidget, UiWidgetSpec};
 
@@ -348,6 +348,145 @@ pub fn build_draw_list(world: &World, list: &mut UiDrawList) {
         // extra is emitted here.
         let _ = nodes;
     }
+}
+
+const SCROLLBAR_MARGIN: f32 = 2.0;
+const SCROLLBAR_WIDTH: f32 = 6.0;
+const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+
+/// Appends vertical scrollbar track and thumb quads for every visible scroll
+/// container whose content overflows its viewport.
+///
+/// The commands paint above the scroll container's own descendants by borrowing
+/// the topmost descendant entity for z-ordering and root-view transforms while
+/// keeping the scrollbar geometry at the container's right edge.
+pub(crate) fn append_scrollbar_commands(world: &World, list: &mut UiDrawList) {
+    let Some(computed_store) = world.get_component_store::<UiComputed>() else {
+        return;
+    };
+    let Some(scrolls) = world.get_component_store::<UiScroll>() else {
+        return;
+    };
+    let Some(nodes) = world.get_component_store::<UiNode>() else {
+        return;
+    };
+    let styles = world.get_component_store::<UiResolvedStyle>();
+    let themes = world.get_resource::<crate::style::UiThemes>();
+    let track_rgb = themes
+        .as_ref()
+        .and_then(|themes| themes.active.color("border"))
+        .unwrap_or([0.22, 0.25, 0.33, 1.0]);
+    let thumb_rgb = themes
+        .as_ref()
+        .and_then(|themes| themes.active.color("text_muted"))
+        .unwrap_or([0.60, 0.64, 0.74, 1.0]);
+    let track_color = [track_rgb[0], track_rgb[1], track_rgb[2], 0.35];
+    let thumb_color = [thumb_rgb[0], thumb_rgb[1], thumb_rgb[2], 0.75];
+
+    let mut containers: Vec<Entity> = world
+        .entities()
+        .filter_map(|entity| {
+            scrolls.get_component(entity.index)?;
+            computed_store
+                .get_component(entity.index)
+                .is_some_and(|computed| computed.visible)
+                .then_some(entity)
+        })
+        .collect();
+    containers.sort_unstable_by_key(|entity| entity.index);
+
+    for entity in containers {
+        let Some(scroll) = scrolls.get_component(entity.index).copied() else {
+            continue;
+        };
+        if scroll.content_size.height <= scroll.viewport_size.height + 0.5 {
+            continue;
+        }
+        let Some(computed) = computed_store.get_component(entity.index).copied() else {
+            continue;
+        };
+        let border = styles
+            .as_ref()
+            .and_then(|store| store.get_component(entity.index))
+            .and_then(|style| style.border.as_ref())
+            .map_or(0.0, |border| border.width);
+        let rect = computed.rect;
+        let visible_clip = match computed.clip {
+            Some(parent_clip) => parent_clip.intersect(rect).unwrap_or(UiRect::ZERO),
+            None => rect,
+        };
+        let clip = if border > 0.0 {
+            visible_clip.inset(border, border, border, border)
+        } else {
+            visible_clip
+        };
+        if clip.is_empty() {
+            continue;
+        }
+        let track_x = clip.x + clip.width - SCROLLBAR_MARGIN - SCROLLBAR_WIDTH;
+        let track_y = clip.y + SCROLLBAR_MARGIN;
+        let track_height = clip.height - SCROLLBAR_MARGIN * 2.0;
+        if track_x < clip.x || track_height < SCROLLBAR_MIN_THUMB {
+            continue;
+        }
+        let viewport_height = scroll.viewport_size.height.max(1.0);
+        let content_height = scroll.content_size.height.max(viewport_height);
+        let thumb_height = (track_height * (viewport_height / content_height))
+            .clamp(SCROLLBAR_MIN_THUMB.min(track_height), track_height);
+        let max_offset = scroll.max_offset().y.max(0.0);
+        let progress = if max_offset > 0.0 {
+            (scroll.offset.y / max_offset).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let thumb_y = track_y + (track_height - thumb_height) * progress;
+        let paint_entity = topmost_visible_descendant(entity, &computed_store, &nodes);
+        let opacity = style_opacity(world, entity);
+        list.commands.push(UiDrawCommand::Rect {
+            entity: paint_entity,
+            rect: UiRect::new(track_x, track_y, SCROLLBAR_WIDTH, track_height),
+            color: apply_opacity(track_color, opacity),
+            radius: [SCROLLBAR_WIDTH * 0.5; 4],
+            clip: Some(clip),
+        });
+        list.commands.push(UiDrawCommand::Rect {
+            entity: paint_entity,
+            rect: UiRect::new(track_x, thumb_y, SCROLLBAR_WIDTH, thumb_height),
+            color: apply_opacity(thumb_color, opacity),
+            radius: [SCROLLBAR_WIDTH * 0.5; 4],
+            clip: Some(clip),
+        });
+    }
+}
+
+fn topmost_visible_descendant(
+    root: Entity,
+    computed: &ignit_ecs::ComponentStore<UiComputed>,
+    nodes: &ignit_ecs::ComponentStore<UiNode>,
+) -> Entity {
+    let mut best = root;
+    let mut best_key = computed
+        .get_component(root.index)
+        .map(|computed| (computed.z_index, root.index))
+        .unwrap_or((i32::MIN, 0));
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        if let Some(node) = nodes.get_component(entity.index) {
+            stack.extend(node.children.iter().copied());
+        }
+        let Some(computed) = computed.get_component(entity.index) else {
+            continue;
+        };
+        if !computed.visible {
+            continue;
+        }
+        let key = (computed.z_index, entity.index);
+        if key > best_key {
+            best = entity;
+            best_key = key;
+        }
+    }
+    best
 }
 
 fn style_opacity(world: &World, entity: Entity) -> f32 {
