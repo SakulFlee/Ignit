@@ -184,6 +184,10 @@ the top row comfortably.
 handling live in `ignit_ui::menu`, so other apps can reuse them. Submenus expand
 on hover, while top-level menus switch only when clicked.
 
+The Add 2D/3D Shape dialogs open in the active viewport above Object Settings,
+or beside it when a tall dialog cannot fit above the panel, so they no longer
+sit behind the Scene window or clip against the root edge.
+
 The viewport **Object Settings** panel stays anchored bottom-left inside the
 active scene viewport while an object is selected and hides completely when the
 selection is cleared. It lists the primary selected object's grouped
@@ -436,14 +440,25 @@ does not duplicate extraction). Each rendered shape spawns preview `Shape2D` and
 switching tabs or hiding the editor clears them and the extracted batch. Shapes
 and groups support multi-selection, nested parent hierarchies with resolved world
 transforms, pivot/clip/collider/contact-threshold properties, a scene background,
-and undoable Add 2D Shape / camera / physics / group actions exposed from the Scene window's Add Group button and the Add 2D Shape dialog's 2D scene buttons. The 2D viewport
+and undoable Add 2D Shape / camera / physics / group actions exposed from the
+Scene window's Add Group button and the Add 2D Shape dialog's 2D scene buttons.
+The Scene outliner right-click context menu exposes Add Shape, Add Group, Group
+Selection / Group Together, Ungroup, Move to Root, Move into `<group>`,
+Duplicate, and Delete for both 2D and 3D scenes. New shapes parent into the
+selected group (or the selected child's group) so repeated adds stay in the
+group; grouping, reparenting, and ungrouping preserve world transforms. The 2D viewport
 draws Move/Rotate/Scale gizmo handles with World/Local orientation, full shape
 outlines, direct drag transforms, Ctrl snapping, modal `G`/`R`/`S` transforms
 with HUD/axis/numeric input, `F` framing, and `P` isolation. The editor and
 scene camera modes (`C` or View → Scene Camera) preview authored orthographic
 and perspective cameras live, and picking/dragging use the active camera. The
 `World2DLayer` also respects `SceneViewportRect`, so docked/floating editor
-viewports clip and center 2D content correctly. Authored collider/sensor markers
+viewports clip and center 2D content correctly. The optional `Scene2DViewport`
+resource narrows the 2D render target to a normalized inset of the base scene
+viewport; a 2D layer nested under a 3D scene composes into a separate overlay
+and the editor renders it in a bottom-right corner inset with the nested
+camera/background, outlined in the viewport while the 3D scene fills the rest.
+Authored collider/sensor markers
 are always drawn; when built with the `physics2d` feature, an isolated preview
 world supports Play/Pause/Reset/Step without mutating the document. The
 viewport toolbar's atom-icon physics preview toggle enables or disables that preview next to the
@@ -473,10 +488,13 @@ compatibility check, rejects missing/duplicate/invalid paths through the shared
 validator, and adds the layer as one undoable edit. On each active scene
 revision, `ignit_scene_document` resolves the layers from the document plus
 asset sources and spawns visible UI layers via
-`ignit_ui::spawn_document_with_prefix`; matching-kind 3D/2D layers are flattened
-by `compose_resolved_scene` with scoped child IDs, remapped materials, source
-metadata, and mixed-kind diagnostics, so the editor preview includes nested
-content. Root cameras/environments/physics/background win. Nested picks select
+`ignit_ui::spawn_document_with_prefix`; matching-kind 3D layers are flattened
+with scoped child IDs, remapped materials, source metadata, and diagnostics,
+while a 2D layer under a 3D root composes into `ComposedScene::scene_2d` (using
+that layer's camera, background, and physics settings) for the corner inset
+preview; a 3D layer under a 2D root is rejected with a diagnostic. Root
+cameras/environments/physics/background win for matching-kind layers, and the
+editor preview includes nested content. Nested picks select
 their owning layer row and double-click opens the child document; Scene →
 Reload Layers re-resolves changes. Layer node IDs are namespaced with the layer
 index, root views are fitted to the current viewport with `UiView::fit_in` and
@@ -848,11 +866,12 @@ viewport camera twice while an in-game editor overlay owns the pointer.
   the single path supplied in `EditorAppSettings::initial_document` and opens
   additional scene/UI/2D documents from Project Explorer; an OS picker can be
   added later on top of the same mode/loader entry point.
-- Nested 3D/2D layer content is composited read-only in the parent viewport;
-  selecting it chooses the owning layer row and double-click opens the child
-  document. Layer files are not hot-reloaded by a watcher; use Scene → Reload
-  Layers or reopen/save the child document. Scene layers are additive and do not
-  carry per-layer placement transforms.
+- Nested 3D layer content is composited read-only in the parent viewport, and
+  nested 2D content under a 3D root is composited into a bottom-right corner
+  inset; selecting it chooses the owning layer row and double-click opens the
+  child document. Layer files are not hot-reloaded by a watcher; use Scene →
+  Reload Layers or reopen/save the child document. Scene layers are additive and
+  do not carry per-layer placement transforms.
 - The 2D editor transforms use TRS composition; non-uniform parent scale with a
   rotated child approximates shear component-wise. Live 2D physics preview
   requires the `physics2d` feature and writes simulated poses only to preview

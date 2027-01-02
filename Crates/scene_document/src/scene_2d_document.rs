@@ -247,6 +247,204 @@ impl Scene2DEditorDocument {
         id
     }
 
+    /// Returns the group new items should be parented to.
+    ///
+    /// A selected group is the insertion target; when a child shape or group
+    /// is selected its parent group is used so repeated adds stay inside the
+    /// same group.
+    pub fn insertion_parent(&self) -> Option<String> {
+        let primary = self.selection.primary()?;
+        if self
+            .scene()
+            .groups
+            .iter()
+            .any(|group| group.id.as_deref() == Some(primary))
+        {
+            return Some(primary.to_string());
+        }
+        self.scene().parent_of(primary).map(str::to_string)
+    }
+
+    /// Parent groups the current selection can be moved into.
+    ///
+    /// Selected groups and their descendants are excluded so a move cannot
+    /// create a hierarchy cycle.
+    pub fn parent_group_candidates(&self) -> Vec<(String, String)> {
+        let selected: HashSet<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| hierarchy_node_exists(self.scene(), id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return Vec::new();
+        }
+        let mut candidates = Vec::new();
+        for group in &self.scene().groups {
+            let Some(id) = group.id.as_deref() else {
+                continue;
+            };
+            if selected.contains(id) || has_ancestor_in(self.scene(), id, &selected) {
+                continue;
+            }
+            let label = group
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .unwrap_or(id);
+            candidates.push((id.to_string(), label.to_string()));
+        }
+        candidates
+    }
+
+    /// Reparents selected groups and shapes under `parent`.
+    ///
+    /// Passing `None` moves them to the scene root. Local transforms are
+    /// recomputed so each object keeps its world transform.
+    pub fn reparent_selection(&mut self, parent: Option<&str>) -> Result<usize, String> {
+        let selected: Vec<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| hierarchy_node_exists(self.scene(), id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return Err("select a shape or group to move".to_string());
+        }
+        if let Some(parent) = parent
+            && !self
+                .scene()
+                .groups
+                .iter()
+                .any(|group| group.id.as_deref() == Some(parent))
+        {
+            return Err(format!("parent group '{parent}' does not exist"));
+        }
+        let mut candidate = self.scene().clone();
+        let parent_world = parent.and_then(|parent| self.scene().world_transform(parent));
+        for id in &selected {
+            let world = self
+                .scene()
+                .world_transform(id)
+                .ok_or_else(|| format!("2D scene node '{id}' does not exist"))?;
+            let local = parent_world
+                .as_ref()
+                .map(|parent_world| ignit_2d::local_transform_from_world(parent_world, &world))
+                .unwrap_or(world);
+            set_node_local_transform(&mut candidate, id, &local)?;
+            candidate.set_parent(id.clone(), parent.map(str::to_string))?;
+        }
+        *self.scene_mut() = candidate;
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(selected.len())
+    }
+
+    /// Wraps the selected groups and shapes in a new parent group.
+    ///
+    /// World transforms are preserved and the new group becomes the selection.
+    pub fn group_selection(&mut self) -> Result<String, String> {
+        let selected: HashSet<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| hierarchy_node_exists(self.scene(), id))
+            .cloned()
+            .collect();
+        if selected.is_empty() {
+            return Err("select a shape or group to group".to_string());
+        }
+        let top: Vec<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| selected.contains(*id))
+            .filter(|id| !has_ancestor_in(self.scene(), id, &selected))
+            .cloned()
+            .collect();
+        let id = self.unique_id("group");
+        let mut candidate = self.scene().clone();
+        candidate.groups.push(Scene2DGroup {
+            id: Some(id.clone()),
+            label: Some("Group".to_string()),
+            transform: Scene2DTransform::identity(),
+        });
+        for node in &top {
+            let world = self
+                .scene()
+                .world_transform(node)
+                .ok_or_else(|| format!("2D scene node '{node}' does not exist"))?;
+            set_node_local_transform(&mut candidate, node, &world)?;
+            candidate.set_parent(node.clone(), Some(id.clone()))?;
+        }
+        *self.scene_mut() = candidate;
+        self.selection = Selection::single(id.clone());
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(id)
+    }
+
+    /// Removes selected groups and promotes their children to the parent.
+    ///
+    /// Children keep their world transforms. Returns the number of removed
+    /// groups.
+    pub fn ungroup_selection(&mut self) -> Result<usize, String> {
+        let mut groups: Vec<String> = self
+            .selection
+            .ids()
+            .iter()
+            .filter(|id| {
+                self.scene()
+                    .groups
+                    .iter()
+                    .any(|group| group.id.as_deref() == Some(id.as_str()))
+            })
+            .cloned()
+            .collect();
+        if groups.is_empty() {
+            return Err("select a group to ungroup".to_string());
+        }
+        groups.sort_by_key(|id| std::cmp::Reverse(hierarchy_depth(self.scene(), id)));
+        let mut candidate = self.scene().clone();
+        for group_id in &groups {
+            let parent = self.scene().parent_of(group_id).map(str::to_string);
+            let children: Vec<String> = candidate
+                .children_of(group_id)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            let parent_world = parent
+                .as_deref()
+                .and_then(|id| self.scene().world_transform(id));
+            for child in children {
+                let world = self
+                    .scene()
+                    .world_transform(&child)
+                    .ok_or_else(|| format!("2D scene node '{child}' does not exist"))?;
+                let local = parent_world
+                    .as_ref()
+                    .map(|parent_world| ignit_2d::local_transform_from_world(parent_world, &world))
+                    .unwrap_or(world);
+                set_node_local_transform(&mut candidate, &child, &local)?;
+                candidate.set_parent(child.clone(), parent.clone())?;
+            }
+            candidate
+                .groups
+                .retain(|group| group.id.as_deref() != Some(group_id.as_str()));
+            candidate.parents.retain(|relationship| {
+                relationship.child != *group_id && relationship.parent != *group_id
+            });
+        }
+        let removed = groups.len();
+        *self.scene_mut() = candidate;
+        self.selection = Selection::none();
+        self.touch();
+        self.refresh_diagnostics();
+        Ok(removed)
+    }
+
     /// World transforms of every selected shape or group, keyed by ID.
     pub fn selected_world_transforms(&self) -> Vec<(String, Scene2DTransform)> {
         self.selection
@@ -396,6 +594,37 @@ impl Scene2DEditorDocument {
         self.touch();
         self.refresh_diagnostics();
         id
+    }
+
+    /// Adds a shape at a world transform, optionally parented under a group.
+    ///
+    /// The stored shape transform is converted into the parent's local space
+    /// so the shape appears at `shape.transform` in world space.
+    pub fn add_shape_in_parent(
+        &mut self,
+        mut shape: Scene2DShape,
+        parent: Option<&str>,
+    ) -> Result<String, String> {
+        if let Some(parent) = parent
+            && !self
+                .scene()
+                .groups
+                .iter()
+                .any(|group| group.id.as_deref() == Some(parent))
+        {
+            return Err(format!("parent group '{parent}' does not exist"));
+        }
+        let world = shape.transform;
+        shape.transform = parent
+            .and_then(|parent| self.scene().world_transform(parent))
+            .map(|parent_world| ignit_2d::local_transform_from_world(&parent_world, &world))
+            .unwrap_or(world);
+        let id = self.add_shape(shape);
+        if let Some(parent) = parent {
+            self.scene_mut().set_parent(&id, Some(parent))?;
+            self.refresh_diagnostics();
+        }
+        Ok(id)
     }
 
     fn existing_ids(&self) -> HashSet<String> {
@@ -1943,6 +2172,65 @@ impl EditorDocument for Scene2DEditorDocument {
     fn diagnostics(&self) -> Vec<Diagnostic> {
         self.diagnostics.clone()
     }
+}
+
+fn hierarchy_node_exists(scene: &Scene2D, id: &str) -> bool {
+    scene
+        .groups
+        .iter()
+        .any(|group| group.id.as_deref() == Some(id))
+        || scene
+            .shapes
+            .iter()
+            .any(|shape| shape.id.as_deref() == Some(id))
+}
+
+fn set_node_local_transform(
+    scene: &mut Scene2D,
+    id: &str,
+    local: &Scene2DTransform,
+) -> Result<(), String> {
+    if let Some(group) = scene
+        .groups
+        .iter_mut()
+        .find(|group| group.id.as_deref() == Some(id))
+    {
+        group.transform = *local;
+        return Ok(());
+    }
+    if let Some(shape) = scene
+        .shapes
+        .iter_mut()
+        .find(|shape| shape.id.as_deref() == Some(id))
+    {
+        shape.transform = *local;
+        return Ok(());
+    }
+    Err(format!("2D scene node '{id}' does not exist"))
+}
+
+fn has_ancestor_in(scene: &Scene2D, id: &str, selected: &HashSet<String>) -> bool {
+    let mut current = scene.parent_of(id).map(str::to_string);
+    while let Some(parent) = current {
+        if selected.contains(&parent) {
+            return true;
+        }
+        current = scene.parent_of(&parent).map(str::to_string);
+    }
+    false
+}
+
+fn hierarchy_depth(scene: &Scene2D, id: &str) -> usize {
+    let mut depth = 0;
+    let mut current = scene.parent_of(id).map(str::to_string);
+    while let Some(parent) = current {
+        depth += 1;
+        current = scene.parent_of(&parent).map(str::to_string);
+        if depth > scene.groups.len() + scene.shapes.len() {
+            break;
+        }
+    }
+    depth
 }
 
 fn push_hierarchy_node(

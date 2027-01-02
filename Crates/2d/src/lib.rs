@@ -51,7 +51,7 @@ pub use document::{
     Scene2DParent, Scene2DPhysics, Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
     Scene2DTransform, compose_transforms, inverse_transform_point, local_transform_from_world,
 };
-pub use scene::{Scene2DBatch, Scene2DStats};
+pub use scene::{Scene2DBatch, Scene2DStats, Scene2DViewport};
 pub use shape::{
     ColliderShape, FillMode, ShapeCollider, ShapeDescriptor, ShapeGeometry, ShapeKind,
 };

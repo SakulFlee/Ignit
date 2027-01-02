@@ -30,7 +30,7 @@ pub struct ComposedScene {
     pub kind: Option<SceneKind>,
     /// Composed 3D scene for a 3D root, or empty for other roots.
     pub scene_3d: Option<SceneBuilder>,
-    /// Composed 2D scene for a 2D root, or empty for other roots.
+    /// Composed 2D scene for a 2D root, or nested 2D layers under a 3D root.
     pub scene_2d: Option<Scene2D>,
     /// Mapping from composed nested object IDs to their owning layer.
     pub sources: HashMap<String, ComposedSource>,
@@ -50,11 +50,16 @@ impl ComposedScene {
     }
 }
 
-/// Composes visible matching-kind 3D/2D layers under a resolved root scene.
+/// Composes visible scene layers under a resolved root scene.
 ///
-/// UI layers are left to the UI layer spawner. Nested cameras, environments,
-/// physics settings, and backgrounds are ignored so the root document owns
-/// those settings.
+/// Matching-kind 3D and 2D layers merge into their root scene. A 2D layer
+/// nested under a 3D root composes into [`ComposedScene::scene_2d`] as a
+/// separate 2D overlay (for example a corner viewport), while a 3D layer under
+/// a 2D root is rejected with a diagnostic. UI layers are left to the UI layer
+/// spawner. Nested cameras, environments, physics settings, and backgrounds are
+/// ignored for same-kind layers; the first nested 2D layer under a 3D root
+/// supplies the overlay camera, physics settings, and background when present
+/// so the overlay can render on its own.
 pub fn compose_resolved_scene(resolved: &ResolvedScene) -> ComposedScene {
     let kind = resolved.document.kind();
     let mut composed = ComposedScene {
@@ -100,7 +105,9 @@ fn visit(
         }
         let owner = top_layer.unwrap_or((&layer.layer.id, &layer.layer.path));
         let owner_selection = layers::layer_selection_id(owner.0);
-        if child_kind != state.kind {
+        let allowed = child_kind == state.kind
+            || (state.kind == SceneKind::Scene3D && child_kind == SceneKind::Scene2D);
+        if !allowed {
             state.composed.diagnostics.push(format!(
                 "layer '{}' ({}) is a {} scene and cannot be composited into a {} scene",
                 layer.layer.id,
@@ -119,13 +126,18 @@ fn visit(
                 owner.1,
                 state,
             ),
-            SceneKind::Scene2D => merge_2d(
-                &layer.scene.document,
-                &child_namespace,
-                &owner_selection,
-                owner.1,
-                state,
-            ),
+            SceneKind::Scene2D => {
+                if state.composed.scene_2d.is_none() {
+                    state.composed.scene_2d = Some(Scene2D::default());
+                }
+                merge_2d(
+                    &layer.scene.document,
+                    &child_namespace,
+                    &owner_selection,
+                    owner.1,
+                    state,
+                );
+            }
             SceneKind::Ui => unreachable!(),
         }
         visit(&layer.scene, &child_namespace, Some(owner), visible, state);
@@ -256,12 +268,24 @@ fn merge_2d(
     let Some(source) = document.as_scene_2d() else {
         return;
     };
+    let inherit_settings = state.kind == SceneKind::Scene3D;
     let ComposedScene {
         scene_2d, sources, ..
     } = &mut *state.composed;
     let Some(target) = scene_2d.as_mut() else {
         return;
     };
+    if inherit_settings {
+        if target.camera.is_none() {
+            target.camera = source.camera.clone();
+        }
+        if target.physics.is_none() {
+            target.physics = source.physics;
+        }
+        if target.background.is_none() {
+            target.background = source.background;
+        }
+    }
     let mut shape_ids = HashMap::new();
     let mut group_ids = HashMap::new();
     for (index, shape) in source.shapes.iter().enumerate() {

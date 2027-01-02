@@ -994,6 +994,94 @@ fn groups_nest_outliner_rows_resolve_world_transforms_and_edit_parents() {
 }
 
 #[test]
+fn grouping_reparenting_and_grouped_adds_resolve_world_transforms() {
+    let mut scene = Scene2D::default();
+    scene.groups.push(Scene2DGroup {
+        id: Some("rig".into()),
+        label: Some("Rig".into()),
+        transform: Scene2DTransform::from_translation([4.0, 2.0]),
+    });
+    let mut document = Scene2DEditorDocument::new(scene);
+    document.set_selection(Selection::single("rig"));
+    assert_eq!(document.insertion_parent().as_deref(), Some("rig"));
+
+    let first = document
+        .add_shape_in_parent(
+            Scene2DShape {
+                id: None,
+                label: Some("First".into()),
+                transform: Scene2DTransform::from_translation([0.0, 0.0]),
+                ..Scene2DShape::default()
+            },
+            Some("rig"),
+        )
+        .unwrap();
+    assert_eq!(
+        document.scene().shape(&first).unwrap().transform.position,
+        [-4.0, -2.0]
+    );
+    assert_eq!(document.scene().parent_of(&first), Some("rig"));
+    assert_eq!(document.insertion_parent().as_deref(), Some("rig"));
+    assert_eq!(
+        document.scene().world_transform(&first).unwrap().position,
+        [0.0, 0.0]
+    );
+
+    let second = document
+        .add_shape_in_parent(
+            Scene2DShape {
+                id: None,
+                label: Some("Second".into()),
+                transform: Scene2DTransform::from_translation([3.0, 1.0]),
+                ..Scene2DShape::default()
+            },
+            Some("rig"),
+        )
+        .unwrap();
+    assert_eq!(document.scene().parent_of(&second), Some("rig"));
+    assert_eq!(
+        document.scene().world_transform(&second).unwrap().position,
+        [3.0, 1.0]
+    );
+
+    document.set_selection(Selection::multiple([first.as_str(), second.as_str()]));
+    let group = document.group_selection().unwrap();
+    assert_eq!(document.scene().parent_of(&first), Some(group.as_str()));
+    assert_eq!(document.scene().parent_of(&second), Some(group.as_str()));
+    assert_eq!(
+        document.scene().world_transform(&first).unwrap().position,
+        [0.0, 0.0]
+    );
+    assert_eq!(
+        document.scene().world_transform(&second).unwrap().position,
+        [3.0, 1.0]
+    );
+    assert!(
+        !document
+            .parent_group_candidates()
+            .iter()
+            .any(|(id, _)| id == group.as_str()),
+        "a selected group is excluded from move targets"
+    );
+
+    document.set_selection(Selection::single(first.as_str()));
+    assert_eq!(document.reparent_selection(Some("rig")).unwrap(), 1);
+    assert_eq!(document.scene().parent_of(&first), Some("rig"));
+    assert_eq!(
+        document.scene().world_transform(&first).unwrap().position,
+        [0.0, 0.0]
+    );
+
+    document.set_selection(Selection::single(group.as_str()));
+    assert_eq!(document.ungroup_selection().unwrap(), 1);
+    assert!(!document.scene().node_exists(&group));
+    assert_eq!(
+        document.scene().world_transform(&second).unwrap().position,
+        [3.0, 1.0]
+    );
+}
+
+#[test]
 fn selected_world_transforms_apply_back_into_parent_local_space() {
     let mut scene = Scene2D::default();
     scene.groups.push(Scene2DGroup {
