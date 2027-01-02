@@ -68,7 +68,7 @@ pub mod preview;
 pub mod viewport;
 
 pub use document::SceneEditorDocument;
-pub use gizmo::{SceneGizmoLines, register_scene_gizmo_overlay};
+pub use gizmo::{SceneGizmoLines, SceneScreenLines, register_scene_gizmo_overlay};
 pub use module::{SceneEditorModule, SceneEditorSettings, SceneEditorState};
 pub use preview::{
     EmbeddedTexturePreview, MaterialPreview, ModelPreviewData, ModelPreviewPart, ModelThumbnail,

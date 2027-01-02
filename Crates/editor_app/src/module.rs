@@ -11,8 +11,8 @@ use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_audio::{AudioAnalysis, AudioClipHandle, AudioInspection};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, ActiveCamera2D, Camera2DComponent, CursorGrabState, CursorIcon, EngineEvent,
-    EngineEvents, InputCapture, Shape2D, Transform2D, WindowScaleFactor,
+    ActiveCamera, ActiveCamera2D, Camera2DComponent, CursorGrabState, CursorIcon, DeltaTime,
+    EngineEvent, EngineEvents, InputCapture, Shape2D, Transform2D, WindowScaleFactor,
 };
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
@@ -52,6 +52,7 @@ use crate::audio_preview::{
     AudioPreview, AudioPreviewState, audio_events_available, send_preview_play, send_preview_stop,
     set_inspection_preview,
 };
+use crate::physics_preview;
 use crate::project_explorer::{
     AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
     TEXTURE_CHANNELS, copy_asset_path, create_asset_folder, delete_asset_path, move_asset_path,
@@ -427,6 +428,14 @@ struct Scene2DDrag {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Scene2DPhysicsAction {
+    Play,
+    Pause,
+    Reset,
+    Step,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct EditorManagedScene2D;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,6 +456,7 @@ pub struct EditorAppState {
     pub scene_view: SceneViewport,
     scene2d_view: Scene2DViewState,
     scene2d_preview_entities: Vec<Entity>,
+    scene2d_physics_playing: bool,
     scene2d_camera: Option<Entity>,
     scene2d_revision: u64,
     scene_layer_roots: Vec<SpawnedUiLayer>,
@@ -605,6 +615,7 @@ impl Default for EditorAppState {
             scene_view: SceneViewport::default(),
             scene2d_view: Scene2DViewState::default(),
             scene2d_preview_entities: Vec::new(),
+            scene2d_physics_playing: false,
             scene2d_camera: None,
             scene2d_revision: u64::MAX,
             scene_layer_roots: Vec::new(),
@@ -1025,6 +1036,13 @@ impl UiSystem for EditorAppSystem {
             handle_viewport(world, &mut state, &input);
         }
         sync_center(world, &mut state);
+        if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+            let dt = world
+                .get_resource::<DeltaTime>()
+                .map(|delta| delta.0 as f32)
+                .unwrap_or(1.0 / 60.0);
+            physics_preview::step_preview(world, state.scene2d_physics_playing, dt);
+        }
         sync_model_preview(world, &mut state);
         sync_import_model_panel(world, &mut state);
         update_preview_channel_zoom(world);
@@ -1481,6 +1499,15 @@ fn editor_menus() -> Vec<UiMenu> {
                 UiMenuItem::action("Add Group", "editor.add_group"),
                 UiMenuItem::action("Add 2D Camera", "scene.add_2d_camera"),
                 UiMenuItem::action("Add 2D Physics", "scene.add_2d_physics"),
+                UiMenuItem::submenu(
+                    "2D Physics Preview",
+                    vec![
+                        UiMenuItem::action("Play", "scene.physics2d.play"),
+                        UiMenuItem::action("Pause", "scene.physics2d.pause"),
+                        UiMenuItem::action("Reset", "scene.physics2d.reset"),
+                        UiMenuItem::action("Step", "scene.physics2d.step"),
+                    ],
+                ),
                 UiMenuItem::action("Add Shape…", "scene.add_shape"),
                 UiMenuItem::action("Import Model…", "scene.import_model"),
                 UiMenuItem::action("Focus Selection", "editor.focus").shortcut("F"),
@@ -4027,6 +4054,14 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "scene.add_2d_camera" => add_2d_scene_component(world, state, true),
         "view.scene2d_camera" => toggle_scene2d_camera_mode(world, state),
         "scene.add_2d_physics" => add_2d_scene_component(world, state, false),
+        "scene.physics2d.play" => scene2d_physics_action(world, state, Scene2DPhysicsAction::Play),
+        "scene.physics2d.pause" => {
+            scene2d_physics_action(world, state, Scene2DPhysicsAction::Pause)
+        }
+        "scene.physics2d.reset" => {
+            scene2d_physics_action(world, state, Scene2DPhysicsAction::Reset)
+        }
+        "scene.physics2d.step" => scene2d_physics_action(world, state, Scene2DPhysicsAction::Step),
         "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor.focus" => {
@@ -4409,6 +4444,7 @@ fn clear_active_editor_overlays(world: &mut World, state: &mut EditorAppState) {
     hide_ui_selection_outline(world);
     hide_scene2d_selection_outline(world);
     hide_scene2d_camera_marker(world);
+    clear_scene2d_markers(world);
     state.scene2d_view.pan = None;
     state.scene2d_view.drag = None;
     hide_marker(world);
@@ -4846,6 +4882,48 @@ fn run_command(world: &mut World, state: &mut EditorAppState, command: EditorCom
     };
 }
 
+fn scene2d_physics_action(
+    world: &mut World,
+    state: &mut EditorAppState,
+    action: Scene2DPhysicsAction,
+) {
+    if !physics_preview::available() {
+        state.status =
+            "2D physics preview unavailable: rebuild with the physics2d feature".to_string();
+        return;
+    }
+    if active_document_mode(world) != Some(EditorDocumentMode::Scene2d) {
+        state.status = "Open a 2D scene to preview physics".to_string();
+        return;
+    }
+    let Some(scene) =
+        active_scene2d_document(world).and_then(|document| document.as_scene_2d().cloned())
+    else {
+        return;
+    };
+    match action {
+        Scene2DPhysicsAction::Play => {
+            state.scene2d_physics_playing = true;
+            state.status = "2D physics preview playing".to_string();
+        }
+        Scene2DPhysicsAction::Pause => {
+            state.scene2d_physics_playing = false;
+            state.status = "2D physics preview paused".to_string();
+        }
+        Scene2DPhysicsAction::Reset => {
+            state.scene2d_physics_playing = false;
+            physics_preview::restore_preview(world, &scene, &state.scene2d_preview_entities);
+            physics_preview::reset_preview(world, &state.scene2d_preview_entities, &scene, false);
+            state.status = "2D physics preview reset".to_string();
+        }
+        Scene2DPhysicsAction::Step => {
+            state.scene2d_physics_playing = false;
+            physics_preview::step_preview(world, true, 1.0 / 60.0);
+            state.status = "2D physics preview stepped".to_string();
+        }
+    }
+}
+
 fn add_2d_scene_component(world: &mut World, state: &mut EditorAppState, camera: bool) {
     let result = world
         .get_resource_mut::<EditorShell>()
@@ -5101,6 +5179,7 @@ fn active_document_path(world: &World) -> Option<String> {
 }
 
 fn clear_scene2d_preview(world: &mut World, state: &mut EditorAppState) {
+    physics_preview::clear_preview(world);
     if state.scene2d_preview_entities.is_empty()
         && state.scene2d_camera.is_none()
         && state.scene2d_revision == u64::MAX
@@ -5336,6 +5415,12 @@ fn sync_scene2d_preview(
         let _ = world.attach_component(&entity, transform);
         state.scene2d_preview_entities.push(entity);
     }
+    physics_preview::reset_preview(
+        world,
+        &state.scene2d_preview_entities,
+        scene,
+        state.scene2d_physics_playing,
+    );
     let camera_entity = world.spawn_entity();
     let active_camera = scene2d_active_camera_from(
         &state.scene2d_view,
@@ -5444,6 +5529,83 @@ fn hide_scene2d_selection_outline(world: &mut World) {
 
 fn hide_scene2d_camera_marker(world: &mut World) {
     set_node_visible(world, SCENE_2D_CAMERA_MARKER, false);
+}
+
+fn clear_scene2d_markers(world: &mut World) {
+    if let Some(mut lines) = world.get_resource_mut::<ignit_scene_editor::SceneScreenLines>() {
+        lines.clear();
+    }
+}
+
+fn update_scene2d_markers(world: &mut World, state: &EditorAppState) {
+    let mut segments = Vec::new();
+    if let Some(viewport) = viewport_rect(world)
+        && let Some(scene) =
+            active_scene2d_document(world).and_then(|document| document.as_scene_2d().cloned())
+    {
+        let camera = scene2d_active_camera(world, &state.scene2d_view);
+        let (width, height) = scene2d_viewport_size(viewport);
+        for shape in &scene.shapes {
+            let Some(physics) = &shape.physics else {
+                continue;
+            };
+            let collider = physics.collider(shape);
+            let color = if physics.sensor {
+                [1.0, 0.72, 0.22]
+            } else {
+                [0.2, 0.85, 0.9]
+            };
+            let local_points: Vec<cgmath::Vector2<f32>> = match &collider.shape {
+                ignit_2d::ColliderShape::Cuboid { half_extents } => vec![
+                    cgmath::Vector2::new(-half_extents.x, -half_extents.y),
+                    cgmath::Vector2::new(half_extents.x, -half_extents.y),
+                    cgmath::Vector2::new(half_extents.x, half_extents.y),
+                    cgmath::Vector2::new(-half_extents.x, half_extents.y),
+                ],
+                ignit_2d::ColliderShape::Ball { radius } => (0..24)
+                    .map(|index| {
+                        let angle = std::f32::consts::TAU * index as f32 / 24.0;
+                        cgmath::Vector2::new(angle.cos() * radius, angle.sin() * radius)
+                    })
+                    .collect(),
+                ignit_2d::ColliderShape::ConvexPolygon { points } => points.clone(),
+            };
+            let world_transform = Transform2D::from(scene.shape_world_transform(shape));
+            let offset = collider.offset;
+            let projected: Vec<[f32; 2]> = local_points
+                .iter()
+                .map(|point| {
+                    let world = world_transform.transform_point(*point + offset);
+                    let screen = camera.world_to_screen(
+                        cgmath::Point2::new(world.x, world.y),
+                        width,
+                        height,
+                    );
+                    [screen.x / width, screen.y / height]
+                })
+                .collect();
+            if projected.len() < 2 {
+                continue;
+            }
+            for index in 0..projected.len() {
+                let next = (index + 1) % projected.len();
+                segments.push([
+                    projected[index][0],
+                    projected[index][1],
+                    projected[next][0],
+                    projected[next][1],
+                    color[0],
+                    color[1],
+                    color[2],
+                ]);
+            }
+        }
+    }
+    if let Some(mut lines) = world.get_resource_mut::<ignit_scene_editor::SceneScreenLines>() {
+        lines.set(segments);
+    } else {
+        world.insert_resource(ignit_scene_editor::SceneScreenLines { segments });
+    }
 }
 
 fn update_scene2d_camera_marker(world: &mut World, state: &EditorAppState) {
@@ -5579,6 +5741,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_scene2d_preview(world, state);
             hide_scene2d_selection_outline(world);
             hide_scene2d_camera_marker(world);
+            clear_scene2d_markers(world);
             if state.scene_view.revision() != revision
                 && let Some(scene) = active_scene(world)
             {
@@ -5610,6 +5773,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             }
             update_scene2d_selection_outline(world, state);
             update_scene2d_camera_marker(world, state);
+            update_scene2d_markers(world, state);
             if let Some((document, path)) = active_scene_layers_document(world) {
                 sync_scene_layers(world, state, &document, path.as_deref());
             }
@@ -5620,6 +5784,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_scene_layers(world, state);
             hide_scene2d_selection_outline(world);
             hide_scene2d_camera_marker(world);
+            clear_scene2d_markers(world);
             state.scene_view.hide_content(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -5640,6 +5805,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_scene2d_preview(world, state);
             clear_scene_layers(world, state);
             hide_scene2d_camera_marker(world);
+            clear_scene2d_markers(world);
             state.scene_view.clear(world);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
@@ -16482,6 +16648,151 @@ mod tests {
                 .background,
             None
         );
+    }
+
+    #[test]
+    fn scene2d_physics_markers_publish_collider_outlines() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![
+                ignit_2d::Scene2DShape {
+                    id: Some("solid".into()),
+                    shape: ignit_2d::Scene2DShapeKind::Rect,
+                    size: [2.0, 1.0],
+                    physics: Some(ignit_2d::Scene2DPhysics::default()),
+                    ..ignit_2d::Scene2DShape::default()
+                },
+                ignit_2d::Scene2DShape {
+                    id: Some("trigger".into()),
+                    shape: ignit_2d::Scene2DShapeKind::Circle,
+                    size: [1.0, 1.0],
+                    physics: Some(ignit_2d::Scene2DPhysics {
+                        sensor: true,
+                        collider: ignit_2d::Scene2DCollider::Ball { radius: 0.5 },
+                        ..ignit_2d::Scene2DPhysics::default()
+                    }),
+                    ..ignit_2d::Scene2DShape::default()
+                },
+            ],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        {
+            let lines = world
+                .get_resource::<ignit_scene_editor::SceneScreenLines>()
+                .expect("marker lines");
+            assert!(
+                lines
+                    .segments
+                    .iter()
+                    .any(|segment| segment[4] > 0.9 && segment[5] > 0.6 && segment[6] < 0.5)
+            );
+            assert!(
+                lines
+                    .segments
+                    .iter()
+                    .any(|segment| segment[4] < 0.5 && segment[5] > 0.7)
+            );
+            assert!(
+                lines.segments.len() >= 28,
+                "four cuboid edges plus 24 ball edges"
+            );
+        }
+        clear_scene2d_preview(&mut world, &mut state);
+        clear_scene2d_markers(&mut world);
+        assert!(
+            world
+                .get_resource::<ignit_scene_editor::SceneScreenLines>()
+                .is_some_and(|lines| lines.segments.is_empty())
+        );
+    }
+
+    #[test]
+    fn scene2d_physics_preview_feature_gate_is_reported() {
+        if physics_preview::available() {
+            return;
+        }
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(
+            Box::new(Scene2DEditorDocument::new(ignit_2d::Scene2D::default())),
+            None,
+        );
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        handle_menu_action(&mut world, &mut state, "scene.physics2d.play");
+        assert!(state.status.contains("physics2d"), "{}", state.status);
+    }
+
+    #[cfg(feature = "physics2d")]
+    #[test]
+    fn scene2d_physics_preview_steps_and_resets_without_mutating_document() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("falling".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                transform: ignit_2d::Scene2DTransform::from_translation([0.0, 3.0]),
+                physics: Some(ignit_2d::Scene2DPhysics {
+                    motion: ignit_2d::Scene2DMotion::Dynamic,
+                    ..ignit_2d::Scene2DPhysics::default()
+                }),
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            physics: Some(ignit_2d::Scene2DPhysicsSettings::default()),
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        for _ in 0..30 {
+            handle_menu_action(&mut world, &mut state, "scene.physics2d.step");
+        }
+        let entity = state.scene2d_preview_entities[0];
+        let preview_position = {
+            let transforms = world.get_component_store::<Transform2D>().unwrap();
+            transforms.get_component(entity.index).unwrap().position
+        };
+        assert!(
+            preview_position.y < 2.9,
+            "preview should fall: {preview_position:?}"
+        );
+        {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            let document = shell
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Scene2DEditorDocument>()
+                .unwrap();
+            assert_eq!(
+                document
+                    .scene()
+                    .shape("falling")
+                    .unwrap()
+                    .transform
+                    .position,
+                [0.0, 3.0],
+                "simulation must not mutate authored scene data"
+            );
+        }
+        handle_menu_action(&mut world, &mut state, "scene.physics2d.reset");
+        let restored = {
+            let transforms = world.get_component_store::<Transform2D>().unwrap();
+            transforms.get_component(entity.index).unwrap().position
+        };
+        assert!((restored.y - 3.0).abs() < 1e-4, "{restored:?}");
+        assert!(!state.scene2d_physics_playing);
     }
 
     #[test]

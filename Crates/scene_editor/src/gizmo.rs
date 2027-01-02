@@ -107,6 +107,29 @@ impl Default for SceneSelectionOutline {
     }
 }
 
+/// Screen-space line segments published by 2D editors and overlays.
+///
+/// Each segment is `[x0, y0, x1, y1, r, g, b]` in normalized viewport-local
+/// coordinates (`0..1` across the active viewport). The overlay renders them
+/// with the same anti-aliased ribbon pipeline as selection outlines.
+#[derive(Clone, Debug, Default)]
+pub struct SceneScreenLines {
+    /// Accumulated screen-space line segments for the current frame.
+    pub segments: Vec<[f32; 7]>,
+}
+
+impl SceneScreenLines {
+    /// Replaces the published segments.
+    pub fn set(&mut self, segments: Vec<[f32; 7]>) {
+        self.segments = segments;
+    }
+
+    /// Clears the published segments.
+    pub fn clear(&mut self) {
+        self.segments.clear();
+    }
+}
+
 /// World-space line segments published by the scene viewport for the gizmo.
 ///
 /// Each entry is `[x0, y0, z0, r, g, b]` for one endpoint; consecutive pairs
@@ -639,7 +662,10 @@ impl LayerRenderer for SceneGizmoOverlay {
         let selection_visible = ecs
             .get_resource::<SceneSelectionOutline>()
             .is_some_and(|outline| !outline.segments.is_empty());
-        gizmo_visible || source_visible || selection_visible
+        let screen_visible = ecs
+            .get_resource::<SceneScreenLines>()
+            .is_some_and(|lines| !lines.segments.is_empty());
+        gizmo_visible || source_visible || selection_visible || screen_visible
     }
 
     fn render(&mut self, ctx: RenderOverlayContext) {
@@ -673,7 +699,8 @@ impl LayerRenderer for SceneGizmoOverlay {
             })
             .unwrap_or_default();
         let selection_outline = ctx.ecs.get_resource::<SceneSelectionOutline>();
-        let selection_instances: Vec<SelectionOutlineInstance> = selection_outline
+        let screen_lines = ctx.ecs.get_resource::<SceneScreenLines>();
+        let mut selection_instances: Vec<SelectionOutlineInstance> = selection_outline
             .map(|outline| {
                 outline
                     .segments
@@ -687,6 +714,17 @@ impl LayerRenderer for SceneGizmoOverlay {
                     .collect()
             })
             .unwrap_or_default();
+        if let Some(lines) = screen_lines {
+            let remaining =
+                MAX_SELECTION_OUTLINE_SEGMENTS.saturating_sub(selection_instances.len());
+            selection_instances.extend(lines.segments.iter().take(remaining).map(|segment| {
+                SelectionOutlineInstance {
+                    start: [segment[0], segment[1]],
+                    end: [segment[2], segment[3]],
+                    color: [segment[4], segment[5], segment[6]],
+                }
+            }));
+        }
         if segments.is_empty()
             && source_segments.is_empty()
             && marker_instances.is_empty()
