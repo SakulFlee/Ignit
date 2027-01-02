@@ -1471,7 +1471,7 @@ fn editor_menus() -> Vec<UiMenu> {
         UiMenu {
             title: "Scene".to_string(),
             items: vec![
-                UiMenuItem::action("New Scene…", "scene.new"),
+                UiMenuItem::action("New Scene", "scene.new"),
                 UiMenuItem::action("Add Entity", "editor.add"),
                 UiMenuItem::action("Add Group", "editor.add_group"),
                 UiMenuItem::action("Add Shape…", "scene.add_shape"),
@@ -8941,7 +8941,7 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
     if openable {
         rows.push((PROJECT_EXPLORER_CONTEXT_OPEN, "Open"));
     }
-    rows.push((PROJECT_EXPLORER_CONTEXT_NEW_SCENE, "New Scene…"));
+    rows.push((PROJECT_EXPLORER_CONTEXT_NEW_SCENE, "New Scene"));
     rows.push((PROJECT_EXPLORER_CONTEXT_NEW_FOLDER, "New Folder"));
     if menu.target.is_some() {
         rows.push((PROJECT_EXPLORER_CONTEXT_RENAME, "Rename"));

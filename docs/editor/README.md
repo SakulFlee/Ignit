@@ -120,7 +120,7 @@ Settings** panel.
   viewport. On Android and iOS a touch button toggles it where no function key
   exists.
 - **Menus and shortcuts** — File, Edit, Scene, View, and Help menus in the
-  editor top bar (Scene → New Scene…, plus the Project Explorer context menu,
+  editor top bar (Scene → New Scene, plus the Project Explorer context menu,
   opens the new-scene name/type dialog); viewport float/close/reopen; camera orbit and
   free-flight controls; mode-specific 3D viewport toolbars/Object Settings and
   UI canvas/Inspector chrome.
