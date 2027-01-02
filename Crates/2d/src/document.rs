@@ -61,6 +61,12 @@ pub const DEFAULT_SCENE_2D_RATE_HZ: f32 = 60.0;
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Scene2D {
+    /// Transform groups that can parent shapes and other groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Scene2DGroup>,
+    /// Parent relationships between groups and shapes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<Scene2DParent>,
     /// Shapes in authoring/document order.
     pub shapes: Vec<Scene2DShape>,
     /// Optional 2D camera.
@@ -79,6 +85,199 @@ impl Scene2D {
     /// background.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Appends a transform group to the scene.
+    pub fn add_group(&mut self, group: Scene2DGroup) -> &mut Self {
+        self.groups.push(group);
+        self
+    }
+
+    /// Returns whether a group or shape with `id` exists.
+    pub fn node_exists(&self, id: &str) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.id.as_deref() == Some(id))
+            || self
+                .shapes
+                .iter()
+                .any(|shape| shape.id.as_deref() == Some(id))
+    }
+
+    /// Returns the parent ID of a group or shape, if it has one.
+    pub fn parent_of(&self, child: &str) -> Option<&str> {
+        self.parents
+            .iter()
+            .find(|parent| parent.child == child)
+            .map(|parent| parent.parent.as_str())
+    }
+
+    /// Returns the IDs of direct children of `parent`.
+    pub fn children_of(&self, parent: &str) -> Vec<&str> {
+        self.parents
+            .iter()
+            .filter(|relationship| relationship.parent == parent)
+            .map(|relationship| relationship.child.as_str())
+            .collect()
+    }
+
+    /// Sets or clears the parent of `child`.
+    ///
+    /// Rejects unknown nodes, self-parenting, and cycles.
+    pub fn set_parent(
+        &mut self,
+        child: impl Into<String>,
+        parent: Option<impl Into<String>>,
+    ) -> Result<(), String> {
+        let child = child.into();
+        if !self.node_exists(&child) {
+            return Err(format!("2D scene node '{child}' does not exist"));
+        }
+        let Some(parent) = parent else {
+            self.parents
+                .retain(|relationship| relationship.child != child);
+            return Ok(());
+        };
+        let parent = parent.into();
+        if !self
+            .groups
+            .iter()
+            .any(|group| group.id.as_deref() == Some(parent.as_str()))
+        {
+            return Err(format!("2D scene parent '{parent}' is not a group"));
+        }
+        if child == parent {
+            return Err(format!("2D scene node '{child}' cannot parent itself"));
+        }
+        let mut current = Some(parent.clone());
+        while let Some(id) = current {
+            if id == child {
+                return Err(format!(
+                    "parenting '{child}' under '{parent}' would create a cycle"
+                ));
+            }
+            current = self.parent_of(&id).map(str::to_string);
+        }
+        self.parents
+            .retain(|relationship| relationship.child != child);
+        self.parents.push(Scene2DParent { child, parent });
+        Ok(())
+    }
+
+    /// Returns the stored local transform of a group or shape.
+    pub fn local_transform(&self, id: &str) -> Option<Scene2DTransform> {
+        if let Some(group) = self
+            .groups
+            .iter()
+            .find(|group| group.id.as_deref() == Some(id))
+        {
+            return Some(group.transform);
+        }
+        self.shapes
+            .iter()
+            .find(|shape| shape.id.as_deref() == Some(id))
+            .map(|shape| shape.transform)
+    }
+
+    /// Composes a local transform with its parent chain, stopping at invalid
+    /// links so previews remain stable while diagnostics report the problem.
+    pub fn compose_parent_world(
+        &self,
+        id: Option<&str>,
+        local: &Scene2DTransform,
+    ) -> Scene2DTransform {
+        let Some(id) = id else {
+            return *local;
+        };
+        let mut chain = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = self.parent_of(id).map(str::to_string);
+        while let Some(node) = current {
+            if !visited.insert(node.clone()) {
+                break;
+            }
+            if let Some(transform) = self.local_transform(&node) {
+                chain.push(transform);
+            }
+            current = self.parent_of(&node).map(str::to_string);
+        }
+        let mut world = *local;
+        for parent in chain.iter().rev() {
+            world = compose_transforms(parent, &world);
+        }
+        world
+    }
+
+    /// Returns the resolved world transform of a group or shape.
+    pub fn world_transform(&self, id: &str) -> Option<Scene2DTransform> {
+        let local = self.local_transform(id)?;
+        Some(self.compose_parent_world(Some(id), &local))
+    }
+
+    /// Returns a shape's world transform including its parent chain.
+    pub fn shape_world_transform(&self, shape: &Scene2DShape) -> Scene2DTransform {
+        self.compose_parent_world(shape.id.as_deref(), &shape.transform)
+    }
+
+    /// Converts a world-space point into the local placement of `child`,
+    /// accounting for its parent group chain.
+    pub fn local_position_for_world_point(&self, child: &str, world: [f32; 2]) -> [f32; 2] {
+        let Some(parent) = self.parent_of(child) else {
+            return world;
+        };
+        let Some(parent_world) = self.world_transform(parent) else {
+            return world;
+        };
+        inverse_transform_point(&parent_world, world)
+    }
+
+    /// Validates parent references and cycles.
+    pub fn validate_hierarchy(&self) -> Result<(), String> {
+        for group in &self.groups {
+            if group.id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+                return Err("2D scene group is missing an ID".to_string());
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for relationship in &self.parents {
+            if !self.node_exists(&relationship.child) {
+                return Err(format!(
+                    "2D scene parent references unknown child '{}'",
+                    relationship.child
+                ));
+            }
+            if !self.node_exists(&relationship.parent) {
+                return Err(format!(
+                    "2D scene parent references unknown parent '{}'",
+                    relationship.parent
+                ));
+            }
+            if !self
+                .groups
+                .iter()
+                .any(|group| group.id.as_deref() == Some(relationship.parent.as_str()))
+            {
+                return Err(format!(
+                    "2D scene parent '{}' is not a group",
+                    relationship.parent
+                ));
+            }
+            if !seen.insert(relationship.child.as_str()) {
+                return Err(format!(
+                    "2D scene node '{}' has more than one parent",
+                    relationship.child
+                ));
+            }
+            let mut current = self.parent_of(&relationship.child).map(str::to_string);
+            let mut visited = std::collections::HashSet::new();
+            while let Some(node) = current {
+                if !visited.insert(node.clone()) {
+                    return Err(format!("2D scene hierarchy contains a cycle at '{node}'"));
+                }
+                current = self.parent_of(&node).map(str::to_string);
+            }
+        }
+        Ok(())
     }
 
     /// Finds a shape by its stable document ID.
@@ -118,13 +317,81 @@ impl Scene2D {
                 }
             }
         }
-        Ok(())
+        for (index, group) in self.groups.iter().enumerate() {
+            if let Some(id) = &group.id {
+                if id.trim().is_empty() {
+                    return Err(format!("2D group {index} has an empty ID"));
+                }
+                if !ids.insert(id.clone()) {
+                    return Err(format!("duplicate 2D scene ID '{id}'"));
+                }
+            }
+        }
+        self.validate_hierarchy()
     }
 
     /// Converts the authored camera into a runtime [`Camera2D`], if present.
     pub fn camera_2d(&self) -> Option<Camera2D> {
         self.camera.as_ref().map(Camera2D::from)
     }
+}
+
+/// One named transform group in a 2D scene document.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scene2DGroup {
+    /// Stable editor identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Optional display name shown in editor outliners.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Local transform relative to the group's parent, or world when unparented.
+    pub transform: Scene2DTransform,
+}
+
+/// Parent relationship between two 2D scene nodes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scene2DParent {
+    /// ID of the child group or shape.
+    pub child: String,
+    /// ID of the parent group.
+    pub parent: String,
+}
+
+/// Composes a parent transform with a child local transform.
+pub fn compose_transforms(parent: &Scene2DTransform, child: &Scene2DTransform) -> Scene2DTransform {
+    let parent_transform: Transform2D = (*parent).into();
+    let child_transform: Transform2D = (*child).into();
+    let position = parent_transform.transform_point(child_transform.position);
+    Scene2DTransform {
+        position: [position.x, position.y],
+        rotation: parent_transform.rotation + child_transform.rotation,
+        scale: [
+            parent_transform.scale.x * child_transform.scale.x,
+            parent_transform.scale.y * child_transform.scale.y,
+        ],
+    }
+}
+
+/// Inverse-maps a world point through a 2D TRS transform.
+pub fn inverse_transform_point(transform: &Scene2DTransform, world: [f32; 2]) -> [f32; 2] {
+    let dx = world[0] - transform.position[0];
+    let dy = world[1] - transform.position[1];
+    let (sin, cos) = transform.rotation.sin_cos();
+    let x = dx * cos + dy * sin;
+    let y = -dx * sin + dy * cos;
+    let scale_x = if transform.scale[0].abs() < f32::EPSILON {
+        1.0
+    } else {
+        transform.scale[0]
+    };
+    let scale_y = if transform.scale[1].abs() < f32::EPSILON {
+        1.0
+    } else {
+        transform.scale[1]
+    };
+    [x / scale_x, y / scale_y]
 }
 
 /// One serializable 2D shape entity.
@@ -758,6 +1025,8 @@ mod tests {
 
     fn sample_scene() -> Scene2D {
         Scene2D {
+            groups: Vec::new(),
+            parents: Vec::new(),
             shapes: vec![
                 Scene2DShape {
                     id: Some("floor".into()),
@@ -945,5 +1214,78 @@ mod tests {
 
         scene.shapes[1].id = Some("  ".into());
         assert!(scene.validate().unwrap_err().contains("empty"));
+    }
+    #[test]
+    fn groups_parent_shapes_validate_and_round_trip() {
+        let mut scene = sample_scene();
+        scene.groups.push(Scene2DGroup {
+            id: Some("group".into()),
+            label: Some("Rig".into()),
+            transform: Scene2DTransform {
+                position: [5.0, 0.0],
+                rotation: std::f32::consts::FRAC_PI_2,
+                scale: [2.0, 2.0],
+            },
+        });
+        scene.set_parent("ball", Some("group")).unwrap();
+        assert_eq!(scene.parent_of("ball"), Some("group"));
+        assert_eq!(scene.children_of("group"), vec!["ball"]);
+        let world = scene.shape_world_transform(scene.shape("ball").unwrap());
+        // ball local (2,3) rotated +90°, scaled 2, translated (5,0)
+        assert!((world.position[0] - (-1.0)).abs() < 1e-4, "{world:?}");
+        assert!((world.position[1] - 4.0).abs() < 1e-4, "{world:?}");
+        assert!(
+            (world.rotation - (std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4)).abs()
+                < 1e-4
+        );
+        assert_eq!(world.scale, [2.0, 2.0]);
+        let local = scene.local_position_for_world_point("ball", world.position);
+        assert!((local[0] - 2.0).abs() < 1e-4, "{local:?}");
+        assert!((local[1] - 3.0).abs() < 1e-4, "{local:?}");
+
+        assert!(scene.set_parent("ball", Some("ball")).is_err());
+        scene.set_parent("ball", None::<&str>).unwrap();
+        assert!(scene.parent_of("ball").is_none());
+        scene.set_parent("ball", Some("group")).unwrap();
+        scene.set_parent("group", Some("ball")).unwrap_err();
+        assert!(scene.validate().is_ok());
+
+        assert_eq!(scene.clone().groups, scene.groups);
+    }
+
+    #[test]
+    fn hierarchy_validation_rejects_unknown_and_cyclic_parents() {
+        let mut scene = sample_scene();
+        scene.parents.push(Scene2DParent {
+            child: "ball".into(),
+            parent: "missing".into(),
+        });
+        assert!(
+            scene
+                .validate_hierarchy()
+                .unwrap_err()
+                .contains("unknown parent")
+        );
+        scene.parents.clear();
+        scene.parents.push(Scene2DParent {
+            child: "ball".into(),
+            parent: "floor".into(),
+        });
+        assert!(
+            scene
+                .validate_hierarchy()
+                .unwrap_err()
+                .contains("not a group")
+        );
+        scene.parents.clear();
+        scene.groups.push(Scene2DGroup {
+            id: Some("group".into()),
+            ..Scene2DGroup::default()
+        });
+        scene.parents.push(Scene2DParent {
+            child: "group".into(),
+            parent: "group".into(),
+        });
+        assert!(scene.validate_hierarchy().is_err());
     }
 }

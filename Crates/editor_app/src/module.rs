@@ -115,6 +115,21 @@ const MODEL_PREVIEW_MATERIALS: &str = "editor_app_preview_materials";
 const MODEL_PREVIEW_MATERIAL_EDITOR: &str = "editor_app_preview_material_editor";
 const ADD_SHAPE_WINDOW: &str = "editor_app_add_shape";
 const ADD_SHAPE_CONTENT: &str = "editor_app_add_shape_content";
+const ADD_SHAPE_2D_WINDOW: &str = "editor_app_add_shape_2d";
+const ADD_SHAPE_2D_CONTENT: &str = "editor_app_add_shape_2d_content";
+const ADD_SHAPE_2D_KIND: &str = "editor_app_add_shape_2d_kind";
+const ADD_SHAPE_2D_EDGES: &str = "editor_app_add_shape_2d_edges";
+const ADD_SHAPE_2D_WIDTH: &str = "editor_app_add_shape_2d_width";
+const ADD_SHAPE_2D_HEIGHT: &str = "editor_app_add_shape_2d_height";
+const ADD_SHAPE_2D_COLOR: &str = "editor_app_add_shape_2d_color";
+const ADD_SHAPE_2D_LABEL: &str = "editor_app_add_shape_2d_label";
+const ADD_SHAPE_2D_BUTTON: &str = "editor_app_add_shape_2d_add";
+const ADD_SHAPE_2D_OPTIONS: [(&str, &str); 4] = [
+    ("Rect", "Rect"),
+    ("Triangle", "Triangle"),
+    ("Circle", "Circle"),
+    ("Polygon", "Polygon"),
+];
 const IMPORT_MODEL_WINDOW: &str = "editor_app_import_model";
 const IMPORT_MODEL_CONTENT: &str = "editor_app_import_model_content";
 const ADD_IMPORT_STATUS: &str = "editor_app_import_status";
@@ -339,6 +354,29 @@ impl Default for EditorAppSettings {
     }
 }
 
+#[derive(Clone, Debug)]
+struct AddShape2DState {
+    kind: usize,
+    edges: String,
+    width: String,
+    height: String,
+    color: String,
+    label: String,
+}
+
+impl Default for AddShape2DState {
+    fn default() -> Self {
+        Self {
+            kind: 0,
+            edges: "6".to_string(),
+            width: "1.0".to_string(),
+            height: "1.0".to_string(),
+            color: "#FFFFFFFF".to_string(),
+            label: "New shape".to_string(),
+        }
+    }
+}
+
 /// Per-tab state kept while a document is not active.
 #[derive(Clone, Debug, Default)]
 struct DocumentViewState {
@@ -444,6 +482,7 @@ pub struct EditorAppState {
     preview_import_assets_signature: String,
     preview_target_size: [String; 3],
     add_shape: SceneShape,
+    add_shape_2d: AddShape2DState,
     add_material: PbrMaterialOverride,
     show_object_settings: bool,
     last_viewport_click: Option<(String, Instant)>,
@@ -600,6 +639,7 @@ impl Default for EditorAppState {
             preview_import_assets_signature: String::new(),
             preview_target_size: ["2.0".to_string(), "2.0".to_string(), "2.0".to_string()],
             add_shape: default_add_shape("Cube"),
+            add_shape_2d: AddShape2DState::default(),
             add_material: PbrMaterialOverride::default(),
             show_object_settings: false,
             last_viewport_click: None,
@@ -722,6 +762,7 @@ impl Module for EditorAppModule {
 
         if let Some(mut dock) = ecs.get_resource_mut::<UiDockState>() {
             dock.set_non_dockable(UiId::from(ADD_SHAPE_WINDOW), true);
+            dock.set_non_dockable(UiId::from(ADD_SHAPE_2D_WINDOW), true);
             dock.set_non_dockable(UiId::from(IMPORT_MODEL_WINDOW), true);
         }
         let root = build_root(
@@ -1980,6 +2021,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
         ))
         .child(asset_drag_ghost_node())
         .child(build_add_shape_panel())
+        .child(build_add_shape_2d_panel())
         .child(build_import_model_panel())
         .child(help_dialog(
             HELP_SHORTCUTS,
@@ -3250,6 +3292,74 @@ fn build_add_shape_content() -> UiDocumentNode {
         .child(chrome::button(ADD_SHAPE_BUTTON, "Add Shape"))
 }
 
+fn build_add_shape_2d_content() -> UiDocumentNode {
+    let state = AddShape2DState::default();
+    let kind = chrome::dropdown(
+        ADD_SHAPE_2D_KIND,
+        ADD_SHAPE_2D_OPTIONS
+            .iter()
+            .map(|(_, label)| (*label).to_string())
+            .collect(),
+        state.kind,
+        220.0,
+    );
+    let edges = chrome::integer_field(ADD_SHAPE_2D_EDGES, state.edges, 90.0, Some(3.0), None);
+    let width = chrome::number_field(
+        ADD_SHAPE_2D_WIDTH,
+        state.width,
+        90.0,
+        0.1,
+        Some(0.001),
+        None,
+    );
+    let height = chrome::number_field(
+        ADD_SHAPE_2D_HEIGHT,
+        state.height,
+        90.0,
+        0.1,
+        Some(0.001),
+        None,
+    );
+    let color = chrome::text_field(ADD_SHAPE_2D_COLOR, state.color, false, 220.0);
+    let label = chrome::text_field(ADD_SHAPE_2D_LABEL, state.label, false, 220.0);
+
+    let row = |id: &str, text: &str, child: UiDocumentNode| {
+        UiDocumentNode::new(id)
+            .layout(
+                UiLayout::row()
+                    .width_full()
+                    .height(28.0)
+                    .gap(4.0)
+                    .align_items(ignit_ui::UiAlign::Center)
+                    .shrink(0.0),
+            )
+            .child(channel_label(&format!("{id}_label"), text))
+            .child(fill_width(child))
+    };
+
+    UiDocumentNode::new(ADD_SHAPE_2D_CONTENT)
+        .layout(UiLayout::column().width_full().gap(6.0).shrink(0.0))
+        .child(chrome::section("2D shape", "editor_app_add_shape_2d_header").style(UiStyle::default()))
+        .child(row("editor_app_add_shape_2d_kind_row", "Shape", kind))
+        .child(row("editor_app_add_shape_2d_edges_row", "Edges", edges))
+        .child(row("editor_app_add_shape_2d_width_row", "Width", width))
+        .child(row("editor_app_add_shape_2d_height_row", "Height", height))
+        .child(row("editor_app_add_shape_2d_color_row", "Color", color))
+        .child(row("editor_app_add_shape_2d_label_row", "Label", label))
+        .child(
+            UiDocumentNode::new("editor_app_add_shape_2d_hint")
+                .text("Adds a 2D shape at the viewport center and selects it. Edges apply to Polygon shapes; color accepts #RRGGBB or #RRGGBBAA.")
+                .layout(UiLayout::column().width_full().shrink(0.0))
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 11.0,
+                    wrap: ignit_ui::UiTextWrap::Word,
+                    color: UiColor::token("text_muted"),
+                    ..Default::default()
+                })),
+        )
+        .child(chrome::button(ADD_SHAPE_2D_BUTTON, "Add 2D Shape"))
+}
+
 fn build_import_model_content() -> UiDocumentNode {
     let import_buttons = UiDocumentNode::new("editor_app_import_model_buttons")
         .layout(
@@ -3346,6 +3456,16 @@ fn build_add_shape_panel() -> UiDocumentNode {
         ADD_SHAPE_CONTENT,
         build_add_shape_content(),
         UiRect::new(150.0, 72.0, 360.0, 190.0),
+    )
+}
+
+fn build_add_shape_2d_panel() -> UiDocumentNode {
+    build_floating_dialog(
+        ADD_SHAPE_2D_WINDOW,
+        "Add 2D Shape",
+        ADD_SHAPE_2D_CONTENT,
+        build_add_shape_2d_content(),
+        UiRect::new(160.0, 80.0, 380.0, 330.0),
     )
 }
 
@@ -3658,6 +3778,22 @@ fn handle_events_with_modifiers(
                             .unwrap_or("Cube");
                         state.add_shape = default_add_shape(kind);
                     }
+                } else if id.as_str() == ADD_SHAPE_2D_KIND {
+                    if let Ok(index) = value.trim().parse::<usize>()
+                        && index < ADD_SHAPE_2D_OPTIONS.len()
+                    {
+                        state.add_shape_2d.kind = index;
+                    }
+                } else if id.as_str() == ADD_SHAPE_2D_EDGES {
+                    state.add_shape_2d.edges = value.clone();
+                } else if id.as_str() == ADD_SHAPE_2D_WIDTH {
+                    state.add_shape_2d.width = value.clone();
+                } else if id.as_str() == ADD_SHAPE_2D_HEIGHT {
+                    state.add_shape_2d.height = value.clone();
+                } else if id.as_str() == ADD_SHAPE_2D_COLOR {
+                    state.add_shape_2d.color = value.clone();
+                } else if id.as_str() == ADD_SHAPE_2D_LABEL {
+                    state.add_shape_2d.label = value.clone();
                 } else if let Some(field) = id.as_str().strip_prefix(ADD_CHANNEL_PREFIX) {
                     apply_add_material_channel_event(state, field, value);
                 } else if let Some(property) = id.as_str().strip_prefix(INSPECTOR_PREFIX) {
@@ -3871,7 +4007,13 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "scene.tool.move" => set_scene_tool(state, SceneTransformTool::Move),
         "scene.tool.rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
         "scene.tool.scale" => set_scene_tool(state, SceneTransformTool::Scale),
-        "scene.add_shape" => show_add_shape_window(world, state),
+        "scene.add_shape" => {
+            if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+                show_add_shape_2d_window(world, state);
+            } else {
+                show_add_shape_window(world, state);
+            }
+        }
         "scene.import_model" | "scene.add_import" | "preview.add_import" => {
             show_import_model_window(world, state)
         }
@@ -4154,14 +4296,14 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_open_model_preview" => show_model_preview(world, state),
         OUTLINER_ADD_BUTTON => {
             if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
-                run_command(world, state, EditorCommand::AddItem);
-                state.inspector_signature.clear();
+                show_add_shape_2d_window(world, state);
             } else {
                 show_add_shape_window(world, state);
             }
         }
         OUTLINER_IMPORT_BUTTON => show_import_model_window(world, state),
         ADD_SHAPE_BUTTON => add_shape_from_dialog(world, state),
+        ADD_SHAPE_2D_BUTTON => add_shape_2d_from_dialog(world, state),
         ADD_IMPORT_BUTTON => import_model_from_preview(world, state),
         ADD_IMPORT_BROWSE_BUTTON => start_model_picker(world, state),
         ADD_IMPORT_REFRESH_BUTTON => {
@@ -4727,10 +4869,21 @@ fn add_scene_group(world: &mut World, state: &mut EditorAppState) {
                 .active_document_mut()
                 .ok_or_else(|| "no active document".to_string())
                 .and_then(|document| {
+                    if let Some(scene) = document
+                        .as_any_mut()
+                        .downcast_mut::<Scene2DEditorDocument>()
+                    {
+                        scene.add_group(ignit_2d::Scene2DGroup {
+                            id: None,
+                            label: Some("Group".to_string()),
+                            transform: ignit_2d::Scene2DTransform::identity(),
+                        });
+                        return Ok(());
+                    }
                     let scene = document
                         .as_any_mut()
                         .downcast_mut::<SceneEditorDocument>()
-                        .ok_or_else(|| "active document is not a 3D scene".to_string())?;
+                        .ok_or_else(|| "active document is not a scene".to_string())?;
                     scene.add_group(ignit_procgeo::scene::SceneGroup {
                         id: None,
                         label: Some("Group".to_string()),
@@ -5094,7 +5247,7 @@ fn sync_scene2d_preview(
     for shape in &scene.shapes {
         let entity = world.spawn_entity();
         let runtime = Shape2D::from_scene_2d(shape);
-        let transform = Transform2D::from(shape.transform);
+        let transform = Transform2D::from(scene.shape_world_transform(shape));
         let _ = world.attach_component(&entity, runtime);
         let _ = world.attach_component(&entity, transform);
         state.scene2d_preview_entities.push(entity);
@@ -5150,7 +5303,11 @@ fn point_in_polygon(point: cgmath::Point2<f32>, vertices: &[cgmath::Vector2<f32>
     inside
 }
 
-fn scene2d_shape_contains(shape: &Scene2DShape, point: cgmath::Point2<f32>) -> bool {
+fn scene2d_shape_contains(
+    shape: &Scene2DShape,
+    world_transform: ignit_2d::Scene2DTransform,
+    point: cgmath::Point2<f32>,
+) -> bool {
     if !shape.visible {
         return false;
     }
@@ -5163,7 +5320,7 @@ fn scene2d_shape_contains(shape: &Scene2DShape, point: cgmath::Point2<f32>) -> b
         return false;
     }
     let runtime = Shape2D::from_scene_2d(shape);
-    let transform = Transform2D::from(shape.transform);
+    let transform = Transform2D::from(world_transform);
     let vertices: Vec<cgmath::Vector2<f32>> = runtime
         .vertices()
         .iter()
@@ -5182,7 +5339,9 @@ fn pick_scene2d_shape(
     shapes.sort_by(|a, b| b.z.total_cmp(&a.z));
     shapes
         .into_iter()
-        .filter(|shape| scene2d_shape_contains(shape, point))
+        .filter(|shape| {
+            scene2d_shape_contains(shape, document.scene().shape_world_transform(shape), point)
+        })
         .find_map(|shape| shape.id.clone())
 }
 
@@ -5211,7 +5370,19 @@ fn update_scene2d_selection_outline(world: &mut World, state: &EditorAppState) {
         return;
     };
     let runtime = Shape2D::from_scene_2d(&shape);
-    let transform = Transform2D::from(shape.transform);
+    let world_transform = {
+        let shell = world.get_resource::<EditorShell>();
+        shell
+            .as_ref()
+            .and_then(|shell| {
+                shell
+                    .active_document()
+                    .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>())
+                    .map(|document| document.scene().shape_world_transform(&shape))
+            })
+            .unwrap_or(shape.transform)
+    };
+    let transform = Transform2D::from(world_transform);
     let camera = scene2d_camera(&state.scene2d_view);
     let (width, height) = scene2d_viewport_size(viewport);
     let mut min_x = f32::INFINITY;
@@ -5620,7 +5791,7 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
                 .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>());
             document.and_then(|document| {
                 let id = pick_scene2d_shape(document, point)?;
-                let base = document.scene().shape(&id)?.transform.position;
+                let base = document.scene().world_transform(&id)?.position;
                 Some((id, base))
             })
         };
@@ -5655,15 +5826,26 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
             .get_resource::<EditorShell>()
             .and_then(|shell| shell.selection().primary().map(str::to_string));
         if active_id.as_deref() == Some(drag.id.as_str()) {
+            let local = world
+                .get_resource::<EditorShell>()
+                .and_then(|shell| {
+                    let document = shell.active_document()?;
+                    let document = document.as_any().downcast_ref::<Scene2DEditorDocument>()?;
+                    Some(document.scene().local_position_for_world_point(
+                        &drag.id,
+                        [drag.base[0] + dx, drag.base[1] + dy],
+                    ))
+                })
+                .unwrap_or([drag.base[0] + dx, drag.base[1] + dy]);
             let mut shell_guard = world.get_resource_mut::<EditorShell>();
             if let Some(shell) = shell_guard.as_mut() {
                 let _ = shell.set_property_live(
                     "scene2d.position.x",
-                    ignit_editor::PropertyValue::Number((drag.base[0] + dx) as f64),
+                    ignit_editor::PropertyValue::Number(f64::from(local[0])),
                 );
                 let _ = shell.set_property_live(
                     "scene2d.position.y",
-                    ignit_editor::PropertyValue::Number((drag.base[1] + dy) as f64),
+                    ignit_editor::PropertyValue::Number(f64::from(local[1])),
                 );
             }
         }
@@ -7739,6 +7921,95 @@ fn show_add_shape_window(world: &mut World, state: &mut EditorAppState) {
     show_floating_dialog(world, state, ADD_SHAPE_WINDOW, "Add Shape");
 }
 
+fn show_add_shape_2d_window(world: &mut World, state: &mut EditorAppState) {
+    show_floating_dialog(world, state, ADD_SHAPE_2D_WINDOW, "Add 2D Shape");
+}
+
+fn add_shape_2d_from_dialog(world: &mut World, state: &mut EditorAppState) {
+    let valid_color = parse_hex_linear(&state.add_shape_2d.color);
+    let width = state.add_shape_2d.width.trim().parse::<f32>();
+    let height = state.add_shape_2d.height.trim().parse::<f32>();
+    let edges = state.add_shape_2d.edges.trim().parse::<u32>();
+    let (width, height, edges, color) = match (width, height, edges, valid_color) {
+        (Ok(width), Ok(height), Ok(edges), Some(color))
+            if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 =>
+        {
+            (width, height, edges, color)
+        }
+        _ => {
+            state.status = "Enter positive 2D shape dimensions, valid polygon edges, and a #RRGGBB/#RRGGBBAA color".to_string();
+            return;
+        }
+    };
+    let (_, kind_label) = ADD_SHAPE_2D_OPTIONS
+        .get(state.add_shape_2d.kind)
+        .copied()
+        .unwrap_or(("Rect", "Rect"));
+    if kind_label == "Polygon" && edges < 3 {
+        state.status = "Polygon shapes require at least 3 edges".to_string();
+        return;
+    }
+    let shape_kind = match kind_label {
+        "Triangle" => ignit_2d::Scene2DShapeKind::Triangle,
+        "Circle" => ignit_2d::Scene2DShapeKind::Circle,
+        "Polygon" => ignit_2d::Scene2DShapeKind::Polygon {
+            edges: edges.max(3),
+        },
+        _ => ignit_2d::Scene2DShapeKind::Rect,
+    };
+    let label = state.add_shape_2d.label.trim().to_string();
+    let label = if label.is_empty() {
+        kind_label.to_string()
+    } else {
+        label
+    };
+    let position = [state.scene2d_view.eye[0], state.scene2d_view.eye[1]];
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .map(|mut shell| {
+            shell.begin_edit();
+            let result = shell
+                .active_document_mut()
+                .ok_or_else(|| "no active document".to_string())
+                .and_then(|document| {
+                    let scene = document
+                        .as_any_mut()
+                        .downcast_mut::<Scene2DEditorDocument>()
+                        .ok_or_else(|| "active document is not a 2D scene".to_string())?;
+                    let parent = scene
+                        .selected_group_entry()
+                        .and_then(|group| group.id.clone());
+                    let id = scene.add_shape(ignit_2d::Scene2DShape {
+                        id: None,
+                        label: Some(label.clone()),
+                        shape: shape_kind,
+                        size: [width, height],
+                        transform: ignit_2d::Scene2DTransform::from_translation(position),
+                        color,
+                        ..ignit_2d::Scene2DShape::default()
+                    });
+                    if let Some(parent) = parent {
+                        scene.scene_mut().set_parent(&id, Some(parent))?;
+                    }
+                    Ok(())
+                });
+            if result.is_err() {
+                shell.cancel_edit();
+            } else {
+                shell.commit_pending("Add 2D shape");
+            }
+            result
+        })
+        .unwrap_or_else(|| Err("editor shell missing".to_string()));
+    match result {
+        Ok(()) => {
+            state.inspector_signature.clear();
+            state.status = format!("Added 2D {label} — adjust in Object Settings");
+        }
+        Err(error) => state.status = error,
+    }
+}
+
 fn show_import_model_window(world: &mut World, state: &mut EditorAppState) {
     show_floating_dialog(world, state, IMPORT_MODEL_WINDOW, "Import Model");
 }
@@ -9806,6 +10077,7 @@ fn add_scene_layer_from_path(
     ) {
         return Err("Open a 3D or 2D scene to add layers".to_string());
     }
+    let active_mode = active_document_mode(world);
     let owner_path = active_document_path(world);
     let source = editor_scene_source(owner_path.as_deref());
     let text = source
@@ -9813,11 +10085,16 @@ fn add_scene_layer_from_path(
         .map_err(|error| format!("cannot add '{path}' as a layer: {error}"))?;
     let document = SceneDocument::from_source_for_path(&text, path)
         .map_err(|error| format!("cannot add '{path}' as a layer: {error}"))?;
-    if document.kind() != SceneKind::Ui {
-        return Err(format!(
-            "'{path}' is a {} scene; only UI scenes can be added as previewed layers",
-            document.kind()
-        ));
+    match document.kind() {
+        SceneKind::Ui => {}
+        SceneKind::Scene3D if active_mode == Some(EditorDocumentMode::Scene3d) => {}
+        SceneKind::Scene3D => {
+            return Err(format!("'{path}' is a 3D scene; add it to a 3D scene tab"));
+        }
+        SceneKind::Scene2D if active_mode == Some(EditorDocumentMode::Scene2d) => {}
+        SceneKind::Scene2D => {
+            return Err(format!("'{path}' is a 2D scene; add it to a 2D scene tab"));
+        }
     }
     let Some(mut shell) = world.get_resource_mut::<EditorShell>() else {
         return Err("editor shell missing".to_string());
@@ -15660,6 +15937,272 @@ mod tests {
             node_style_visible(&world, SCENE_2D_SELECTION_OUTLINE),
             Some(true)
         );
+    }
+
+    #[test]
+    fn scene2d_parented_shapes_preview_and_drag_in_world_space() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            groups: vec![ignit_2d::Scene2DGroup {
+                id: Some("group".into()),
+                label: Some("Rig".into()),
+                transform: ignit_2d::Scene2DTransform::from_translation([5.0, 0.0]),
+            }],
+            parents: vec![ignit_2d::Scene2DParent {
+                child: "child".into(),
+                parent: "group".into(),
+            }],
+            shapes: vec![ignit_2d::Scene2DShape {
+                id: Some("child".into()),
+                shape: ignit_2d::Scene2DShapeKind::Rect,
+                size: [1.0, 1.0],
+                transform: ignit_2d::Scene2DTransform::from_translation([1.0, 0.0]),
+                color: [1.0, 0.0, 0.0, 1.0],
+                ..ignit_2d::Scene2DShape::default()
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        let entity = state.scene2d_preview_entities[0];
+        let transform = {
+            let store = world.get_component_store::<Transform2D>().unwrap();
+            store
+                .get_component(entity.index)
+                .cloned()
+                .expect("preview transform")
+        };
+        assert!((transform.position.x - 6.0).abs() < 1e-4);
+        assert!(transform.position.y.abs() < 1e-4);
+
+        let viewport = viewport_rect(&world).expect("viewport");
+        let (width, height) = scene2d_viewport_size(viewport);
+        let center_screen = scene2d_camera(&state.scene2d_view).world_to_screen(
+            cgmath::Point2::new(6.0, 0.0),
+            width,
+            height,
+        );
+        let pointer = UiPoint::new(viewport.x + center_screen.x, viewport.y + center_screen.y);
+        let mut input = UiInputState {
+            pointer,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        handle_scene2d_input(&mut world, &mut state, &input);
+        assert_eq!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .selection()
+                .primary(),
+            Some("child")
+        );
+        assert!(state.scene2d_view.drag.is_some());
+        input.pointer = UiPoint::new(pointer.x + 100.0, pointer.y);
+        input.primary_pressed = false;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        input.primary_down = false;
+        input.primary_released = true;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        let local = document.scene().shape("child").unwrap().transform.position;
+        assert!((local[0] - 2.0).abs() < 1e-4, "{local:?}");
+        assert!((local[1]).abs() < 1e-4, "{local:?}");
+        assert!(
+            (document.scene().world_transform("child").unwrap().position[0] - 7.0).abs() < 1e-4
+        );
+    }
+
+    #[test]
+    fn scene2d_add_shape_dialog_creates_parented_shape_and_validates() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            groups: vec![ignit_2d::Scene2DGroup {
+                id: Some("group".into()),
+                label: Some("Rig".into()),
+                transform: ignit_2d::Scene2DTransform::from_translation([4.0, 2.0]),
+            }],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        shell.select_one("group");
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        state.add_shape_2d = AddShape2DState {
+            kind: 3,
+            edges: "8".into(),
+            width: "2.5".into(),
+            height: "1.5".into(),
+            color: "#FF0000FF".into(),
+            label: "Octagon".into(),
+        };
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_BUTTON);
+        assert!(
+            state.status.contains("Added 2D Octagon"),
+            "{}",
+            state.status
+        );
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert_eq!(document.scene().shapes.len(), 1);
+        let shape = document.scene().shapes[0].clone();
+        assert_eq!(shape.label.as_deref(), Some("Octagon"));
+        assert_eq!(
+            shape.shape,
+            ignit_2d::Scene2DShapeKind::Polygon { edges: 8 }
+        );
+        assert_eq!(shape.size, [2.5, 1.5]);
+        assert_eq!(shape.color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            shape.transform.position,
+            [state.scene2d_view.eye[0], state.scene2d_view.eye[1]]
+        );
+        let shape_id = shape.id.unwrap();
+        assert_eq!(document.scene().parent_of(&shape_id), Some("group"));
+        assert_eq!(shell.selection().primary(), Some(shape_id.as_str()));
+        drop(shell);
+        assert!(world.get_resource::<EditorShell>().unwrap().can_undo());
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .undo()
+            .unwrap();
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert!(document.scene().shapes.is_empty());
+        drop(shell);
+
+        // Invalid dimensions are rejected without changing the document.
+        state.add_shape_2d.width = "-1".into();
+        handle_toolbar(&mut world, &mut state, ADD_SHAPE_2D_BUTTON);
+        assert!(state.status.contains("positive"), "{}", state.status);
+        assert!(
+            world
+                .get_resource::<EditorShell>()
+                .unwrap()
+                .active_document()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<Scene2DEditorDocument>()
+                .unwrap()
+                .scene()
+                .shapes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn scene2d_outliner_add_and_scene_menu_open_the_2d_dialog() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(
+            Box::new(Scene2DEditorDocument::new(ignit_2d::Scene2D::default())),
+            None,
+        );
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        handle_toolbar(&mut world, &mut state, OUTLINER_ADD_BUTTON);
+        assert_eq!(state.status, "Add 2D Shape");
+        state.status.clear();
+        handle_menu_action(&mut world, &mut state, "scene.add_shape");
+        assert_eq!(state.status, "Add 2D Shape");
+        handle_menu_action(&mut world, &mut state, "scene.add_2d_camera");
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert!(document.scene().camera.is_some());
+        drop(shell);
+        handle_menu_action(&mut world, &mut state, "scene.add_2d_physics");
+        handle_menu_action(&mut world, &mut state, "editor.add_group");
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert!(document.scene().physics.is_some());
+        assert_eq!(document.scene().groups.len(), 1);
+    }
+
+    #[test]
+    fn scene_layer_drop_requires_matching_scene_kind() {
+        let directory = temp_editor_dir("layer-kind");
+        let root_path = directory.join("root.ron");
+        std::fs::write(
+            &root_path,
+            SceneDocument::scene_2d(ignit_2d::Scene2D::default())
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+        let child_2d = directory.join("child2d.ron");
+        std::fs::write(
+            &child_2d,
+            SceneDocument::scene_2d(ignit_2d::Scene2D::default())
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+        let child_3d = directory.join("child3d.ron");
+        std::fs::write(
+            &child_3d,
+            SceneDocument::scene_3d(starter_scene().scene().clone())
+                .to_ron()
+                .unwrap(),
+        )
+        .unwrap();
+
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(
+            Box::new(Scene2DEditorDocument::new(ignit_2d::Scene2D::default())),
+            Some(root_path.to_string_lossy().into_owned()),
+        );
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+
+        let error = add_scene_layer_from_path(&mut world, &mut state, "child3d.ron").unwrap_err();
+        assert!(error.contains("3D scene"), "{error}");
+        add_scene_layer_from_path(&mut world, &mut state, "child2d.ron").unwrap();
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert_eq!(document.layers().len(), 1);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
