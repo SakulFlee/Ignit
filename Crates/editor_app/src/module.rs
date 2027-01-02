@@ -12315,10 +12315,14 @@ mod tests {
             .commands
             .iter()
             .filter_map(|command| match command {
-                ignit_ui::UiDrawCommand::Rect { rect, .. }
+                ignit_ui::UiDrawCommand::Rect { rect, clip, .. }
                     if (rect.width - 6.0).abs() < 0.1
-                        && rect.x >= computed.rect.x + computed.rect.width - 10.0
-                        && rect.x + rect.width <= computed.rect.x + computed.rect.width =>
+                        && clip.is_some_and(|clip| {
+                            clip.intersect(*rect).is_some_and(|visible| {
+                                (visible.width - rect.width).abs() < 0.1
+                                    && (visible.height - rect.height).abs() < 0.1
+                            })
+                        }) =>
                 {
                     Some(*rect)
                 }

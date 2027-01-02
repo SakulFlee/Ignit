@@ -411,23 +411,22 @@ pub(crate) fn append_scrollbar_commands(world: &World, list: &mut UiDrawList) {
             .and_then(|style| style.border.as_ref())
             .map_or(0.0, |border| border.width);
         let rect = computed.rect;
-        let track_x = rect.x + rect.width - border - SCROLLBAR_MARGIN - SCROLLBAR_WIDTH;
-        let track_y = rect.y + border + SCROLLBAR_MARGIN;
-        let track_height = rect.height - border * 2.0 - SCROLLBAR_MARGIN * 2.0;
-        if track_x < rect.x + border || track_height < SCROLLBAR_MIN_THUMB {
-            continue;
-        }
-        let own_clip = UiRect::new(
-            rect.x + border,
-            rect.y + border,
-            (rect.width - border * 2.0).max(0.0),
-            (rect.height - border * 2.0).max(0.0),
-        );
-        let clip = match computed.clip {
-            Some(parent_clip) => parent_clip.intersect(own_clip).unwrap_or(UiRect::ZERO),
-            None => own_clip,
+        let visible_clip = match computed.clip {
+            Some(parent_clip) => parent_clip.intersect(rect).unwrap_or(UiRect::ZERO),
+            None => rect,
+        };
+        let clip = if border > 0.0 {
+            visible_clip.inset(border, border, border, border)
+        } else {
+            visible_clip
         };
         if clip.is_empty() {
+            continue;
+        }
+        let track_x = clip.x + clip.width - SCROLLBAR_MARGIN - SCROLLBAR_WIDTH;
+        let track_y = clip.y + SCROLLBAR_MARGIN;
+        let track_height = clip.height - SCROLLBAR_MARGIN * 2.0;
+        if track_x < clip.x || track_height < SCROLLBAR_MIN_THUMB {
             continue;
         }
         let viewport_height = scroll.viewport_size.height.max(1.0);

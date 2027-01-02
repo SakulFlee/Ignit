@@ -473,10 +473,14 @@ fn scroll_containers_paint_a_vertical_scrollbar_thumb() {
             .commands
             .iter()
             .filter_map(|command| match command {
-                ignit_ui::UiDrawCommand::Rect { rect, .. }
+                ignit_ui::UiDrawCommand::Rect { rect, clip, .. }
                     if (rect.width - 6.0).abs() < 0.1
-                        && rect.x >= scroll.rect.x + scroll.rect.width - 10.0
-                        && rect.x + rect.width <= scroll.rect.x + scroll.rect.width =>
+                        && clip.is_some_and(|clip| {
+                            clip.intersect(*rect).is_some_and(|visible| {
+                                (visible.width - rect.width).abs() < 0.1
+                                    && (visible.height - rect.height).abs() < 0.1
+                            })
+                        }) =>
                 {
                     Some(*rect)
                 }
