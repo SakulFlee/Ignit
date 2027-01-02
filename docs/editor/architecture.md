@@ -160,7 +160,8 @@ Preview, and opens the optional Outliner, Inspector, and debug panel windows;
 F2–F7 and F10 remain shortcuts for the debug panels, with ECS on F6. The Scene
 window has a search field with an inline `×` clear control above Add/Import
 Model/Preview and scrolls its full row list (including models trailing after procedural
-entities). Scene object rows with realized preview entities have a `▸`/`▾`
+entities) with a vertical scrollbar whose thumb tracks the current offset.
+Scene object rows with realized preview entities have a `▸`/`▾`
 disclosure arrow; expanding one lists the short names of the ECS components
 attached to its preview or adopted entities (including model, skin, animation,
 light, and host-world components). Clicking a component row selects its owning

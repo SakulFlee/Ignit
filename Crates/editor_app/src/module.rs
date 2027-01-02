@@ -1689,7 +1689,12 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                             flex_grow: 1.0,
                             flex_shrink: 1.0,
                             min_height: UiDimension::Length(0.0),
-                            ..UiLayout::column().width_full()
+                            ..UiLayout::column().width_full().padding_edges(UiEdges {
+                                left: UiLengthPercentage::Zero,
+                                right: UiLengthPercentage::Length(10.0),
+                                top: UiLengthPercentage::Zero,
+                                bottom: UiLengthPercentage::Zero,
+                            })
                         })
                         .scroll()
                         .child(outliner_children),
@@ -12303,6 +12308,27 @@ mod tests {
         assert!(
             scroll.offset.y > 0.0,
             "wheel scrolling over the Scene list should advance it"
+        );
+        let bars: Vec<UiRect> = world
+            .get_resource::<ignit_ui::UiDrawList>()
+            .unwrap()
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                ignit_ui::UiDrawCommand::Rect { rect, .. }
+                    if (rect.width - 6.0).abs() < 0.1
+                        && rect.x >= computed.rect.x + computed.rect.width - 10.0
+                        && rect.x + rect.width <= computed.rect.x + computed.rect.width =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            bars.len(),
+            2,
+            "the Scene list should paint a scrollbar track and thumb: {bars:?}"
         );
     }
 

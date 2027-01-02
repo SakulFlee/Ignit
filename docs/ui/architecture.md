@@ -208,6 +208,11 @@ Open dropdown lists flip above their header when there is more room there,
 clamp their height to the surrounding scroll viewport, and scroll with the
 wheel; the options stay reachable inside short panels.
 
+Scroll containers with overflowing content paint a themed vertical scrollbar
+track and thumb at their right edge; the thumb tracks the current scroll offset
+and moves as the list scrolls. The scrollbar is an overlay and does not change
+content layout.
+
 ## Editor and docking (v1.8)
 
 `ignit_editor` is a headless shell. Editors implement `EditorDocument` for their
