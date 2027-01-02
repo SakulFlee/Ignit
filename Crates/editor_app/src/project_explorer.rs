@@ -459,7 +459,7 @@ fn normalize_folder(folder: &str) -> String {
         .to_string()
 }
 
-fn validate_asset_name(name: &str) -> Result<&str, String> {
+pub(crate) fn validate_asset_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
     if name.is_empty()
         || name == "."

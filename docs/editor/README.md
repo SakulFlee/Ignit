@@ -98,8 +98,10 @@ Settings** panel.
   and clickable chevron path breadcrumbs aligned to the grid column, inline `×`
   search clear, footer asset count (plus the active audio preview), catalog-
   backed search across the whole project, and a desktop-gated right-click
-  context menu for New Folder/Rename/Delete/Cut/Copy/Paste file operations
-  (plus Open for scene and UI documents). Backed by the
+  context menu for New Scene/New Folder/Rename/Delete/Cut/Copy/Paste file
+  operations (plus Open for scene and UI documents). New Scene opens a modal
+  name and type dialog (3D or 2D), writes an empty unified scene document in
+  the targeted folder, and opens it in a tab. Backed by the
   platform-agnostic asset catalog (including manifest-backed logical paths for
   web), with metadata/mtime invalidation and drag-and-drop import of glTF
   models and textures onto material slots or previews, plus UI scenes onto the
@@ -118,7 +120,8 @@ Settings** panel.
   viewport. On Android and iOS a touch button toggles it where no function key
   exists.
 - **Menus and shortcuts** — File, Edit, Scene, View, and Help menus in the
-  editor top bar; viewport float/close/reopen; camera orbit and
+  editor top bar (Scene → New Scene…, plus the Project Explorer context menu,
+  opens the new-scene name/type dialog); viewport float/close/reopen; camera orbit and
   free-flight controls; mode-specific 3D viewport toolbars/Object Settings and
   UI canvas/Inspector chrome.
 

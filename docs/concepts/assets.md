@@ -32,10 +32,10 @@ from `Assets/` on desktop, the APK on Android, and the bundle on iOS.
 - Use its storage and cache methods for writable runtime data such as saves,
   logs, and caches.
 - Editor asset operations use the capability-gated mutation APIs
-  (`asset_mutations_supported`, `create_asset_dir`, `rename_asset`, and
-  `remove_asset`). Desktop backends support mutation; packaged mobile and
-  static web backends stay read-only. Gameplay code should not write into the
-  asset directory directly.
+  (`asset_mutations_supported`, `create_asset_dir`, `create_asset_file`,
+  `rename_asset`, and `remove_asset`). Desktop backends support mutation;
+  packaged mobile and static web backends stay read-only. Gameplay code should
+  not write into the asset directory directly.
 
 ## Runtime asset catalog
 

@@ -126,6 +126,11 @@ pub trait AssetSource: Send + Sync {
         let _ = (from, to);
         Err(FsError::Unsupported("copy asset".to_string()))
     }
+    /// Writes a new file under the asset root.
+    fn write_file(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
+        let _ = (path, data);
+        Err(FsError::Unsupported("write asset".to_string()))
+    }
 }
 
 /// Read-write application storage.
@@ -344,6 +349,21 @@ impl FileManager {
         self.assets.copy(&from, &to)
     }
 
+    /// Writes a new file under the runtime asset root.
+    pub fn create_asset_file(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
+        let path = validate_mutation_path(path)?;
+        if !self.assets.can_mutate() {
+            return Err(FsError::Unsupported("write asset".to_string()));
+        }
+        if self.assets.path_exists(&path) {
+            return Err(FsError::Io(
+                path.clone(),
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination exists"),
+            ));
+        }
+        self.assets.write_file(&path, data)
+    }
+
     /// Renames or moves a file or directory under the runtime asset root.
     pub fn rename_asset(&self, from: &str, to: &str) -> Result<(), FsError> {
         let from = validate_mutation_path(from)?;
@@ -429,5 +449,41 @@ impl FileManager {
     /// Whether a cached path exists.
     pub fn cache_path_exists(&self, path: &str) -> bool {
         self.storage.cache_path_exists(path)
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_asset_file_writes_new_files_and_rejects_existing_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "ignit_file_manager_create_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let assets = root.join("Assets");
+        let manager = FileManager::new(
+            Box::new(DesktopAssetSource::with_base_dir(assets.clone())),
+            Box::new(DirStorage::new(root.clone())),
+        );
+        manager
+            .create_asset_file("Scenes/New Level.ron", b"scene")
+            .unwrap();
+        assert!(manager.asset_exists("Scenes/New Level.ron"));
+        assert_eq!(
+            std::fs::read_to_string(assets.join("Scenes/New Level.ron")).unwrap(),
+            "scene"
+        );
+        assert!(matches!(
+            manager.create_asset_file("Scenes/New Level.ron", b"again"),
+            Err(FsError::Io(_, error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+        ));
+        assert!(manager.create_asset_file("../escape.ron", b"bad").is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

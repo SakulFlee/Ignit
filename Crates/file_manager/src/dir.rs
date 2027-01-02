@@ -108,6 +108,14 @@ impl AssetSource for DesktopAssetSource {
         fs::rename(self.resolve(from), destination).map_err(|error| FsError::from_io(to, error))
     }
 
+    fn write_file(&self, path: &str, data: &[u8]) -> Result<(), FsError> {
+        let destination = self.resolve(path);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|error| FsError::from_io(path, error))?;
+        }
+        fs::write(&destination, data).map_err(|error| FsError::from_io(path, error))
+    }
+
     fn copy(&self, from: &str, to: &str) -> Result<(), FsError> {
         let source = self.resolve(from);
         let destination = self.resolve(to);

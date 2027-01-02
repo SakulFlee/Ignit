@@ -582,9 +582,14 @@ incrementally from the cached catalog. Starting a drag selects the dragged
 asset visually so it cannot be confused with a previously clicked item.
 
 On mutable backends (desktop), right-clicking a file, folder card, folder-tree
-row, or empty browser area opens a context menu with **New Folder**,
-**Rename**, **Delete**, **Cut**, **Copy**, and **Paste** where applicable. New
-Folder and Rename open a modal name dialog; Paste moves a cut asset or copies a
+row, or empty browser area opens a context menu with **New Scene…**,
+**New Folder**, **Rename**, **Delete**, **Cut**, **Copy**, and **Paste** where
+applicable. New Scene (also available from **Scene → New Scene…**) opens a
+modal with a name field and a 3D/2D type dropdown; it adds `.ron` when no scene
+extension is supplied, writes an empty `Scene3D` or `Scene2D` unified document
+in the targeted folder (or current folder from the Scene menu), refreshes the
+explorer, and opens the new file in a tab. New Folder and Rename open a modal
+name dialog; Paste moves a cut asset or copies a
 copied asset into the targeted folder, and Copy stays on the clipboard
 for repeated pastes. The catalog records explicit empty folders alongside asset
 files so a newly created folder appears immediately and can receive cut

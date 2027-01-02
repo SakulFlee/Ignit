@@ -55,8 +55,9 @@ use crate::audio_preview::{
 use crate::project_explorer::{
     AssetFolder, AssetKind, DropAction, DropTargetKind, ProjectAssetIndex, ProjectExplorerItem,
     TEXTURE_CHANNELS, copy_asset_path, create_asset_folder, delete_asset_path, move_asset_path,
-    rename_asset_path, resolve_drop,
+    rename_asset_path, resolve_drop, validate_asset_name,
 };
+use ignit_serialization::DocumentFormat;
 
 const ROOT: &str = "editor_app_root";
 const VIEWPORT_TABS: &str = "editor_app_viewport_tabs";
@@ -150,8 +151,15 @@ const PROJECT_EXPLORER_RENAME_LABEL: &str = "editor_app_project_rename_caption";
 const PROJECT_EXPLORER_RENAME_INPUT: &str = "editor_app_project_rename_input";
 const PROJECT_EXPLORER_RENAME_CONFIRM: &str = "editor_app_project_rename_confirm";
 const PROJECT_EXPLORER_RENAME_CANCEL: &str = "editor_app_project_rename_cancel";
+const PROJECT_EXPLORER_NEW_SCENE_DIALOG: &str = "editor_app_project_new_scene_dialog";
+const PROJECT_EXPLORER_NEW_SCENE_TITLE: &str = "editor_app_project_new_scene_title";
+const PROJECT_EXPLORER_NEW_SCENE_INPUT: &str = "editor_app_project_new_scene_input";
+const PROJECT_EXPLORER_NEW_SCENE_MODE: &str = "editor_app_project_new_scene_mode";
+const PROJECT_EXPLORER_NEW_SCENE_CONFIRM: &str = "editor_app_project_new_scene_confirm";
+const PROJECT_EXPLORER_NEW_SCENE_CANCEL: &str = "editor_app_project_new_scene_cancel";
 const PROJECT_EXPLORER_CONTEXT_MENU: &str = "editor_app_project_context_menu";
 const PROJECT_EXPLORER_CONTEXT_OPEN: &str = "editor_app_project_context_open";
+const PROJECT_EXPLORER_CONTEXT_NEW_SCENE: &str = "editor_app_project_context_new_scene";
 const PROJECT_EXPLORER_CONTEXT_NEW_FOLDER: &str = "editor_app_project_context_new_folder";
 const PROJECT_EXPLORER_CONTEXT_RENAME: &str = "editor_app_project_context_rename";
 const PROJECT_EXPLORER_CONTEXT_DELETE: &str = "editor_app_project_context_delete";
@@ -454,6 +462,7 @@ pub struct EditorAppState {
     project_selected: Option<String>,
     project_collapsed: HashSet<String>,
     project_rename: Option<ProjectRenameAction>,
+    project_new_scene: Option<NewSceneRequest>,
     project_clipboard: Option<ProjectClipboard>,
     project_folders: Vec<AssetFolder>,
     project_grid: Vec<ProjectExplorerItem>,
@@ -499,6 +508,38 @@ struct AssetDrag {
 enum ProjectRenameAction {
     NewFolder { folder: String },
     Rename(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewSceneRequest {
+    folder: String,
+    mode: NewSceneMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NewSceneMode {
+    #[default]
+    Scene3d,
+    Scene2d,
+}
+
+impl NewSceneMode {
+    const OPTIONS: [&'static str; 2] = ["3D Scene", "2D Scene"];
+
+    fn from_index(index: usize) -> Self {
+        if index == 1 {
+            Self::Scene2d
+        } else {
+            Self::Scene3d
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Scene3d => 0,
+            Self::Scene2d => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -610,6 +651,7 @@ impl Default for EditorAppState {
             project_selected: None,
             project_collapsed: HashSet::new(),
             project_rename: None,
+            project_new_scene: None,
             project_clipboard: None,
             project_folders: Vec::new(),
             project_grid: Vec::new(),
@@ -947,6 +989,9 @@ impl UiSystem for EditorAppSystem {
                 set_modal_visible(world, HELP_ABOUT, false);
                 if state.project_context_menu.is_some() {
                     close_project_context_menu(world, &mut state);
+                } else if state.project_new_scene.is_some() {
+                    cancel_new_scene(world, &mut state);
+                    state.status = "New scene cancelled".to_string();
                 } else if state.project_rename.is_some() {
                     cancel_project_rename(world, &mut state);
                     state.status = "Rename cancelled".to_string();
@@ -1426,6 +1471,7 @@ fn editor_menus() -> Vec<UiMenu> {
         UiMenu {
             title: "Scene".to_string(),
             items: vec![
+                UiMenuItem::action("New Scene…", "scene.new"),
                 UiMenuItem::action("Add Entity", "editor.add"),
                 UiMenuItem::action("Add Group", "editor.add_group"),
                 UiMenuItem::action("Add Shape…", "scene.add_shape"),
@@ -2040,6 +2086,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             ],
         ))
         .child(build_project_rename_dialog())
+        .child(build_project_new_scene_dialog())
         .child(build_unsaved_dialog())
         .child(preview_channel_zoom_node())
         .child(color_picker::panel(COLOR_PICKER_PREFIX, [1.0; 4]));
@@ -2197,6 +2244,120 @@ fn project_rename_field() -> UiDocumentNode {
             wrap: ignit_ui::UiTextWrap::NoWrap,
             ..Default::default()
         }))
+}
+
+fn project_new_scene_field() -> UiDocumentNode {
+    UiDocumentNode::new(PROJECT_EXPLORER_NEW_SCENE_INPUT)
+        .layout(
+            UiLayout::default()
+                .width_full()
+                .height(24.0)
+                .padding_edges(UiEdges {
+                    left: ignit_ui::UiLengthPercentage::Length(6.0),
+                    right: ignit_ui::UiLengthPercentage::Length(6.0),
+                    top: ignit_ui::UiLengthPercentage::Zero,
+                    bottom: ignit_ui::UiLengthPercentage::Zero,
+                }),
+        )
+        .widget(ignit_ui::UiWidgetSpec::TextBox {
+            value: String::new(),
+            placeholder: "Scene name".into(),
+            multiline: false,
+            numeric: false,
+            drag_step: None,
+            drag_min: None,
+            drag_max: None,
+            drag_integer: false,
+            read_only: false,
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").padding_text(UiTextStyle {
+            size: 12.0,
+            wrap: ignit_ui::UiTextWrap::NoWrap,
+            ..Default::default()
+        }))
+}
+
+fn build_project_new_scene_dialog() -> UiDocumentNode {
+    UiDocumentNode::new(PROJECT_EXPLORER_NEW_SCENE_DIALOG)
+        .layout(
+            UiLayout::column()
+                .absolute()
+                .size(400.0, 200.0)
+                .padding(16.0)
+                .gap(10.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Modal { open: false })
+        .style(UiStyle::default().class("panel").visible(false))
+        .child(
+            UiDocumentNode::new(PROJECT_EXPLORER_NEW_SCENE_TITLE)
+                .text("New Scene")
+                .style(UiStyle::default().padding_text(UiTextStyle {
+                    size: 16.0,
+                    weight: 600,
+                    ..Default::default()
+                })),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_project_new_scene_name_row")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(28.0)
+                        .gap(8.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(channel_label(
+                    "editor_app_project_new_scene_name_label",
+                    "Name",
+                ))
+                .child(fill_width(project_new_scene_field())),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_project_new_scene_mode_row")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(28.0)
+                        .gap(8.0)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(channel_label(
+                    "editor_app_project_new_scene_mode_label",
+                    "Type",
+                ))
+                .child(fill_width(chrome::dropdown(
+                    PROJECT_EXPLORER_NEW_SCENE_MODE,
+                    NewSceneMode::OPTIONS
+                        .iter()
+                        .map(|label| (*label).to_string())
+                        .collect(),
+                    0,
+                    220.0,
+                ))),
+        )
+        .child(
+            UiDocumentNode::new("editor_app_project_new_scene_actions")
+                .layout(
+                    UiLayout::row()
+                        .width_full()
+                        .height(28.0)
+                        .gap(8.0)
+                        .justify(ignit_ui::UiJustify::End)
+                        .align_items(ignit_ui::UiAlign::Center)
+                        .shrink(0.0),
+                )
+                .child(project_compact_button(
+                    PROJECT_EXPLORER_NEW_SCENE_CANCEL,
+                    "Cancel",
+                ))
+                .child(project_compact_button(
+                    PROJECT_EXPLORER_NEW_SCENE_CONFIRM,
+                    "Create",
+                )),
+        )
 }
 
 fn build_project_rename_dialog() -> UiDocumentNode {
@@ -3597,6 +3758,7 @@ fn handle_events_with_modifiers(
     let mut preview_commit = false;
     let mut actions = Vec::new();
     let mut rename_submit: Option<String> = None;
+    let mut new_scene_submit: Option<String> = None;
     let mut picker_clicked: Option<String> = None;
     let mut picker_close = false;
     let mut picker_clicks: Vec<String> = Vec::new();
@@ -3643,6 +3805,14 @@ fn handle_events_with_modifiers(
                     }
                 } else if id.as_str() == PROJECT_EXPLORER_RENAME_INPUT && submit {
                     rename_submit = Some(value.clone());
+                } else if id.as_str() == PROJECT_EXPLORER_NEW_SCENE_INPUT && submit {
+                    new_scene_submit = Some(value.clone());
+                } else if id.as_str() == PROJECT_EXPLORER_NEW_SCENE_MODE {
+                    if let Ok(index) = value.trim().parse::<usize>()
+                        && let Some(request) = state.project_new_scene.as_mut()
+                    {
+                        request.mode = NewSceneMode::from_index(index);
+                    }
                 } else if id.as_str() == PROJECT_EXPLORER_SEARCH {
                     if state.project_filter != *value {
                         state.project_filter = value.clone();
@@ -3692,6 +3862,10 @@ fn handle_events_with_modifiers(
     if let Some(value) = rename_submit {
         set_text_field_value(world, PROJECT_EXPLORER_RENAME_INPUT, &value);
         submit_project_rename(world, state);
+    }
+    if let Some(value) = new_scene_submit {
+        set_text_field_value(world, PROJECT_EXPLORER_NEW_SCENE_INPUT, &value);
+        submit_new_scene(world, state);
     }
     if let Some(document) = activate
         && activate_document_tab(world, state, document)
@@ -3857,6 +4031,10 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "editor.redo" => redo(world, state),
         "editor.add" => run_command(world, state, EditorCommand::AddItem),
         "editor.add_group" => add_scene_group(world, state),
+        "scene.new" => {
+            let folder = state.project_folder.clone();
+            begin_new_scene(world, state, folder);
+        }
         "editor.delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor.duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor.focus" => {
@@ -8664,8 +8842,8 @@ fn sync_project_explorer_picker(world: &mut World, state: &EditorAppState) {
     }
 }
 
-fn set_project_rename_dialog_visible(world: &mut World, visible: bool) {
-    let Some(entity) = ui_entity(world, PROJECT_EXPLORER_RENAME_DIALOG) else {
+fn set_project_dialog_visible(world: &mut World, id: &str, visible: bool) {
+    let Some(entity) = ui_entity(world, id) else {
         return;
     };
     let open = world
@@ -8680,7 +8858,15 @@ fn set_project_rename_dialog_visible(world: &mut World, visible: bool) {
     if open == visible && style_visible == visible {
         return;
     }
-    set_modal_visible(world, PROJECT_EXPLORER_RENAME_DIALOG, visible);
+    set_modal_visible(world, id, visible);
+}
+
+fn set_project_rename_dialog_visible(world: &mut World, visible: bool) {
+    set_project_dialog_visible(world, PROJECT_EXPLORER_RENAME_DIALOG, visible);
+}
+
+fn set_project_new_scene_dialog_visible(world: &mut World, visible: bool) {
+    set_project_dialog_visible(world, PROJECT_EXPLORER_NEW_SCENE_DIALOG, visible);
 }
 
 fn sync_project_explorer_mutation_controls(world: &mut World, state: &EditorAppState) {
@@ -8694,6 +8880,19 @@ fn sync_project_explorer_mutation_controls(world: &mut World, state: &EditorAppS
                 ProjectRenameAction::NewFolder { .. } => "New Folder",
                 ProjectRenameAction::Rename(_) => "Rename",
             },
+        );
+    }
+    let new_scene_open = state.project_new_scene.is_some();
+    set_project_new_scene_dialog_visible(world, new_scene_open);
+    if let Some(request) = &state.project_new_scene {
+        set_dropdown_state(
+            world,
+            PROJECT_EXPLORER_NEW_SCENE_MODE,
+            NewSceneMode::OPTIONS
+                .iter()
+                .map(|label| (*label).to_string())
+                .collect(),
+            request.mode.index(),
         );
     }
 }
@@ -8742,6 +8941,7 @@ fn render_project_context_menu(world: &mut World, state: &EditorAppState, pointe
     if openable {
         rows.push((PROJECT_EXPLORER_CONTEXT_OPEN, "Open"));
     }
+    rows.push((PROJECT_EXPLORER_CONTEXT_NEW_SCENE, "New Scene…"));
     rows.push((PROJECT_EXPLORER_CONTEXT_NEW_FOLDER, "New Folder"));
     if menu.target.is_some() {
         rows.push((PROJECT_EXPLORER_CONTEXT_RENAME, "Rename"));
@@ -9057,6 +9257,16 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             ignit_ui::blur(world);
             true
         }
+        PROJECT_EXPLORER_CONTEXT_NEW_SCENE => {
+            let folder = state
+                .project_context_menu
+                .as_ref()
+                .map(|menu| menu.folder.clone())
+                .unwrap_or_else(|| state.project_folder.clone());
+            close_project_context_menu(world, state);
+            begin_new_scene(world, state, folder);
+            true
+        }
         PROJECT_EXPLORER_CONTEXT_NEW_FOLDER => {
             let folder = state
                 .project_context_menu
@@ -9116,6 +9326,15 @@ fn handle_project_explorer_action(world: &mut World, state: &mut EditorAppState,
             paste_clipboard_asset_into(state, folder);
             true
         }
+        PROJECT_EXPLORER_NEW_SCENE_CONFIRM => {
+            submit_new_scene(world, state);
+            true
+        }
+        PROJECT_EXPLORER_NEW_SCENE_CANCEL => {
+            cancel_new_scene(world, state);
+            state.status = "New scene cancelled".to_string();
+            true
+        }
         PROJECT_EXPLORER_RENAME_CONFIRM => {
             submit_project_rename(world, state);
             true
@@ -9164,6 +9383,145 @@ fn project_rename_input_value(world: &World) -> String {
             })
             .unwrap_or_default()
     })
+}
+
+fn project_new_scene_input_value(world: &World) -> String {
+    ui_entity(world, PROJECT_EXPLORER_NEW_SCENE_INPUT).map_or_else(String::new, |entity| {
+        world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| {
+                store
+                    .get_component(entity.index)
+                    .and_then(|widget| match &widget.spec {
+                        ignit_ui::UiWidgetSpec::TextBox { value, .. } => Some(value.clone()),
+                        _ => None,
+                    })
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn normalize_new_scene_file_name(raw: &str) -> Result<String, String> {
+    let name = validate_asset_name(raw)?;
+    let lower = name.to_ascii_lowercase();
+    let has_scene_extension = [".ron", ".json", ".toml", ".yaml", ".yml"]
+        .iter()
+        .any(|extension| lower.ends_with(extension));
+    let name = if has_scene_extension {
+        name.to_string()
+    } else {
+        format!("{name}.ron")
+    };
+    if AssetKind::from_path(&name) != AssetKind::Scene {
+        return Err(format!("'{name}' is not a scene file name"));
+    }
+    Ok(name)
+}
+
+fn cancel_new_scene(world: &mut World, state: &mut EditorAppState) {
+    if state.project_new_scene.take().is_some() {
+        set_text_field_value(world, PROJECT_EXPLORER_NEW_SCENE_INPUT, "");
+        set_project_new_scene_dialog_visible(world, false);
+        ignit_ui::blur(world);
+    }
+}
+
+fn begin_new_scene(world: &mut World, state: &mut EditorAppState, folder: String) {
+    if !state.project_assets.catalog().can_mutate() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    let location = if folder.is_empty() {
+        "Assets".to_string()
+    } else {
+        format!("Assets/{folder}")
+    };
+    state.status = format!("Enter a name for the new scene in {location}");
+    state.project_new_scene = Some(NewSceneRequest {
+        folder,
+        mode: NewSceneMode::Scene3d,
+    });
+    set_text_field_value(world, PROJECT_EXPLORER_NEW_SCENE_INPUT, "New Scene");
+    set_dropdown_state(
+        world,
+        PROJECT_EXPLORER_NEW_SCENE_MODE,
+        NewSceneMode::OPTIONS
+            .iter()
+            .map(|label| (*label).to_string())
+            .collect(),
+        0,
+    );
+    sync_project_explorer_mutation_controls(world, state);
+    if let Some(entity) = ui_entity(world, PROJECT_EXPLORER_NEW_SCENE_INPUT) {
+        ignit_ui::focus_entity(world, entity);
+    }
+}
+
+fn submit_new_scene(world: &mut World, state: &mut EditorAppState) {
+    let Some(request) = state.project_new_scene.clone() else {
+        return;
+    };
+    let raw_name = project_new_scene_input_value(world);
+    let Ok(manager) = ignit_file_manager::FileManager::global() else {
+        state.status = "Asset file manager is unavailable".to_string();
+        return;
+    };
+    if !manager.asset_mutations_supported() {
+        state.status = "Asset editing is read-only on this platform".to_string();
+        return;
+    }
+    let file_name = match normalize_new_scene_file_name(&raw_name) {
+        Ok(name) => name,
+        Err(error) => {
+            state.status = error;
+            return;
+        }
+    };
+    let folder = request.folder.trim_matches('/').to_string();
+    let path = if folder.is_empty() {
+        file_name
+    } else {
+        format!("{folder}/{file_name}")
+    };
+    if manager.asset_exists(&path) {
+        state.status = format!("'{path}' already exists");
+        return;
+    }
+    let document = match request.mode {
+        NewSceneMode::Scene3d => SceneDocument::scene_3d(SceneBuilder::new()),
+        NewSceneMode::Scene2d => SceneDocument::scene_2d(ignit_2d::Scene2D::default()),
+    };
+    let source = match document.to_source(DocumentFormat::from_path(&path)) {
+        Ok(source) => source,
+        Err(error) => {
+            state.status = format!("Could not serialize new scene: {error}");
+            return;
+        }
+    };
+    match manager.create_asset_file(&path, source.as_bytes()) {
+        Ok(()) => {
+            state.project_new_scene = None;
+            state.project_folder = folder;
+            state.project_selected = Some(path.clone());
+            set_text_field_value(world, PROJECT_EXPLORER_NEW_SCENE_INPUT, "");
+            set_project_new_scene_dialog_visible(world, false);
+            ignit_ui::blur(world);
+            refresh_project_assets_manual(state);
+            if let Err(error) = open_document_from_path(world, state, &path) {
+                state.status = format!("Created scene {path}, but could not open it: {error}");
+                notify(
+                    world,
+                    UiNotificationSeverity::Warning,
+                    "Document open failed",
+                    format!("{path}: {error}"),
+                    "editor-document-open",
+                );
+            } else {
+                state.status = format!("Created scene {path}");
+            }
+        }
+        Err(error) => state.status = format!("Could not create scene '{path}': {error}"),
+    }
 }
 
 fn begin_project_rename(
@@ -13023,6 +13381,165 @@ mod tests {
         assert!(!manager.asset_exists(&renamed));
         assert!(manager.asset_exists(&art));
         assert!(state.project_selected.is_none());
+
+        let _ = std::fs::remove_dir_all(&disk_root);
+        let _ = std::fs::remove_dir(Path::new("Assets"));
+    }
+
+    #[test]
+    fn new_scene_menu_and_context_action_create_3d_and_2d_scenes() {
+        let menus = editor_menus();
+        let scene_menu = menus
+            .iter()
+            .find(|menu| menu.title == "Scene")
+            .expect("Scene menu");
+        assert!(
+            scene_menu
+                .items
+                .iter()
+                .any(|item| item.action.as_deref() == Some("scene.new")),
+            "Scene menu exposes New Scene"
+        );
+
+        let mut world = test_editor_world();
+        world.insert_resource(EditorShell::new());
+        let manager = ignit_file_manager::FileManager::global().expect("global manager");
+        let rel = format!(
+            "ignit_editor_new_scene_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let disk_root = Path::new("Assets").join(&rel);
+        std::fs::create_dir_all(&disk_root).expect("create temp asset root");
+        let mut state = EditorAppState {
+            project_assets: Arc::new(ProjectAssetIndex::scan(manager)),
+            project_folder: rel.clone(),
+            preview_assets_loaded: true,
+            ..Default::default()
+        };
+        let mut text = ignit_ui::UiFallbackTextMeasure;
+        rebuild_project_explorer(&mut world, &mut state);
+        ignit_ui::update(&mut world, &mut text);
+        let computed = |world: &World, id: &str| {
+            let entity = ui_entity(world, id).unwrap_or_else(|| panic!("missing {id}"));
+            world
+                .get_component_store::<UiComputed>()
+                .and_then(|store| store.get_component(entity.index).copied())
+                .unwrap()
+                .rect
+        };
+        let grid = computed(&world, PROJECT_EXPLORER_GRID_SCROLL);
+        update_project_context_menu(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                pointer: UiPoint::new(grid.x + grid.width - 12.0, grid.y + grid.height - 12.0),
+                secondary_pressed: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            ui_entity(&world, PROJECT_EXPLORER_CONTEXT_NEW_SCENE).is_some(),
+            "Project Explorer context menu exposes New Scene"
+        );
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_CONTEXT_NEW_SCENE);
+        assert!(state.project_new_scene.is_some());
+        assert_eq!(state.project_new_scene.as_ref().unwrap().folder, rel);
+        let dialog = ui_entity(&world, PROJECT_EXPLORER_NEW_SCENE_DIALOG).unwrap();
+        let dialog_visible = world
+            .get_component_store::<UiStyle>()
+            .and_then(|store| store.get_component(dialog.index).cloned())
+            .and_then(|style| style.visible);
+        assert_eq!(dialog_visible, Some(true));
+        let dialog_modal = world
+            .get_component_store::<ignit_ui::UiWidget>()
+            .and_then(|store| store.get_component(dialog.index).cloned())
+            .is_some_and(|widget| {
+                matches!(widget.spec, ignit_ui::UiWidgetSpec::Modal { open: true })
+            });
+        assert!(dialog_modal, "New Scene opens as a modal dialog");
+        assert_eq!(
+            project_new_scene_input_value(&world),
+            "New Scene",
+            "the name field starts with a sensible default"
+        );
+
+        set_text_field_value(&mut world, PROJECT_EXPLORER_NEW_SCENE_INPUT, "Level");
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_NEW_SCENE_CONFIRM);
+        let level_path = format!("{rel}/Level.ron");
+        assert!(manager.asset_exists(&level_path));
+        let source = manager.read_asset_to_string(&level_path).unwrap();
+        let parsed = SceneDocument::from_ron(&source).unwrap();
+        assert_eq!(parsed.kind(), SceneKind::Scene3D);
+        assert!(state.project_new_scene.is_none());
+        assert_eq!(state.project_selected.as_deref(), Some(level_path.as_str()));
+        assert_eq!(state.status, format!("Created scene {level_path}"));
+        {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            assert_eq!(shell.document_count(), 1);
+            assert!(
+                shell
+                    .active_document()
+                    .unwrap()
+                    .as_any()
+                    .is::<SceneEditorDocument>()
+            );
+        }
+
+        // Create a 2D scene from the Scene menu with the type dropdown.
+        handle_menu_action(&mut world, &mut state, "scene.new");
+        assert!(state.project_new_scene.is_some());
+        set_text_field_value(&mut world, PROJECT_EXPLORER_NEW_SCENE_INPUT, "Board");
+        let entity = world.spawn_entity();
+        handle_events(
+            &mut world,
+            &mut state,
+            &[UiEvent::ValueChanged {
+                entity,
+                id: PROJECT_EXPLORER_NEW_SCENE_MODE.into(),
+                value: "1".into(),
+            }],
+        );
+        assert_eq!(
+            state.project_new_scene.as_ref().unwrap().mode,
+            NewSceneMode::Scene2d
+        );
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_NEW_SCENE_CONFIRM);
+        let board_path = format!("{rel}/Board.ron");
+        assert!(manager.asset_exists(&board_path));
+        let source = manager.read_asset_to_string(&board_path).unwrap();
+        let parsed = SceneDocument::from_ron(&source).unwrap();
+        assert_eq!(parsed.kind(), SceneKind::Scene2D);
+        {
+            let shell = world.get_resource::<EditorShell>().unwrap();
+            assert_eq!(shell.document_count(), 2);
+            assert!(
+                shell
+                    .active_document()
+                    .unwrap()
+                    .as_any()
+                    .is::<Scene2DEditorDocument>()
+            );
+        }
+
+        // Existing names are rejected without closing the dialog; cancel closes it.
+        handle_menu_action(&mut world, &mut state, "scene.new");
+        set_text_field_value(&mut world, PROJECT_EXPLORER_NEW_SCENE_INPUT, "Board");
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_NEW_SCENE_CONFIRM);
+        assert!(state.project_new_scene.is_some());
+        assert!(state.status.contains("already exists"), "{}", state.status);
+        handle_toolbar(&mut world, &mut state, PROJECT_EXPLORER_NEW_SCENE_CANCEL);
+        assert!(state.project_new_scene.is_none());
+        assert_eq!(
+            world
+                .get_component_store::<UiStyle>()
+                .and_then(|store| store.get_component(dialog.index).cloned())
+                .and_then(|style| style.visible),
+            Some(false)
+        );
 
         let _ = std::fs::remove_dir_all(&disk_root);
         let _ = std::fs::remove_dir(Path::new("Assets"));
