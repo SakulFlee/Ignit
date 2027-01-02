@@ -274,7 +274,8 @@ mod tests {
         assert!(
             world
                 .get_resource::<Scene2DBatch>()
-                .is_some_and(|batch| batch.background.is_none())
+                .is_some_and(|batch| batch.background == Some([0.2, 0.3, 0.4, 1.0])),
+            "reopening the editor on a 2D document keeps its authored 2D background"
         );
     }
 
@@ -2999,7 +3000,7 @@ impl Aio2DSceneSystem {
         self.active = true;
     }
 
-    fn deactivate(&mut self, world: &mut World, restore_cursor: bool) {
+    fn deactivate(&mut self, world: &mut World, restore_cursor: bool, clear_batch: bool) {
         if let Some(camera) = self.camera.take() {
             world.despawn_entity(&camera);
         }
@@ -3007,7 +3008,7 @@ impl Aio2DSceneSystem {
             world.despawn_entity(&entity);
         }
         world.insert_resource(PhysicsWorld2D::new());
-        if let Some(mut batch) = world.get_resource_mut::<Scene2DBatch>() {
+        if clear_batch && let Some(mut batch) = world.get_resource_mut::<Scene2DBatch>() {
             batch.clear();
             batch.set_background(None);
         }
@@ -3054,7 +3055,8 @@ impl UiSystem for Aio2DSceneSystem {
             .is_some_and(|state| state.visible);
         if editor_visible {
             if self.active {
-                self.deactivate(world, false);
+                let editor_is_2d = active_editor_scene_2d(world).is_some();
+                self.deactivate(world, false, !editor_is_2d);
             }
             self.was_editor_visible = true;
             return;
@@ -3074,7 +3076,7 @@ impl UiSystem for Aio2DSceneSystem {
             return;
         }
         if self.active {
-            self.deactivate(world, true);
+            self.deactivate(world, true, true);
             info!("Returned to the 3D gallery — press Tab for the 2D physics scene");
         } else {
             self.activate(world);
