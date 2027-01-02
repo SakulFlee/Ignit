@@ -72,6 +72,16 @@ impl Module for PhysicsModule3D {
     }
 }
 
+/// Freezes automatic 3D physics stepping while `true`.
+///
+/// The editor uses this to pause a running game's 3D physics while its
+/// viewport physics toggle is off and resume it when the toggle is enabled.
+/// Bodies, colliders, and diagnostics remain registered; the frame system
+/// skips stepping. Removing the resource or setting it to `false` resumes
+/// normal stepping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PhysicsPaused3D(pub bool);
+
 /// Drives one frame of 3D physics: register, prepare, step, writeback.
 #[derive(Default)]
 pub struct PhysicsSystem3D {
@@ -83,6 +93,7 @@ impl PhysicsSystem3D {
     pub fn new() -> Self {
         Self {
             access: ComponentAccess::new()
+                .reads::<PhysicsPaused3D>()
                 .writes::<PhysicsWorld3D>()
                 .writes::<Position>()
                 .writes::<Rotation>()
@@ -108,6 +119,12 @@ impl System for PhysicsSystem3D {
     }
 
     fn run(&mut self, world: &World, commands: &mut Commands) {
+        if world
+            .get_resource::<PhysicsPaused3D>()
+            .is_some_and(|paused| paused.0)
+        {
+            return;
+        }
         let Some(mut physics) = world.get_resource_mut::<PhysicsWorld3D>() else {
             return;
         };
@@ -508,4 +525,54 @@ fn writeback_poses(world: &World, physics: &PhysicsWorld3D) -> (usize, usize) {
     }
 
     (written, skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cgmath::Quaternion;
+
+    #[test]
+    fn paused_resource_skips_physics_stepping() {
+        let mut world = World::new();
+        world.insert_resource(PhysicsWorld3D::new());
+        world.insert_resource(DeltaTime(1.0 / 60.0));
+        let body = world.spawn_bundle((
+            RigidBody3D::dynamic(),
+            Collider3D::new(ColliderShape3D::ball(0.5)),
+            Position(Point3::new(0.0, 5.0, 0.0)),
+            Rotation(Quaternion::new(1.0, 0.0, 0.0, 0.0)),
+        ));
+        world.insert_resource(PhysicsPaused3D(true));
+        let mut system = PhysicsSystem3D::new();
+        for _ in 0..5 {
+            let mut commands = Commands::new();
+            system.run(&world, &mut commands);
+            commands.flush(&mut world).unwrap();
+        }
+        let paused_y = world
+            .get_component_store::<Position>()
+            .and_then(|store| store.get_component(body.index).copied())
+            .expect("body position")
+            .0
+            .y;
+        assert_eq!(paused_y, 5.0);
+
+        world.insert_resource(PhysicsPaused3D(false));
+        for _ in 0..20 {
+            let mut commands = Commands::new();
+            system.run(&world, &mut commands);
+            commands.flush(&mut world).unwrap();
+        }
+        let resumed_y = world
+            .get_component_store::<Position>()
+            .and_then(|store| store.get_component(body.index).copied())
+            .expect("body position")
+            .0
+            .y;
+        assert!(
+            resumed_y < 4.9,
+            "body did not fall after unpausing: {resumed_y}"
+        );
+    }
 }

@@ -459,7 +459,10 @@ so no 2D debug outlines leak into the 3D game when the editor is toggled off.
 For 3D scene documents with physics declarations, enabling the viewport Physics
 toggle (or Scene → Enable Physics Preview) builds an isolated `PhysicsWorld3D`
 preview behind the `physics3d` feature; simulated poses update preview model
-instances only and disabling restores the authored transforms.
+instances only and disabling restores the authored transforms. When the host
+world already has live 3D physics bodies (for example the all-in-one physics
+room), the editor pauses automatic stepping while visible and the same toggle
+pauses or resumes the host simulation through `PhysicsPaused3D` instead.
 
 For 3D and 2D scene tabs, `SceneEditorDocument` and `Scene2DEditorDocument`
 preserve the document's ordered `SceneLayer` list and expose each layer as an

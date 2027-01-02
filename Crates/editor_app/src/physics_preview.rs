@@ -18,6 +18,49 @@ pub(crate) const fn available_3d() -> bool {
     cfg!(feature = "physics3d")
 }
 
+/// Counts live ECS rigid bodies that the host 3D physics system can simulate.
+pub(crate) fn host_body_count_3d(world: &World) -> usize {
+    #[cfg(feature = "physics3d")]
+    {
+        world
+            .get_component_store::<ignit_physics_3d::RigidBody3D>()
+            .map_or(0, |store| store.components.len())
+    }
+    #[cfg(not(feature = "physics3d"))]
+    {
+        let _ = world;
+        0
+    }
+}
+
+/// Pauses or resumes the host's automatic 3D physics stepping.
+///
+/// Only installs or updates [`PhysicsPaused3D`] when the host actually has a
+/// [`PhysicsWorld3D`], so editor-only apps without a 3D physics module are
+/// untouched.
+pub(crate) fn set_host_paused_3d(world: &mut World, paused: bool) {
+    #[cfg(feature = "physics3d")]
+    {
+        use ignit_physics_3d::{PhysicsPaused3D, PhysicsWorld3D};
+
+        if world.get_resource::<PhysicsWorld3D>().is_none() {
+            return;
+        }
+        let current = world.get_resource::<PhysicsPaused3D>().map(|state| state.0);
+        if paused {
+            if current != Some(true) {
+                world.insert_resource(PhysicsPaused3D(true));
+            }
+        } else if current == Some(true) {
+            world.insert_resource(PhysicsPaused3D(false));
+        }
+    }
+    #[cfg(not(feature = "physics3d"))]
+    {
+        let _ = (world, paused);
+    }
+}
+
 /// Returns the preview entity associated with each simulated scene shape.
 pub(crate) fn reset_preview(
     world: &mut World,
