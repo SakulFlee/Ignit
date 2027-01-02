@@ -108,7 +108,7 @@ pub use components::{
 };
 pub use debug::{PhysicsDebug3D, PhysicsDebugSettings3D, PhysicsDebugToggle3D};
 pub use events::{CollisionEvent3D, ContactEvent3D};
-pub use module::{PhysicsModule3D, PhysicsSystem3D};
+pub use module::{PhysicsModule3D, PhysicsPaused3D, PhysicsSystem3D};
 pub use queries::{Hit3D, Intersection3D, PointProjection3D};
 pub use world::{DebugBody3D, DebugCollider3D, DebugContact3D, PhysicsWorld3D};
 

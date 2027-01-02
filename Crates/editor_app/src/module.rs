@@ -1022,6 +1022,7 @@ impl UiSystem for EditorAppSystem {
                 clear_scene2d_markers(world);
                 clear_scene2d_preview(world, &mut state);
                 physics_preview::clear_preview_3d(world);
+                physics_preview::set_host_paused_3d(world, false);
                 set_node_visible(world, PREVIEW_CHANNEL_ZOOM, false);
                 world.insert_resource(UiViewportRect::default());
                 world.insert_resource(state);
@@ -1107,6 +1108,10 @@ impl UiSystem for EditorAppSystem {
             handle_viewport(world, &mut state, &input);
         }
         sync_center(world, &mut state);
+        let host_physics_paused = !(active_document_mode(world)
+            == Some(EditorDocumentMode::Scene3d)
+            && state.scene3d_physics_playing);
+        physics_preview::set_host_paused_3d(world, host_physics_paused);
         let dt = world
             .get_resource::<DeltaTime>()
             .map(|delta| delta.0 as f32)
@@ -2027,7 +2032,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             visible: Some(false),
             border: Some(ignit_ui::UiBorder {
                 width: 2.0,
-                color: UiColor::Rgba([1.0, 0.72, 0.22, 1.0]),
+                color: UiColor::token("accent"),
             }),
             ..Default::default()
         });
@@ -5455,6 +5460,29 @@ fn toggle_scene_physics_preview(world: &mut World, state: &mut EditorAppState) {
                     .to_string();
                 return;
             }
+            let host_bodies = physics_preview::host_body_count_3d(world);
+            if host_bodies > 0 {
+                if state.scene3d_physics_playing {
+                    state.scene3d_physics_playing = false;
+                    state.scene3d_physics_revision = u64::MAX;
+                    physics_preview::clear_preview_3d(world);
+                    physics_preview::set_host_paused_3d(world, true);
+                    state.status = "3D physics simulation paused".to_string();
+                } else {
+                    state.scene3d_physics_playing = true;
+                    state.scene3d_physics_revision = state.scene_view.revision();
+                    physics_preview::set_host_paused_3d(world, false);
+                    state.status = format!(
+                        "3D physics simulation enabled ({})",
+                        if host_bodies == 1 {
+                            "1 body".to_string()
+                        } else {
+                            format!("{host_bodies} bodies")
+                        }
+                    );
+                }
+                return;
+            }
             if state.scene3d_physics_playing {
                 state.scene3d_physics_playing = false;
                 state.scene3d_physics_revision = u64::MAX;
@@ -6867,7 +6895,8 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
                     .or_else(|| active_scene(world))
             {
                 state.scene_view.sync(world, &scene, preview_revision);
-                if state.scene3d_physics_playing {
+                if state.scene3d_physics_playing && physics_preview::host_body_count_3d(world) == 0
+                {
                     physics_preview::reset_preview_3d(world, &state.scene_view, &scene, true);
                     state.scene3d_physics_revision = preview_revision;
                 }
@@ -12835,6 +12864,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         clear_scene2d_preview(world, state);
         clear_scene_layers(world, state);
         physics_preview::clear_preview_3d(world);
+        physics_preview::set_host_paused_3d(world, false);
         if state.restore_grab.take().is_some_and(|grabbed| grabbed) {
             set_cursor_grabbed(world, true);
         }
@@ -18611,6 +18641,50 @@ mod tests {
             .expect("preview instance after restore")
             .position;
         assert!((restored.y - 3.0).abs() < 1e-4, "{restored:?}");
+    }
+
+    #[cfg(feature = "physics3d")]
+    #[test]
+    fn scene3d_physics_preview_pauses_live_host_world() {
+        use ignit_physics_3d::{
+            Collider3D, ColliderShape3D, PhysicsPaused3D, PhysicsWorld3D, RigidBody3D,
+        };
+
+        let mut world = test_editor_world();
+        world.insert_resource(PhysicsWorld3D::new());
+        let body = world.spawn_bundle((
+            RigidBody3D::dynamic(),
+            Collider3D::new(ColliderShape3D::ball(0.5)),
+            ignit_ecs_bridge::Position(cgmath::Point3::new(0.0, 4.0, 0.0)),
+            ignit_ecs_bridge::Rotation(cgmath::Quaternion::new(1.0, 0.0, 0.0, 0.0)),
+        ));
+        assert!(world.is_valid(&body));
+        let mut shell = EditorShell::new();
+        let id = shell.open_document(Box::new(starter_scene()), None);
+        assert!(shell.activate(id));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        assert_eq!(physics_preview::host_body_count_3d(&world), 1);
+
+        handle_toolbar(&mut world, &mut state, PHYSICS_TOGGLE);
+        assert!(state.scene3d_physics_playing, "{}", state.status);
+        assert!(state.status.contains("1 body"), "{}", state.status);
+        assert!(
+            world
+                .get_resource::<PhysicsPaused3D>()
+                .is_none_or(|paused| !paused.0)
+        );
+
+        handle_toolbar(&mut world, &mut state, PHYSICS_TOGGLE);
+        assert!(!state.scene3d_physics_playing);
+        assert!(state.status.contains("paused"), "{}", state.status);
+        assert_eq!(
+            world
+                .get_resource::<PhysicsPaused3D>()
+                .map(|paused| paused.0),
+            Some(true)
+        );
     }
 
     #[test]

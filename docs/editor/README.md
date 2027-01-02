@@ -73,11 +73,12 @@ Settings** panel.
   Add Shape and Import Model dialogs, and picking in a docked or floating 3D
   viewport. Always-on viewport markers indicate live lights, physics and audio
   trigger volumes, and positional audio sources without enabling debug
-  visualization. The viewport toolbar adds an atom-icon physics preview toggle beside the
-  transform and orientation controls; when built with `physics3d`, it runs an
-  isolated preview of the active scene's physics declarations without mutating
-  the document. The viewport uses the normal render path, so AA, bloom,
-  volumetrics, and resize behaviour match the game.
+  visualization. The viewport toolbar adds an atom-icon physics preview toggle
+  beside the transform and orientation controls; it pauses and resumes live
+  3D host physics while the editor is open, or runs an isolated preview of the
+  active scene's physics declarations when no host physics bodies exist. The
+  viewport uses the normal render path, so AA, bloom, volumetrics, and resize
+  behaviour match the game.
 - **2D editing** — unified 2D scene tabs preview shapes with the existing 2D
   renderer through the editor-managed viewport, with multi-selection, full
   property/collider/pivot/clip/background editing, groups, an Add 2D Shape dialog,
