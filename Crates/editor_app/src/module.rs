@@ -2032,7 +2032,7 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
             visible: Some(false),
             border: Some(ignit_ui::UiBorder {
                 width: 2.0,
-                color: UiColor::token("accent"),
+                color: UiColor::Rgba([1.0, 0.72, 0.22, 1.0]),
             }),
             ..Default::default()
         });
