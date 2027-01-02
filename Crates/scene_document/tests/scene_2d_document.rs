@@ -4,15 +4,15 @@ use std::fs;
 use std::path::PathBuf;
 
 use ignit_2d::document::{
-    Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DMotion, Scene2DPhysics,
-    Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
+    Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DCollider, Scene2DMotion,
+    Scene2DPhysics, Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
 };
 use ignit_editor::{
     EditorCommand, EditorDocument, EditorShell, PropertyKind, PropertyValue, Selection,
 };
 use ignit_scene_document::{
-    SCENE_2D_CAMERA_ID, SCENE_2D_PHYSICS_ID, Scene2DEditorDocument, SceneDocument, SceneKind,
-    SceneLayer,
+    SCENE_2D_CAMERA_ID, SCENE_2D_PHYSICS_ID, SCENE_2D_SCENE_ID, Scene2DEditorDocument,
+    SceneDocument, SceneKind, SceneLayer,
 };
 use ignit_serialization::DocumentFormat;
 
@@ -88,6 +88,7 @@ fn new_document_assigns_ids_and_builds_outliner() {
     assert_eq!(
         ids,
         vec![
+            SCENE_2D_SCENE_ID,
             "floor",
             "ball",
             "poly",
@@ -567,4 +568,330 @@ fn two_d_layers_edit_and_save_through_the_unified_envelope() {
     assert_eq!(parsed.kind(), SceneKind::Scene2D);
     assert_eq!(parsed.layers.len(), 1);
     assert_eq!(parsed.layers[0].id, "hud");
+}
+
+#[test]
+fn multi_selection_preserves_valid_ids_and_batches_transform_edits() {
+    let mut document = document();
+    document.set_selection(Selection::multiple(["floor", "ball", "missing"]));
+    assert_eq!(document.selection().ids(), ["floor", "ball"]);
+    assert_eq!(document.selection().primary(), Some("ball"));
+    assert_eq!(document.selected_shape_ids(), ["floor", "ball"]);
+
+    document
+        .set_property("scene2d.position.x", PropertyValue::Number(5.0))
+        .unwrap();
+    assert_eq!(
+        document.scene().shape("floor").unwrap().transform.position[0],
+        5.0
+    );
+    assert_eq!(
+        document.scene().shape("ball").unwrap().transform.position[0],
+        5.0
+    );
+    assert_eq!(
+        document.scene().shape("poly").unwrap().transform.position[0],
+        0.0
+    );
+
+    document
+        .set_property("scene2d.color", PropertyValue::Color([0.1, 0.2, 0.3, 1.0]))
+        .unwrap();
+    assert_eq!(
+        document.scene().shape("ball").unwrap().color,
+        [0.1, 0.2, 0.3, 1.0]
+    );
+    assert_ne!(
+        document.scene().shape("floor").unwrap().color,
+        [0.1, 0.2, 0.3, 1.0]
+    );
+
+    document.set_selection(Selection::multiple(["missing", "floor"]));
+    assert_eq!(document.selection().ids(), ["floor"]);
+    assert_eq!(document.selection().primary(), Some("floor"));
+
+    document.set_selection(Selection::single(SCENE_2D_SCENE_ID));
+    assert!(document.is_scene_selected());
+    assert_eq!(document.selection().primary(), Some(SCENE_2D_SCENE_ID));
+}
+
+#[test]
+fn multi_selection_duplicate_remove_and_move_operate_on_whole_selection() {
+    let mut document = document();
+    document.set_selection(Selection::multiple(["floor", "poly"]));
+    document.command(EditorCommand::DuplicateSelection).unwrap();
+    assert_eq!(document.scene().shapes.len(), 5);
+    let duplicates = document.selection().ids().to_vec();
+    assert_eq!(duplicates.len(), 2);
+    assert!(duplicates.iter().all(|id| id != "floor" && id != "poly"));
+    assert_eq!(
+        document.selection().primary(),
+        duplicates.last().map(String::as_str)
+    );
+
+    document.set_selection(Selection::multiple(["ball", "poly"]));
+    document.command(EditorCommand::MoveUp).unwrap();
+    let ids: Vec<&str> = document
+        .scene()
+        .shapes
+        .iter()
+        .map(|shape| shape.id.as_deref().unwrap())
+        .collect();
+    assert_eq!(ids[1], "ball");
+    assert_eq!(ids[2], "poly");
+    document.command(EditorCommand::MoveDown).unwrap();
+    let ids: Vec<&str> = document
+        .scene()
+        .shapes
+        .iter()
+        .map(|shape| shape.id.as_deref().unwrap())
+        .collect();
+    assert_eq!(ids[2], "ball");
+    assert_eq!(ids[3], "poly");
+
+    document.set_selection(Selection::multiple(["floor", "poly"]));
+    document.command(EditorCommand::RemoveSelection).unwrap();
+    assert_eq!(document.scene().shapes.len(), 3);
+    assert!(document.scene().shape("floor").is_none());
+    assert!(document.scene().shape("poly").is_none());
+    assert!(document.selection().is_empty());
+}
+
+#[test]
+fn new_shape_scene_collider_and_background_properties_round_trip() {
+    let mut document = document();
+    document.set_selection(Selection::single("ball"));
+    let ids: Vec<String> = document
+        .properties()
+        .into_iter()
+        .map(|property| property.id)
+        .collect();
+    for expected in [
+        "scene2d.pivot.x",
+        "scene2d.pivot.y",
+        "scene2d.clip.enabled",
+        "scene2d.physics.collider",
+        "scene2d.physics.contact_force_threshold.enabled",
+    ] {
+        assert!(ids.iter().any(|id| id == expected), "missing {expected}");
+    }
+
+    document
+        .set_property("scene2d.pivot.x", PropertyValue::Number(0.25))
+        .unwrap();
+    assert_eq!(document.scene().shape("ball").unwrap().pivot[0], 0.25);
+    document
+        .set_property("scene2d.pivot.y", PropertyValue::Number(2.0))
+        .unwrap();
+    assert_eq!(document.scene().shape("ball").unwrap().pivot[1], 1.0);
+
+    document
+        .set_property("scene2d.clip.enabled", PropertyValue::Bool(true))
+        .unwrap();
+    assert!(document.scene().shape("ball").unwrap().clip.is_some());
+    document
+        .set_property("scene2d.clip.min.x", PropertyValue::Number(-2.0))
+        .unwrap();
+    document
+        .set_property("scene2d.clip.max.x", PropertyValue::Number(2.0))
+        .unwrap();
+    assert!(
+        document
+            .set_property("scene2d.clip.min.x", PropertyValue::Number(4.0))
+            .is_err()
+    );
+    assert_eq!(
+        document.scene().shape("ball").unwrap().clip.unwrap().min[0],
+        -2.0
+    );
+
+    document
+        .set_property(
+            "scene2d.physics.collider",
+            PropertyValue::Choice("Cuboid".into()),
+        )
+        .unwrap();
+    document
+        .set_property(
+            "scene2d.physics.collider.cuboid.half_extents.x",
+            PropertyValue::Number(2.0),
+        )
+        .unwrap();
+    assert_eq!(
+        document
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .physics
+            .as_ref()
+            .unwrap()
+            .collider,
+        Scene2DCollider::Cuboid {
+            half_extents: [2.0, 0.5]
+        }
+    );
+    assert!(
+        document
+            .set_property(
+                "scene2d.physics.collider.cuboid.half_extents.x",
+                PropertyValue::Number(-1.0),
+            )
+            .is_err()
+    );
+    document
+        .set_property(
+            "scene2d.physics.collider",
+            PropertyValue::Choice("Ball".into()),
+        )
+        .unwrap();
+    document
+        .set_property(
+            "scene2d.physics.collider.ball.radius",
+            PropertyValue::Number(0.75),
+        )
+        .unwrap();
+    assert_eq!(
+        document
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .physics
+            .as_ref()
+            .unwrap()
+            .collider,
+        Scene2DCollider::Ball { radius: 0.75 }
+    );
+    document
+        .set_property(
+            "scene2d.physics.collider",
+            PropertyValue::Choice("ConvexPolygon".into()),
+        )
+        .unwrap();
+    document
+        .set_property(
+            "scene2d.physics.collider.convex.points",
+            PropertyValue::Text("-1,-1; 1,-1; 1,1".into()),
+        )
+        .unwrap();
+    assert!(
+        document
+            .set_property(
+                "scene2d.physics.collider.convex.points",
+                PropertyValue::Text("1,1; 2,2".into()),
+            )
+            .is_err()
+    );
+    assert_eq!(
+        document
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .physics
+            .as_ref()
+            .unwrap()
+            .collider,
+        Scene2DCollider::ConvexPolygon {
+            points: vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0]]
+        }
+    );
+
+    document
+        .set_property(
+            "scene2d.physics.contact_force_threshold.enabled",
+            PropertyValue::Bool(true),
+        )
+        .unwrap();
+    document
+        .set_property(
+            "scene2d.physics.contact_force_threshold",
+            PropertyValue::Number(12.5),
+        )
+        .unwrap();
+    assert_eq!(
+        document
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .physics
+            .as_ref()
+            .unwrap()
+            .contact_force_threshold,
+        Some(12.5)
+    );
+    document
+        .set_property(
+            "scene2d.physics.contact_force_threshold.enabled",
+            PropertyValue::Bool(false),
+        )
+        .unwrap();
+    assert_eq!(
+        document
+            .scene()
+            .shape("ball")
+            .unwrap()
+            .physics
+            .as_ref()
+            .unwrap()
+            .contact_force_threshold,
+        None
+    );
+
+    document.set_selection(Selection::single(SCENE_2D_SCENE_ID));
+    let ids: Vec<String> = document
+        .properties()
+        .into_iter()
+        .map(|property| property.id)
+        .collect();
+    assert!(ids.iter().any(|id| id == "scene2d.background.enabled"));
+    assert!(ids.iter().any(|id| id == "scene2d.background"));
+    document
+        .set_property("scene2d.background.enabled", PropertyValue::Bool(true))
+        .unwrap();
+    assert!(document.scene().background.is_some());
+    document
+        .set_property(
+            "scene2d.background",
+            PropertyValue::Color([0.2, 0.3, 0.4, 1.0]),
+        )
+        .unwrap();
+    assert_eq!(document.scene().background, Some([0.2, 0.3, 0.4, 1.0]));
+    document
+        .set_property("scene2d.background.enabled", PropertyValue::Bool(false))
+        .unwrap();
+    assert_eq!(document.scene().background, None);
+
+    let source = document.to_ron().unwrap();
+    let parsed = SceneDocument::from_ron(&source).unwrap();
+    let scene = parsed.as_scene_2d().unwrap();
+    assert_eq!(scene.shape("ball").unwrap().pivot, [0.25, 1.0]);
+    assert_eq!(scene.shape("ball").unwrap().clip.unwrap().max[0], 2.0);
+}
+
+#[test]
+fn camera_physics_and_scene_creation_actions_are_undoable() {
+    let mut scene = sample_scene();
+    scene.camera = None;
+    scene.physics = None;
+    let mut shell = EditorShell::new();
+    shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+    let document = shell
+        .active_document_mut()
+        .unwrap()
+        .as_any_mut()
+        .downcast_mut::<Scene2DEditorDocument>()
+        .unwrap();
+
+    assert_eq!(document.add_camera(), SCENE_2D_CAMERA_ID);
+    assert!(document.scene().camera.is_some());
+    assert_eq!(document.add_physics_settings(), SCENE_2D_PHYSICS_ID);
+    assert!(document.scene().physics.is_some());
+    let rows: Vec<String> = document.outliner().into_iter().map(|row| row.id).collect();
+    assert!(rows.contains(&SCENE_2D_SCENE_ID.to_string()));
+    assert!(rows.contains(&SCENE_2D_CAMERA_ID.to_string()));
+    assert!(rows.contains(&SCENE_2D_PHYSICS_ID.to_string()));
+
+    // The second creation call selects the existing item without mutating it.
+    let state_revision = document.state_revision();
+    assert_eq!(document.add_camera(), SCENE_2D_CAMERA_ID);
+    assert_eq!(document.state_revision(), state_revision);
 }

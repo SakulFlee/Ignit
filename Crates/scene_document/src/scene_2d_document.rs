@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use ignit_2d::document::{
-    Scene2D, Scene2DCameraProjection, Scene2DMotion, Scene2DPhysics, Scene2DShape, Scene2DShapeKind,
+    Scene2D, Scene2DCamera, Scene2DCameraProjection, Scene2DClipRect, Scene2DCollider,
+    Scene2DMotion, Scene2DPhysics, Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
 };
 use ignit_editor::{
     Diagnostic, EditorCommand, EditorDocument, OutlinerItem, PropertyDescriptor, PropertyKind,
@@ -15,6 +16,8 @@ use ignit_serialization::DocumentFormat;
 use crate::document::{SceneDocument, SceneKind};
 use crate::layers;
 
+/// Reserved outliner/selection ID for the 2D scene itself.
+pub const SCENE_2D_SCENE_ID: &str = "__scene2d_scene";
 /// Reserved outliner/selection ID for the 2D scene camera.
 pub const SCENE_2D_CAMERA_ID: &str = "__scene2d_camera";
 /// Reserved outliner/selection ID for 2D physics world settings.
@@ -199,6 +202,40 @@ impl Scene2DEditorDocument {
         self.scene().shapes.get(self.selected_shape()?)
     }
 
+    /// Stable IDs of every selected shape, in selection order.
+    pub fn selected_shape_ids(&self) -> Vec<String> {
+        self.selection
+            .ids()
+            .iter()
+            .filter(|id| self.scene().shape_index(id).is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// Indices of every selected shape, in selection order.
+    pub fn selected_shape_indices(&self) -> Vec<usize> {
+        self.selection
+            .ids()
+            .iter()
+            .filter_map(|id| self.scene().shape_index(id))
+            .collect()
+    }
+
+    /// Stable IDs of every selected layer selection row, in selection order.
+    pub fn selected_layer_ids(&self) -> Vec<String> {
+        self.selection
+            .ids()
+            .iter()
+            .filter(|id| layers::is_layer_selected(&self.document.layers, id))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the 2D scene row is selected.
+    pub fn is_scene_selected(&self) -> bool {
+        self.selection.primary() == Some(SCENE_2D_SCENE_ID)
+    }
+
     /// Whether the 2D camera is selected.
     pub fn is_camera_selected(&self) -> bool {
         self.selection.primary() == Some(SCENE_2D_CAMERA_ID) && self.scene().camera.is_some()
@@ -207,6 +244,36 @@ impl Scene2DEditorDocument {
     /// Whether 2D physics world settings are selected.
     pub fn is_physics_selected(&self) -> bool {
         self.selection.primary() == Some(SCENE_2D_PHYSICS_ID) && self.scene().physics.is_some()
+    }
+
+    /// Creates and selects a default orthographic 2D camera when the scene has
+    /// none, and returns the camera row ID.
+    ///
+    /// When a camera already exists this selects the existing camera without
+    /// changing the document.
+    pub fn add_camera(&mut self) -> String {
+        if self.scene().camera.is_none() {
+            self.scene_mut().camera = Some(Scene2DCamera::orthographic_at([0.0, 0.0], 100.0));
+            self.touch();
+            self.refresh_diagnostics();
+        }
+        self.selection = Selection::single(SCENE_2D_CAMERA_ID);
+        SCENE_2D_CAMERA_ID.to_string()
+    }
+
+    /// Creates and selects default 2D physics world settings when the scene
+    /// has none, and returns the physics row ID.
+    ///
+    /// When physics settings already exist this selects the existing row
+    /// without changing the document.
+    pub fn add_physics_settings(&mut self) -> String {
+        if self.scene().physics.is_none() {
+            self.scene_mut().physics = Some(Scene2DPhysicsSettings::default());
+            self.touch();
+            self.refresh_diagnostics();
+        }
+        self.selection = Selection::single(SCENE_2D_PHYSICS_ID);
+        SCENE_2D_PHYSICS_ID.to_string()
     }
 
     /// Adds a shape, assigning a unique ID when absent or duplicated, selects
@@ -226,6 +293,7 @@ impl Scene2DEditorDocument {
 
     fn existing_ids(&self) -> HashSet<String> {
         let mut ids = HashSet::new();
+        ids.insert(SCENE_2D_SCENE_ID.to_string());
         ids.insert(SCENE_2D_CAMERA_ID.to_string());
         ids.insert(SCENE_2D_PHYSICS_ID.to_string());
         for shape in &self.scene().shapes {
@@ -277,7 +345,7 @@ impl Scene2DEditorDocument {
         if to.is_empty() {
             return Err("shape ID cannot be empty".to_string());
         }
-        if to == SCENE_2D_CAMERA_ID || to == SCENE_2D_PHYSICS_ID {
+        if to == SCENE_2D_SCENE_ID || to == SCENE_2D_CAMERA_ID || to == SCENE_2D_PHYSICS_ID {
             return Err(format!("shape ID '{to}' is reserved"));
         }
         if self
@@ -289,8 +357,27 @@ impl Scene2DEditorDocument {
         {
             return Err(format!("duplicate shape ID '{to}'"));
         }
+        let old = self.scene().shapes[index].id.clone().unwrap_or_default();
         self.scene_mut().shapes[index].id = Some(to.to_string());
-        self.selection = Selection::single(to);
+        let ids: Vec<String> = self
+            .selection
+            .ids()
+            .iter()
+            .map(|id| {
+                if id == &old {
+                    to.to_string()
+                } else {
+                    id.clone()
+                }
+            })
+            .collect();
+        if ids.is_empty() {
+            self.selection = Selection::single(to);
+        } else {
+            let mut next = Selection::multiple(ids);
+            next.set_primary(Some(to.to_string()));
+            self.selection = next;
+        }
         Ok(())
     }
 
@@ -334,6 +421,24 @@ impl Scene2DEditorDocument {
             "Height",
             "Shape",
             f64::from(shape.size[1]),
+        ));
+        out.push(bounded_number_property(
+            "scene2d.pivot.x",
+            "Pivot X",
+            "Shape",
+            f64::from(shape.pivot[0]),
+            0.0,
+            1.0,
+            0.05,
+        ));
+        out.push(bounded_number_property(
+            "scene2d.pivot.y",
+            "Pivot Y",
+            "Shape",
+            f64::from(shape.pivot[1]),
+            0.0,
+            1.0,
+            0.05,
         ));
         out.push(number_property(
             "scene2d.position.x",
@@ -385,6 +490,29 @@ impl Scene2DEditorDocument {
             PropertyValue::Bool(shape.visible),
             PropertyKind::Bool,
         ));
+        out.push(PropertyDescriptor::new(
+            "scene2d.clip.enabled",
+            "Clip",
+            "Appearance",
+            PropertyValue::Bool(shape.clip.is_some()),
+            PropertyKind::Bool,
+        ));
+        if let Some(clip) = shape.clip {
+            for (axis, index) in [("x", 0), ("y", 1)] {
+                out.push(number_property(
+                    format!("scene2d.clip.min.{axis}"),
+                    "Clip min",
+                    "Appearance",
+                    f64::from(clip.min[index]),
+                ));
+                out.push(number_property(
+                    format!("scene2d.clip.max.{axis}"),
+                    "Clip max",
+                    "Appearance",
+                    f64::from(clip.max[index]),
+                ));
+            }
+        }
         out.push(PropertyDescriptor::new(
             "scene2d.physics.enabled",
             "Physics",
@@ -440,7 +568,80 @@ impl Scene2DEditorDocument {
                 1.0,
                 0.05,
             ));
+            out.push(choice_property(
+                "scene2d.physics.collider",
+                "Collider",
+                "Physics",
+                collider_label(&physics.collider),
+                ["Auto", "Cuboid", "Ball", "ConvexPolygon"],
+            ));
+            match &physics.collider {
+                Scene2DCollider::Auto => {}
+                Scene2DCollider::Cuboid { half_extents } => {
+                    out.push(number_property(
+                        "scene2d.physics.collider.cuboid.half_extents.x",
+                        "Half extent X",
+                        "Physics",
+                        f64::from(half_extents[0]),
+                    ));
+                    out.push(number_property(
+                        "scene2d.physics.collider.cuboid.half_extents.y",
+                        "Half extent Y",
+                        "Physics",
+                        f64::from(half_extents[1]),
+                    ));
+                }
+                Scene2DCollider::Ball { radius } => {
+                    out.push(number_property(
+                        "scene2d.physics.collider.ball.radius",
+                        "Ball radius",
+                        "Physics",
+                        f64::from(*radius),
+                    ));
+                }
+                Scene2DCollider::ConvexPolygon { points } => {
+                    out.push(text_property(
+                        "scene2d.physics.collider.convex.points",
+                        "Points",
+                        "Physics",
+                        format_convex_points(points),
+                    ));
+                }
+            }
+            out.push(PropertyDescriptor::new(
+                "scene2d.physics.contact_force_threshold.enabled",
+                "Contact threshold",
+                "Physics",
+                PropertyValue::Bool(physics.contact_force_threshold.is_some()),
+                PropertyKind::Bool,
+            ));
+            if let Some(threshold) = physics.contact_force_threshold {
+                out.push(number_property(
+                    "scene2d.physics.contact_force_threshold",
+                    "Force threshold",
+                    "Physics",
+                    f64::from(threshold),
+                ));
+            }
         }
+    }
+
+    fn scene_properties(&self, out: &mut Vec<PropertyDescriptor>) {
+        let background = self.scene().background;
+        out.push(PropertyDescriptor::new(
+            "scene2d.background.enabled",
+            "Background",
+            "Scene",
+            PropertyValue::Bool(background.is_some()),
+            PropertyKind::Bool,
+        ));
+        out.push(PropertyDescriptor::new(
+            "scene2d.background",
+            "Background color",
+            "Scene",
+            PropertyValue::Color(background.unwrap_or([0.08, 0.09, 0.11, 1.0])),
+            PropertyKind::Color,
+        ));
     }
 
     fn camera_properties(&self, out: &mut Vec<PropertyDescriptor>) {
@@ -626,6 +827,53 @@ impl Scene2DEditorDocument {
             }
             "scene2d.size.x" => self.scene_mut().shapes[index].size[0] = number()?.max(0.0),
             "scene2d.size.y" => self.scene_mut().shapes[index].size[1] = number()?.max(0.0),
+            "scene2d.pivot.x" => {
+                self.scene_mut().shapes[index].pivot[0] = number()?.clamp(0.0, 1.0)
+            }
+            "scene2d.pivot.y" => {
+                self.scene_mut().shapes[index].pivot[1] = number()?.clamp(0.0, 1.0)
+            }
+            "scene2d.clip.enabled" => {
+                let enabled = value
+                    .bool()
+                    .ok_or_else(|| "expected a boolean".to_string())?;
+                let shape = &mut self.scene_mut().shapes[index];
+                if enabled {
+                    if shape.clip.is_none() {
+                        let half_x = shape.size[0] * 0.5;
+                        let half_y = shape.size[1] * 0.5;
+                        shape.clip = Some(Scene2DClipRect {
+                            min: [
+                                shape.transform.position[0] - half_x,
+                                shape.transform.position[1] - half_y,
+                            ],
+                            max: [
+                                shape.transform.position[0] + half_x,
+                                shape.transform.position[1] + half_y,
+                            ],
+                        });
+                    }
+                } else {
+                    shape.clip = None;
+                }
+            }
+            "scene2d.clip.min.x" | "scene2d.clip.min.y" | "scene2d.clip.max.x"
+            | "scene2d.clip.max.y" => {
+                let shape = &mut self.scene_mut().shapes[index];
+                let mut clip = *shape.clip.as_ref().ok_or("shape has no clip rectangle")?;
+                let value = number()?;
+                match id {
+                    "scene2d.clip.min.x" => clip.min[0] = value,
+                    "scene2d.clip.min.y" => clip.min[1] = value,
+                    "scene2d.clip.max.x" => clip.max[0] = value,
+                    "scene2d.clip.max.y" => clip.max[1] = value,
+                    _ => unreachable!(),
+                }
+                if clip.min[0] > clip.max[0] || clip.min[1] > clip.max[1] {
+                    return Err("clip minimum must not exceed clip maximum".to_string());
+                }
+                shape.clip = Some(clip);
+            }
             "scene2d.position.x" => {
                 self.scene_mut().shapes[index].transform.position[0] = number()?
             }
@@ -671,6 +919,7 @@ impl Scene2DEditorDocument {
             }
             id if id.starts_with("scene2d.physics.") => {
                 let shape = &mut self.scene_mut().shapes[index];
+                let shape_size = shape.size;
                 let physics = shape.physics.get_or_insert_with(Scene2DPhysics::default);
                 match id {
                     "scene2d.physics.motion" => {
@@ -694,6 +943,77 @@ impl Scene2DEditorDocument {
                     "scene2d.physics.friction" => physics.friction = number()?.max(0.0),
                     "scene2d.physics.restitution" => {
                         physics.restitution = number()?.clamp(0.0, 1.0)
+                    }
+                    "scene2d.physics.collider" => {
+                        let collider = match value.text().unwrap_or_default() {
+                            "Auto" | "auto" => Scene2DCollider::Auto,
+                            "Cuboid" | "cuboid" => Scene2DCollider::Cuboid {
+                                half_extents: [
+                                    (shape_size[0].abs() * 0.5).max(0.001),
+                                    (shape_size[1].abs() * 0.5).max(0.001),
+                                ],
+                            },
+                            "Ball" | "ball" => Scene2DCollider::Ball {
+                                radius: (shape_size[0].abs().min(shape_size[1].abs()) * 0.5)
+                                    .max(0.001),
+                            },
+                            "ConvexPolygon" | "convexpolygon" => Scene2DCollider::ConvexPolygon {
+                                points: rectangle_points(shape_size),
+                            },
+                            other => return Err(format!("unknown 2D collider kind '{other}'")),
+                        };
+                        physics.collider = collider;
+                    }
+                    "scene2d.physics.collider.cuboid.half_extents.x"
+                    | "scene2d.physics.collider.cuboid.half_extents.y" => {
+                        let value = number()?;
+                        if value <= 0.0 {
+                            return Err("collider half extent must be positive".to_string());
+                        }
+                        let Scene2DCollider::Cuboid { half_extents } = &mut physics.collider else {
+                            return Err("cuboid properties require a Cuboid collider".to_string());
+                        };
+                        if id.ends_with(".x") {
+                            half_extents[0] = value;
+                        } else {
+                            half_extents[1] = value;
+                        }
+                    }
+                    "scene2d.physics.collider.ball.radius" => {
+                        let value = number()?;
+                        if value <= 0.0 {
+                            return Err("ball radius must be positive".to_string());
+                        }
+                        let Scene2DCollider::Ball { radius } = &mut physics.collider else {
+                            return Err("radius requires a Ball collider".to_string());
+                        };
+                        *radius = value;
+                    }
+                    "scene2d.physics.collider.convex.points" => {
+                        let points = parse_convex_points(value.text().unwrap_or_default())?;
+                        let Scene2DCollider::ConvexPolygon { points: current } =
+                            &mut physics.collider
+                        else {
+                            return Err(
+                                "convex points require a ConvexPolygon collider".to_string()
+                            );
+                        };
+                        *current = points;
+                    }
+                    "scene2d.physics.contact_force_threshold.enabled" => {
+                        let enabled = value
+                            .bool()
+                            .ok_or_else(|| "expected a boolean".to_string())?;
+                        if enabled {
+                            if physics.contact_force_threshold.is_none() {
+                                physics.contact_force_threshold = Some(1.0);
+                            }
+                        } else {
+                            physics.contact_force_threshold = None;
+                        }
+                    }
+                    "scene2d.physics.contact_force_threshold" => {
+                        physics.contact_force_threshold = Some(number()?.max(0.0));
                     }
                     _ => return Ok(false),
                 }
@@ -775,6 +1095,32 @@ impl Scene2DEditorDocument {
                     _ => return Ok(false),
                 },
             },
+        }
+        Ok(true)
+    }
+
+    fn set_scene_property(&mut self, id: &str, value: &PropertyValue) -> Result<bool, String> {
+        match id {
+            "scene2d.background.enabled" => {
+                let enabled = value
+                    .bool()
+                    .ok_or_else(|| "expected a boolean".to_string())?;
+                let scene = self.scene_mut();
+                if enabled {
+                    if scene.background.is_none() {
+                        scene.background = Some([0.08, 0.09, 0.11, 1.0]);
+                    }
+                } else {
+                    scene.background = None;
+                }
+            }
+            "scene2d.background" => {
+                let color = value
+                    .color()
+                    .ok_or_else(|| "expected a color".to_string())?;
+                self.scene_mut().background = Some(color);
+            }
+            _ => return Ok(false),
         }
         Ok(true)
     }
@@ -875,31 +1221,34 @@ impl EditorDocument for Scene2DEditorDocument {
     }
 
     fn outliner(&self) -> Vec<OutlinerItem> {
-        let mut items = Vec::new();
-        let shape_count = self.scene().shapes.len();
-        let has_tail = self.scene().camera.is_some() || self.scene().physics.is_some();
-        for (index, shape) in self.scene().shapes.iter().enumerate() {
+        let mut items = vec![OutlinerItem::new(SCENE_2D_SCENE_ID, "[scene] 2D scene", 0)];
+        for shape in &self.scene().shapes {
             let id = shape.id.as_deref().unwrap_or("shape");
             let label = shape.label.as_deref().unwrap_or(id);
-            let mut item = OutlinerItem::new(id, format!("[shape] {id} · {label}"), 0);
-            item.is_last = !has_tail && index + 1 == shape_count;
-            items.push(item);
+            items.push(OutlinerItem::new(id, format!("[shape] {id} · {label}"), 0));
         }
         if self.scene().camera.is_some() {
-            let mut item = OutlinerItem::new(SCENE_2D_CAMERA_ID, "[camera] 2D camera", 0);
-            item.is_last = self.scene().physics.is_none();
-            items.push(item);
+            items.push(OutlinerItem::new(
+                SCENE_2D_CAMERA_ID,
+                "[camera] 2D camera",
+                0,
+            ));
         }
         if self.scene().physics.is_some() {
-            let mut item = OutlinerItem::new(SCENE_2D_PHYSICS_ID, "[physics] 2D physics", 0);
-            item.is_last = true;
-            items.push(item);
+            items.push(OutlinerItem::new(
+                SCENE_2D_PHYSICS_ID,
+                "[physics] 2D physics",
+                0,
+            ));
         }
         if !self.document.layers.is_empty() {
-            if !items.is_empty() {
-                layers::link_appended_layers(&mut items);
-            }
             items.extend(layers::outliner_items(&self.document.layers));
+        }
+        for item in &mut items {
+            item.is_last = false;
+        }
+        if let Some(last) = items.last_mut() {
+            last.is_last = true;
         }
         items
     }
@@ -909,15 +1258,29 @@ impl EditorDocument for Scene2DEditorDocument {
     }
 
     fn set_selection(&mut self, selection: Selection) {
-        self.selection = selection;
-        if let Some(id) = self.selection.primary()
-            && !layers::is_layer_selected(&self.document.layers, id)
-            && self.scene().shape_index(id).is_none()
-            && id != SCENE_2D_CAMERA_ID
-            && id != SCENE_2D_PHYSICS_ID
-        {
-            self.selection = Selection::none();
+        let primary = selection.primary().map(str::to_string);
+        let mut ids = Vec::new();
+        for id in selection.ids() {
+            let valid = layers::is_layer_selected(&self.document.layers, id)
+                || self.scene().shape_index(id).is_some()
+                || id == SCENE_2D_SCENE_ID
+                || (id == SCENE_2D_CAMERA_ID && self.scene().camera.is_some())
+                || (id == SCENE_2D_PHYSICS_ID && self.scene().physics.is_some());
+            if valid && !ids.iter().any(|candidate| candidate == id) {
+                ids.push(id.clone());
+            }
         }
+        if ids.is_empty() {
+            self.selection = Selection::none();
+            return;
+        }
+        let mut normalized = Selection::multiple(ids);
+        if let Some(primary) = primary
+            && normalized.contains(&primary)
+        {
+            normalized.set_primary(Some(primary));
+        }
+        self.selection = normalized;
     }
 
     fn properties(&self) -> Vec<PropertyDescriptor> {
@@ -927,7 +1290,9 @@ impl EditorDocument for Scene2DEditorDocument {
         {
             return layers::properties(layer);
         }
-        if self.is_camera_selected() {
+        if self.is_scene_selected() {
+            self.scene_properties(&mut properties);
+        } else if self.is_camera_selected() {
             self.camera_properties(&mut properties);
         } else if self.is_physics_selected() {
             self.physics_properties(&mut properties);
@@ -950,7 +1315,28 @@ impl EditorDocument for Scene2DEditorDocument {
                 return Ok(());
             }
         }
-        let handled = if self.is_camera_selected() {
+        if is_transform_property(id) {
+            let shape_indices = self.selected_shape_indices();
+            if !shape_indices.is_empty() {
+                let mut candidate = self.clone();
+                let mut handled = false;
+                for index in shape_indices {
+                    if candidate.set_shape_property(index, id, &value)? {
+                        handled = true;
+                    }
+                }
+                if handled {
+                    self.document = candidate.document;
+                    self.selection = candidate.selection;
+                    self.touch();
+                    self.refresh_diagnostics();
+                    return Ok(());
+                }
+            }
+        }
+        let handled = if self.is_scene_selected() {
+            self.set_scene_property(id, &value)?
+        } else if self.is_camera_selected() {
             self.set_camera_property(id, &value)?
         } else if self.is_physics_selected() {
             self.set_physics_property(id, &value)?
@@ -980,68 +1366,124 @@ impl EditorDocument for Scene2DEditorDocument {
                 self.selection = Selection::single(id);
             }
             EditorCommand::RemoveSelection => {
-                if let Some(selection) = self.selection.primary().map(str::to_string)
-                    && layers::remove_selected(&mut self.document.layers, &selection)
-                {
-                    self.selection = Selection::none();
-                    self.touch();
-                    self.refresh_diagnostics();
-                    return Ok(());
+                let selected_layers = self.selected_layer_ids();
+                let selected_shapes: HashSet<String> =
+                    self.selected_shape_ids().into_iter().collect();
+                let selected_camera = self.selection.contains(SCENE_2D_CAMERA_ID);
+                let selected_physics = self.selection.contains(SCENE_2D_PHYSICS_ID);
+                let mut removed = false;
+                for layer in &selected_layers {
+                    removed |= layers::remove_selected(&mut self.document.layers, layer);
                 }
-                if let Some(index) = self.selected_shape() {
-                    self.scene_mut().shapes.remove(index);
-                } else if self.is_camera_selected() {
+                if !selected_shapes.is_empty() {
+                    let before = self.scene().shapes.len();
+                    self.scene_mut().shapes.retain(|shape| {
+                        !shape
+                            .id
+                            .as_deref()
+                            .is_some_and(|id| selected_shapes.contains(id))
+                    });
+                    removed |= self.scene().shapes.len() != before;
+                }
+                if selected_camera && self.scene().camera.is_some() {
                     self.scene_mut().camera = None;
-                } else if self.is_physics_selected() {
+                    removed = true;
+                }
+                if selected_physics && self.scene().physics.is_some() {
                     self.scene_mut().physics = None;
-                } else {
+                    removed = true;
+                }
+                if !removed {
                     return Err("nothing selected".to_string());
                 }
                 self.selection = Selection::none();
             }
             EditorCommand::DuplicateSelection => {
-                if let Some(selection) = self.selection.primary().map(str::to_string)
-                    && let Some(duplicate) =
-                        layers::duplicate(&mut self.document.layers, &selection)
-                {
-                    self.selection = Selection::single(duplicate);
-                    self.touch();
-                    self.refresh_diagnostics();
-                    return Ok(());
-                }
-                let Some(index) = self.selected_shape() else {
+                let selected_layers = self.selected_layer_ids();
+                let selected_shape_ids = self.selected_shape_ids();
+                if selected_layers.is_empty() && selected_shape_ids.is_empty() {
                     return Err("nothing duplicable selected".to_string());
-                };
-                let mut copy = self.scene().shapes[index].clone();
-                let id = self.unique_id("shape");
-                copy.id = Some(id.clone());
-                self.scene_mut().shapes.insert(index + 1, copy);
-                self.selection = Selection::single(id);
+                }
+                let mut duplicates = Vec::new();
+                if !selected_layers.is_empty() {
+                    let mut original_indices: Vec<usize> = self
+                        .document
+                        .layers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, layer)| {
+                            let selection = layers::layer_selection_id(&layer.id);
+                            selected_layers
+                                .iter()
+                                .any(|id| id == &selection)
+                                .then_some(index)
+                        })
+                        .collect();
+                    original_indices.sort_unstable();
+                    let originals: Vec<(usize, crate::SceneLayer)> = original_indices
+                        .into_iter()
+                        .map(|index| (index, self.document.layers[index].clone()))
+                        .collect();
+                    let mut new_ids = Vec::new();
+                    for (original_index, mut copy) in originals.into_iter().rev() {
+                        let base = format!("{}_copy", copy.id);
+                        let id = layers::unique_layer_id(&self.document.layers, &base);
+                        copy.id = id.clone();
+                        self.document.layers.insert(original_index + 1, copy);
+                        new_ids.push(layers::layer_selection_id(&id));
+                    }
+                    new_ids.reverse();
+                    duplicates.extend(new_ids);
+                }
+                if !selected_shape_ids.is_empty() {
+                    let mut original_indices: Vec<usize> = self
+                        .scene()
+                        .shapes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, shape)| {
+                            let id = shape.id.as_deref()?;
+                            selected_shape_ids
+                                .iter()
+                                .any(|selected| selected == id)
+                                .then_some(index)
+                        })
+                        .collect();
+                    original_indices.sort_unstable();
+                    let originals: Vec<(usize, Scene2DShape)> = original_indices
+                        .into_iter()
+                        .map(|index| (index, self.scene().shapes[index].clone()))
+                        .collect();
+                    let mut new_ids = Vec::new();
+                    for (original_index, mut copy) in originals.into_iter().rev() {
+                        let id = self.unique_id("shape");
+                        copy.id = Some(id.clone());
+                        self.scene_mut().shapes.insert(original_index + 1, copy);
+                        new_ids.push(id);
+                    }
+                    new_ids.reverse();
+                    duplicates.extend(new_ids);
+                }
+                self.selection = Selection::multiple(duplicates);
             }
             EditorCommand::MoveUp | EditorCommand::MoveDown => {
-                if let Some(selection) = self.selection.primary().map(str::to_string)
-                    && layers::parse_layer_selection_id(&selection).is_some()
-                {
-                    let delta = if command == EditorCommand::MoveUp {
-                        -1
-                    } else {
-                        1
-                    };
-                    layers::move_selected(&mut self.document.layers, &selection, delta);
-                    self.touch();
-                    self.refresh_diagnostics();
-                    return Ok(());
+                let delta = if command == EditorCommand::MoveUp {
+                    -1
+                } else {
+                    1
+                };
+                let selected_layers = self.selected_layer_ids();
+                if !selected_layers.is_empty() {
+                    let selected_ids: HashSet<&str> = selected_layers
+                        .iter()
+                        .filter_map(|selection| layers::parse_layer_selection_id(selection))
+                        .collect();
+                    move_layers(&mut self.document.layers, &selected_ids, delta);
                 }
-                if let Some(index) = self.selected_shape() {
-                    let len = self.scene().shapes.len();
-                    let target = if command == EditorCommand::MoveUp {
-                        index.checked_sub(1)
-                    } else {
-                        (index + 1 < len).then_some(index + 1)
-                    };
-                    if let Some(target) = target {
-                        self.scene_mut().shapes.swap(index, target);
-                    }
+                let selected_shapes: HashSet<String> =
+                    self.selected_shape_ids().into_iter().collect();
+                if !selected_shapes.is_empty() {
+                    move_shapes(&mut self.scene_mut().shapes, &selected_shapes, delta);
                 }
             }
             EditorCommand::ReparentOut => {}
@@ -1056,8 +1498,164 @@ impl EditorDocument for Scene2DEditorDocument {
     }
 }
 
+fn is_transform_property(id: &str) -> bool {
+    matches!(
+        id,
+        "scene2d.position.x"
+            | "scene2d.position.y"
+            | "scene2d.rotation"
+            | "scene2d.scale.x"
+            | "scene2d.scale.y"
+    )
+}
+
+fn collider_label(collider: &Scene2DCollider) -> &'static str {
+    match collider {
+        Scene2DCollider::Auto => "Auto",
+        Scene2DCollider::Cuboid { .. } => "Cuboid",
+        Scene2DCollider::Ball { .. } => "Ball",
+        Scene2DCollider::ConvexPolygon { .. } => "ConvexPolygon",
+    }
+}
+
+fn rectangle_points(size: [f32; 2]) -> Vec<[f32; 2]> {
+    let half_x = size[0].abs() * 0.5;
+    let half_y = size[1].abs() * 0.5;
+    vec![
+        [-half_x, -half_y],
+        [half_x, -half_y],
+        [half_x, half_y],
+        [-half_x, half_y],
+    ]
+}
+
+fn format_convex_points(points: &[[f32; 2]]) -> String {
+    points
+        .iter()
+        .map(|[x, y]| format!("{x},{y}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn parse_convex_points(text: &str) -> Result<Vec<[f32; 2]>, String> {
+    let mut points = Vec::new();
+    for entry in text.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let mut parts = entry.split(',');
+        let x = parts
+            .next()
+            .ok_or_else(|| "convex points require x,y pairs".to_string())?
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| format!("invalid convex point x in '{entry}'"))?;
+        let y = parts
+            .next()
+            .ok_or_else(|| "convex points require x,y pairs".to_string())?
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| format!("invalid convex point y in '{entry}'"))?;
+        if parts.next().is_some() || !x.is_finite() || !y.is_finite() {
+            return Err(format!("invalid convex point '{entry}'"));
+        }
+        points.push([x, y]);
+    }
+    if points.len() < 3 {
+        return Err("convex polygon requires at least 3 points".to_string());
+    }
+    Ok(points)
+}
+
+fn move_shapes(shapes: &mut [Scene2DShape], selected: &HashSet<String>, delta: isize) {
+    let is_selected =
+        |shape: &Scene2DShape| shape.id.as_deref().is_some_and(|id| selected.contains(id));
+    let len = shapes.len();
+    if delta < 0 {
+        let mut index = 0;
+        while index < len {
+            if !is_selected(&shapes[index]) {
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index + 1 < len && is_selected(&shapes[index + 1]) {
+                index += 1;
+            }
+            let end = index;
+            if start > 0 {
+                shapes[start - 1..=end].rotate_left(1);
+            }
+            index = end + 1;
+        }
+    } else {
+        let mut index = len;
+        while index > 0 {
+            index -= 1;
+            if !is_selected(&shapes[index]) {
+                continue;
+            }
+            let end = index;
+            while index > 0 && is_selected(&shapes[index - 1]) {
+                index -= 1;
+            }
+            let start = index;
+            if end + 1 < len {
+                shapes[start..=end + 1].rotate_right(1);
+            }
+            if index == 0 {
+                break;
+            }
+        }
+    }
+}
+
+fn move_layers(layers: &mut [crate::SceneLayer], selected: &HashSet<&str>, delta: isize) {
+    let is_selected = |layer: &crate::SceneLayer| selected.contains(layer.id.as_str());
+    let len = layers.len();
+    if delta < 0 {
+        let mut index = 0;
+        while index < len {
+            if !is_selected(&layers[index]) {
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index + 1 < len && is_selected(&layers[index + 1]) {
+                index += 1;
+            }
+            let end = index;
+            if start > 0 {
+                layers[start - 1..=end].rotate_left(1);
+            }
+            index = end + 1;
+        }
+    } else {
+        let mut index = len;
+        while index > 0 {
+            index -= 1;
+            if !is_selected(&layers[index]) {
+                continue;
+            }
+            let end = index;
+            while index > 0 && is_selected(&layers[index - 1]) {
+                index -= 1;
+            }
+            let start = index;
+            if end + 1 < len {
+                layers[start..=end + 1].rotate_right(1);
+            }
+            if index == 0 {
+                break;
+            }
+        }
+    }
+}
+
 fn ensure_ids(scene: &mut Scene2D) {
     let mut ids: HashSet<String> = HashSet::new();
+    ids.insert(SCENE_2D_SCENE_ID.to_string());
     ids.insert(SCENE_2D_CAMERA_ID.to_string());
     ids.insert(SCENE_2D_PHYSICS_ID.to_string());
     for index in 0..scene.shapes.len() {
