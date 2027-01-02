@@ -89,6 +89,7 @@ pub mod compose;
 pub mod document;
 pub mod layers;
 pub mod loader;
+pub mod overlay;
 pub mod scene_2d_document;
 pub mod ui_layers;
 
@@ -109,6 +110,10 @@ pub use layers::{
 pub use loader::{
     MemorySceneSource, ResolvedLayer, ResolvedScene, SceneDocumentSource, resolve_scene_document,
     resolve_scene_document_data, resolve_scene_document_from_file_manager,
+};
+pub use overlay::{
+    AppliedOverlay, OverlayError, OverlaySetting, SCENE_OVERLAY_VERSION, Scene2DOverlay,
+    Scene3DOverlay, SceneOverlay, SceneOverlayContent, SceneOverlaySource,
 };
 pub use scene_2d_document::{
     SCENE_2D_CAMERA_ID, SCENE_2D_PHYSICS_ID, SCENE_2D_SCENE_ID, Scene2DEditorDocument,

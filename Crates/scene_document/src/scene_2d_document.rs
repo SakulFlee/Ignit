@@ -16,6 +16,7 @@ use ignit_serialization::DocumentFormat;
 
 use crate::document::{SceneDocument, SceneKind};
 use crate::layers;
+use crate::overlay::SceneOverlay;
 
 /// Reserved outliner/selection ID for the 2D scene itself.
 pub const SCENE_2D_SCENE_ID: &str = "__scene2d_scene";
@@ -46,6 +47,7 @@ struct Scene2DSnapshot {
 #[derive(Clone, Debug)]
 pub struct Scene2DEditorDocument {
     document: SceneDocument,
+    overlay_base: Option<Scene2D>,
     path: Option<String>,
     title: String,
     selection: Selection,
@@ -64,6 +66,7 @@ impl Scene2DEditorDocument {
         }
         Self {
             document,
+            overlay_base: None,
             path: None,
             title: "Untitled 2D Scene".to_string(),
             selection: Selection::none(),
@@ -84,6 +87,7 @@ impl Scene2DEditorDocument {
         document.validate().map_err(|error| error.to_string())?;
         let mut editor = Self {
             document,
+            overlay_base: None,
             path: None,
             title: "Untitled 2D Scene".to_string(),
             selection: Selection::none(),
@@ -93,6 +97,38 @@ impl Scene2DEditorDocument {
         };
         editor.refresh_diagnostics();
         Ok(editor)
+    }
+
+    /// Wraps a base and effective scene as an overlay-edited document.
+    pub fn from_overlay(base: SceneDocument, effective: SceneDocument) -> Result<Self, String> {
+        if base.kind != SceneKind::Scene2D || effective.kind != SceneKind::Scene2D {
+            return Err("overlay editing requires 2D scene documents".to_string());
+        }
+        let base_scene = base
+            .as_scene_2d()
+            .cloned()
+            .ok_or_else(|| "base document has no 2D scene".to_string())?;
+        SceneOverlay::diff(&base, &base).map_err(|error| error.to_string())?;
+        let mut editor = Self::from_document(effective)?;
+        editor.overlay_base = Some(base_scene);
+        editor.refresh_diagnostics();
+        Ok(editor)
+    }
+
+    /// Returns the code-built base when this document saves sparse overlays.
+    pub fn overlay_base(&self) -> Option<&Scene2D> {
+        self.overlay_base.as_ref()
+    }
+
+    /// Computes the sparse overlay between the base and current scene.
+    pub fn to_overlay(&self) -> Result<Option<SceneOverlay>, String> {
+        let Some(base) = &self.overlay_base else {
+            return Ok(None);
+        };
+        let base_document = SceneDocument::scene_2d(base.clone());
+        SceneOverlay::diff(&base_document, &self.document)
+            .map(Some)
+            .map_err(|error| error.to_string())
     }
 
     /// Parses a unified scene document source and requires 2D content.
@@ -1708,7 +1744,14 @@ impl EditorDocument for Scene2DEditorDocument {
         if let Some(content) = self.document.as_scene_2d_mut() {
             ensure_ids(content);
         }
-        let source = self.to_source(DocumentFormat::from_path(path))?;
+        let format = DocumentFormat::from_path(path);
+        let source = if let Some(overlay) = self.to_overlay()? {
+            overlay
+                .to_source(format)
+                .map_err(|error| error.to_string())?
+        } else {
+            self.to_source(format)?
+        };
         ignit_editor::atomic_write(Path::new(path), &source).map_err(|error| {
             let message = format!("saving '{path}' failed: {error}");
             self.diagnostics.push(Diagnostic::error(message.clone()));

@@ -408,6 +408,36 @@ indirect cycles as structured `SceneDocumentError` values. Hidden/invisible
 layers are still resolved and validated. Resolution is pure data and has no ECS
 dependency.
 
+### Sparse overlays for code-built scenes
+
+Apps that build a `SceneBuilder` or `Scene2D` in code can still persist editor
+edits without exporting the whole scene. `SceneOverlaySource` pairs the
+code-built base `SceneDocument` with a logical overlay path such as
+`Scenes/game.overlay.ron`. Both the runtime and the editor resolve the source
+through the same API, which applies a `SceneOverlay` when the file exists and
+returns the base unchanged when it does not.
+
+`SceneOverlay` is sparse and keyed by stable item IDs. Overrides replace a
+complete item record, additions introduce items that were not in the base, and
+removals are explicit tombstones; omitted items inherit from code. Scene
+settings use `OverlaySetting::{Inherit, Set, Clear}` so "unchanged" and
+"remove" stay distinct. Addressable items must have unique stable IDs, and
+overlays apply to the root base scene before nested layers are composed.
+
+Overlay application is intentionally forgiving about code changes. If an
+override targets an item that no longer exists in the base, it is ignored with
+a diagnostic instead of resurrecting the item; additions stay additions and
+removals stay tombstones. Reverting an item to code is therefore represented by
+dropping its override or tombstone, not by copying its old record back.
+
+The editor opens the effective scene through the regular 3D or 2D editor, but
+an overlay-backed document saves only `SceneOverlay::diff(base, current)` to its
+path. Untouched base items stay absent from the file, so later code changes to
+them are picked up automatically. An overlay document saves an empty overlay
+when nothing changed. Full scene saving remains available for ordinary scene
+documents, which is how a generated scene can be promoted to a standalone RON
+scene.
+
 The 2D payload lives in `ignit_2d::document` as `Scene2D`: shapes
 (`Rect`, `Triangle`, `Circle`, `Polygon`), extents, pivot, transform, color, z
 order, visibility, optional clip rectangle, optional per-shape physics

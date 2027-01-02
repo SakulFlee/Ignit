@@ -21,7 +21,7 @@ use ignit_editor::{
 use ignit_procgeo::scene::{SceneBuilder, SceneMaterial, SceneShape, TransformDef};
 use ignit_scene_document::{
     ComposedScene, Scene2DEditorDocument, SceneDocument, SceneDocumentError, SceneDocumentSource,
-    SceneKind, SpawnedUiLayer, apply_ui_layer_views, compose_resolved_scene,
+    SceneKind, SceneOverlaySource, SpawnedUiLayer, apply_ui_layer_views, compose_resolved_scene,
     resolve_scene_document_data, spawn_resolved_ui_layers,
 };
 use ignit_scene_editor::{
@@ -817,7 +817,34 @@ impl Module for EditorAppModule {
 
         let mut shell = EditorShell::new();
         let mut startup_status = "Empty workspace".to_string();
-        if let Some(path) = self.settings.initial_document.as_deref() {
+        if let Some(source) = ecs
+            .get_resource::<SceneOverlaySource>()
+            .map(|source| source.clone())
+        {
+            let overlay_path = source.overlay_path().to_string();
+            let resolved = resolve_document_path(&overlay_path);
+            match load_overlay_document(&source, &resolved) {
+                Ok((document, diagnostics)) => {
+                    shell.open_document(document, Some(resolved.clone()));
+                    for line in diagnostics {
+                        shell.push_diagnostic(Diagnostic::warning(line));
+                    }
+                    startup_status = format!("Editing overlay for {overlay_path}");
+                }
+                Err(error) => {
+                    let message = format!("Could not open scene overlay '{overlay_path}': {error}");
+                    notify(
+                        ecs,
+                        UiNotificationSeverity::Warning,
+                        "Overlay load failed",
+                        message.clone(),
+                        "editor-overlay-load",
+                    );
+                    shell.push_diagnostic(Diagnostic::warning(message.clone()));
+                    startup_status = message;
+                }
+            }
+        } else if let Some(path) = self.settings.initial_document.as_deref() {
             let resolved = resolve_document_path(path);
             match load_document_for_path(&resolved) {
                 Ok(document) => {
@@ -1513,6 +1540,30 @@ fn load_document_from_path(path: &str) -> Result<Box<dyn EditorDocument>, String
             Ok(Box::new(editor))
         }
     }
+}
+
+fn load_overlay_document(
+    source: &SceneOverlaySource,
+    effective_path: &str,
+) -> Result<(Box<dyn EditorDocument>, Vec<String>), String> {
+    let applied = source.resolve().map_err(|error| error.to_string())?;
+    let base = source.base().clone();
+    let document: Box<dyn EditorDocument> = match applied.document.kind() {
+        SceneKind::Scene3D => {
+            let mut editor = SceneEditorDocument::from_overlay(base, applied.document)?;
+            editor.set_path(effective_path);
+            Box::new(editor)
+        }
+        SceneKind::Scene2D => {
+            let mut editor = Scene2DEditorDocument::from_overlay(base, applied.document)?;
+            editor.set_path(effective_path);
+            Box::new(editor)
+        }
+        SceneKind::Ui => {
+            return Err("UI scenes do not support code-scene overlays".to_string());
+        }
+    };
+    Ok((document, applied.diagnostics))
 }
 
 fn load_document_for_path(path: &str) -> Result<Box<dyn EditorDocument>, String> {
