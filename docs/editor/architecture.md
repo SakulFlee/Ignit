@@ -153,7 +153,7 @@ Opening the prompt releases a grabbed cursor, and button captions update both
 the child label node and the widget label so they never draw twice. The
 active viewport has centered sticky panels separated by visible gaps: a
 Move/Rotate/Scale icon box, a separate World/Local/View orientation box
-(`⊕`/`❖`/`○`), and a physics-preview toggle (`▶`/`■`), plus a
+(`⊕`/`❖`/`○`), and a generated atom-icon physics-preview toggle, plus a
 transform shortcut HUD overlay; these stay inside the docked or floating
 viewport rectangle. Hovering any of those buttons shows a tooltip with its
 action and shortcut; orientation shortcuts are `4` (World), `5` (Local), and
@@ -446,7 +446,7 @@ and perspective cameras live, and picking/dragging use the active camera. The
 viewports clip and center 2D content correctly. Authored collider/sensor markers
 are always drawn; when built with the `physics2d` feature, an isolated preview
 world supports Play/Pause/Reset/Step without mutating the document. The
-viewport toolbar's Physics preview (▶/■) toggle enables or disables that preview next to the
+viewport toolbar's atom-icon physics preview toggle enables or disables that preview next to the
 transform and orientation controls, and Scene → Enable Physics Preview mirrors
 it for both 2D and 3D scenes. The 2D orientation toolbar sizes itself for the
 two visible World/Local buttons instead of leaving space for the hidden View
