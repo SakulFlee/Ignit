@@ -103,6 +103,7 @@ const TRANSFORM_TOOLBAR: &str = "editor_app_transform_toolbar";
 const ORIENTATION_TOOLBAR: &str = "editor_app_orientation_toolbar";
 const PHYSICS_TOOLBAR: &str = "editor_app_physics_toolbar";
 const PHYSICS_TOGGLE: &str = "editor_app_physics_toggle";
+const PHYSICS_ICON_TEXTURE_KEY: &str = "embed:ignit_editor_physics_icon";
 const TRANSFORM_TOOLTIP: &str = "editor_app_transform_tooltip";
 const ORIENTATION_BUTTON_PREFIX: &str = "editor_app_orientation_";
 const TRANSFORM_TOOLBAR_WIDTH: f32 = 124.0;
@@ -782,6 +783,7 @@ impl Module for EditorAppModule {
     ) -> Vec<Box<dyn ignit_ecs::System>> {
         ignit_ui::init(ecs);
         install_themes(ecs);
+        ensure_physics_icon_texture(ecs);
         let start_visible = self.settings.start_visible || editor_mode_requested();
         let managed_2d = ecs.get_resource::<ignit_2d::Scene2DBatch>().is_none();
         if managed_2d {
@@ -1790,6 +1792,105 @@ fn toolbar_symbol_button_sized(
         )
 }
 
+fn toolbar_icon_button(id: &str, texture: &str, label: &str) -> UiDocumentNode {
+    UiDocumentNode::new(id)
+        .layout(
+            UiLayout::row()
+                .size(36.0, 28.0)
+                .justify(ignit_ui::UiJustify::Center)
+                .align_items(ignit_ui::UiAlign::Center)
+                .shrink(0.0),
+        )
+        .widget(ignit_ui::UiWidgetSpec::Button {
+            label: label.to_string(),
+        })
+        .focusable()
+        .style(UiStyle::default().class("panel").radius(4.0))
+        .child(
+            UiDocumentNode::new(format!("{id}_icon"))
+                .layout(UiLayout::default().size(20.0, 20.0).shrink(0.0))
+                .style(UiStyle::default().image(UiImageStyle::default()))
+                .image(UiImage::new(texture)),
+        )
+}
+
+fn ensure_physics_icon_texture(world: &mut World) {
+    if let Some(mut textures) = world.get_resource_mut::<UiEmbeddedTextures>() {
+        if !textures.0.contains_key(PHYSICS_ICON_TEXTURE_KEY) {
+            textures
+                .0
+                .insert(PHYSICS_ICON_TEXTURE_KEY.to_string(), physics_icon_texture());
+        }
+        return;
+    }
+    let mut textures = std::collections::HashMap::new();
+    textures.insert(PHYSICS_ICON_TEXTURE_KEY.to_string(), physics_icon_texture());
+    world.insert_resource(UiEmbeddedTextures(textures));
+}
+
+fn physics_icon_texture() -> UiEmbeddedTexture {
+    const SIZE: u32 = 48;
+    const ORBITS: [(f32, f32, f32); 3] = [
+        (18.0, 7.2, 0.0),
+        (18.0, 7.2, std::f32::consts::FRAC_PI_3),
+        (18.0, 7.2, -std::f32::consts::FRAC_PI_3),
+    ];
+    let center = SIZE as f32 * 0.5;
+    let curves: Vec<Vec<(f32, f32)>> = ORBITS
+        .into_iter()
+        .map(|(major, minor, angle)| {
+            let (sin_a, cos_a) = angle.sin_cos();
+            (0..=96)
+                .map(|index| {
+                    let t = index as f32 / 96.0 * std::f32::consts::TAU;
+                    let x = major * t.cos();
+                    let y = minor * t.sin();
+                    (
+                        center + x * cos_a - y * sin_a,
+                        center + x * sin_a + y * cos_a,
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let segment_distance = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| {
+        let vx = b.0 - a.0;
+        let vy = b.1 - a.1;
+        let length_sq = vx * vx + vy * vy;
+        let t = if length_sq <= f32::EPSILON {
+            0.0
+        } else {
+            (((px - a.0) * vx + (py - a.1) * vy) / length_sq).clamp(0.0, 1.0)
+        };
+        let dx = px - (a.0 + vx * t);
+        let dy = py - (a.1 + vy * t);
+        (dx * dx + dy * dy).sqrt()
+    };
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let mut orbit_distance = f32::INFINITY;
+            for curve in &curves {
+                for pair in curve.windows(2) {
+                    orbit_distance = orbit_distance.min(segment_distance(px, py, pair[0], pair[1]));
+                }
+            }
+            let orbit_alpha = (2.3 - orbit_distance).clamp(0.0, 1.0);
+            let nucleus_distance = ((px - center).powi(2) + (py - center).powi(2)).sqrt();
+            let nucleus_alpha = (4.8 - nucleus_distance).clamp(0.0, 1.0);
+            let alpha = orbit_alpha.max(nucleus_alpha);
+            pixels.extend_from_slice(&[255, 255, 255, (alpha * 255.0).round() as u8]);
+        }
+    }
+    UiEmbeddedTexture {
+        width: SIZE,
+        height: SIZE,
+        pixels,
+    }
+}
+
 fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
     let viewport_tabs = UiDocumentNode::new(VIEWPORT_TABS)
         .layout(
@@ -2001,7 +2102,11 @@ fn build_root(view_width: f32, view_height: f32) -> UiDocumentNode {
                 .shrink(0.0),
         )
         .style(UiStyle::default().class("panel").radius(8.0).visible(false))
-        .child(toolbar_symbol_button(PHYSICS_TOGGLE, "▶"));
+        .child(toolbar_icon_button(
+            PHYSICS_TOGGLE,
+            PHYSICS_ICON_TEXTURE_KEY,
+            "Physics preview",
+        ));
     let transform_tooltip = UiDocumentNode::new(TRANSFORM_TOOLTIP)
         .layout(
             UiLayout::default()
@@ -4696,7 +4801,7 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_orientation_view" => {
             set_scene_orientation_for_mode(world, state, TransformOrientation::View)
         }
-        PHYSICS_TOGGLE | "editor_app_physics_toggle_label" => {
+        PHYSICS_TOGGLE | "editor_app_physics_toggle_icon" => {
             toggle_scene_physics_preview(world, state)
         }
         SCENE_SEARCH_CLEAR => {
@@ -12377,11 +12482,6 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
         state.scene3d_physics_playing
     };
     set_tool_button_active(world, PHYSICS_TOGGLE, physics_playing);
-    set_button_label(
-        world,
-        PHYSICS_TOGGLE,
-        if physics_playing { "■" } else { "▶" },
-    );
 
     let hud = if is_2d {
         state.scene2d_view.modal.as_ref().map(|modal| {
@@ -12510,7 +12610,10 @@ fn set_overlay_layout(world: &mut World, id: &str, x: f32, y: f32, width: f32, h
 }
 
 fn transform_tooltip_text(id: &str) -> Option<(&'static str, &'static str)> {
-    let id = id.strip_suffix("_label").unwrap_or(id);
+    let id = id
+        .strip_suffix("_label")
+        .or_else(|| id.strip_suffix("_icon"))
+        .unwrap_or(id);
     match id {
         "editor_app_tool_move" => Some((
             "editor_app_tool_move",
@@ -12538,7 +12641,7 @@ fn transform_tooltip_text(id: &str) -> Option<(&'static str, &'static str)> {
         )),
         PHYSICS_TOGGLE => Some((
             PHYSICS_TOGGLE,
-            "Physics preview (▶/■) — Enable or disable live physics simulation in the viewport without changing the scene document.",
+            "Physics preview — Enable or disable live physics simulation in the viewport without changing the scene document.",
         )),
         _ => None,
     }
@@ -12970,7 +13073,7 @@ mod tests {
             .iter()
             .map(|text| text.value.clone())
             .collect();
-        for symbol in ["⊕", "❖", "○", "▶"] {
+        for symbol in ["⊕", "❖", "○"] {
             assert!(texts.iter().any(|text| text == symbol), "missing {symbol}");
         }
     }
@@ -13009,7 +13112,6 @@ mod tests {
             ("editor_app_orientation_world", "⊕"),
             ("editor_app_orientation_local", "❖"),
             ("editor_app_orientation_view", "○"),
-            (PHYSICS_TOGGLE, "▶"),
         ] {
             let label_id = format!("{id}_label");
             let button = computed_rect(&world, id);
@@ -18259,8 +18361,6 @@ mod tests {
 
     #[test]
     fn scene2d_orientation_toolbar_shrinks_and_physics_toggle_is_available() {
-        use ignit_ui::UiText;
-
         let mut world = test_editor_world();
         let mut shell = EditorShell::new();
         let id = shell.open_document(
@@ -18296,20 +18396,51 @@ mod tests {
             node_style_visible(&world, &format!("{ORIENTATION_BUTTON_PREFIX}view")),
             Some(false)
         );
-        let label = ui_entity(&world, &format!("{PHYSICS_TOGGLE}_label")).unwrap();
-        let value = world
-            .get_component_store::<UiText>()
-            .and_then(|store| store.get_component(label.index).map(|t| t.value.clone()))
-            .unwrap();
-        assert_eq!(value, "▶");
+        let icon_entity = ui_entity(&world, &format!("{PHYSICS_TOGGLE}_icon")).unwrap();
+        let texture = world
+            .get_component_store::<UiImage>()
+            .and_then(|store| {
+                store
+                    .get_component(icon_entity.index)
+                    .map(|image| image.texture.clone())
+            })
+            .expect("physics icon image component");
+        assert_eq!(texture, PHYSICS_ICON_TEXTURE_KEY);
+        let icon_rect = rect(&world, &format!("{PHYSICS_TOGGLE}_icon"));
+        let button_rect = rect(&world, PHYSICS_TOGGLE);
+        assert!(
+            (icon_rect.x + icon_rect.width * 0.5 - (button_rect.x + button_rect.width * 0.5)).abs()
+                <= 0.5
+                && (icon_rect.y + icon_rect.height * 0.5
+                    - (button_rect.y + button_rect.height * 0.5))
+                    .abs()
+                    <= 0.5,
+            "physics icon should be centered in its button: {icon_rect:?} vs {button_rect:?}"
+        );
+        ensure_physics_icon_texture(&mut world);
+        let embedded = world
+            .get_resource::<UiEmbeddedTextures>()
+            .and_then(|textures| textures.0.get(PHYSICS_ICON_TEXTURE_KEY).cloned())
+            .expect("embedded physics icon texture");
+        assert_eq!((embedded.width, embedded.height), (48, 48));
+        assert!(
+            embedded.pixels.chunks_exact(4).any(|pixel| pixel[3] > 200),
+            "physics icon texture must contain visible ink"
+        );
+        assert_eq!(
+            embedded.pixels[3], 0,
+            "physics icon corners stay transparent"
+        );
+
         state.scene2d_physics_playing = true;
         update_viewport_overlay(&mut world, &state, true);
-        ignit_ui::update(&mut world, &mut text);
-        let value = world
-            .get_component_store::<UiText>()
-            .and_then(|store| store.get_component(label.index).map(|t| t.value.clone()))
-            .unwrap();
-        assert_eq!(value, "■");
+        let button = ui_entity(&world, PHYSICS_TOGGLE).unwrap();
+        let background = world.get_component_store::<UiStyle>().and_then(|store| {
+            store
+                .get_component(button.index)
+                .and_then(|style| style.background.clone())
+        });
+        assert_eq!(background, Some(UiColor::token("accent")));
     }
 
     #[test]
