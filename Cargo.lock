@@ -120,7 +120,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -380,7 +380,7 @@ dependencies = [
  "num-traits",
  "pastey 0.1.1",
  "rayon",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "v_frame",
  "y4m",
 ]
@@ -1748,7 +1748,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "log",
  "presser",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "windows",
 ]
 
@@ -2118,7 +2118,7 @@ dependencies = [
  "log",
  "objc2-avf-audio",
  "rayon",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "wgpu",
 ]
 
@@ -3039,7 +3039,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "windows-link 0.100.0",
 ]
 
@@ -3446,7 +3446,7 @@ dependencies = [
  "pp-rs",
  "rustc-hash 1.1.0",
  "spirv",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "unicode-ident",
 ]
 
@@ -4187,7 +4187,7 @@ dependencies = [
  "slab",
  "smallvec",
  "spade",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -4215,7 +4215,7 @@ dependencies = [
  "smallvec",
  "spade",
  "static_assertions",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -4586,7 +4586,7 @@ dependencies = [
  "serde",
  "simba",
  "static_assertions",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "web-time",
  "wide",
 ]
@@ -4609,7 +4609,7 @@ dependencies = [
  "serde",
  "simba",
  "static_assertions",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "web-time",
  "wide",
 ]
@@ -4644,7 +4644,7 @@ dependencies = [
  "rand 0.9.5",
  "rand_chacha",
  "simd_helpers",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "v_frame",
  "wasm-bindgen",
 ]
@@ -4766,7 +4766,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
 ]
 
 [[package]]
@@ -5635,11 +5635,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.27"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
+checksum = "9e8694ddce8283bcba300341399ee0ec1700ca7765170f9b03f85e5ec829a35c"
 dependencies = [
- "thiserror-impl 2.0.27",
+ "thiserror-impl 2.0.32",
 ]
 
 [[package]]
@@ -5655,9 +5655,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.27"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
+checksum = "dfb610aeb9fc84e5366be6490386efb0ea1525a3a194ddb143c6b2bfe6478a79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6315,7 +6315,7 @@ dependencies = [
  "scopeguard",
  "serde",
  "smallvec",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
  "wgpu-core-deps-linux-android-bsd",
@@ -6414,7 +6414,7 @@ dependencies = [
  "scopeguard",
  "smallvec",
  "static_assertions",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "wasm-bindgen",
  "wayland-sys",
  "web-sys",
@@ -6750,7 +6750,7 @@ dependencies = [
  "log",
  "os_pipe",
  "rustix 1.1.6",
- "thiserror 2.0.27",
+ "thiserror 2.0.32",
  "tree_magic_mini",
  "wayland-backend",
  "wayland-client",
