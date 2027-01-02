@@ -214,6 +214,16 @@ pub struct ActiveCamera(pub Entity);
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EditorCamera;
 
+/// Temporarily excludes an entity from scene rendering without despawning it.
+///
+/// Overlay editors attach this marker to host-game entities that are not part
+/// of the active preview. Scene extraction skips marked models, lights, and
+/// particle batches, model realization skips them, and marked lights upload a
+/// zero light record, so marked entities are not submitted to any render pass.
+/// Detach the marker to make the entity visible again.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderHidden;
+
 /// Dirty flag — set when position/rotation/camera-descriptor change.
 /// Cleared by the realization system after GPU buffer update.
 #[derive(Debug, Clone, Copy, Default)]

@@ -11,13 +11,15 @@ use ignit_app::{Module, RenderSettings, UiSystem};
 use ignit_audio::{AudioAnalysis, AudioClipHandle, AudioInspection};
 use ignit_ecs::{Entity, World};
 use ignit_ecs_bridge::{
-    ActiveCamera, ActiveCamera2D, Camera2DComponent, CursorGrabState, CursorIcon, EngineEvent,
-    EngineEvents, InputCapture, Shape2D, Transform2D, WindowScaleFactor,
+    ActiveCamera, ActiveCamera2D, Camera2DComponent, CameraDescriptor, CursorGrabState, CursorIcon,
+    EngineEvent, EngineEvents, InputCapture, LightDescriptor, LightDirty, ModelDescriptor,
+    ModelDirty, RenderHidden, Shape2D, Transform2D, WindowScaleFactor,
 };
 use ignit_editor::{
     Diagnostic, DocumentId, EditorCommand, EditorDocument, EditorProject, EditorShell,
     PreviewSurface, PropertyDescriptor, PropertyKind, Selection,
 };
+use ignit_particles::ParticleEmitter;
 use ignit_procgeo::scene::{SceneBuilder, SceneMaterial, SceneShape, TransformDef};
 use ignit_scene_document::{
     Scene2DEditorDocument, SceneDocument, SceneDocumentError, SceneDocumentSource, SceneKind,
@@ -891,6 +893,7 @@ impl UiSystem for EditorAppSystem {
                 hide_marker(world);
                 hide_ui_selection_outline(world);
                 set_node_visible(world, PREVIEW_CHANNEL_ZOOM, false);
+                show_host_renderables(world);
                 world.insert_resource(UiViewportRect::default());
                 world.insert_resource(state);
                 return;
@@ -974,6 +977,7 @@ impl UiSystem for EditorAppSystem {
             handle_viewport(world, &mut state, &input);
         }
         sync_center(world, &mut state);
+        sync_host_render_visibility(world, &state);
         sync_model_preview(world, &mut state);
         sync_import_model_panel(world, &mut state);
         update_preview_channel_zoom(world);
@@ -4251,6 +4255,7 @@ fn leave_active_view(world: &mut World, state: &mut EditorAppState) {
         .and_then(|shell| shell.active_id())
     else {
         state.scene_view.clear(world);
+        restore_saved_camera(world, state);
         state.scene_view = SceneViewport::default();
         state.scene2d_view = Scene2DViewState::default();
         state.outliner_expanded.clear();
@@ -4265,6 +4270,7 @@ fn leave_active_view(world: &mut World, state: &mut EditorAppState) {
     let outliner_expanded = std::mem::take(&mut state.outliner_expanded);
     let fly_mode = mode.is_some_and(EditorDocumentMode::is_scene3d) && state.scene_view.is_flying();
     state.scene_view.clear(world);
+    restore_saved_camera(world, state);
     let scene_view = std::mem::take(&mut state.scene_view);
     state.scene2d_view.pan = None;
     state.scene2d_view.drag = None;
@@ -5244,6 +5250,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             set_floating_scene_visible(world, true);
             clear_ui_preview(world, state);
             state.scene_view.hide_content(world);
+            restore_saved_camera(world, state);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
             hide_ui_selection_outline(world);
@@ -5266,6 +5273,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_scene_layers(world, state);
             hide_scene2d_selection_outline(world);
             state.scene_view.hide_content(world);
+            restore_saved_camera(world, state);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
             update_viewport_overlay(world, state, false);
@@ -5285,12 +5293,111 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             clear_scene2d_preview(world, state);
             clear_scene_layers(world, state);
             state.scene_view.clear(world);
+            restore_saved_camera(world, state);
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
             hide_ui_selection_outline(world);
             hide_scene2d_selection_outline(world);
             update_viewport_overlay(world, state, false);
         }
+    }
+}
+
+/// Restores the host game camera when the editor is not showing a 3D scene.
+fn restore_saved_camera(world: &mut World, state: &EditorAppState) {
+    let Some(camera) = state.saved_camera else {
+        return;
+    };
+    let valid = world
+        .get_component_store::<CameraDescriptor>()
+        .is_some_and(|store| store.get_component(camera.index).is_some());
+    if !valid {
+        return;
+    }
+    if world.get_resource::<ActiveCamera>().map(|active| active.0) == Some(camera) {
+        return;
+    }
+    world.insert_resource(ActiveCamera(camera));
+}
+
+/// Keeps host-world renderables out of the renderer unless the active preview
+/// owns or adopts them.
+fn sync_host_render_visibility(world: &mut World, state: &EditorAppState) {
+    if !state.visible {
+        show_host_renderables(world);
+        return;
+    }
+    let preview: HashSet<usize> = state
+        .scene_view
+        .preview_entities()
+        .into_iter()
+        .map(|entity| entity.index)
+        .collect();
+    let mut candidates: HashSet<usize> = HashSet::new();
+    if let Some(store) = world.get_component_store::<ModelDescriptor>() {
+        candidates.extend(store.dense.iter().copied());
+    }
+    if let Some(store) = world.get_component_store::<LightDescriptor>() {
+        candidates.extend(store.dense.iter().copied());
+    }
+    if let Some(store) = world.get_component_store::<ParticleEmitter>() {
+        candidates.extend(store.dense.iter().copied());
+    }
+    let mut candidates: Vec<usize> = candidates.into_iter().collect();
+    candidates.sort_unstable();
+    for entity_index in candidates {
+        let has_model = world
+            .get_component_store::<ModelDescriptor>()
+            .is_some_and(|store| store.get_component(entity_index).is_some());
+        let is_light = world
+            .get_component_store::<LightDescriptor>()
+            .is_some_and(|store| store.get_component(entity_index).is_some());
+        let hidden = !preview.contains(&entity_index);
+        set_entity_render_hidden(world, entity_index, hidden, has_model, is_light);
+    }
+}
+
+/// Makes every temporarily hidden host entity renderable again.
+fn show_host_renderables(world: &mut World) {
+    let hidden: Vec<usize> = world
+        .get_component_store::<RenderHidden>()
+        .map(|store| store.dense.clone())
+        .unwrap_or_default();
+    for entity_index in hidden {
+        let has_model = world
+            .get_component_store::<ModelDescriptor>()
+            .is_some_and(|store| store.get_component(entity_index).is_some());
+        let is_light = world
+            .get_component_store::<LightDescriptor>()
+            .is_some_and(|store| store.get_component(entity_index).is_some());
+        set_entity_render_hidden(world, entity_index, false, has_model, is_light);
+    }
+}
+
+fn set_entity_render_hidden(
+    world: &mut World,
+    entity_index: usize,
+    hidden: bool,
+    has_model: bool,
+    is_light: bool,
+) {
+    let currently_hidden = world
+        .get_component_store::<RenderHidden>()
+        .is_some_and(|store| store.get_component(entity_index).is_some());
+    if currently_hidden == hidden {
+        return;
+    }
+    let entity = Entity::new(entity_index, world.generation(entity_index));
+    if hidden {
+        let _ = world.attach_component(&entity, RenderHidden);
+    } else {
+        let _ = world.detach_component::<RenderHidden>(&entity);
+        if has_model {
+            let _ = world.attach_component(&entity, ModelDirty(true));
+        }
+    }
+    if is_light {
+        let _ = world.attach_component(&entity, LightDirty(true));
     }
 }
 
@@ -10707,6 +10814,7 @@ fn set_editor_visible(world: &mut World, state: &mut EditorAppState, visible: bo
         clear_ui_preview(world, state);
         clear_scene2d_preview(world, state);
         clear_scene_layers(world, state);
+        show_host_renderables(world);
         if state.restore_grab.take().is_some_and(|grabbed| grabbed) {
             set_cursor_grabbed(world, true);
         }
@@ -14475,6 +14583,136 @@ mod tests {
             .aspect;
         assert!((aspect - 1.5).abs() < 1.0e-6);
         assert!(!world.get_resource::<UiViewportRect>().unwrap().valid);
+    }
+
+    #[test]
+    fn closing_or_switching_scene_hides_host_renderables_and_restores_game_camera() {
+        let mut world = test_editor_world();
+        let host_camera = world.spawn_entity();
+        world
+            .attach_component(
+                &host_camera,
+                CameraDescriptor {
+                    label: "game".into(),
+                    aspect: 16.0 / 9.0,
+                    fovy: cgmath::Rad(45_f32.to_radians()),
+                    projection_mode: Default::default(),
+                    ortho_height: 10.0,
+                    near: 0.1,
+                    far: 500.0,
+                    global_gamma: 2.2,
+                },
+            )
+            .unwrap();
+        world.insert_resource(ActiveCamera(host_camera));
+
+        let scene = starter_scene();
+        let (mesh, material, transform) = scene
+            .scene()
+            .build()
+            .into_iter()
+            .next()
+            .expect("starter scene entity");
+        let host_model = world.spawn_entity();
+        world
+            .attach_component(
+                &host_model,
+                ModelDescriptor {
+                    label: "host model".into(),
+                    mesh: Arc::new(mesh),
+                    materials: vec![material],
+                },
+            )
+            .unwrap();
+        let mut instances = ignit_ecs_bridge::ModelInstances::new();
+        instances.add_instance(transform);
+        world.attach_component(&host_model, instances).unwrap();
+        world
+            .attach_component(&host_model, ModelDirty(true))
+            .unwrap();
+
+        let host_light = world.spawn_entity();
+        world
+            .attach_component(
+                &host_light,
+                LightDescriptor::new_point(cgmath::Vector3::new(1.0, 1.0, 1.0), 2.0),
+            )
+            .unwrap();
+        world
+            .attach_component(&host_light, ignit_ecs_bridge::Position::new(0.0, 2.0, 0.0))
+            .unwrap();
+
+        let mut shell = EditorShell::new();
+        let scene_id = shell.open_document(Box::new(starter_scene()), None);
+        world.insert_resource(shell);
+        let mut state = EditorAppState {
+            saved_camera: Some(host_camera),
+            ..Default::default()
+        };
+        set_editor_visible(&mut world, &mut state, true);
+        sync_center(&mut world, &mut state);
+        sync_host_render_visibility(&mut world, &state);
+
+        let hidden = |world: &World, entity: Entity| {
+            world
+                .get_component_store::<RenderHidden>()
+                .is_some_and(|store| store.get_component(entity.index).is_some())
+        };
+        assert!(
+            !hidden(&world, host_model),
+            "the adopted host model must stay visible while editing its scene"
+        );
+        assert!(
+            hidden(&world, host_light),
+            "an unmatched host light must be excluded from the editor viewport"
+        );
+        assert_ne!(
+            world.get_resource::<ActiveCamera>().unwrap().0,
+            host_camera,
+            "a 3D scene document activates its preview camera"
+        );
+
+        close_document_tab(&mut world, &mut state, scene_id);
+        sync_center(&mut world, &mut state);
+        sync_host_render_visibility(&mut world, &state);
+        assert!(
+            hidden(&world, host_model),
+            "closing the scene must stop rendering the host model"
+        );
+        assert_eq!(
+            world.get_resource::<ActiveCamera>().unwrap().0,
+            host_camera,
+            "closing the scene must restore the host camera"
+        );
+
+        let _new_id = open_document_in_tab(
+            &mut world,
+            &mut state,
+            Box::new(SceneEditorDocument::new(SceneBuilder::new())),
+            None,
+        );
+        sync_center(&mut world, &mut state);
+        sync_host_render_visibility(&mut world, &state);
+        assert!(
+            hidden(&world, host_model),
+            "loading a new scene must not leave the previous host scene visible"
+        );
+        assert_ne!(
+            world.get_resource::<ActiveCamera>().unwrap().0,
+            host_camera,
+            "the new scene uses its preview camera"
+        );
+
+        set_editor_visible(&mut world, &mut state, false);
+        assert!(
+            !hidden(&world, host_model),
+            "hiding the editor must restore the host model"
+        );
+        assert!(
+            !hidden(&world, host_light),
+            "hiding the editor must restore the host light"
+        );
+        assert_eq!(world.get_resource::<ActiveCamera>().unwrap().0, host_camera);
     }
 
     #[test]

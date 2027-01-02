@@ -13,7 +13,8 @@ use ignit_ecs_bridge::{
     GlobalTransform, LightBufferResource, LightDescriptor, LightDirty, LightSlotIndex,
     LightSlotTracker, MAX_LIGHTS, MaterialCacheResource, MeshCacheResource, ModelDescriptor,
     ModelDirty, ModelInstances, ModelRealization, PipelineCacheResource, Position, PrevPosition,
-    QueueResource, Rotation, SceneColorFormatResource, ShadowDirtyFlag, SkinComponent,
+    QueueResource, RenderHidden, Rotation, SceneColorFormatResource, ShadowDirtyFlag,
+    SkinComponent,
 };
 use ignit_model::Model;
 use ignit_world_environment::WorldEnvironmentDescriptor;
@@ -241,9 +242,16 @@ pub fn realize_models(ecs: &mut World) {
         };
         let skins = ecs.get_component_store::<SkinComponent>();
         let globals = ecs.get_component_store::<GlobalTransform>();
+        let hidden = ecs.get_component_store::<RenderHidden>();
 
         let mut result = Vec::new();
         for &eid in descs.dense.as_slice() {
+            if hidden
+                .as_ref()
+                .is_some_and(|store| store.get_component(eid).is_some())
+            {
+                continue;
+            }
             let desc_idx = match descs.sparse.get(eid).copied().flatten() {
                 Some(i) => i,
                 None => continue,
@@ -544,6 +552,7 @@ pub fn realize_lights(ecs: &mut World) {
         slot_idx: u32,
         is_new: bool,
         is_dirty: bool,
+        hidden: bool,
         position_moved: bool,
         pos: cgmath::Point3<f32>,
         desc: ignit_light::LightDescriptor,
@@ -553,6 +562,7 @@ pub fn realize_lights(ecs: &mut World) {
     let slot_idx_store = ecs.get_component_store::<LightSlotIndex>();
     let dirty_store = ecs.get_component_store::<LightDirty>();
     let prev_pos_store = ecs.get_component_store::<PrevPosition>();
+    let hidden_store = ecs.get_component_store::<RenderHidden>();
 
     for &eid in &light_entities {
         let desc_idx = match descs_store.sparse.get(eid).copied().flatten() {
@@ -560,6 +570,9 @@ pub fn realize_lights(ecs: &mut World) {
             None => continue,
         };
         let desc_component = &descs_store.components[desc_idx];
+        let hidden = hidden_store
+            .as_ref()
+            .is_some_and(|store| store.get_component(eid).is_some());
 
         let pos = positions_store
             .sparse
@@ -618,6 +631,7 @@ pub fn realize_lights(ecs: &mut World) {
             slot_idx,
             is_new: existing_slot.is_none(),
             is_dirty,
+            hidden,
             position_moved,
             pos,
             desc: light_desc,
@@ -628,6 +642,7 @@ pub fn realize_lights(ecs: &mut World) {
     drop(slot_idx_store);
     drop(dirty_store);
     drop(prev_pos_store);
+    drop(hidden_store);
     drop(positions_store);
     drop(descs_store);
 
@@ -708,9 +723,14 @@ pub fn realize_lights(ecs: &mut World) {
             }
         }
 
-        // Upload GPU data for dirty lights
-        if info.is_dirty {
-            let data = info.desc.to_buffer_data();
+        // Upload GPU data for dirty lights. Hidden lights keep their slot but
+        // upload a zero record so they cannot light or shadow the scene.
+        if info.is_dirty || (info.hidden && info.is_new) {
+            let data = if info.hidden {
+                [0u8; 64]
+            } else {
+                info.desc.to_buffer_data()
+            };
             if (info.slot_idx as u64) < max_slots {
                 queue.write_buffer(&light_buffer, info.slot_idx as u64 * 64, &data);
             }
@@ -839,5 +859,115 @@ pub fn realize_environment(ecs: &mut World) {
         Err(e) => {
             warn!("Failed to realize environment: {:?}", e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cgmath::{Vector2, Vector3};
+    use ignit_ecs::World;
+    use ignit_ecs_bridge::{
+        DeviceResource, MaterialCacheResource, MeshCacheResource, ModelDescriptor, ModelDirty,
+        ModelInstances, ModelRealization, PipelineCacheResource, QueueResource, RenderHidden,
+        SceneColorFormatResource,
+    };
+    use ignit_material_shader::MaterialShaderDescriptor;
+    use ignit_math::Transform;
+    use ignit_mesh::{MeshDescriptor, Vertex};
+
+    use super::*;
+
+    fn model_world() -> (World, ignit_ecs::Entity) {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mesh = Arc::new(MeshDescriptor::new(
+            vec![
+                Vertex::new(
+                    Vector3::new(0.0, 0.0, 0.0),
+                    Vector3::new(0.0, 1.0, 0.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                    Vector2::new(0.0, 0.0),
+                ),
+                Vertex::new(
+                    Vector3::new(1.0, 0.0, 0.0),
+                    Vector3::new(0.0, 1.0, 0.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                    Vector2::new(1.0, 0.0),
+                ),
+                Vertex::new(
+                    Vector3::new(0.0, 1.0, 0.0),
+                    Vector3::new(0.0, 1.0, 0.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                    Vector2::new(0.0, 1.0),
+                ),
+            ],
+            vec![0, 1, 2],
+        ));
+        let mut world = World::new();
+        world.insert_resource(DeviceResource(Arc::new(device)));
+        world.insert_resource(QueueResource(Arc::new(queue)));
+        world.insert_resource(MeshCacheResource::default());
+        world.insert_resource(MaterialCacheResource::default());
+        world.insert_resource(PipelineCacheResource::default());
+        world.insert_resource(SceneColorFormatResource(ignit_renderer::SCENE_COLOR_FORMAT));
+        let entity = world.spawn_entity();
+        world
+            .attach_component(
+                &entity,
+                ModelDescriptor {
+                    label: "hidden model".into(),
+                    mesh,
+                    materials: vec![Arc::new(MaterialShaderDescriptor::default())],
+                },
+            )
+            .unwrap();
+        let mut instances = ModelInstances::new();
+        instances.add_instance(Transform::identity());
+        world.attach_component(&entity, instances).unwrap();
+        world.attach_component(&entity, ModelDirty(true)).unwrap();
+        (world, entity)
+    }
+
+    #[test]
+    fn hidden_models_are_not_realized_or_extracted() {
+        let (mut world, entity) = model_world();
+        world.attach_component(&entity, RenderHidden).unwrap();
+
+        realize_models(&mut world);
+        assert!(
+            !world
+                .get_component_store::<ModelRealization>()
+                .is_some_and(|store| store.get_component(entity.index).is_some()),
+            "marked models must not be realized while hidden"
+        );
+
+        world.detach_component::<RenderHidden>(&entity).unwrap();
+        world.attach_component(&entity, ModelDirty(true)).unwrap();
+        realize_models(&mut world);
+        assert!(
+            world
+                .get_component_store::<ModelRealization>()
+                .is_some_and(|store| store.get_component(entity.index).is_some()),
+            "unhiding must realize the model"
+        );
+        assert_eq!(
+            ignit_renderer::RenderScene::from_world(&world).models.len(),
+            1
+        );
+
+        world.attach_component(&entity, RenderHidden).unwrap();
+        assert!(
+            ignit_renderer::RenderScene::from_world(&world)
+                .models
+                .is_empty(),
+            "marked models must be absent from render extraction"
+        );
+
+        world.detach_component::<RenderHidden>(&entity).unwrap();
+        assert_eq!(
+            ignit_renderer::RenderScene::from_world(&world).models.len(),
+            1
+        );
     }
 }

@@ -2282,6 +2282,7 @@ dependencies = [
  "ignit_ecs_bridge",
  "ignit_editor",
  "ignit_file_manager",
+ "ignit_particles",
  "ignit_procgeo",
  "ignit_scene_document",
  "ignit_scene_editor",

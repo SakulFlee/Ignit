@@ -60,7 +60,14 @@ the debug UI. The templates add it after `DebugUiModule` and start it hidden on
 `F1`; `F2`–`F7` and `F10` toggle the optional debug panel windows (Performance,
 Console, Rendering, Animation, ECS, Pipeline, and Audio). Hiding the editor
 restores the game's active camera, its authored aspect, the cursor grab state,
-the adaptive render scale, and the full-window render viewport. Setting
+the adaptive render scale, and the full-window render viewport. While the
+overlay is visible, host-game models, lights, and particle emitters that are
+not owned or adopted by the active preview are marked
+[`RenderHidden`](https://docs.rs/ignit_ecs_bridge/latest/ignit_ecs_bridge/struct.RenderHidden.html)
+so render extraction skips them completely; entities adopted by a scene
+preview stay visible and editable. Closing the active scene or switching to a
+non-3D document restores the host camera, and hiding the editor clears the
+marker from every host entity. Setting
 `IGNIT_EDITOR=1` (for example through `ignit run --editor`) starts the editor
 visible even when its settings start it hidden, and selects the standalone
 layout-file slot.

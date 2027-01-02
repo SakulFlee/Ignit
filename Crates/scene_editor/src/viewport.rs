@@ -779,6 +779,28 @@ impl SceneViewport {
         self.revision
     }
 
+    /// Every ECS entity currently owned or adopted by the active preview.
+    ///
+    /// Hosts use this set to decide which shared-world entities belong to the
+    /// viewport preview and temporarily exclude everything else from rendering.
+    pub fn preview_entities(&self) -> Vec<Entity> {
+        let mut entities = Vec::new();
+        entities.extend(self.preview.models.iter().map(|model| model.entity));
+        entities.extend(
+            self.preview
+                .asset_models
+                .iter()
+                .flat_map(|model| model.parts.iter().map(|part| part.entity)),
+        );
+        entities.extend(self.preview.lights.iter().map(|(_, entity)| *entity));
+        entities.extend(self.preview.audio_sources.iter().map(|(_, entity)| *entity));
+        entities.extend(self.preview.audio_zones.iter().map(|(_, entity)| *entity));
+        if let Some(camera) = self.preview.camera {
+            entities.push(camera);
+        }
+        entities
+    }
+
     /// Short names of every ECS component attached to the preview entity or
     /// entities representing `object_id` in the scene document.
     ///

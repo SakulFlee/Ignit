@@ -18,7 +18,7 @@ use ignit_ecs_bridge::{
     ActiveCamera, CameraStore, CloudQuality, CloudSettings, EnvironmentDescriptorLast,
     EnvironmentGpuResource, LightBufferResource, LightDescriptor, LightSlotIndex,
     MAX_PLANAR_REFLECTORS, ModelRealization, PlanarReflectionPlane, PlanarReflectionSettings,
-    Position, SkyClock, VolumetricSettings,
+    Position, RenderHidden, SkyClock, VolumetricSettings,
 };
 use ignit_light::LightType;
 use ignit_model::Model;
@@ -190,10 +190,7 @@ impl RenderScene {
                 .get_resource::<EnvironmentGpuResource>()
                 .and_then(|resource| resource.0.clone()),
             models: collect_models(world),
-            particles: world
-                .get_resource::<ParticleRenderList>()
-                .map(|list| list.snapshot())
-                .unwrap_or_default(),
+            particles: collect_particles(world),
             shadow_lights: collect_shadow_lights(world),
             light_count: world
                 .get_component_store::<LightDescriptor>()
@@ -321,14 +318,35 @@ fn collect_models(world: &World) -> Vec<Arc<Model>> {
     let Some(realizations) = world.get_component_store::<ModelRealization>() else {
         return Vec::new();
     };
+    let hidden = world.get_component_store::<RenderHidden>();
 
     realizations
         .dense
         .iter()
         .filter_map(|&entity_id| {
+            if hidden
+                .as_ref()
+                .is_some_and(|store| store.get_component(entity_id).is_some())
+            {
+                return None;
+            }
             let index = realizations.sparse.get(entity_id).copied().flatten()?;
             Some(Arc::clone(&realizations.components[index].0))
         })
+        .collect()
+}
+
+fn collect_particles(world: &World) -> Vec<Arc<ParticleBatch>> {
+    let batches = world
+        .get_resource::<ParticleRenderList>()
+        .map(|list| list.snapshot())
+        .unwrap_or_default();
+    let Some(hidden) = world.get_component_store::<RenderHidden>() else {
+        return batches;
+    };
+    batches
+        .into_iter()
+        .filter(|batch| hidden.get_component(batch.owner as usize).is_none())
         .collect()
 }
 
@@ -340,9 +358,16 @@ fn collect_glare_lights(world: &World) -> Vec<GlareLight> {
     let Some(positions) = world.get_component_store::<Position>() else {
         return Vec::new();
     };
+    let hidden = world.get_component_store::<RenderHidden>();
 
     let mut lights = Vec::new();
     for &entity_id in descriptors.dense.as_slice() {
+        if hidden
+            .as_ref()
+            .is_some_and(|store| store.get_component(entity_id).is_some())
+        {
+            continue;
+        }
         let Some(descriptor_index) = descriptors.sparse.get(entity_id).copied().flatten() else {
             continue;
         };
@@ -397,11 +422,18 @@ fn collect_shadow_lights(world: &World) -> Vec<ShadowLightInfo> {
 
     let slot_indices = world.get_component_store::<LightSlotIndex>();
     let has_slot_store = slot_indices.is_some();
+    let hidden = world.get_component_store::<RenderHidden>();
 
     let mut lights = Vec::new();
     let mut fallback_counter = 0u32;
 
     for &entity_id in descriptors.dense.as_slice() {
+        if hidden
+            .as_ref()
+            .is_some_and(|store| store.get_component(entity_id).is_some())
+        {
+            continue;
+        }
         let Some(descriptor_index) = descriptors.sparse.get(entity_id).copied().flatten() else {
             continue;
         };
@@ -695,5 +727,75 @@ mod tests {
                 .planar_reflections
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn hidden_lights_and_particles_are_excluded_from_extraction() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut world = World::new();
+        let hidden = world.spawn_entity();
+        world.attach_component(&hidden, point_light()).unwrap();
+        world
+            .attach_component(&hidden, Position::new(1.0, 2.0, 3.0))
+            .unwrap();
+        world
+            .attach_component(&hidden, ShadowCaster::default())
+            .unwrap();
+        world.attach_component(&hidden, LightSlotIndex(0)).unwrap();
+        world.attach_component(&hidden, RenderHidden).unwrap();
+
+        let visible = world.spawn_entity();
+        world.attach_component(&visible, point_light()).unwrap();
+        world
+            .attach_component(&visible, Position::new(4.0, 5.0, 6.0))
+            .unwrap();
+        world
+            .attach_component(&visible, ShadowCaster::default())
+            .unwrap();
+        world.attach_component(&visible, LightSlotIndex(1)).unwrap();
+
+        let buffer = |label: &'static str| {
+            Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 80,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: false,
+            }))
+        };
+        let list = ParticleRenderList::default();
+        list.replace(vec![
+            Arc::new(crate::particles::ParticleBatch {
+                instances: buffer("Hidden Particle Buffer"),
+                count: 2,
+                material: crate::particles::ParticleMaterial::default(),
+                target: crate::particles::ParticleRenderTarget::Scene3D,
+                sort_key: 1.0,
+                owner: hidden.index as u64,
+            }),
+            Arc::new(crate::particles::ParticleBatch {
+                instances: buffer("Visible Particle Buffer"),
+                count: 3,
+                material: crate::particles::ParticleMaterial::default(),
+                target: crate::particles::ParticleRenderTarget::Scene3D,
+                sort_key: 1.0,
+                owner: visible.index as u64,
+            }),
+        ]);
+        world.insert_resource(list);
+
+        let scene = RenderScene::from_world(&world);
+
+        assert_eq!(scene.glare_lights.len(), 1);
+        assert_eq!(
+            scene.glare_lights[0].position,
+            cgmath::Vector3::new(4.0, 5.0, 6.0)
+        );
+        assert_eq!(scene.shadow_lights.len(), 1);
+        assert_eq!(
+            scene.shadow_lights[0].position,
+            cgmath::Vector3::new(4.0, 5.0, 6.0)
+        );
+        assert_eq!(scene.particles.len(), 1);
+        assert_eq!(scene.particles[0].count, 3);
     }
 }
