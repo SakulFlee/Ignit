@@ -49,7 +49,7 @@ pub use document::{
     DEFAULT_SCENE_2D_PIXELS_PER_METER, DEFAULT_SCENE_2D_RATE_HZ, Scene2D, Scene2DCamera,
     Scene2DCameraProjection, Scene2DClipRect, Scene2DCollider, Scene2DGroup, Scene2DMotion,
     Scene2DParent, Scene2DPhysics, Scene2DPhysicsSettings, Scene2DShape, Scene2DShapeKind,
-    Scene2DTransform, compose_transforms, inverse_transform_point,
+    Scene2DTransform, compose_transforms, inverse_transform_point, local_transform_from_world,
 };
 pub use scene::{Scene2DBatch, Scene2DStats};
 pub use shape::{

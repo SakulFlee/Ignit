@@ -389,6 +389,43 @@ struct DocumentViewState {
     outliner_expanded: HashSet<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scene2DGizmoHandle {
+    MoveX,
+    MoveY,
+    MoveCenter,
+    Rotate,
+    ScaleX,
+    ScaleY,
+    ScaleCenter,
+}
+
+#[derive(Clone, Debug)]
+struct Scene2DGizmoDrag {
+    handle: Scene2DGizmoHandle,
+    start_world: [f32; 2],
+    pivot: [f32; 2],
+    base_transforms: Vec<(String, ignit_2d::Scene2DTransform)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scene2DModalTool {
+    Grab,
+    Rotate,
+    Scale,
+}
+
+#[derive(Clone, Debug)]
+struct Scene2DModalTransform {
+    tool: Scene2DModalTool,
+    axis: Option<char>,
+    buffer: String,
+    value: f32,
+    pivot: [f32; 2],
+    start_world: [f32; 2],
+    base_transforms: Vec<(String, ignit_2d::Scene2DTransform)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Scene2DCameraMode {
     #[default]
@@ -403,8 +440,14 @@ struct Scene2DViewState {
     zoom: f32,
     initialized: bool,
     camera_mode: Scene2DCameraMode,
+    tool: SceneTransformTool,
+    orientation: TransformOrientation,
+    hover_handle: Option<Scene2DGizmoHandle>,
     pan: Option<UiPoint>,
     drag: Option<Scene2DDrag>,
+    gizmo_drag: Option<Scene2DGizmoDrag>,
+    modal: Option<Scene2DModalTransform>,
+    isolated: Option<String>,
 }
 
 impl Default for Scene2DViewState {
@@ -414,8 +457,14 @@ impl Default for Scene2DViewState {
             zoom: 100.0,
             initialized: false,
             camera_mode: Scene2DCameraMode::Editor,
+            tool: SceneTransformTool::Move,
+            orientation: TransformOrientation::World,
+            hover_handle: None,
             pan: None,
             drag: None,
+            gizmo_drag: None,
+            modal: None,
+            isolated: None,
         }
     }
 }
@@ -424,7 +473,7 @@ impl Default for Scene2DViewState {
 struct Scene2DDrag {
     id: String,
     pointer_world: [f32; 2],
-    base: [f32; 2],
+    base_transforms: Vec<(String, ignit_2d::Scene2DTransform)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3656,8 +3705,163 @@ fn raw_is_valid_number(raw: &str) -> bool {
     raw.trim().parse::<f32>().is_ok()
 }
 
+fn scene2d_modal_text(modal: &Scene2DModalTransform) -> String {
+    let prefix = match modal.tool {
+        Scene2DModalTool::Grab => "G",
+        Scene2DModalTool::Rotate => "R",
+        Scene2DModalTool::Scale => "S",
+    };
+    let axis = match modal.axis {
+        Some('x') => "X",
+        Some('y') => "Y",
+        _ => "",
+    };
+    if modal.buffer.is_empty() {
+        format!("{prefix}{axis}")
+    } else if modal.tool == Scene2DModalTool::Rotate {
+        format!("{prefix}{axis}{}°", modal.buffer)
+    } else {
+        format!("{prefix}{axis}{}", modal.buffer)
+    }
+}
+
+fn scene2d_apply_modal_now(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
+    let Some(modal) = state.scene2d_view.modal.clone() else {
+        return;
+    };
+    let viewport = viewport_rect(world).unwrap_or_else(|| UiRect::new(0.0, 0.0, 1440.0, 900.0));
+    let camera = scene2d_active_camera(world, &state.scene2d_view);
+    let (width, height) = scene2d_viewport_size(viewport);
+    let point = camera.screen_to_world(
+        cgmath::Point2::new(input.pointer.x - viewport.x, input.pointer.y - viewport.y),
+        width,
+        height,
+    );
+    let result = world
+        .get_resource_mut::<EditorShell>()
+        .and_then(|mut shell| {
+            let document = shell
+                .active_document_mut()?
+                .as_any_mut()
+                .downcast_mut::<Scene2DEditorDocument>()?;
+            Some(scene2d_apply_modal_transform(
+                document,
+                &modal,
+                [point.x, point.y],
+                input.modifiers.ctrl,
+            ))
+        })
+        .unwrap_or(Ok(()));
+    if let Err(error) = result {
+        state.status = error;
+    }
+}
+
+fn handle_scene2d_modal_shortcuts(
+    world: &mut World,
+    state: &mut EditorAppState,
+    input: &UiInputState,
+) {
+    let Some(modal) = state.scene2d_view.modal.clone() else {
+        return;
+    };
+    let mut changed = false;
+    if input.key_pressed(UiKey::Escape) {
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            shell.revert_pending();
+        }
+        state.scene2d_view.modal = None;
+        state.status = "2D transform cancelled".to_string();
+        return;
+    }
+    if input.key_pressed(UiKey::Enter) {
+        if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+            shell.commit_pending("Transform 2D selection");
+        }
+        state.scene2d_view.modal = None;
+        state.status = "Transformed 2D selection".to_string();
+        return;
+    }
+    if input.key_pressed(UiKey::Character('x')) || input.key_pressed(UiKey::Character('X')) {
+        state.scene2d_view.modal.as_mut().unwrap().axis = Some('x');
+        changed = true;
+    }
+    if input.key_pressed(UiKey::Character('y')) || input.key_pressed(UiKey::Character('Y')) {
+        state.scene2d_view.modal.as_mut().unwrap().axis = Some('y');
+        changed = true;
+    }
+    if input.key_pressed(UiKey::Backspace) {
+        if let Some(modal) = state.scene2d_view.modal.as_mut() {
+            modal.buffer.pop();
+            modal.value = modal.buffer.parse().unwrap_or(0.0);
+        }
+        changed = true;
+    }
+    for character in "0123456789.-".chars() {
+        if input.key_pressed(UiKey::Character(character)) {
+            if let Some(modal) = state.scene2d_view.modal.as_mut() {
+                if character == '0' || modal.buffer.len() < 16 {
+                    modal.buffer.push(character);
+                }
+                modal.value = modal.buffer.parse().unwrap_or(0.0);
+            }
+            changed = true;
+        }
+    }
+    let step = match modal.tool {
+        Scene2DModalTool::Grab => 0.1,
+        Scene2DModalTool::Rotate => 1.0,
+        Scene2DModalTool::Scale => 0.05,
+    };
+    let mut delta = 0.0;
+    if input.key_pressed(UiKey::ArrowLeft) || input.key_pressed(UiKey::ArrowDown) {
+        delta -= step;
+    }
+    if input.key_pressed(UiKey::ArrowRight) || input.key_pressed(UiKey::ArrowUp) {
+        delta += step;
+    }
+    if delta != 0.0 {
+        if let Some(modal) = state.scene2d_view.modal.as_mut() {
+            modal.value += delta;
+            modal.buffer = format!("{:.2}", modal.value);
+        }
+        changed = true;
+    }
+    if changed {
+        scene2d_apply_modal_now(world, state, input);
+        state.inspector_signature.clear();
+    }
+}
+
+fn toggle_scene2d_isolate(world: &mut World, state: &mut EditorAppState) {
+    let primary = world
+        .get_resource::<EditorShell>()
+        .and_then(|shell| shell.selection().primary().map(str::to_string));
+    state.scene2d_view.isolated = match (&state.scene2d_view.isolated, primary) {
+        (None, Some(id)) => Some(id),
+        _ => None,
+    };
+    let Some(document) = active_scene2d_document(world) else {
+        return;
+    };
+    let revision = state.scene2d_revision;
+    clear_scene2d_preview(world, state);
+    sync_scene2d_preview(world, state, &document, revision);
+    state.status = if state.scene2d_view.isolated.is_some() {
+        "Isolated 2D selection".to_string()
+    } else {
+        "Showing all 2D objects".to_string()
+    };
+}
+
 fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInputState) {
     if state.scene_view.is_transforming() {
+        return;
+    }
+    if active_document_mode(world) == Some(EditorDocumentMode::Scene2d)
+        && state.scene2d_view.modal.is_some()
+    {
+        handle_scene2d_modal_shortcuts(world, state, input);
         return;
     }
     let ctrl = input.modifiers.ctrl;
@@ -3703,7 +3907,45 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
         && !ctrl
         && (input.key_pressed(UiKey::Character('p')) || input.key_pressed(UiKey::Character('P')))
     {
-        toggle_preview_isolation(world, state);
+        if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+            toggle_scene2d_isolate(world, state);
+        } else {
+            toggle_preview_isolation(world, state);
+        }
+    }
+    if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) && !text_input && !ctrl {
+        for (key, tool) in [
+            ('1', SceneTransformTool::Move),
+            ('2', SceneTransformTool::Rotate),
+            ('3', SceneTransformTool::Scale),
+        ] {
+            if input.key_pressed(UiKey::Character(key)) {
+                state.scene2d_view.tool = tool;
+            }
+        }
+        for (key, orientation) in [
+            ('4', TransformOrientation::World),
+            ('5', TransformOrientation::Local),
+        ] {
+            if input.key_pressed(UiKey::Character(key)) {
+                state.scene2d_view.orientation = orientation;
+            }
+        }
+        if (input.key_pressed(UiKey::Character('g')) || input.key_pressed(UiKey::Character('G')))
+            && state.scene2d_view.modal.is_none()
+        {
+            scene2d_begin_modal(world, state, Scene2DModalTool::Grab);
+        }
+        if (input.key_pressed(UiKey::Character('r')) || input.key_pressed(UiKey::Character('R')))
+            && state.scene2d_view.modal.is_none()
+        {
+            scene2d_begin_modal(world, state, Scene2DModalTool::Rotate);
+        }
+        if (input.key_pressed(UiKey::Character('s')) || input.key_pressed(UiKey::Character('S')))
+            && state.scene2d_view.modal.is_none()
+        {
+            scene2d_begin_modal(world, state, Scene2DModalTool::Scale);
+        }
     }
     if !text_input
         && !ctrl
@@ -3720,7 +3962,7 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
     {
         deselect_all(world, state);
     }
-    if !text_input && !ctrl {
+    if !text_input && !ctrl && active_document_mode(world) != Some(EditorDocumentMode::Scene2d) {
         for (key, orientation) in [
             ('4', TransformOrientation::World),
             ('5', TransformOrientation::Local),
@@ -3734,9 +3976,15 @@ fn handle_shortcuts(world: &mut World, state: &mut EditorAppState, input: &UiInp
     }
     if !text_input
         && (input.key_pressed(UiKey::Character('f')) || input.key_pressed(UiKey::Character('F')))
-        && state.scene_view.focus_selection(world)
     {
-        state.status = "Focused selection".to_string();
+        let focused = if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+            scene2d_focus_selection(world, state)
+        } else {
+            state.scene_view.focus_selection(world)
+        };
+        if focused {
+            state.status = "Focused selection".to_string();
+        }
     }
 }
 
@@ -4069,9 +4317,9 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
                 state.status = "Focused selection".to_string();
             }
         }
-        "scene.tool.move" => set_scene_tool(state, SceneTransformTool::Move),
-        "scene.tool.rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
-        "scene.tool.scale" => set_scene_tool(state, SceneTransformTool::Scale),
+        "scene.tool.move" => set_scene_tool_for_mode(world, state, SceneTransformTool::Move),
+        "scene.tool.rotate" => set_scene_tool_for_mode(world, state, SceneTransformTool::Rotate),
+        "scene.tool.scale" => set_scene_tool_for_mode(world, state, SceneTransformTool::Scale),
         "scene.add_shape" => {
             if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
                 show_add_shape_2d_window(world, state);
@@ -4082,9 +4330,15 @@ fn handle_menu_action(world: &mut World, state: &mut EditorAppState, action: &st
         "scene.import_model" | "scene.add_import" | "preview.add_import" => {
             show_import_model_window(world, state)
         }
-        "scene.orientation.world" => set_scene_orientation(state, TransformOrientation::World),
-        "scene.orientation.local" => set_scene_orientation(state, TransformOrientation::Local),
-        "scene.orientation.view" => set_scene_orientation(state, TransformOrientation::View),
+        "scene.orientation.world" => {
+            set_scene_orientation_for_mode(world, state, TransformOrientation::World)
+        }
+        "scene.orientation.local" => {
+            set_scene_orientation_for_mode(world, state, TransformOrientation::Local)
+        }
+        "scene.orientation.view" => {
+            set_scene_orientation_for_mode(world, state, TransformOrientation::View)
+        }
         "scene.isolate" | "preview.isolate" => toggle_preview_isolation(world, state),
         "view.viewport" => toggle_viewport(world, state),
         "view.viewport_float" => toggle_floating_viewport(world, state),
@@ -4346,12 +4600,20 @@ fn handle_toolbar(world: &mut World, state: &mut EditorAppState, id: &str) {
         "editor_app_delete" => run_command(world, state, EditorCommand::RemoveSelection),
         "editor_app_duplicate" => run_command(world, state, EditorCommand::DuplicateSelection),
         "editor_app_debug" => toggle_debug_panels(world, state),
-        "editor_app_tool_move" => set_scene_tool(state, SceneTransformTool::Move),
-        "editor_app_tool_rotate" => set_scene_tool(state, SceneTransformTool::Rotate),
-        "editor_app_tool_scale" => set_scene_tool(state, SceneTransformTool::Scale),
-        "editor_app_orientation_world" => set_scene_orientation(state, TransformOrientation::World),
-        "editor_app_orientation_local" => set_scene_orientation(state, TransformOrientation::Local),
-        "editor_app_orientation_view" => set_scene_orientation(state, TransformOrientation::View),
+        "editor_app_tool_move" => set_scene_tool_for_mode(world, state, SceneTransformTool::Move),
+        "editor_app_tool_rotate" => {
+            set_scene_tool_for_mode(world, state, SceneTransformTool::Rotate)
+        }
+        "editor_app_tool_scale" => set_scene_tool_for_mode(world, state, SceneTransformTool::Scale),
+        "editor_app_orientation_world" => {
+            set_scene_orientation_for_mode(world, state, TransformOrientation::World)
+        }
+        "editor_app_orientation_local" => {
+            set_scene_orientation_for_mode(world, state, TransformOrientation::Local)
+        }
+        "editor_app_orientation_view" => {
+            set_scene_orientation_for_mode(world, state, TransformOrientation::View)
+        }
         SCENE_SEARCH_CLEAR => {
             state.outliner_filter.clear();
             set_text_field_value(world, SCENE_SEARCH, "");
@@ -5332,6 +5594,403 @@ fn scene2d_active_camera(world: &World, view: &Scene2DViewState) -> Camera2D {
     scene2d_active_camera_from(view, document)
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Scene2DGizmoGeometry {
+    origin: [f32; 2],
+    x_end: [f32; 2],
+    y_end: [f32; 2],
+    radius: f32,
+}
+
+const SCENE_2D_GIZMO_LENGTH: f32 = 72.0;
+const SCENE_2D_GIZMO_RADIUS: f32 = 70.0;
+
+fn scene2d_primary_world(
+    document: &Scene2DEditorDocument,
+) -> Option<(String, ignit_2d::Scene2DTransform)> {
+    let primary = document.selection().primary()?.to_string();
+    document
+        .scene()
+        .world_transform(&primary)
+        .map(|world| (primary, world))
+}
+
+fn scene2d_gizmo_geometry(
+    document: &Scene2DEditorDocument,
+    view: &Scene2DViewState,
+    camera: &Camera2D,
+    viewport: UiRect,
+) -> Option<Scene2DGizmoGeometry> {
+    let (_, world) = scene2d_primary_world(document)?;
+    let (width, height) = scene2d_viewport_size(viewport);
+    let pivot = [world.position[0], world.position[1]];
+    let origin = camera.world_to_screen(cgmath::Point2::new(pivot[0], pivot[1]), width, height);
+    let origin = [origin.x, origin.y];
+    let rotation = if view.orientation == TransformOrientation::Local {
+        world.rotation
+    } else {
+        0.0
+    };
+    let (sin, cos) = rotation.sin_cos();
+    let axes = [[cos, sin], [-sin, cos]];
+    let mut directions = [[1.0, 0.0], [0.0, 1.0]];
+    for (slot, axis) in directions.iter_mut().zip(axes) {
+        let tip_world = [pivot[0] + axis[0], pivot[1] + axis[1]];
+        let tip = camera.world_to_screen(
+            cgmath::Point2::new(tip_world[0], tip_world[1]),
+            width,
+            height,
+        );
+        let delta = [tip.x - origin[0], tip.y - origin[1]];
+        let length = (delta[0] * delta[0] + delta[1] * delta[1]).sqrt();
+        if length > 1.0e-4 {
+            *slot = [delta[0] / length, delta[1] / length];
+        }
+    }
+    Some(Scene2DGizmoGeometry {
+        origin,
+        x_end: [
+            origin[0] + directions[0][0] * SCENE_2D_GIZMO_LENGTH,
+            origin[1] + directions[0][1] * SCENE_2D_GIZMO_LENGTH,
+        ],
+        y_end: [
+            origin[0] + directions[1][0] * SCENE_2D_GIZMO_LENGTH,
+            origin[1] + directions[1][1] * SCENE_2D_GIZMO_LENGTH,
+        ],
+        radius: SCENE_2D_GIZMO_RADIUS,
+    })
+}
+
+fn distance_to_segment(point: [f32; 2], start: [f32; 2], end: [f32; 2]) -> f32 {
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    let length_sq = dx * dx + dy * dy;
+    let t = if length_sq <= f32::EPSILON {
+        0.0
+    } else {
+        (((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length_sq).clamp(0.0, 1.0)
+    };
+    let px = start[0] + dx * t;
+    let py = start[1] + dy * t;
+    ((point[0] - px).powi(2) + (point[1] - py).powi(2)).sqrt()
+}
+
+fn scene2d_gizmo_hit(
+    document: &Scene2DEditorDocument,
+    view: &Scene2DViewState,
+    camera: &Camera2D,
+    viewport: UiRect,
+    pointer: [f32; 2],
+) -> Option<Scene2DGizmoHandle> {
+    let geometry = scene2d_gizmo_geometry(document, view, camera, viewport)?;
+    let distance_to_origin = ((pointer[0] - geometry.origin[0]).powi(2)
+        + (pointer[1] - geometry.origin[1]).powi(2))
+    .sqrt();
+    match view.tool {
+        SceneTransformTool::Move => {
+            if distance_to_origin < 11.0 {
+                Some(Scene2DGizmoHandle::MoveCenter)
+            } else if distance_to_segment(pointer, geometry.origin, geometry.x_end) < 9.0 {
+                Some(Scene2DGizmoHandle::MoveX)
+            } else if distance_to_segment(pointer, geometry.origin, geometry.y_end) < 9.0 {
+                Some(Scene2DGizmoHandle::MoveY)
+            } else {
+                None
+            }
+        }
+        SceneTransformTool::Rotate => {
+            if (distance_to_origin - geometry.radius).abs() < 10.0 {
+                Some(Scene2DGizmoHandle::Rotate)
+            } else {
+                None
+            }
+        }
+        SceneTransformTool::Scale => {
+            if distance_to_origin < 11.0 {
+                Some(Scene2DGizmoHandle::ScaleCenter)
+            } else if distance_to_segment(pointer, geometry.origin, geometry.x_end) < 10.0 {
+                Some(Scene2DGizmoHandle::ScaleX)
+            } else if distance_to_segment(pointer, geometry.origin, geometry.y_end) < 10.0 {
+                Some(Scene2DGizmoHandle::ScaleY)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn snap_value(value: f32, step: f32, snap: bool) -> f32 {
+    if snap && step > 0.0 {
+        (value / step).round() * step
+    } else {
+        value
+    }
+}
+
+fn rotate_point(point: [f32; 2], pivot: [f32; 2], angle: f32) -> [f32; 2] {
+    let (sin, cos) = angle.sin_cos();
+    let x = point[0] - pivot[0];
+    let y = point[1] - pivot[1];
+    [pivot[0] + x * cos - y * sin, pivot[1] + x * sin + y * cos]
+}
+
+fn scene2d_apply_transform_delta(
+    document: &mut Scene2DEditorDocument,
+    base: &[(String, ignit_2d::Scene2DTransform)],
+    handle: Scene2DGizmoHandle,
+    start_world: [f32; 2],
+    current_world: [f32; 2],
+    pivot: [f32; 2],
+    snap: bool,
+) -> Result<(), String> {
+    let mut targets = Vec::with_capacity(base.len());
+    match handle {
+        Scene2DGizmoHandle::MoveX | Scene2DGizmoHandle::MoveY | Scene2DGizmoHandle::MoveCenter => {
+            let mut delta = [
+                current_world[0] - start_world[0],
+                current_world[1] - start_world[1],
+            ];
+            if handle == Scene2DGizmoHandle::MoveX {
+                delta[1] = 0.0;
+            } else if handle == Scene2DGizmoHandle::MoveY {
+                delta[0] = 0.0;
+            }
+            delta[0] = snap_value(delta[0], 0.25, snap);
+            delta[1] = snap_value(delta[1], 0.25, snap);
+            for (id, transform) in base {
+                let mut next = *transform;
+                next.position[0] += delta[0];
+                next.position[1] += delta[1];
+                targets.push((id.clone(), next));
+            }
+        }
+        Scene2DGizmoHandle::Rotate => {
+            let start_angle = (start_world[1] - pivot[1]).atan2(start_world[0] - pivot[0]);
+            let current_angle = (current_world[1] - pivot[1]).atan2(current_world[0] - pivot[0]);
+            let delta = snap_value(current_angle - start_angle, 15f32.to_radians(), snap);
+            for (id, transform) in base {
+                let angle = delta.to_degrees();
+                let snapped = snap_value(angle, 15.0, snap).to_radians();
+                let mut next = *transform;
+                next.position = rotate_point(next.position, pivot, snapped);
+                next.rotation += snapped;
+                targets.push((id.clone(), next));
+            }
+        }
+        Scene2DGizmoHandle::ScaleX
+        | Scene2DGizmoHandle::ScaleY
+        | Scene2DGizmoHandle::ScaleCenter => {
+            let start_vector = [start_world[0] - pivot[0], start_world[1] - pivot[1]];
+            let current_vector = [current_world[0] - pivot[0], current_world[1] - pivot[1]];
+            let start_length =
+                (start_vector[0] * start_vector[0] + start_vector[1] * start_vector[1]).sqrt();
+            let current_length = (current_vector[0] * current_vector[0]
+                + current_vector[1] * current_vector[1])
+                .sqrt();
+            let mut factor = if start_length > 1.0e-4 {
+                current_length / start_length
+            } else {
+                1.0
+            };
+            factor = snap_value(factor, 0.1, snap).max(0.05);
+            for (id, transform) in base {
+                let mut next = *transform;
+                match handle {
+                    Scene2DGizmoHandle::ScaleX => next.scale[0] *= factor,
+                    Scene2DGizmoHandle::ScaleY => next.scale[1] *= factor,
+                    _ => {
+                        next.scale[0] *= factor;
+                        next.scale[1] *= factor;
+                    }
+                }
+                targets.push((id.clone(), next));
+            }
+        }
+    }
+    document.apply_selected_world_transforms(&targets)
+}
+
+fn scene2d_apply_modal_transform(
+    document: &mut Scene2DEditorDocument,
+    modal: &Scene2DModalTransform,
+    current_world: [f32; 2],
+    snap: bool,
+) -> Result<(), String> {
+    let mut targets = Vec::with_capacity(modal.base_transforms.len());
+    match modal.tool {
+        Scene2DModalTool::Grab => {
+            let mut delta = if modal.buffer.is_empty() {
+                [
+                    current_world[0] - modal.start_world[0],
+                    current_world[1] - modal.start_world[1],
+                ]
+            } else {
+                match modal.axis {
+                    Some('y') => [0.0, modal.value],
+                    _ => [modal.value, 0.0],
+                }
+            };
+            if modal.axis == Some('x') {
+                delta[1] = 0.0;
+            } else if modal.axis == Some('y') {
+                delta[0] = 0.0;
+            }
+            delta[0] = snap_value(delta[0], 0.25, snap);
+            delta[1] = snap_value(delta[1], 0.25, snap);
+            for (id, transform) in &modal.base_transforms {
+                let mut next = *transform;
+                next.position[0] += delta[0];
+                next.position[1] += delta[1];
+                targets.push((id.clone(), next));
+            }
+        }
+        Scene2DModalTool::Rotate => {
+            let angle = if modal.buffer.is_empty() {
+                let start = (modal.start_world[1] - modal.pivot[1])
+                    .atan2(modal.start_world[0] - modal.pivot[0]);
+                let current =
+                    (current_world[1] - modal.pivot[1]).atan2(current_world[0] - modal.pivot[0]);
+                current - start
+            } else {
+                modal.value.to_radians()
+            };
+            let angle = snap_value(angle.to_degrees(), 15.0, snap).to_radians();
+            for (id, transform) in &modal.base_transforms {
+                let mut next = *transform;
+                next.position = rotate_point(next.position, modal.pivot, angle);
+                next.rotation += angle;
+                targets.push((id.clone(), next));
+            }
+        }
+        Scene2DModalTool::Scale => {
+            let factor = if modal.buffer.is_empty() {
+                let start = (modal.start_world[0] - modal.pivot[0]).abs()
+                    + (modal.start_world[1] - modal.pivot[1]).abs();
+                let current = (current_world[0] - modal.pivot[0]).abs()
+                    + (current_world[1] - modal.pivot[1]).abs();
+                if start > 1.0e-4 { current / start } else { 1.0 }
+            } else {
+                modal.value
+            };
+            let factor = snap_value(factor, 0.1, snap).max(0.05);
+            for (id, transform) in &modal.base_transforms {
+                let mut next = *transform;
+                if modal.axis == Some('x') {
+                    next.scale[0] *= factor;
+                } else if modal.axis == Some('y') {
+                    next.scale[1] *= factor;
+                } else {
+                    next.scale[0] *= factor;
+                    next.scale[1] *= factor;
+                }
+                targets.push((id.clone(), next));
+            }
+        }
+    }
+    document.apply_selected_world_transforms(&targets)
+}
+
+fn scene2d_selection_center(document: &Scene2DEditorDocument) -> Option<[f32; 2]> {
+    let mut min = [f32::INFINITY, f32::INFINITY];
+    let mut max = [f32::NEG_INFINITY, f32::NEG_INFINITY];
+    for (id, transform) in document.selected_world_transforms() {
+        if let Some(shape) = document.scene().shape(&id) {
+            let world = Transform2D::from(transform);
+            for vertex in shape.vertices() {
+                let point = world
+                    .transform_point(cgmath::Vector2::new(vertex.position[0], vertex.position[1]));
+                min[0] = min[0].min(point.x);
+                min[1] = min[1].min(point.y);
+                max[0] = max[0].max(point.x);
+                max[1] = max[1].max(point.y);
+            }
+        } else {
+            min[0] = min[0].min(transform.position[0]);
+            min[1] = min[1].min(transform.position[1]);
+            max[0] = max[0].max(transform.position[0]);
+            max[1] = max[1].max(transform.position[1]);
+        }
+    }
+    if min[0].is_finite() && max[0].is_finite() {
+        Some([(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5])
+    } else {
+        None
+    }
+}
+
+fn scene2d_focus_selection(world: &mut World, state: &mut EditorAppState) -> bool {
+    let Some(document) = world.get_resource::<EditorShell>().and_then(|shell| {
+        shell
+            .active_document()?
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .cloned()
+    }) else {
+        return false;
+    };
+    let Some(center) = scene2d_selection_center(&document) else {
+        return false;
+    };
+    state.scene2d_view.eye = center;
+    state.scene2d_view.camera_mode = Scene2DCameraMode::Editor;
+    update_scene2d_camera(world, state);
+    update_scene2d_camera_marker(world, state);
+    true
+}
+
+fn scene2d_begin_modal(world: &mut World, state: &mut EditorAppState, tool: Scene2DModalTool) {
+    let Some(document) = world.get_resource::<EditorShell>().and_then(|shell| {
+        shell
+            .active_document()?
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .cloned()
+    }) else {
+        return;
+    };
+    let base_transforms = document.selected_world_transforms();
+    if base_transforms.is_empty() {
+        return;
+    }
+    let Some((_, primary)) = scene2d_primary_world(&document) else {
+        return;
+    };
+    let viewport = viewport_rect(world).unwrap_or_else(|| UiRect::new(0.0, 0.0, 1440.0, 900.0));
+    let camera = scene2d_active_camera(world, &state.scene2d_view);
+    let (width, height) = scene2d_viewport_size(viewport);
+    let pointer = UiPoint::new(viewport.x + width * 0.5, viewport.y + height * 0.5);
+    let start_world = {
+        let point = camera.screen_to_world(
+            cgmath::Point2::new(pointer.x - viewport.x, pointer.y - viewport.y),
+            width,
+            height,
+        );
+        [point.x, point.y]
+    };
+    state.scene2d_view.modal = Some(Scene2DModalTransform {
+        tool,
+        axis: None,
+        buffer: String::new(),
+        value: 0.0,
+        pivot: [primary.position[0], primary.position[1]],
+        start_world,
+        base_transforms,
+    });
+    if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+        shell.begin_edit();
+    }
+}
+
+fn set_active_scene_tool(state: &mut EditorAppState, tool: SceneTransformTool) {
+    state.scene2d_view.tool = tool;
+}
+
+fn set_active_scene_orientation(state: &mut EditorAppState, orientation: TransformOrientation) {
+    if orientation != TransformOrientation::View {
+        state.scene2d_view.orientation = orientation;
+    }
+}
+
 fn toggle_scene2d_camera_mode(world: &mut World, state: &mut EditorAppState) {
     if active_document_mode(world) != Some(EditorDocumentMode::Scene2d) {
         return;
@@ -5409,7 +6068,10 @@ fn sync_scene2d_preview(
     }
     for shape in &scene.shapes {
         let entity = world.spawn_entity();
-        let runtime = Shape2D::from_scene_2d(shape);
+        let mut runtime = Shape2D::from_scene_2d(shape);
+        if let Some(isolated) = state.scene2d_view.isolated.as_deref() {
+            runtime.visible = shape.id.as_deref() == Some(isolated);
+        }
         let transform = Transform2D::from(scene.shape_world_transform(shape));
         let _ = world.attach_component(&entity, runtime);
         let _ = world.attach_component(&entity, transform);
@@ -5447,19 +6109,6 @@ fn sync_scene2d_preview(
 
 fn scene2d_viewport_size(viewport: UiRect) -> (f32, f32) {
     (viewport.width.max(1.0), viewport.height.max(1.0))
-}
-
-fn scene2d_pointer_world(
-    viewport: UiRect,
-    pointer: UiPoint,
-    camera: &Camera2D,
-) -> cgmath::Point2<f32> {
-    let (width, height) = scene2d_viewport_size(viewport);
-    camera.screen_to_world(
-        cgmath::Point2::new(pointer.x - viewport.x, pointer.y - viewport.y),
-        width,
-        height,
-    )
 }
 
 fn point_in_polygon(point: cgmath::Point2<f32>, vertices: &[cgmath::Vector2<f32>]) -> bool {
@@ -5512,13 +6161,19 @@ fn scene2d_shape_contains(
 fn pick_scene2d_shape(
     document: &Scene2DEditorDocument,
     point: cgmath::Point2<f32>,
+    isolated: Option<&str>,
 ) -> Option<String> {
     let mut shapes: Vec<&Scene2DShape> = document.scene().shapes.iter().collect();
     shapes.sort_by(|a, b| b.z.total_cmp(&a.z));
     shapes
         .into_iter()
         .filter(|shape| {
-            scene2d_shape_contains(shape, document.scene().shape_world_transform(shape), point)
+            isolated.is_none_or(|id| shape.id.as_deref() == Some(id))
+                && scene2d_shape_contains(
+                    shape,
+                    document.scene().shape_world_transform(shape),
+                    point,
+                )
         })
         .find_map(|shape| shape.id.clone())
 }
@@ -5540,11 +6195,28 @@ fn clear_scene2d_markers(world: &mut World) {
 fn update_scene2d_markers(world: &mut World, state: &EditorAppState) {
     let mut segments = Vec::new();
     if let Some(viewport) = viewport_rect(world)
-        && let Some(scene) =
-            active_scene2d_document(world).and_then(|document| document.as_scene_2d().cloned())
+        && let Some(document) = world.get_resource::<EditorShell>().and_then(|shell| {
+            shell
+                .active_document()?
+                .as_any()
+                .downcast_ref::<Scene2DEditorDocument>()
+                .cloned()
+        })
     {
+        let scene = document.scene();
         let camera = scene2d_active_camera(world, &state.scene2d_view);
         let (width, height) = scene2d_viewport_size(viewport);
+        let mut push = |a: [f32; 2], b: [f32; 2], color: [f32; 3]| {
+            segments.push([
+                a[0] / width,
+                a[1] / height,
+                b[0] / width,
+                b[1] / height,
+                color[0],
+                color[1],
+                color[2],
+            ]);
+        };
         for shape in &scene.shapes {
             let Some(physics) = &shape.physics else {
                 continue;
@@ -5581,23 +6253,145 @@ fn update_scene2d_markers(world: &mut World, state: &EditorAppState) {
                         width,
                         height,
                     );
-                    [screen.x / width, screen.y / height]
+                    [screen.x, screen.y]
                 })
                 .collect();
             if projected.len() < 2 {
                 continue;
             }
             for index in 0..projected.len() {
-                let next = (index + 1) % projected.len();
-                segments.push([
-                    projected[index][0],
-                    projected[index][1],
-                    projected[next][0],
-                    projected[next][1],
-                    color[0],
-                    color[1],
-                    color[2],
-                ]);
+                push(
+                    projected[index],
+                    projected[(index + 1) % projected.len()],
+                    color,
+                );
+            }
+        }
+
+        // Exact shape outlines for every selected object.
+        let outline_color = [1.0, 0.56, 0.03];
+        for id in document.selection().ids() {
+            let Some(shape) = scene.shape(id) else {
+                continue;
+            };
+            let world = Transform2D::from(scene.shape_world_transform(shape));
+            let projected: Vec<[f32; 2]> = shape
+                .vertices()
+                .iter()
+                .map(|vertex| {
+                    let point = world.transform_point(cgmath::Vector2::new(
+                        vertex.position[0],
+                        vertex.position[1],
+                    ));
+                    let screen = camera.world_to_screen(
+                        cgmath::Point2::new(point.x, point.y),
+                        width,
+                        height,
+                    );
+                    [screen.x, screen.y]
+                })
+                .collect();
+            for index in 0..projected.len() {
+                push(
+                    projected[index],
+                    projected[(index + 1) % projected.len()],
+                    outline_color,
+                );
+            }
+        }
+
+        if let Some(geometry) =
+            scene2d_gizmo_geometry(&document, &state.scene2d_view, &camera, viewport)
+        {
+            let active = state
+                .scene2d_view
+                .gizmo_drag
+                .as_ref()
+                .map(|drag| drag.handle)
+                .or(state.scene2d_view.hover_handle);
+            let highlight = [1.0, 1.0, 1.0];
+            let x_color = if active == Some(Scene2DGizmoHandle::MoveX)
+                || active == Some(Scene2DGizmoHandle::ScaleX)
+            {
+                highlight
+            } else {
+                [1.0, 0.35, 0.35]
+            };
+            let y_color = if active == Some(Scene2DGizmoHandle::MoveY)
+                || active == Some(Scene2DGizmoHandle::ScaleY)
+            {
+                highlight
+            } else {
+                [0.35, 1.0, 0.45]
+            };
+            let center_color = if active == Some(Scene2DGizmoHandle::MoveCenter)
+                || active == Some(Scene2DGizmoHandle::ScaleCenter)
+            {
+                highlight
+            } else {
+                [0.9, 0.9, 0.95]
+            };
+            let square = |center: [f32; 2], half: f32| -> ([f32; 2], [f32; 2]) {
+                (
+                    [center[0] - half, center[1] - half],
+                    [center[0] + half, center[1] + half],
+                )
+            };
+            match state.scene2d_view.tool {
+                SceneTransformTool::Move => {
+                    push(geometry.origin, geometry.x_end, x_color);
+                    push(geometry.origin, geometry.y_end, y_color);
+                    let (min, max) = square(geometry.origin, 7.0);
+                    let corners = [
+                        [min[0], min[1]],
+                        [max[0], min[1]],
+                        [max[0], max[1]],
+                        [min[0], max[1]],
+                    ];
+                    for index in 0..4 {
+                        push(corners[index], corners[(index + 1) % 4], center_color);
+                    }
+                }
+                SceneTransformTool::Rotate => {
+                    let radius = geometry.radius;
+                    let color = if active == Some(Scene2DGizmoHandle::Rotate) {
+                        highlight
+                    } else {
+                        outline_color
+                    };
+                    let points: Vec<[f32; 2]> = (0..32)
+                        .map(|index| {
+                            let angle = std::f32::consts::TAU * index as f32 / 32.0;
+                            [
+                                geometry.origin[0] + angle.cos() * radius,
+                                geometry.origin[1] + angle.sin() * radius,
+                            ]
+                        })
+                        .collect();
+                    for index in 0..points.len() {
+                        push(points[index], points[(index + 1) % points.len()], color);
+                    }
+                }
+                SceneTransformTool::Scale => {
+                    push(geometry.origin, geometry.x_end, x_color);
+                    push(geometry.origin, geometry.y_end, y_color);
+                    for (center, color) in [
+                        (geometry.x_end, x_color),
+                        (geometry.y_end, y_color),
+                        (geometry.origin, center_color),
+                    ] {
+                        let (min, max) = square(center, 6.0);
+                        let corners = [
+                            [min[0], min[1]],
+                            [max[0], min[1]],
+                            [max[0], max[1]],
+                            [min[0], max[1]],
+                        ];
+                        for index in 0..4 {
+                            push(corners[index], corners[(index + 1) % 4], color);
+                        }
+                    }
+                }
             }
         }
     }
@@ -5763,7 +6557,7 @@ fn sync_center(world: &mut World, state: &mut EditorAppState) {
             state.scene_view.hide_transform_gizmo(world);
             hide_marker(world);
             hide_ui_selection_outline(world);
-            update_viewport_overlay(world, state, false);
+            update_viewport_overlay(world, state, true);
             if revision != state.scene2d_revision
                 && let Some(document) = active_scene2d_document(world)
             {
@@ -6029,6 +6823,7 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
     let Some(viewport) = viewport_rect(world) else {
         state.scene2d_view.pan = None;
         state.scene2d_view.drag = None;
+        state.scene2d_view.gizmo_drag = None;
         return;
     };
     if pointer_over_transform_overlay(world, input.pointer)
@@ -6037,6 +6832,7 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
         if input.primary_released || input.secondary_released {
             state.scene2d_view.pan = None;
             state.scene2d_view.drag = None;
+            state.scene2d_view.gizmo_drag = None;
         }
         return;
     }
@@ -6044,15 +6840,16 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
         if input.primary_released || input.secondary_released {
             state.scene2d_view.pan = None;
             state.scene2d_view.drag = None;
+            state.scene2d_view.gizmo_drag = None;
         }
         return;
     }
+    let pointer_local = [input.pointer.x - viewport.x, input.pointer.y - viewport.y];
     if state.scene2d_view.camera_mode == Scene2DCameraMode::Editor {
         if input.wheel.y.abs() > 0.01 {
             let factor = if input.wheel.y > 0.0 { 1.0 / 1.1 } else { 1.1 };
             let (width, height) = scene2d_viewport_size(viewport);
-            let local =
-                cgmath::Point2::new(input.pointer.x - viewport.x, input.pointer.y - viewport.y);
+            let local = cgmath::Point2::new(pointer_local[0], pointer_local[1]);
             let before = scene2d_camera(&state.scene2d_view).screen_to_world(local, width, height);
             let zoom = (state.scene2d_view.zoom * factor).clamp(1.0, 10_000.0);
             let mut next = state.scene2d_view.clone();
@@ -6069,6 +6866,7 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
         if pan_button {
             state.scene2d_view.pan = Some(input.pointer);
             state.scene2d_view.drag = None;
+            state.scene2d_view.gizmo_drag = None;
         }
         if let Some(origin) = state.scene2d_view.pan {
             let panning = input.secondary_down || (input.primary_down && input.modifiers.alt);
@@ -6090,81 +6888,220 @@ fn handle_scene2d_input(world: &mut World, state: &mut EditorAppState, input: &U
     } else {
         state.scene2d_view.pan = None;
     }
-    if input.primary_pressed && !input.modifiers.alt {
-        let camera = scene2d_active_camera(world, &state.scene2d_view);
-        let point = scene2d_pointer_world(viewport, input.pointer, &camera);
-        let picked = {
-            let shell = world.get_resource::<EditorShell>();
-            let document = shell
-                .as_ref()
-                .and_then(|shell| shell.active_document())
-                .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>());
-            document.and_then(|document| {
-                let id = pick_scene2d_shape(document, point)?;
-                let base = document.scene().world_transform(&id)?.position;
-                Some((id, base))
+
+    let camera = scene2d_active_camera(world, &state.scene2d_view);
+    if state.scene2d_view.modal.is_some() {
+        scene2d_apply_modal_now(world, state, input);
+    }
+    if state.scene2d_view.gizmo_drag.is_none() && state.scene2d_view.modal.is_none() {
+        let hover = world
+            .get_resource::<EditorShell>()
+            .and_then(|shell| {
+                shell
+                    .active_document()?
+                    .as_any()
+                    .downcast_ref::<Scene2DEditorDocument>()
+                    .cloned()
             })
-        };
-        if let Some((id, base)) = picked {
-            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                shell.commit_pending("Select");
-                shell.select_one(id.clone());
-            }
-            state.status = format!("Selected {id}");
-            state.scene2d_view.drag = Some(Scene2DDrag {
-                id,
-                pointer_world: [point.x, point.y],
-                base,
+            .and_then(|document| {
+                scene2d_gizmo_hit(
+                    &document,
+                    &state.scene2d_view,
+                    &camera,
+                    viewport,
+                    pointer_local,
+                )
             });
-        } else {
+        state.scene2d_view.hover_handle = hover;
+    }
+
+    if input.primary_pressed
+        && !input.modifiers.alt
+        && state.scene2d_view.modal.is_none()
+        && state.scene2d_view.gizmo_drag.is_none()
+    {
+        let (width, height) = scene2d_viewport_size(viewport);
+        let world_point = camera.screen_to_world(
+            cgmath::Point2::new(pointer_local[0], pointer_local[1]),
+            width,
+            height,
+        );
+        let current_world = [world_point.x, world_point.y];
+        let gizmo_hit = world
+            .get_resource::<EditorShell>()
+            .and_then(|shell| {
+                shell
+                    .active_document()?
+                    .as_any()
+                    .downcast_ref::<Scene2DEditorDocument>()
+                    .cloned()
+            })
+            .and_then(|document| {
+                let handle = scene2d_gizmo_hit(
+                    &document,
+                    &state.scene2d_view,
+                    &camera,
+                    viewport,
+                    pointer_local,
+                )?;
+                let base_transforms = document.selected_world_transforms();
+                let primary = scene2d_primary_world(&document)?;
+                Some((
+                    handle,
+                    base_transforms,
+                    [primary.1.position[0], primary.1.position[1]],
+                ))
+            });
+        if let Some((handle, base_transforms, pivot)) = gizmo_hit {
             if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                shell.commit_pending("Select");
-                shell.select(Selection::none());
+                shell.begin_edit();
             }
-            state.status = "Cleared selection".to_string();
+            state.scene2d_view.gizmo_drag = Some(Scene2DGizmoDrag {
+                handle,
+                start_world: current_world,
+                pivot,
+                base_transforms,
+            });
             state.scene2d_view.drag = None;
+        } else {
+            let point = cgmath::Point2::new(current_world[0], current_world[1]);
+            let picked = {
+                let isolated = state.scene2d_view.isolated.as_deref();
+                let shell = world.get_resource::<EditorShell>();
+                let document = shell
+                    .as_ref()
+                    .and_then(|shell| shell.active_document())
+                    .and_then(|document| document.as_any().downcast_ref::<Scene2DEditorDocument>());
+                document.and_then(|document| pick_scene2d_shape(document, point, isolated))
+            };
+            if let Some(id) = picked {
+                if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                    shell.commit_pending("Select");
+                    let ctrl = input.modifiers.ctrl || input.modifiers.super_key;
+                    if ctrl {
+                        let mut selection = shell.selection();
+                        selection.toggle(id.clone());
+                        shell.select(selection);
+                    } else if input.modifiers.shift {
+                        let mut selection = shell.selection();
+                        selection.set_primary(Some(id.clone()));
+                        shell.select(selection);
+                    } else {
+                        shell.select_one(id.clone());
+                    }
+                    shell.begin_edit();
+                }
+                state.status = format!("Selected {id}");
+                let base_transforms = world
+                    .get_resource::<EditorShell>()
+                    .and_then(|shell| {
+                        shell
+                            .active_document()?
+                            .as_any()
+                            .downcast_ref::<Scene2DEditorDocument>()
+                            .map(Scene2DEditorDocument::selected_world_transforms)
+                    })
+                    .unwrap_or_default();
+                state.scene2d_view.drag = Some(Scene2DDrag {
+                    id,
+                    pointer_world: current_world,
+                    base_transforms,
+                });
+                state.scene2d_view.gizmo_drag = None;
+            } else {
+                if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                    shell.commit_pending("Select");
+                    shell.select(Selection::none());
+                }
+                state.status = "Cleared selection".to_string();
+                state.scene2d_view.drag = None;
+                state.scene2d_view.gizmo_drag = None;
+            }
+            state.inspector_signature.clear();
         }
-        state.inspector_signature.clear();
+    }
+    if let Some(drag) = state.scene2d_view.gizmo_drag.clone()
+        && input.primary_down
+    {
+        let (width, height) = scene2d_viewport_size(viewport);
+        let world_point = camera.screen_to_world(
+            cgmath::Point2::new(pointer_local[0], pointer_local[1]),
+            width,
+            height,
+        );
+        let result = world
+            .get_resource_mut::<EditorShell>()
+            .and_then(|mut shell| {
+                let document = shell
+                    .active_document_mut()?
+                    .as_any_mut()
+                    .downcast_mut::<Scene2DEditorDocument>()?;
+                Some(scene2d_apply_transform_delta(
+                    document,
+                    &drag.base_transforms,
+                    drag.handle,
+                    drag.start_world,
+                    [world_point.x, world_point.y],
+                    drag.pivot,
+                    input.modifiers.ctrl,
+                ))
+            })
+            .unwrap_or(Ok(()));
+        if let Err(error) = result {
+            state.status = error;
+        }
     }
     if let Some(drag) = state.scene2d_view.drag.clone()
         && input.primary_down
+        && state.scene2d_view.gizmo_drag.is_none()
     {
-        let camera = scene2d_active_camera(world, &state.scene2d_view);
-        let current = scene2d_pointer_world(viewport, input.pointer, &camera);
-        let dx = current.x - drag.pointer_world[0];
-        let dy = current.y - drag.pointer_world[1];
-        let active_id = world
-            .get_resource::<EditorShell>()
-            .and_then(|shell| shell.selection().primary().map(str::to_string));
-        if active_id.as_deref() == Some(drag.id.as_str()) {
-            let local = world
-                .get_resource::<EditorShell>()
-                .and_then(|shell| {
-                    let document = shell.active_document()?;
-                    let document = document.as_any().downcast_ref::<Scene2DEditorDocument>()?;
-                    Some(document.scene().local_position_for_world_point(
-                        &drag.id,
-                        [drag.base[0] + dx, drag.base[1] + dy],
-                    ))
-                })
-                .unwrap_or([drag.base[0] + dx, drag.base[1] + dy]);
-            let mut shell_guard = world.get_resource_mut::<EditorShell>();
-            if let Some(shell) = shell_guard.as_mut() {
-                let _ = shell.set_property_live(
-                    "scene2d.position.x",
-                    ignit_editor::PropertyValue::Number(f64::from(local[0])),
-                );
-                let _ = shell.set_property_live(
-                    "scene2d.position.y",
-                    ignit_editor::PropertyValue::Number(f64::from(local[1])),
-                );
-            }
+        let (width, height) = scene2d_viewport_size(viewport);
+        let world_point = camera.screen_to_world(
+            cgmath::Point2::new(pointer_local[0], pointer_local[1]),
+            width,
+            height,
+        );
+        let mut delta = [
+            world_point.x - drag.pointer_world[0],
+            world_point.y - drag.pointer_world[1],
+        ];
+        delta[0] = snap_value(delta[0], 0.25, input.modifiers.ctrl);
+        delta[1] = snap_value(delta[1], 0.25, input.modifiers.ctrl);
+        let targets: Vec<(String, ignit_2d::Scene2DTransform)> = drag
+            .base_transforms
+            .iter()
+            .map(|(id, transform)| {
+                let mut next = *transform;
+                next.position[0] += delta[0];
+                next.position[1] += delta[1];
+                (id.clone(), next)
+            })
+            .collect();
+        let result = world
+            .get_resource_mut::<EditorShell>()
+            .and_then(|mut shell| {
+                let document = shell
+                    .active_document_mut()?
+                    .as_any_mut()
+                    .downcast_mut::<Scene2DEditorDocument>()?;
+                Some(document.apply_selected_world_transforms(&targets))
+            })
+            .unwrap_or(Ok(()));
+        if let Err(error) = result {
+            state.status = error;
         }
     }
     if input.primary_released {
+        if let Some(drag) = state.scene2d_view.gizmo_drag.take() {
+            if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
+                shell.commit_pending("Transform 2D selection");
+            }
+            state.status = format!("Transformed {:?}", drag.handle);
+            state.inspector_signature.clear();
+        }
         if let Some(drag) = state.scene2d_view.drag.take() {
             if let Some(mut shell) = world.get_resource_mut::<EditorShell>() {
-                shell.commit_pending("Move 2D shape");
+                shell.commit_pending("Move 2D selection");
             }
             state.status = format!("Moved {}", drag.id);
             state.inspector_signature.clear();
@@ -8027,6 +8964,26 @@ fn apply_preview_adjust_event(
     }) {
         Ok(()) => state.status = "Updated import adjustments".to_string(),
         Err(error) => state.status = error,
+    }
+}
+
+fn set_scene_tool_for_mode(world: &World, state: &mut EditorAppState, tool: SceneTransformTool) {
+    if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+        set_active_scene_tool(state, tool);
+    } else {
+        set_scene_tool(state, tool);
+    }
+}
+
+fn set_scene_orientation_for_mode(
+    world: &World,
+    state: &mut EditorAppState,
+    orientation: TransformOrientation,
+) {
+    if active_document_mode(world) == Some(EditorDocumentMode::Scene2d) {
+        set_active_scene_orientation(state, orientation);
+    } else {
+        set_scene_orientation(state, orientation);
     }
 }
 
@@ -11006,30 +11963,61 @@ fn update_viewport_overlay(world: &mut World, state: &EditorAppState, visible: b
     );
     set_node_visible(world, TRANSFORM_TOOLBAR, true);
     set_node_visible(world, ORIENTATION_TOOLBAR, true);
+    let is_2d = active_document_mode(world) == Some(EditorDocumentMode::Scene2d);
+    let active_tool = if is_2d {
+        state.scene2d_view.tool
+    } else {
+        state.scene_view.tool
+    };
+    let active_orientation = if is_2d {
+        state.scene2d_view.orientation
+    } else {
+        state.scene_view.orientation
+    };
     for (id, tool) in [
         ("editor_app_tool_move", SceneTransformTool::Move),
         ("editor_app_tool_rotate", SceneTransformTool::Rotate),
         ("editor_app_tool_scale", SceneTransformTool::Scale),
     ] {
-        set_tool_button_active(world, id, state.scene_view.tool == tool);
+        set_tool_button_active(world, id, active_tool == tool);
     }
+    set_node_visible(world, &format!("{ORIENTATION_BUTTON_PREFIX}view"), !is_2d);
     for (id, orientation) in [
         ("editor_app_orientation_world", TransformOrientation::World),
         ("editor_app_orientation_local", TransformOrientation::Local),
         ("editor_app_orientation_view", TransformOrientation::View),
     ] {
-        set_tool_button_active(world, id, state.scene_view.orientation == orientation);
+        set_tool_button_active(world, id, active_orientation == orientation);
     }
 
-    if let Some((text, tone)) = state.scene_view.hud() {
-        let text = text.to_string();
-        let color = match tone {
-            ignit_scene_editor::HudTone::Incomplete | ignit_scene_editor::HudTone::Cancelled => {
-                UiColor::Rgba([1.0, 0.35, 0.35, 1.0])
-            }
-            ignit_scene_editor::HudTone::Active => UiColor::Rgba([1.0, 1.0, 1.0, 1.0]),
-            ignit_scene_editor::HudTone::Committed => UiColor::Rgba([0.4, 1.0, 0.5, 1.0]),
-        };
+    let hud = if is_2d {
+        state.scene2d_view.modal.as_ref().map(|modal| {
+            let valid = modal.buffer.is_empty() || modal.buffer.parse::<f32>().is_ok();
+            (
+                scene2d_modal_text(modal),
+                if valid {
+                    UiColor::Rgba([1.0, 1.0, 1.0, 1.0])
+                } else {
+                    UiColor::Rgba([1.0, 0.35, 0.35, 1.0])
+                },
+            )
+        })
+    } else {
+        state.scene_view.hud().map(|(text, tone)| {
+            (
+                text.to_string(),
+                match tone {
+                    ignit_scene_editor::HudTone::Incomplete
+                    | ignit_scene_editor::HudTone::Cancelled => {
+                        UiColor::Rgba([1.0, 0.35, 0.35, 1.0])
+                    }
+                    ignit_scene_editor::HudTone::Active => UiColor::Rgba([1.0, 1.0, 1.0, 1.0]),
+                    ignit_scene_editor::HudTone::Committed => UiColor::Rgba([0.4, 1.0, 0.5, 1.0]),
+                },
+            )
+        })
+    };
+    if let Some((text, color)) = hud {
         set_label(world, TRANSFORM_HUD, &text);
         set_hud_text_color(world, color);
         let (hud_x, hud_y) = adjust(
@@ -16793,6 +17781,236 @@ mod tests {
         };
         assert!((restored.y - 3.0).abs() < 1e-4, "{restored:?}");
         assert!(!state.scene2d_physics_playing);
+    }
+
+    #[test]
+    fn scene2d_gizmo_drag_moves_selection_and_supports_modal_transforms() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![
+                ignit_2d::Scene2DShape {
+                    id: Some("a".into()),
+                    shape: ignit_2d::Scene2DShapeKind::Rect,
+                    size: [1.0, 1.0],
+                    ..ignit_2d::Scene2DShape::default()
+                },
+                ignit_2d::Scene2DShape {
+                    id: Some("b".into()),
+                    shape: ignit_2d::Scene2DShapeKind::Rect,
+                    size: [1.0, 1.0],
+                    transform: ignit_2d::Scene2DTransform::from_translation([2.0, 0.0]),
+                    ..ignit_2d::Scene2DShape::default()
+                },
+            ],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        shell.select(Selection::multiple(["a", "b"]));
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        let viewport = viewport_rect(&world).unwrap();
+        let document = world
+            .get_resource::<EditorShell>()
+            .unwrap()
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .clone();
+        let camera = scene2d_active_camera(&world, &state.scene2d_view);
+        let geometry = scene2d_gizmo_geometry(&document, &state.scene2d_view, &camera, viewport)
+            .expect("gizmo geometry");
+        assert_eq!(
+            scene2d_gizmo_hit(
+                &document,
+                &state.scene2d_view,
+                &camera,
+                viewport,
+                geometry.x_end
+            ),
+            Some(Scene2DGizmoHandle::MoveX)
+        );
+        let pointer = UiPoint::new(
+            viewport.x + geometry.x_end[0],
+            viewport.y + geometry.x_end[1],
+        );
+        let mut input = UiInputState {
+            pointer,
+            primary_pressed: true,
+            primary_down: true,
+            ..Default::default()
+        };
+        handle_scene2d_input(&mut world, &mut state, &input);
+        assert!(state.scene2d_view.gizmo_drag.is_some());
+        input.pointer = UiPoint::new(pointer.x + 50.0, pointer.y);
+        input.primary_pressed = false;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        input.primary_down = false;
+        input.primary_released = true;
+        handle_scene2d_input(&mut world, &mut state, &input);
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert!((document.scene().world_transform("a").unwrap().position[0] - 0.5).abs() < 1e-4);
+        assert!((document.scene().world_transform("b").unwrap().position[0] - 2.5).abs() < 1e-4);
+        assert!(shell.can_undo());
+        drop(shell);
+
+        // Modal G/X/2/Enter moves the selected pair again.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select(Selection::multiple(["a", "b"]));
+        let key = |character| UiInputState {
+            keys_pressed: vec![UiKey::Character(character)],
+            ..Default::default()
+        };
+        handle_shortcuts(&mut world, &mut state, &key('g'));
+        assert!(state.scene2d_view.modal.is_some());
+        handle_shortcuts(&mut world, &mut state, &key('x'));
+        handle_shortcuts(&mut world, &mut state, &key('2'));
+        handle_shortcuts(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                keys_pressed: vec![UiKey::Enter],
+                ..Default::default()
+            },
+        );
+        assert!(state.scene2d_view.modal.is_none());
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        assert!((document.scene().world_transform("a").unwrap().position[0] - 2.5).abs() < 1e-4);
+        drop(shell);
+
+        // Modal rotate and scale.
+        world
+            .get_resource_mut::<EditorShell>()
+            .unwrap()
+            .select_one("a");
+        handle_shortcuts(&mut world, &mut state, &key('r'));
+        handle_shortcuts(&mut world, &mut state, &key('9'));
+        handle_shortcuts(&mut world, &mut state, &key('0'));
+        handle_shortcuts(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                keys_pressed: vec![UiKey::Enter],
+                ..Default::default()
+            },
+        );
+        handle_shortcuts(&mut world, &mut state, &key('s'));
+        handle_shortcuts(&mut world, &mut state, &key('1'));
+        handle_shortcuts(&mut world, &mut state, &key('.'));
+        handle_shortcuts(&mut world, &mut state, &key('5'));
+        handle_shortcuts(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                keys_pressed: vec![UiKey::Enter],
+                ..Default::default()
+            },
+        );
+        let shell = world.get_resource::<EditorShell>().unwrap();
+        let document = shell
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap();
+        let shape = document.scene().shape("a").unwrap();
+        assert!(
+            (shape.transform.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-4,
+            "{shape:?}"
+        );
+        assert!((shape.transform.scale[0] - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scene2d_tools_focus_and_isolate_work_from_shortcuts_and_toolbar() {
+        let mut world = test_editor_world();
+        let mut shell = EditorShell::new();
+        let scene = ignit_2d::Scene2D {
+            shapes: vec![
+                ignit_2d::Scene2DShape {
+                    id: Some("a".into()),
+                    shape: ignit_2d::Scene2DShapeKind::Rect,
+                    size: [1.0, 1.0],
+                    transform: ignit_2d::Scene2DTransform::from_translation([3.0, 4.0]),
+                    ..ignit_2d::Scene2DShape::default()
+                },
+                ignit_2d::Scene2DShape {
+                    id: Some("b".into()),
+                    shape: ignit_2d::Scene2DShapeKind::Rect,
+                    size: [1.0, 1.0],
+                    transform: ignit_2d::Scene2DTransform::from_translation([-9.0, 0.0]),
+                    ..ignit_2d::Scene2DShape::default()
+                },
+            ],
+            ..ignit_2d::Scene2D::default()
+        };
+        let id = shell.open_document(Box::new(Scene2DEditorDocument::new(scene)), None);
+        assert!(shell.activate(id));
+        shell.select_one("a");
+        world.insert_resource(shell);
+        let mut state = EditorAppState::default();
+        sync_center(&mut world, &mut state);
+        handle_toolbar(&mut world, &mut state, "editor_app_tool_rotate");
+        assert_eq!(state.scene2d_view.tool, SceneTransformTool::Rotate);
+        handle_menu_action(&mut world, &mut state, "scene.tool.scale");
+        assert_eq!(state.scene2d_view.tool, SceneTransformTool::Scale);
+        handle_menu_action(&mut world, &mut state, "scene.orientation.local");
+        assert_eq!(state.scene2d_view.orientation, TransformOrientation::Local);
+        handle_menu_action(&mut world, &mut state, "scene.orientation.view");
+        assert_eq!(state.scene2d_view.orientation, TransformOrientation::Local);
+
+        handle_shortcuts(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                keys_pressed: vec![UiKey::Character('f')],
+                ..Default::default()
+            },
+        );
+        assert!((state.scene2d_view.eye[0] - 3.0).abs() < 1e-4);
+        assert!((state.scene2d_view.eye[1] - 4.0).abs() < 1e-4);
+
+        handle_shortcuts(
+            &mut world,
+            &mut state,
+            &UiInputState {
+                keys_pressed: vec![UiKey::Character('p')],
+                ..Default::default()
+            },
+        );
+        assert_eq!(state.scene2d_view.isolated.as_deref(), Some("a"));
+        let document = world
+            .get_resource::<EditorShell>()
+            .unwrap()
+            .active_document()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Scene2DEditorDocument>()
+            .unwrap()
+            .clone();
+        let camera = scene2d_active_camera(&world, &state.scene2d_view);
+        assert!(pick_scene2d_shape(&document, cgmath::Point2::new(3.0, 4.0), Some("a")).is_some());
+        assert!(pick_scene2d_shape(&document, cgmath::Point2::new(-9.0, 0.0), Some("a")).is_none());
+        assert!(pick_scene2d_shape(&document, cgmath::Point2::new(-9.0, 0.0), None).is_some());
+        let _ = camera;
     }
 
     #[test]

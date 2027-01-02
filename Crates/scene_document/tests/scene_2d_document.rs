@@ -992,3 +992,38 @@ fn groups_nest_outliner_rows_resolve_world_transforms_and_edit_parents() {
     assert!(document.scene().parents.is_empty());
     assert!(document.scene().shape("child").is_some());
 }
+
+#[test]
+fn selected_world_transforms_apply_back_into_parent_local_space() {
+    let mut scene = Scene2D::default();
+    scene.groups.push(Scene2DGroup {
+        id: Some("group".into()),
+        transform: Scene2DTransform::from_translation([5.0, 0.0]),
+        ..Scene2DGroup::default()
+    });
+    scene.shapes.push(Scene2DShape {
+        id: Some("child".into()),
+        transform: Scene2DTransform::from_translation([1.0, 0.0]),
+        ..Scene2DShape::default()
+    });
+    scene.set_parent("child", Some("group")).unwrap();
+    let mut document = Scene2DEditorDocument::new(scene);
+    document.set_selection(Selection::single("child"));
+    let world = document.selected_world_transforms();
+    assert_eq!(world.len(), 1);
+    assert_eq!(world[0].1.position, [6.0, 0.0]);
+    document
+        .apply_selected_world_transforms(&[(
+            "child".into(),
+            Scene2DTransform::new([8.0, 2.0], 0.0, [1.0, 1.0]),
+        )])
+        .unwrap();
+    assert_eq!(
+        document.scene().shape("child").unwrap().transform.position,
+        [3.0, 2.0]
+    );
+    assert_eq!(
+        document.scene().world_transform("child").unwrap().position,
+        [8.0, 2.0]
+    );
+}
