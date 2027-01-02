@@ -40,7 +40,8 @@ A new project is a normal Cargo project:
   `Examples/` in the engine repository.
 - `Ignit.toml` stores CLI settings. Missing Android or iOS values are filled in
   and written back when a platform project is generated.
-- `Assets/Sources/` holds authoring inputs; `Assets/Models/` holds runtime glTF.
+- `Assets/Scenes/` holds the scene documents shipped with the template;
+  `Assets/Sources/` holds authoring inputs; `Assets/Models/` holds runtime glTF.
   See [Assets and the content pipeline](../concepts/assets.md).
 - Android and iOS projects are generated on demand unless created during
   `ignit init`.

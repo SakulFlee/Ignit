@@ -10,6 +10,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 
 required_example_assets=(
+    "Examples/minimal-3d/Assets/Scenes/minimal_3d.ron"
+    "Examples/minimal-2d/Assets/Scenes/minimal_2d.ron"
     "Examples/all-in-one/Assets/Models/DamagedHelmet.glb"
     "Examples/all-in-one/Assets/Models/Fox-Survey.glb"
     "Examples/all-in-one/Assets/Models/Fox-Walk.glb"
@@ -38,6 +40,8 @@ done
 vendored_templates=(
     "Examples/minimal-3d/src/lib.rs:Crates/cli/src/template/app/minimal-3d.rs"
     "Examples/minimal-2d/src/lib.rs:Crates/cli/src/template/app/minimal-2d.rs"
+    "Examples/minimal-3d/Assets/Scenes/minimal_3d.ron:Crates/cli/src/template/app/minimal_3d.ron"
+    "Examples/minimal-2d/Assets/Scenes/minimal_2d.ron:Crates/cli/src/template/app/minimal_2d.ron"
     "Examples/all-in-one/src/lib.rs:Crates/cli/src/template/app/all-in-one.rs"
     "Examples/all-in-one/src/custom_shader.wgsl:Crates/cli/src/template/app/all-in-one-custom-shader.wgsl"
     "Examples/all-in-one/Assets/Scenes/procgeo_demo.ron:Crates/cli/src/template/app/procgeo_demo.ron"
@@ -96,6 +100,22 @@ for template in minimal-3d all-in-one minimal-2d; do
 
     if ! grep -q '^\[assets\]' "$project/Ignit.toml"; then
         echo "Generated Ignit.toml is missing the [assets] section" >&2
+        exit 1
+    fi
+
+    case "$template" in
+        minimal-3d)
+            scene_file="Assets/Scenes/minimal_3d.ron"
+            ;;
+        minimal-2d)
+            scene_file="Assets/Scenes/minimal_2d.ron"
+            ;;
+        *)
+            scene_file=""
+            ;;
+    esac
+    if [[ -n "$scene_file" && ! -s "$project/$scene_file" ]]; then
+        echo "Missing generated template scene: $project/$scene_file" >&2
         exit 1
     fi
 

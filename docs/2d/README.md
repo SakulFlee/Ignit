@@ -62,7 +62,9 @@ editor and preview and is nested into the all-in-one 3D gallery as the
 bottom-right corner inset; `Tab` expands it to fullscreen and returns to the
 corner preview. Hide the editor while a 2D scene is active to play that scene
 in-game directly.
-`minimal-2d` is the minimal static shapes example.
+`minimal-2d` is the minimal static shapes example, authored in
+`Assets/Scenes/minimal_2d.ron` and loaded through the unified scene document
+resolver. Press `F1` to open the same scene in the editor.
 Colliders can be derived from `Shape2D`, so the visual shape and physical shape
 cannot drift.
 

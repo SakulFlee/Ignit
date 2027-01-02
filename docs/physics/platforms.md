@@ -20,8 +20,8 @@
   `physics2d`, `physics3d`, and both.
 - The physics crates are normal workspace members, so release packaging already
   includes them. Examples are published as `ignit-examples-*` archives; the
-  all-in-one archive carries its scene and model assets, and minimal-2d has no
-  assets.
+  minimal templates carry their scene documents, and the all-in-one archive
+  also carries its models, textures, and audio.
 
 ## Publishing order
 

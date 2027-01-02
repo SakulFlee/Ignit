@@ -32,13 +32,25 @@ pub fn generate_project(project_dir: &Path, config: &ProjectConfig) -> Result<()
             .with_context(|| format!("Failed to write {}/.gitkeep", path.display()))?;
     }
 
-    // The all-in-one template ships its own scene and helmet model. Embedding
-    // them keeps generated projects runnable when the CLI was installed from a
-    // git checkout, where no Examples/ directory exists on disk.
-    if config.template == "all-in-one" {
-        write_all_in_one_assets(project_dir)?;
+    // Templates ship their own runtime scenes (and the all-in-one also its
+    // models, textures, and audio). Embedding them keeps generated projects
+    // runnable when the CLI was installed from a git checkout, where no
+    // Examples/ directory exists on disk.
+    match config.template.as_str() {
+        "all-in-one" => write_all_in_one_assets(project_dir)?,
+        "minimal-3d" => write_template_scene(project_dir, "minimal_3d.ron", MINIMAL_3D_SCENE)?,
+        "minimal-2d" => write_template_scene(project_dir, "minimal_2d.ron", MINIMAL_2D_SCENE)?,
+        _ => {}
     }
 
+    Ok(())
+}
+
+fn write_template_scene(project_dir: &Path, file_name: &str, scene: &str) -> Result<()> {
+    let scenes = project_dir.join("Assets").join("Scenes");
+    fs::create_dir_all(&scenes).context("Failed to create Assets/Scenes")?;
+    fs::write(scenes.join(file_name), scene)
+        .with_context(|| format!("Failed to write Assets/Scenes/{file_name}"))?;
     Ok(())
 }
 
@@ -321,6 +333,7 @@ fn generate_main_rs(project_dir: &Path, config: &ProjectConfig) -> Result<()> {
 // `src/template/app` so the published CLI crate is self-contained;
 // `.ci/test-templates.sh` checks that the copies stay in sync.
 const MINIMAL_3D_TEMPLATE: &str = include_str!("../template/app/minimal-3d.rs");
+const MINIMAL_3D_SCENE: &str = include_str!("../template/app/minimal_3d.ron");
 
 const ALL_IN_ONE_TEMPLATE: &str = include_str!("../template/app/all-in-one.rs");
 
@@ -344,6 +357,7 @@ const ALL_IN_ONE_CUSTOM_SHADER: &str =
     include_str!("../template/app/all-in-one-custom-shader.wgsl");
 
 const MINIMAL_2D_TEMPLATE: &str = include_str!("../template/app/minimal-2d.rs");
+const MINIMAL_2D_SCENE: &str = include_str!("../template/app/minimal_2d.ron");
 
 #[cfg(test)]
 mod tests {
@@ -386,6 +400,33 @@ mod tests {
         )));
         assert!(!minimal.contains("physics2d"));
         assert!(!minimal.contains("physics3d"));
+    }
+
+    #[test]
+    fn minimal_templates_write_their_scene_documents() {
+        for (template, scene_file, expected_scene) in [
+            ("minimal-3d", "minimal_3d.ron", MINIMAL_3D_SCENE),
+            ("minimal-2d", "minimal_2d.ron", MINIMAL_2D_SCENE),
+        ] {
+            let directory = std::env::temp_dir().join(format!(
+                "ignit-cli-template-{template}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let mut config = project_config(EngineSource::Path("/tmp/Ignit".to_string()));
+            config.template = template.to_string();
+
+            generate_project(&directory, &config).unwrap();
+            let written =
+                fs::read_to_string(directory.join("Assets").join("Scenes").join(scene_file))
+                    .unwrap();
+            assert_eq!(written, expected_scene);
+
+            fs::remove_dir_all(&directory).unwrap();
+        }
     }
 
     #[test]

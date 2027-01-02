@@ -49,6 +49,14 @@ cp "$root/Examples/all-in-one/Assets/Scenes/physics_2d.ron" \
 cp "$root/Examples/all-in-one/Assets/Models/DamagedHelmet.glb" \
     "$out/template_all_in_one/Assets/Models/"
 
+mkdir -p "$out/template_minimal_3d/Assets/Scenes"
+cp "$root/Examples/minimal-3d/Assets/Scenes/minimal_3d.ron" \
+    "$out/template_minimal_3d/Assets/Scenes/"
+
+mkdir -p "$out/template_minimal_2d/Assets/Scenes"
+cp "$root/Examples/minimal-2d/Assets/Scenes/minimal_2d.ron" \
+    "$out/template_minimal_2d/Assets/Scenes/"
+
 cli="$root/target/$target/release/ignit"
 if [ -f "$cli.exe" ]; then
     cli="$cli.exe"
@@ -82,6 +90,6 @@ cp "$root/Crates/text/assets/Inter-OFL.txt" "$out/Inter-OFL.txt"
     printf '  ./template_minimal_3d\n'
     printf '  cd template_ui\n'
     printf '  ./template_ui\n\n'
-    printf 'template_all_in_one needs the Assets/ directory next to its executable.\n\n'
+    printf 'The scene-based templates need their Assets/ directory next to the executable.\n\n'
     printf 'On Windows, use the .exe files.\n'
 } > "$out/README.txt"

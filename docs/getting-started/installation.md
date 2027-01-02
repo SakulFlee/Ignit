@@ -51,8 +51,8 @@ ignit run
 
 | Template | What it shows |
 |----------|---------------|
-| `minimal-3d` | A small procedural 3D scene with a camera and a spotlight. No assets. |
-| `minimal-2d` | A minimal static 2D scene with a few shapes and debug overlays. No assets. |
+| `minimal-3d` | A small procedural 3D scene in `Assets/Scenes/minimal_3d.ron` with a floor, cube, camera, spotlight, and environment. |
+| `minimal-2d` | A minimal static 2D scene in `Assets/Scenes/minimal_2d.ron` with a few shapes, camera, background, and debug overlays. |
 | `all-in-one` | Procedural and glTF scenes, lighting, shadows, reflections, clouds, billboards, volumetrics, UI, audio, and a walkable 3D physics gallery. |
 | `ui` | The ECS-native UI stack with code- and RON-authored screens, themes, and widgets. |
 
@@ -68,7 +68,9 @@ cargo run -p ignit_editor_demo
 ```
 
 `ignit run` builds the project and launches it. Use `ignit build` when you only
-want a build, and pass `android` or `ios` to target a mobile platform.
+want a build, and pass `android` or `ios` to target a mobile platform. The
+minimal and all-in-one templates load their scene from `Assets/Scenes/` and
+open it in the unified editor when you press `F1`.
 
 ## Use the engine directly
 
