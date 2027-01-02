@@ -1529,10 +1529,31 @@ SceneBuilder(
         }
     }
 
+    #[derive(serde::Deserialize)]
+    struct ExampleSceneDocument {
+        version: u32,
+        kind: ExampleSceneKind,
+        content: ExampleSceneContent,
+    }
+
+    #[derive(serde::Deserialize)]
+    enum ExampleSceneKind {
+        Scene3D,
+    }
+
+    #[derive(serde::Deserialize)]
+    enum ExampleSceneContent {
+        Scene3D(SceneBuilder),
+    }
+
     #[test]
     fn example_scene_round_trips_through_every_format() {
         let source = include_str!("../../../../Examples/all-in-one/Assets/Scenes/procgeo_demo.ron");
-        let scene = SceneBuilder::from_ron(source).expect("example scene parses");
+        let document: ExampleSceneDocument =
+            ron::from_str(source).expect("example scene envelope parses");
+        assert_eq!(document.version, 1);
+        assert!(matches!(document.kind, ExampleSceneKind::Scene3D));
+        let ExampleSceneContent::Scene3D(scene) = document.content;
         round_trip_formats(&scene);
     }
 
